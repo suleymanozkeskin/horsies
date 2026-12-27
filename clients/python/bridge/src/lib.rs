@@ -1,4 +1,4 @@
-//! `horsies._core`: the PyO3 extension module bridging Python to `horsies-core`.
+//! `perennial._core`: the PyO3 extension module bridging Python to `perennial-core`.
 //!
 //! Rules of the module:
 //! - Importing it starts nothing: no runtime, no thread, no connection.
@@ -7,8 +7,8 @@
 //! - Blocking calls run on the calling thread with the GIL released and check
 //!   Python signals every 100 ms; async calls return an `asyncio.Future`
 //!   resolved through the loop's completion queue (`bridge`).
-//! - A core defect (`HorsiesDefect`) crosses the PyO3 boundary as Python
-//!   `HorsiesDefect` (registered via `set_defect_class`), falling back to
+//! - A core defect (`PerennialDefect`) crosses the PyO3 boundary as Python
+//!   `PerennialDefect` (registered via `set_defect_class`), falling back to
 //!   `CoreDefect`.
 //! - A process forked without `exec` after the core started refuses every
 //!   core call with `ForkedAfterCoreStart`.
@@ -104,7 +104,7 @@ fn refresh_log_levels(py: Python<'_>) -> PyResult<()> {
 /// Compiled-in baseline SQL files as `(file_name, sql_text)` pairs. Pure.
 #[pyfunction]
 fn baseline_sql_files() -> Vec<(&'static str, &'static str)> {
-    horsies_core::BASELINE_SQL_FILE_TEXTS.to_vec()
+    perennial_core::BASELINE_SQL_FILE_TEXTS.to_vec()
 }
 
 #[pymodule]

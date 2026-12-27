@@ -12,15 +12,15 @@ so no client or sub-case colors another:
   ``MATCH``/``ENABLED`` and ``GET /monitoring/api/tasks`` returns HTTP ``200`` with zero DDL
   captured by PostgreSQL's ``ddl_command_start`` event trigger and zero container restarts.
 - ``L15-{python,rust,ts}-refuse``: Warm observe-only web mount and standalone observe-only
-  ``horsies metrics`` collector under ``db.refuse`` (Toxiproxy ``web-pg`` disabled + zero
+  ``perennial metrics`` collector under ``db.refuse`` (Toxiproxy ``web-pg`` disabled + zero
   ``pg_stat_activity`` backends): concurrent read & action routes return HTTP ``503`` within
   the derived bound; ``/monitoring/api/meta`` retains ``MATCH``; mounted
-  ``/monitoring/metrics`` and standalone ``horsies metrics`` stay alive, mark all 7 fleet
-  queries failed, increment ``horsies_exporter_collect_errors_total`` on EVERY query
-  (per-query delta >= 1), omit stale ``horsies_schema_version``, execute zero DDL, and
+  ``/monitoring/metrics`` and standalone ``perennial metrics`` stay alive, mark all 7 fleet
+  queries failed, increment ``perennial_exporter_collect_errors_total`` on EVERY query
+  (per-query delta >= 1), omit stale ``perennial_schema_version``, execute zero DDL, and
   recover cleanly with zero restarts.
 - ``L15-{python,rust,ts}-pause``: Warm observe-only web mount and standalone observe-only
-  ``horsies metrics`` collector under ``db.pause`` (``docker pause postgres`` + protocol-layer
+  ``perennial metrics`` collector under ``db.pause`` (``docker pause postgres`` + protocol-layer
   ``SELECT 1`` unresponsive source probe): same assertions with both a derived lower bound
   (distinguishing frozen PostgreSQL from instant refusal) and derived upper bound.
 """
@@ -99,7 +99,7 @@ FLEET_QUERY_COUNT: Final = len(FLEET_QUERY_NAMES)
 # Harness operational slack, tolerance, and poll constants.
 WEB_PROXY_NAME: Final = 'web-pg'
 MOUNT_PATH: Final = '/monitoring'
-INTENT_HEADER: Final = 'X-Horsies-Intent'
+INTENT_HEADER: Final = 'X-Perennial-Intent'
 INTENT_VALUE: Final = 'action'
 HTTP_HANDLING_SLACK_S: Final = 4.0
 WEB_METRICS_SLACK_S: Final = 6.0
@@ -127,11 +127,11 @@ CLEANUP_STOP_TIMEOUT_S: Final = 15.0
 SETUP_ERROR_FRAME_COUNT: Final = 4
 
 DEFAULT_RUST_DIRECT_DB_URL: Final = (
-    'postgresql://horsies:horsies@postgres:5432/horsies_faults_rust'
+    'postgresql://perennial:perennial@postgres:5432/perennial_faults_rust'
     '?application_name=fault_runner_rust_direct'
 )
 DEFAULT_TS_DIRECT_DB_URL: Final = (
-    'postgresql://horsies:horsies@postgres:5432/horsies_faults_ts'
+    'postgresql://perennial:perennial@postgres:5432/perennial_faults_ts'
     '?application_name=fault_runner_ts_direct'
 )
 
@@ -240,7 +240,7 @@ def _client_spec_for(env: FaultEnv, client_key: str) -> L15ClientSpec:
             client_ctl_service=None,
             ctl_command_prefix=(),
             direct_db_url=env.direct_db_url,
-            db_name='horsies_faults',
+            db_name='perennial_faults',
             web_app_name='fault_web_python',
             metrics_app_name='fault_web_python',
             worker_app_name='fault_worker',
@@ -256,9 +256,9 @@ def _client_spec_for(env: FaultEnv, client_key: str) -> L15ClientSpec:
             metrics_base_url='http://metrics-rust:9102',
             worker_service='worker-rust',
             client_ctl_service='client-rust',
-            ctl_command_prefix=('horsies-fault-rust', 'ctl'),
+            ctl_command_prefix=('perennial-fault-rust', 'ctl'),
             direct_db_url=os.environ.get('FAULT_RUST_DIRECT_DB_URL', DEFAULT_RUST_DIRECT_DB_URL),
-            db_name='horsies_faults_rust',
+            db_name='perennial_faults_rust',
             web_app_name='fault_web_rust',
             metrics_app_name='fault_metrics_rust',
             worker_app_name='fault_worker_rust',
@@ -276,7 +276,7 @@ def _client_spec_for(env: FaultEnv, client_key: str) -> L15ClientSpec:
             client_ctl_service='client-ts',
             ctl_command_prefix=('node', '/workspace/faults/tier1/clients/typescript/main.ts', 'ctl'),
             direct_db_url=os.environ.get('FAULT_TS_DIRECT_DB_URL', DEFAULT_TS_DIRECT_DB_URL),
-            db_name='horsies_faults_ts',
+            db_name='perennial_faults_ts',
             web_app_name='fault_web_ts',
             metrics_app_name='fault_metrics_ts',
             worker_app_name='fault_worker_ts',
@@ -547,7 +547,7 @@ def _ensure_database_exists(admin_db_url: str, db_name: str) -> None:
         with conn.cursor() as cur:
             cur.execute('SELECT 1 FROM pg_database WHERE datname = %s', (db_name,))
             if cur.fetchone() is None:
-                cur.execute(f'CREATE DATABASE "{db_name}" OWNER horsies')
+                cur.execute(f'CREATE DATABASE "{db_name}" OWNER perennial')
     set_database_idle_timeout(admin_db_url, db_name)
 
 
@@ -555,10 +555,10 @@ def _truncate_client_db_if_initialized(db_url: str) -> None:
     ensure_external_tables(db_url)
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT to_regclass('horsies.horsies_task_runs') IS NOT NULL")
+            cur.execute("SELECT to_regclass('perennial.perennial_task_runs') IS NOT NULL")
             row = cur.fetchone()
-            has_horsies_schema = bool(row[0]) if row is not None else False
-    if has_horsies_schema:
+            has_perennial_schema = bool(row[0]) if row is not None else False
+    if has_perennial_schema:
         truncate_all(db_url)
 
 
@@ -1287,11 +1287,11 @@ async def _run_l15_warm_row(
 
     fault_desc = (
         f'{spec.display_name} observe-only mounted web UI ({MOUNT_PATH}) and standalone '
-        'horsies metrics collector under db.pause (docker pause postgres + unresponsive '
+        'Perennial metrics collector under db.pause (docker pause postgres + unresponsive '
         'SELECT 1 source probe)'
         if is_pause
         else f'{spec.display_name} observe-only mounted web UI ({MOUNT_PATH}) and standalone '
-        f'horsies metrics collector under warm db.refuse ({WEB_PROXY_NAME} disabled + 0 '
+        f'Perennial metrics collector under warm db.refuse ({WEB_PROXY_NAME} disabled + 0 '
         'pg_stat_activity backends)'
     )
     record = RowRecord(

@@ -2,7 +2,7 @@
 //! step (a queued, inline or database task step, or a child workflow run) only
 //! when the step's definition is registered and is in the `step_definitions`
 //! of the run's version. The registration writes that list as the version's
-//! wait edges of kind 1 (`horsies_workflow_version_waits`), once, when it
+//! wait edges of kind 1 (`perennial_workflow_version_waits`), once, when it
 //! writes the version; so the edges are the list, and every worker reads the
 //! same one.
 //!
@@ -28,13 +28,13 @@ use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatemen
 use crate::workflow_engine::durable::DurableBodyError;
 use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, StepDefinitionMiss};
 
-/// `horsies_workflow_version_waits.edge_kind` of a `step_definitions` entry.
+/// `perennial_workflow_version_waits.edge_kind` of a `step_definitions` entry.
 const EDGE_KIND_STEP: i16 = 1;
 
 static STEP_LISTED: TypedStatement = TypedStatement::new(
     "durable_step_definition_listed",
     "SELECT EXISTS ( \
-         SELECT 1 FROM horsies.horsies_workflow_version_waits e \
+         SELECT 1 FROM perennial.perennial_workflow_version_waits e \
          WHERE e.workflow_version_id = $1 AND e.edge_kind = $2 AND e.target_kind = $3 \
            AND e.target_id = $4 \
      ) AS listed",
@@ -51,8 +51,8 @@ static STEP_LISTED: TypedStatement = TypedStatement::new(
 pub(super) static STEP_TASK: TypedStatement = TypedStatement::new(
     "durable_step_task",
     "SELECT t.task_name_id, t.options_id, o.options \
-     FROM horsies.horsies_task_names t \
-     JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+     FROM perennial.perennial_task_names t \
+     JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
      WHERE t.name = $1",
     &[ParameterType::Text],
 );
@@ -112,7 +112,7 @@ pub(crate) enum StepDefinition<'a> {
 }
 
 impl StepDefinition<'_> {
-    /// `horsies_workflow_version_waits.target_kind` and `target_id`. Pure.
+    /// `perennial_workflow_version_waits.target_kind` and `target_id`. Pure.
     const fn edge_target(self) -> (i16, i32) {
         match self {
             Self::Task { task_name_id, .. } => (1, task_name_id),

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, QuorumOf, Retention, Task,
     outcomes_of,
 };
@@ -17,7 +17,7 @@ const QUORUM_PERCENT: usize = 80;
 
 pub struct NightlyReconcile;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for NightlyReconcile {
     const NAME: &'static str = "nightly_reconcile";
     const VERSION: u16 = 1;

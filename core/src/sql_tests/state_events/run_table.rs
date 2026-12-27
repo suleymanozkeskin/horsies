@@ -28,7 +28,7 @@ use super::walk::Gives;
 // The states
 // ---------------------------------------------------------------------------
 
-/// The entry of the run in `horsies_wake_up_queue`.
+/// The entry of the run in `perennial_wake_up_queue`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Entry {
     /// The run has none.
@@ -48,7 +48,7 @@ pub(super) enum Entry {
 }
 
 /// The attempt of the step that the body waits for
-/// (`horsies_attempt_queue.state` 1 to 5).
+/// (`perennial_attempt_queue.state` 1 to 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum StepAttempt {
     /// A worker can claim it.
@@ -135,7 +135,7 @@ pub(super) enum RunState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum OwnStep {
     Inline,
-    /// A step in a transaction of the database of horsies.
+    /// A step in a transaction of the database of Perennial.
     Database,
 }
 
@@ -943,7 +943,7 @@ enum CrashLimit {
     Reached,
 }
 
-/// `horsies_release_wake_up` with a crash code: a begun wake-up counts, a
+/// `perennial_release_wake_up` with a crash code: a begun wake-up counts, a
 /// claimed one goes back. In an ending, only a wake-up that began in it counts.
 fn crash(run: OpenRun, limit: CrashLimit) -> Row {
     let waits_again = run.with_entry(Entry::Due);
@@ -966,7 +966,7 @@ fn crash(run: OpenRun, limit: CrashLimit) -> Row {
     }
 }
 
-/// `horsies_release_unreached_wake_up`: the wake-up counts for nothing, and it is due
+/// `perennial_release_unreached_wake_up`: the wake-up counts for nothing, and it is due
 /// again.
 fn given_back(run: OpenRun) -> Row {
     match run.entry {

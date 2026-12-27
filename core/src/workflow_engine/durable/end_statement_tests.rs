@@ -349,8 +349,8 @@ async fn an_inline_step_whose_message_holds_a_nul_character_ends_its_attempt() {
         .db
         .client()
         .query_one(
-            "SELECT s.error_message FROM horsies.horsies_task_run_superseded_attempts s \
-             JOIN horsies.horsies_task_runs r ON r.id = s.task_run_id \
+            "SELECT s.error_message FROM perennial.perennial_task_run_superseded_attempts s \
+             JOIN perennial.perennial_task_runs r ON r.id = s.task_run_id \
              WHERE r.workflow_run_id = $1",
             &[&run],
         )
@@ -513,7 +513,7 @@ async fn the_end_write_of_a_returned_run_is_in_the_phase_of_a_database_call() {
     let returns = turn_with(&fx, options_with(&fx, &phase), move |_ctx| {
         Box::pin(async move {
             let hold = format!(
-                "BEGIN; SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = '{run}' FOR UPDATE"
+                "BEGIN; SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = '{run}' FOR UPDATE"
             );
             in_the_code
                 .batch_execute(&hold)
@@ -545,7 +545,7 @@ async fn the_drain_of_an_ending_is_in_the_phase_of_a_database_call() {
     cancel(&fx, run).await;
     let holder = fx.db.connect().await;
     let hold = format!(
-        "BEGIN; SELECT 1 FROM horsies.horsies_attempt_queue \
+        "BEGIN; SELECT 1 FROM perennial.perennial_attempt_queue \
          WHERE workflow_run_id = '{run}' FOR UPDATE"
     );
     holder

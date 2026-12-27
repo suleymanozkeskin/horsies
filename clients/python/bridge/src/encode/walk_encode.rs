@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Timelike, Utc};
-use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
-use horsies_core::values::MAX_VALUE_JSON_DEPTH;
+use perennial_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
+use perennial_core::values::MAX_VALUE_JSON_DEPTH;
 use pyo3::exceptions::{PyAttributeError, PyRuntimeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
@@ -42,7 +42,7 @@ use super::walk_decode::{decode_slice_node, py_int_max_str_digits};
 /// Check the time budget every N encoded items when a slice deadline is active.
 const STEP_CHECK_MASK: u32 = 3;
 
-/// Core wire bound on integer digits (matches `horsies_core` `MAX_INT_DIGITS`).
+/// Core wire bound on integer digits (matches `perennial_core` `MAX_INT_DIGITS`).
 const CORE_MAX_INT_DIGITS: usize = 4300;
 
 #[cold]
@@ -129,7 +129,7 @@ pub(super) fn encode_one_shot_output<'py>(
 /// Time-budgeted incremental encoder.
 ///
 /// Zero Rust locks held across any Python access or drop.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct EncodeStepper {
     state: Mutex<Option<EncodeState>>,
     helpers: Py<CodecHelpers>,
@@ -2408,7 +2408,7 @@ fn match_literal_py_fast<'a>(spec: &'a LiteralSpec, val: &Bound<'_, PyAny>) -> O
 fn check_not_engine_key(key: &str, offset: usize) -> Result<(), WalkError> {
     if key.as_bytes().starts_with(b"__")
         && (key.starts_with("__h_")
-            || key.starts_with("__horsies_")
+            || key.starts_with("__perennial_")
             || key == "__builtin_task_code__")
     {
         return Err(WalkError::Failure(WalkFailure::encode(
@@ -3257,7 +3257,7 @@ fn try_encode_any_scalar(
         encode_py_timedelta(val, out)?;
         return Ok(true);
     }
-    // Opaque horsies IDs (do NOT count as containers for depth check!).
+    // Opaque Perennial IDs (do NOT count as containers for depth check!).
     for kind in [
         OpaqueIdKind::TaskRunId,
         OpaqueIdKind::WorkflowRunId,

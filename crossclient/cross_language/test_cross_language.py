@@ -10,13 +10,13 @@ the path needs it, runs the reader client, and checks the named refusal
 Programs:
 - Python: ``crossclient.cross_language.py_app`` in this client's interpreter.
 - TypeScript: ``crossclient.cross_language/ts_app.ts`` with Bun and the dev addon named by
-  ``HORSIES_NATIVE_ADDON_PATH`` (default: the built ``clients/typescript/bridge`` addon).
-- Rust: the binary ``HORSIES_XLANG_RUST_BIN`` (default ``<repo>/target/debug/horsies-xlang``)
+  ``PERENNIAL_NATIVE_ADDON_PATH`` (default: the built ``clients/typescript/bridge`` addon).
+- Rust: the binary ``PERENNIAL_XLANG_RUST_BIN`` (default ``<repo>/target/debug/perennial-xlang``)
   built from ``crossclient/cross_language/rust/Cargo.toml``.
 
 Run from the repository root:
 ``pytest -c clients/python/pyproject.toml --rootdir . crossclient/cross_language -q``
-with ``HORSIES_TEST_DATABASE_URL`` and ``HORSIES_TEST_DATABASE_PREFIX=horsies_xlang_``.
+with ``PERENNIAL_TEST_DATABASE_URL`` and ``PERENNIAL_TEST_DATABASE_PREFIX=perennial_xlang_``.
 """
 
 from __future__ import annotations
@@ -41,8 +41,8 @@ from psycopg import sql
 from tests.environment import database_prefix, database_url_or_none
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
-NATIVE_ADDON_ENV: Final = 'HORSIES_NATIVE_ADDON_PATH'
-RUST_BIN_ENV: Final = 'HORSIES_XLANG_RUST_BIN'
+NATIVE_ADDON_ENV: Final = 'PERENNIAL_NATIVE_ADDON_PATH'
+RUST_BIN_ENV: Final = 'PERENNIAL_XLANG_RUST_BIN'
 OTHER_FAMILY_CODE: Final = 'DATABASE_OF_OTHER_CLIENT_FAMILY'
 FAMILY_OF: Final = {'python': 'PYTHON', 'rust': 'RUST', 'typescript': 'TYPESCRIPT'}
 LANGUAGES: Final = ('python', 'rust', 'typescript')
@@ -82,15 +82,15 @@ class Template:
 def _admin_url() -> str:
     value = database_url_or_none()
     if not value:
-        pytest.fail('HORSIES_TEST_DATABASE_URL is not set')
+        pytest.fail('PERENNIAL_TEST_DATABASE_URL is not set')
     return value
 
 
 def _new_database_name(label: str) -> str:
     prefix = database_prefix()
-    if not prefix.startswith('horsies_xlang_'):
+    if not prefix.startswith('perennial_xlang_'):
         pytest.fail(
-            f'HORSIES_TEST_DATABASE_PREFIX must start with horsies_xlang_, got {prefix!r}'
+            f'PERENNIAL_TEST_DATABASE_PREFIX must start with perennial_xlang_, got {prefix!r}'
         )
     return f'{prefix}{label}_{uuid.uuid4().hex[:12]}'
 
@@ -134,7 +134,7 @@ def _addon_path() -> str:
         if not path.is_file():
             pytest.fail(f'{NATIVE_ADDON_ENV} names no addon file: {named}')
         return str(path)
-    candidate = REPO_ROOT / 'clients/typescript/bridge/horsies.linux-x64-gnu.node'
+    candidate = REPO_ROOT / 'clients/typescript/bridge/perennial.linux-x64-gnu.node'
     if not candidate.is_file():
         pytest.fail(f'the TypeScript addon does not exist: {candidate}')
     return str(candidate)
@@ -142,7 +142,7 @@ def _addon_path() -> str:
 
 def _rust_binary() -> str:
     named = os.environ.get(RUST_BIN_ENV, '')
-    candidate = Path(named) if named else REPO_ROOT / 'target/debug/horsies-xlang'
+    candidate = Path(named) if named else REPO_ROOT / 'target/debug/perennial-xlang'
     if not candidate.is_file():
         pytest.fail(
             f'the Rust cross-language helper does not exist: {candidate}; build it with '
@@ -165,7 +165,7 @@ def _command_of(language: str) -> list[str]:
 
 def _environment_of(language: str, database_url: str) -> dict[str, str]:
     environment = dict(os.environ)
-    environment['HORSIES_XLANG_DATABASE_URL'] = database_url
+    environment['PERENNIAL_XLANG_DATABASE_URL'] = database_url
     match language:
         case 'python':
             environment['PYTHONPATH'] = f'{REPO_ROOT}:{REPO_ROOT / "clients/python"}'
@@ -286,20 +286,20 @@ def _assert_named_refusal(
 
 
 def _run_uuid(run_text: str) -> Any:
-    import horsies
+    import perennial
 
-    parsed = horsies.TaskRunId.parse(run_text)
-    if not isinstance(parsed, horsies.Ok):
+    parsed = perennial.TaskRunId.parse(run_text)
+    if not isinstance(parsed, perennial.Ok):
         raise AssertionError(f'a task run id did not parse: {parsed!r}')
     # SAFETY: test helper reads the client's id object; the database column is uuid.
     return parsed.value._uuid  # pyright: ignore[reportPrivateUsage]
 
 
 def _workflow_uuid(run_text: str) -> Any:
-    import horsies
+    import perennial
 
-    parsed = horsies.WorkflowRunId.parse(run_text)
-    if not isinstance(parsed, horsies.Ok):
+    parsed = perennial.WorkflowRunId.parse(run_text)
+    if not isinstance(parsed, perennial.Ok):
         raise AssertionError(f'a workflow run id did not parse: {parsed!r}')
     # SAFETY: test helper reads the client's id object; the database column is uuid.
     return parsed.value._uuid  # pyright: ignore[reportPrivateUsage]
@@ -350,26 +350,26 @@ def _fill_template(
     writer: str, name: str, url: str, process: subprocess.Popen[str]
 ) -> Template:
     def ready() -> bool:
-        family = _query(url, 'SELECT family FROM horsies.horsies_client_family')
+        family = _query(url, 'SELECT family FROM perennial.perennial_client_family')
         if family != [(FAMILY_OF[writer],)]:
             return False
         schedules = _query(
             url,
-            'SELECT s.fire_count FROM horsies.horsies_schedule_state s '
-            'JOIN horsies.horsies_schedule_names n '
+            'SELECT s.fire_count FROM perennial.perennial_schedule_state s '
+            'JOIN perennial.perennial_schedule_names n '
             'ON n.schedule_name_id = s.schedule_name_id WHERE n.name = %s',
             ('xlang_schedule',),
         )
         if schedules != [(0,)]:
             return False
-        workers = _query(url, 'SELECT count(*) FROM horsies.horsies_workers')
+        workers = _query(url, 'SELECT count(*) FROM perennial.perennial_workers')
         return workers == [(1,)]
 
     _wait_until(ready, f'{writer} writer template is registered', process)
     # Wait until the worker has written a snapshot, so the stop is a clean drain. The end of the boot writes one, and the
     # snapshot loop writes the next at its start.
     _wait_until(
-        lambda: _query(url, 'SELECT EXISTS (SELECT FROM horsies.horsies_worker_states)') == [(True,)],
+        lambda: _query(url, 'SELECT EXISTS (SELECT FROM perennial.perennial_worker_states)') == [(True,)],
         f'{writer} writer worker is serving',
         process,
     )
@@ -419,7 +419,7 @@ def _run_path(writer: str, reader: str, path: str, url: str) -> None:
             run_id = _send(writer, url, 'send')
             before = _query(
                 url,
-                'SELECT state, claimed_at FROM horsies.horsies_attempt_queue '
+                'SELECT state, claimed_at FROM perennial.perennial_attempt_queue '
                 'WHERE task_run_id = %s',
                 (_run_uuid(run_id),),
             )
@@ -433,18 +433,18 @@ def _run_path(writer: str, reader: str, path: str, url: str) -> None:
             )
             after = _query(
                 url,
-                'SELECT state, claimed_at FROM horsies.horsies_attempt_queue '
+                'SELECT state, claimed_at FROM perennial.perennial_attempt_queue '
                 'WHERE task_run_id = %s',
                 (_run_uuid(run_id),),
             )
-            workers = _query(url, 'SELECT count(*) FROM horsies.horsies_workers')
+            workers = _query(url, 'SELECT count(*) FROM perennial.perennial_workers')
             assert after == [(1, None)], 'the reader worker changed the claimed task run'
             assert workers == [(1,)], 'the refused worker registered a worker row'
         case 'worker_wake_workflow':
             run_id = _send(writer, url, 'start')
             before = _query(
                 url,
-                'SELECT state, claimed_at FROM horsies.horsies_wake_up_queue '
+                'SELECT state, claimed_at FROM perennial.perennial_wake_up_queue '
                 'WHERE workflow_run_id = %s',
                 (_workflow_uuid(run_id),),
             )
@@ -458,13 +458,13 @@ def _run_path(writer: str, reader: str, path: str, url: str) -> None:
             )
             after = _query(
                 url,
-                'SELECT state, claimed_at FROM horsies.horsies_wake_up_queue '
+                'SELECT state, claimed_at FROM perennial.perennial_wake_up_queue '
                 'WHERE workflow_run_id = %s',
                 (_workflow_uuid(run_id),),
             )
             ended = _query(
                 url,
-                'SELECT ended_at FROM horsies.horsies_workflow_runs WHERE id = %s',
+                'SELECT ended_at FROM perennial.perennial_workflow_runs WHERE id = %s',
                 (_workflow_uuid(run_id),),
             )
             assert after == [(1, None)], 'the reader worker claimed the workflow wake-up'
@@ -497,23 +497,23 @@ def _run_path(writer: str, reader: str, path: str, url: str) -> None:
                     )
             queue = _query(
                 url,
-                'SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = %s',
+                'SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = %s',
                 (_run_uuid(run_id),),
             )
             assert queue == [(1,)], 'the reader app changed the task run'
         case 'schedule_fire':
             _execute(
                 url,
-                'UPDATE horsies.horsies_schedule_state s '
+                'UPDATE perennial.perennial_schedule_state s '
                 "SET next_fire_at = now() - interval '1 hour' "
-                'FROM horsies.horsies_schedule_names n '
+                'FROM perennial.perennial_schedule_names n '
                 'WHERE n.schedule_name_id = s.schedule_name_id '
                 "AND n.name = 'xlang_schedule'",
             )
             due = _query(
                 url,
-                'SELECT s.fire_count, s.last_fire_at FROM horsies.horsies_schedule_state s '
-                'JOIN horsies.horsies_schedule_names n '
+                'SELECT s.fire_count, s.last_fire_at FROM perennial.perennial_schedule_state s '
+                'JOIN perennial.perennial_schedule_names n '
                 'ON n.schedule_name_id = s.schedule_name_id '
                 "WHERE n.name = 'xlang_schedule'",
             )
@@ -527,12 +527,12 @@ def _run_path(writer: str, reader: str, path: str, url: str) -> None:
             )
             after = _query(
                 url,
-                'SELECT s.fire_count, s.last_fire_at FROM horsies.horsies_schedule_state s '
-                'JOIN horsies.horsies_schedule_names n '
+                'SELECT s.fire_count, s.last_fire_at FROM perennial.perennial_schedule_state s '
+                'JOIN perennial.perennial_schedule_names n '
                 'ON n.schedule_name_id = s.schedule_name_id '
                 "WHERE n.name = 'xlang_schedule'",
             )
-            runs = _query(url, 'SELECT count(*) FROM horsies.horsies_task_runs')
+            runs = _query(url, 'SELECT count(*) FROM perennial.perennial_task_runs')
             assert after == [(0, None)], 'the reader scheduler fired the due schedule'
             assert runs == [(0,)], 'the reader scheduler created a task run'
         case 'install_or_deploy':
@@ -543,8 +543,8 @@ def _run_path(writer: str, reader: str, path: str, url: str) -> None:
                 reader=reader,
                 what='a worker installing into the other family database',
             )
-            family = _query(url, 'SELECT family FROM horsies.horsies_client_family')
-            workers = _query(url, 'SELECT count(*) FROM horsies.horsies_workers')
+            family = _query(url, 'SELECT family FROM perennial.perennial_client_family')
+            workers = _query(url, 'SELECT count(*) FROM perennial.perennial_workers')
             assert family == [(FAMILY_OF[writer],)], 'the install refusal changed the family'
             assert workers == [(1,)], 'the install refusal registered a worker'
             result = _run(reader, url, ['send'], timeout=REFUSAL_SECONDS)
@@ -554,7 +554,7 @@ def _run_path(writer: str, reader: str, path: str, url: str) -> None:
                 reader=reader,
                 what='an app deploying its first write into the other family database',
             )
-            runs = _query(url, 'SELECT count(*) FROM horsies.horsies_task_runs')
+            runs = _query(url, 'SELECT count(*) FROM perennial.perennial_task_runs')
             assert runs == [(0,)], 'the app admission refusal wrote a task run'
         case other:
             raise AssertionError(f'unknown path {other}')

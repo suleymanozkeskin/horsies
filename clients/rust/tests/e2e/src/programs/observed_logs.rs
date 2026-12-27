@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, Execution, InvalidConfig, IsolatedProcesses,
     LogFormat, NoError, RunStop, StepError, Task, TaskSpec, Telemetry, Worker, WorkflowContext,
@@ -50,7 +50,7 @@ pub struct LogOut {
 
 pub struct Slow;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Slow {
     const NAME: &'static str = TASK_NAME;
     type Input = LogIn;
@@ -72,7 +72,7 @@ impl Task for Slow {
 
 pub struct Duty;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Duty {
     const NAME: &'static str = WORKFLOW_NAME;
     const VERSION: u16 = 1;
@@ -98,7 +98,7 @@ impl DurableFunction for Duty {
 
 pub struct Held;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Held {
     const NAME: &'static str = "e13p_held";
     const VERSION: u16 = 1;

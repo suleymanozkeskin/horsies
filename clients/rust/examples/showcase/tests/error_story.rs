@@ -10,8 +10,8 @@ use acme_showcase::tasks::promotions::{
     ApplyPromotions, ApplyPromotionsInput, ComputeLoyaltyPoints, ComputeLoyaltyPointsInput,
 };
 use acme_showcase::{simulate, tuning};
-use horsies::{
-    sets::TaskRunEndReason, HorsiesError, SendOutcome, Task, TaskRunStateCode, WaitAnswer,
+use perennial::{
+    sets::TaskRunEndReason, PerennialError, SendOutcome, Task, TaskRunStateCode, WaitAnswer,
     WaitError,
 };
 use serial_test::serial;
@@ -35,7 +35,7 @@ fn failed_code<T, E>(
 ) -> String
 where
     T: std::fmt::Debug,
-    E: HorsiesError + std::fmt::Debug,
+    E: PerennialError + std::fmt::Debug,
 {
     match read {
         Err(WaitError::Failed(error)) => error.code().to_owned(),

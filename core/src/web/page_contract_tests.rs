@@ -11,7 +11,7 @@
 //!   not describe: a field or a variant that only the server has fails there.
 //!
 //! A new field of a view does not compile here until an example holds it.
-//! `HORSIES_UPDATE_PAGE_CONTRACT=1` writes both files in place of the
+//! `PERENNIAL_UPDATE_PAGE_CONTRACT=1` writes both files in place of the
 //! comparison.
 
 mod codes;
@@ -20,7 +20,7 @@ mod views;
 
 use std::path::PathBuf;
 
-const UPDATE_VARIABLE: &str = "HORSIES_UPDATE_PAGE_CONTRACT";
+const UPDATE_VARIABLE: &str = "PERENNIAL_UPDATE_PAGE_CONTRACT";
 
 fn page_file(relative: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

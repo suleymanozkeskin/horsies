@@ -373,15 +373,15 @@ impl Case {
                 "SELECT jsonb_pretty(jsonb_build_object( \
                     'steps', (SELECT jsonb_agg(jsonb_build_array(step_seq, kind, state, ended_rank) \
                                                ORDER BY step_seq) \
-                              FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = r.id), \
+                              FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = r.id), \
                     'inbox', (SELECT jsonb_agg(jsonb_build_array(kind, command) ORDER BY seq) \
-                              FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = r.id), \
+                              FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = r.id), \
                     'counters', jsonb_build_array(r.open_steps, r.failed_steps, r.next_ended_rank), \
                     'state', r.state, 'wake_up', r.wake_up_state, \
-                    'task_runs', (SELECT count(*) FROM horsies.horsies_task_runs), \
-                    'workflow_runs', (SELECT count(*) FROM horsies.horsies_workflow_runs), \
-                    'signals', (SELECT count(*) FROM horsies.horsies_workflow_run_signals))) \
-                 FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
+                    'task_runs', (SELECT count(*) FROM perennial.perennial_task_runs), \
+                    'workflow_runs', (SELECT count(*) FROM perennial.perennial_workflow_runs), \
+                    'signals', (SELECT count(*) FROM perennial.perennial_workflow_run_signals))) \
+                 FROM perennial.perennial_workflow_runs r WHERE r.id = $1",
                 &[&self.env.run],
             )
             .await
@@ -416,7 +416,7 @@ async fn happens(between: Between, env: &WorkEnv, url: &str, seen: &Notify) {
             let client = crate::test_support::connect(url).await;
             let added = client
                 .execute(
-                    "INSERT INTO horsies.horsies_workflow_run_inbox (workflow_run_id, seq, kind, command) \
+                    "INSERT INTO perennial.perennial_workflow_run_inbox (workflow_run_id, seq, kind, command) \
                      VALUES ($1, 0, 4, 2)",
                     &[&env.run],
                 )

@@ -4,7 +4,7 @@
 //! - Loading the addon starts nothing: no runtime, no thread, no connection.
 //!   A pure function never starts the core.
 //! - The first core call of the process starts the log bridge and the core's
-//!   process runtime (`horsies_core::process_runtime`, shaped here: two
+//!   process runtime (`perennial_core::process_runtime`, shaped here: two
 //!   workers, the log dispatch on each thread), and stamps them with the
 //!   process id. The core's pools and listener drive their connections on
 //!   that runtime.
@@ -30,15 +30,15 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use horsies_core::frame_protocol::CORE_STOPPED_EXIT_CODE;
-use horsies_core::host::default_child_runtime_shape;
-use horsies_core::process_runtime::{
+use napi_derive::napi;
+use perennial_core::frame_protocol::CORE_STOPPED_EXIT_CODE;
+use perennial_core::host::default_child_runtime_shape;
+use perennial_core::process_runtime::{
     process_runtime, shape_process_runtime, ProcessRuntime, RuntimeShape, ShapeOutcome, ThreadStart,
 };
-use napi_derive::napi;
 use tokio::sync::watch;
 
-use horsies_core::host::{HostCoreState, HostCoreStop};
+use perennial_core::host::{HostCoreState, HostCoreStop};
 
 use crate::call::guard::sync_call;
 use crate::call::thrown::{Envelope, NativeThrown, StateAfter};
@@ -66,7 +66,7 @@ pub const RUNTIME_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(1
 };
 
 /// Name of the runtime worker threads.
-pub const RUNTIME_THREAD_NAME: &str = "horsies-core";
+pub const RUNTIME_THREAD_NAME: &str = "perennial-core";
 
 /// Why the core could not start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,8 +279,11 @@ pub fn refused_call_line(report: &PanicReport) -> String {
 /// log forwarder may be the task that panicked), then the child exits with
 /// code 80 and runs no exit handler.
 fn end_task_child_at_refused_call(report: &PanicReport) -> ! {
-    let _write_failure_ignored =
-        writeln!(std::io::stderr(), "horsies: {}", refused_call_line(report));
+    let _write_failure_ignored = writeln!(
+        std::io::stderr(),
+        "perennial: {}",
+        refused_call_line(report)
+    );
     child_process_exit().end(CORE_STOPPED_EXIT_CODE)
 }
 
@@ -318,7 +321,7 @@ pub fn stop_after_background_panic(report: PanicReport) {
 fn write_stop_line(pid: u32, report: &PanicReport) {
     let _write_failure_ignored = writeln!(
         std::io::stderr(),
-        "horsies: the core stopped in process {pid}: panic in {}: {}",
+        "perennial: the core stopped in process {pid}: panic in {}: {}",
         report.subject,
         report.cause
     );

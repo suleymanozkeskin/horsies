@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -54,9 +54,9 @@ SIGNAL_BUFFER: Final = 32
 """The buffer of the usage signal: above the 20 usages that the scenario sends before the run consumes them."""
 
 
-@horsies.signal('dur05_usage', buffer_limit=SIGNAL_BUFFER)
+@perennial.signal('dur05_usage', buffer_limit=SIGNAL_BUFFER)
 @dataclass(frozen=True)
-class Usage(horsies.Signal):
+class Usage(perennial.Signal):
     usage_id: str
     cents: int
 
@@ -121,261 +121,261 @@ class ProbeOut:
     left_at_start: int
 
 
-def _bill(facts: ledger.AttemptFacts, value: BillIn) -> horsies.TaskResult[Billed]:
+def _bill(facts: ledger.AttemptFacts, value: BillIn) -> perennial.TaskResult[Billed]:
     ledger.record_start('bill', value.usage_id, facts)
     ledger.apply_effect('bill', value.usage_id, facts)
-    return horsies.Ok(Billed(usage_id=value.usage_id))
+    return perennial.Ok(Billed(usage_id=value.usage_id))
 
 
-def _checkpoint(facts: ledger.AttemptFacts, value: CheckpointIn) -> horsies.TaskResult[CheckpointDone]:
+def _checkpoint(facts: ledger.AttemptFacts, value: CheckpointIn) -> perennial.TaskResult[CheckpointDone]:
     ledger.record_start('checkpoint', value.customer, facts)
     closed = ledger.wait_gate(ROLL_GATE)
     if closed is not None:
         raise RuntimeError(f'checkpoint {value.customer}: the gate {closed.gate} was never opened')
-    return horsies.Ok(CheckpointDone(customer=value.customer))
+    return perennial.Ok(CheckpointDone(customer=value.customer))
 
 
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    meter_v1: horsies.DurableFunction[MeterIn, MeterOut, Any]
-    meter_v2: horsies.DurableFunction[MeterIn, MeterOut, Any]
-    greedy: horsies.DurableFunction[GreedyIn, GreedyOut, Any]
-    steps_left_probe: horsies.DurableFunction[ProbeIn, ProbeOut, Any]
-    bill_usage: horsies.Task[BillIn, Billed, Any]
-    checkpoint: horsies.Task[CheckpointIn, CheckpointDone, Any]
+    definitions: perennial.Definitions
+    meter_v1: perennial.DurableFunction[MeterIn, MeterOut, Any]
+    meter_v2: perennial.DurableFunction[MeterIn, MeterOut, Any]
+    greedy: perennial.DurableFunction[GreedyIn, GreedyOut, Any]
+    steps_left_probe: perennial.DurableFunction[ProbeIn, ProbeOut, Any]
+    bill_usage: perennial.Task[BillIn, Billed, Any]
+    checkpoint: perennial.Task[CheckpointIn, CheckpointDone, Any]
 
 
 @functools.cache
 def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
     execution = mode.execution
-    shared = horsies.Execution.SHARED
+    shared = perennial.Execution.SHARED
 
     if mode.blocking:
 
-        @horsies.task('dur05_bill_usage', execution=execution, timeout=BODY_TIMEOUT)
-        def bill_usage(attempt: horsies.Attempt, value: BillIn) -> horsies.TaskResult[Billed]:
+        @perennial.task('dur05_bill_usage', execution=execution, timeout=BODY_TIMEOUT)
+        def bill_usage(attempt: perennial.Attempt, value: BillIn) -> perennial.TaskResult[Billed]:
             return _bill(facts_of(attempt), value)
 
-        @horsies.task('dur05_checkpoint', execution=shared, timeout=INLINE_GATED_TIMEOUT)
-        def checkpoint(attempt: horsies.Attempt, value: CheckpointIn) -> horsies.TaskResult[CheckpointDone]:
+        @perennial.task('dur05_checkpoint', execution=shared, timeout=INLINE_GATED_TIMEOUT)
+        def checkpoint(attempt: perennial.Attempt, value: CheckpointIn) -> perennial.TaskResult[CheckpointDone]:
             return _checkpoint(facts_of(attempt), value)
 
     else:
 
-        @horsies.task('dur05_bill_usage', execution=execution, timeout=BODY_TIMEOUT)
-        async def bill_usage(attempt: horsies.AsyncAttempt, value: BillIn) -> horsies.TaskResult[Billed]:
+        @perennial.task('dur05_bill_usage', execution=execution, timeout=BODY_TIMEOUT)
+        async def bill_usage(attempt: perennial.AsyncAttempt, value: BillIn) -> perennial.TaskResult[Billed]:
             return await asyncio.to_thread(_bill, facts_of(attempt), value)
 
-        @horsies.task('dur05_checkpoint', execution=shared, timeout=INLINE_GATED_TIMEOUT)
-        async def checkpoint(attempt: horsies.AsyncAttempt, value: CheckpointIn) -> horsies.TaskResult[CheckpointDone]:
+        @perennial.task('dur05_checkpoint', execution=shared, timeout=INLINE_GATED_TIMEOUT)
+        async def checkpoint(attempt: perennial.AsyncAttempt, value: CheckpointIn) -> perennial.TaskResult[CheckpointDone]:
             return await asyncio.to_thread(_checkpoint, facts_of(attempt), value)
 
     if mode.blocking:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur05_meter', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage,),
         )
-        def meter_v2(ctx: horsies.WorkflowContext, value: MeterIn) -> horsies.WorkflowResult[MeterOut]:
+        def meter_v2(ctx: perennial.WorkflowContext, value: MeterIn) -> perennial.WorkflowResult[MeterOut]:
             billed, cents = value.billed, value.cents
             left = ctx.segment_steps_left()
             match ctx.record(lambda: left):
-                case horsies.Ok(seen_left):
+                case perennial.Ok(seen_left):
                     steps_left = (*value.steps_left, seen_left)
-                case horsies.Err() as refused:
+                case perennial.Err() as refused:
                     raise AssertionError(f'record refused: {refused}')
             while billed < TOTAL_USAGES:
                 match ctx.wait(Usage.arrival(), until=USAGE_WINDOW):
-                    case horsies.SignalReceived() as received:
+                    case perennial.SignalReceived() as received:
                         match ctx.run_step(
                             bill_usage, BillIn(customer=value.customer, usage_id=received.payload.usage_id, cents=received.payload.cents)
                         ):
-                            case horsies.Completed():
+                            case perennial.Completed():
                                 billed += 1
                                 cents += received.payload.cents
-                            case horsies.NotCompleted() as failed:
+                            case perennial.NotCompleted() as failed:
                                 return failed
-                    case horsies.TimeReached():
+                    case perennial.TimeReached():
                         raise AssertionError('no usage came within the window')
-            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=steps_left))
+            return perennial.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=steps_left))
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur05_meter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage,),
             max_steps_per_segment=V1_SEGMENT_STEPS,
         )
-        def meter_v1(ctx: horsies.WorkflowContext, value: MeterIn) -> horsies.WorkflowResult[MeterOut]:
+        def meter_v1(ctx: perennial.WorkflowContext, value: MeterIn) -> perennial.WorkflowResult[MeterOut]:
             billed, cents, steps_left = value.billed, value.cents, list(value.steps_left)
             while billed < TOTAL_USAGES:
                 left = ctx.segment_steps_left()
                 match ctx.record(lambda: left):
-                    case horsies.Ok(seen_left):
+                    case perennial.Ok(seen_left):
                         steps_left.append(seen_left)
-                    case horsies.Err() as refused:
+                    case perennial.Err() as refused:
                         raise AssertionError(f'record refused: {refused}')
                 if seen_left < ROLL_BELOW:
                     outcome = ctx.run_inline_step(checkpoint, CheckpointIn(customer=value.customer))
                     for _ in range(CHECKPOINT_TRIES - 1):
                         match outcome:
-                            case horsies.Completed():
+                            case perennial.Completed():
                                 break
-                            case horsies.NotCompleted():
+                            case perennial.NotCompleted():
                                 outcome = ctx.run_inline_step(checkpoint, CheckpointIn(customer=value.customer))
                     match outcome:
-                        case horsies.Completed():
+                        case perennial.Completed():
                             carried = MeterIn(
                                 customer=value.customer, billed=billed, cents=cents, steps_left=tuple(steps_left)
                             )
                             match ctx.new_segment(meter_v2, carried):
-                                case horsies.Ok(segment):
+                                case perennial.Ok(segment):
                                     return segment
-                                case horsies.Err() as refused_roll:
+                                case perennial.Err() as refused_roll:
                                     raise AssertionError(f'new_segment refused: {refused_roll}')
-                        case horsies.NotCompleted() as checkpoint_failed:
+                        case perennial.NotCompleted() as checkpoint_failed:
                             return checkpoint_failed
                 match ctx.wait(Usage.arrival(), until=USAGE_WINDOW):
-                    case horsies.SignalReceived() as received:
+                    case perennial.SignalReceived() as received:
                         match ctx.run_step(
                             bill_usage, BillIn(customer=value.customer, usage_id=received.payload.usage_id, cents=received.payload.cents)
                         ):
-                            case horsies.Completed():
+                            case perennial.Completed():
                                 billed += 1
                                 cents += received.payload.cents
-                            case horsies.NotCompleted() as failed:
+                            case perennial.NotCompleted() as failed:
                                 return failed
-                    case horsies.TimeReached():
+                    case perennial.TimeReached():
                         raise AssertionError('no usage came within the window')
-            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=tuple(steps_left)))
+            return perennial.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=tuple(steps_left)))
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur05_greedy', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
             max_steps_per_segment=greedy_limit,
         )
-        def greedy(ctx: horsies.WorkflowContext, value: GreedyIn) -> horsies.WorkflowResult[GreedyOut]:
+        def greedy(ctx: perennial.WorkflowContext, value: GreedyIn) -> perennial.WorkflowResult[GreedyOut]:
             for number in range(GREEDY_STEPS):
-                horsies.ignore(ctx.record(lambda number=number: number))
-            return horsies.Ok(GreedyOut(steps=GREEDY_STEPS))
+                perennial.ignore(ctx.record(lambda number=number: number))
+            return perennial.Ok(GreedyOut(steps=GREEDY_STEPS))
 
-        @horsies.durable_function('dur05_steps_left_probe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        def steps_left_probe(ctx: horsies.WorkflowContext, value: ProbeIn) -> horsies.WorkflowResult[ProbeOut]:
+        @perennial.durable_function('dur05_steps_left_probe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def steps_left_probe(ctx: perennial.WorkflowContext, value: ProbeIn) -> perennial.WorkflowResult[ProbeOut]:
             left = ctx.segment_steps_left()
             if left == DEFAULT_SEGMENT_STEPS:
                 ctx.sleep(PROBE_SLEEP)
             else:
                 ctx.now()
-            return horsies.Ok(ProbeOut(left_at_start=left))
+            return perennial.Ok(ProbeOut(left_at_start=left))
 
     else:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur05_meter', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage,),
         )
-        async def meter_v2(ctx: horsies.AsyncWorkflowContext, value: MeterIn) -> horsies.WorkflowResult[MeterOut]:
+        async def meter_v2(ctx: perennial.AsyncWorkflowContext, value: MeterIn) -> perennial.WorkflowResult[MeterOut]:
             billed, cents = value.billed, value.cents
             left = ctx.segment_steps_left()
             match await ctx.record(lambda: left):
-                case horsies.Ok(seen_left):
+                case perennial.Ok(seen_left):
                     steps_left = (*value.steps_left, seen_left)
-                case horsies.Err() as refused:
+                case perennial.Err() as refused:
                     raise AssertionError(f'record refused: {refused}')
             while billed < TOTAL_USAGES:
                 match await ctx.wait(Usage.arrival(), until=USAGE_WINDOW):
-                    case horsies.SignalReceived() as received:
+                    case perennial.SignalReceived() as received:
                         match await ctx.run_step(
                             bill_usage, BillIn(customer=value.customer, usage_id=received.payload.usage_id, cents=received.payload.cents)
                         ):
-                            case horsies.Completed():
+                            case perennial.Completed():
                                 billed += 1
                                 cents += received.payload.cents
-                            case horsies.NotCompleted() as failed:
+                            case perennial.NotCompleted() as failed:
                                 return failed
-                    case horsies.TimeReached():
+                    case perennial.TimeReached():
                         raise AssertionError('no usage came within the window')
-            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=steps_left))
+            return perennial.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=steps_left))
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur05_meter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage,),
             max_steps_per_segment=V1_SEGMENT_STEPS,
         )
-        async def meter_v1(ctx: horsies.AsyncWorkflowContext, value: MeterIn) -> horsies.WorkflowResult[MeterOut]:
+        async def meter_v1(ctx: perennial.AsyncWorkflowContext, value: MeterIn) -> perennial.WorkflowResult[MeterOut]:
             billed, cents, steps_left = value.billed, value.cents, list(value.steps_left)
             while billed < TOTAL_USAGES:
                 left = ctx.segment_steps_left()
                 match await ctx.record(lambda: left):
-                    case horsies.Ok(seen_left):
+                    case perennial.Ok(seen_left):
                         steps_left.append(seen_left)
-                    case horsies.Err() as refused:
+                    case perennial.Err() as refused:
                         raise AssertionError(f'record refused: {refused}')
                 if seen_left < ROLL_BELOW:
                     outcome = await ctx.run_inline_step(checkpoint, CheckpointIn(customer=value.customer))
                     for _ in range(CHECKPOINT_TRIES - 1):
                         match outcome:
-                            case horsies.Completed():
+                            case perennial.Completed():
                                 break
-                            case horsies.NotCompleted():
+                            case perennial.NotCompleted():
                                 outcome = await ctx.run_inline_step(checkpoint, CheckpointIn(customer=value.customer))
                     match outcome:
-                        case horsies.Completed():
+                        case perennial.Completed():
                             carried = MeterIn(
                                 customer=value.customer, billed=billed, cents=cents, steps_left=tuple(steps_left)
                             )
                             match ctx.new_segment(meter_v2, carried):
-                                case horsies.Ok(segment):
+                                case perennial.Ok(segment):
                                     return segment
-                                case horsies.Err() as refused_roll:
+                                case perennial.Err() as refused_roll:
                                     raise AssertionError(f'new_segment refused: {refused_roll}')
-                        case horsies.NotCompleted() as checkpoint_failed:
+                        case perennial.NotCompleted() as checkpoint_failed:
                             return checkpoint_failed
                 match await ctx.wait(Usage.arrival(), until=USAGE_WINDOW):
-                    case horsies.SignalReceived() as received:
+                    case perennial.SignalReceived() as received:
                         match await ctx.run_step(
                             bill_usage, BillIn(customer=value.customer, usage_id=received.payload.usage_id, cents=received.payload.cents)
                         ):
-                            case horsies.Completed():
+                            case perennial.Completed():
                                 billed += 1
                                 cents += received.payload.cents
-                            case horsies.NotCompleted() as failed:
+                            case perennial.NotCompleted() as failed:
                                 return failed
-                    case horsies.TimeReached():
+                    case perennial.TimeReached():
                         raise AssertionError('no usage came within the window')
-            return horsies.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=tuple(steps_left)))
+            return perennial.Ok(MeterOut(customer=value.customer, usages=billed, cents=cents, steps_left=tuple(steps_left)))
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur05_greedy', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
             max_steps_per_segment=greedy_limit,
         )
-        async def greedy(ctx: horsies.AsyncWorkflowContext, value: GreedyIn) -> horsies.WorkflowResult[GreedyOut]:
+        async def greedy(ctx: perennial.AsyncWorkflowContext, value: GreedyIn) -> perennial.WorkflowResult[GreedyOut]:
             for number in range(GREEDY_STEPS):
-                horsies.ignore(await ctx.record(lambda number=number: number))
-            return horsies.Ok(GreedyOut(steps=GREEDY_STEPS))
+                perennial.ignore(await ctx.record(lambda number=number: number))
+            return perennial.Ok(GreedyOut(steps=GREEDY_STEPS))
 
-        @horsies.durable_function('dur05_steps_left_probe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        async def steps_left_probe(ctx: horsies.AsyncWorkflowContext, value: ProbeIn) -> horsies.WorkflowResult[ProbeOut]:
+        @perennial.durable_function('dur05_steps_left_probe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        async def steps_left_probe(ctx: perennial.AsyncWorkflowContext, value: ProbeIn) -> perennial.WorkflowResult[ProbeOut]:
             left = ctx.segment_steps_left()
             if left == DEFAULT_SEGMENT_STEPS:
                 await ctx.sleep(PROBE_SLEEP)
             else:
                 await ctx.now()
-            return horsies.Ok(ProbeOut(left_at_start=left))
+            return perennial.Ok(ProbeOut(left_at_start=left))
 
-    definitions = horsies.Definitions(tasks=(bill_usage, checkpoint), workflows=(meter_v1, meter_v2, greedy, steps_left_probe))
+    definitions = perennial.Definitions(tasks=(bill_usage, checkpoint), workflows=(meter_v1, meter_v2, greedy, steps_left_probe))
     return Program(
         mode=mode, definitions=definitions, meter_v1=meter_v1, meter_v2=meter_v2, greedy=greedy,
         steps_left_probe=steps_left_probe, bill_usage=bill_usage, checkpoint=checkpoint,
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'dur05-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def _large_app(mode: Mode) -> horsies.AsyncHorsies:
+def _large_app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'dur05-large-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode, RAISED_GREEDY_SEGMENT_STEPS).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode; `app_large_<mode>`: the build with the raised greedy limit."""
     for mode in (Mode.SHARED_ASYNC, Mode.SHARED_THREAD):
         if name == f'app_{mode.value}':

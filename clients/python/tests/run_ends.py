@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Final, TypeAliasType, get_args
 
 
-import horsies.sets
+import perennial.sets
 from tests.json_values import JsonObject, object_of, text_of
 
 RETURNED_CODE: Final = 'FAILED_OUTCOME_RETURNED'
@@ -35,29 +35,29 @@ class EndCodes:
 
 
 TASK_ENDS: Final = EndCodes(
-    failures=codes_of(horsies.sets.TaskRunEndFailure),
-    cancels=codes_of(horsies.sets.TaskRunEndCancel),
-    deadlines=codes_of(horsies.sets.TaskRunEndDeadline),
+    failures=codes_of(perennial.sets.TaskRunEndFailure),
+    cancels=codes_of(perennial.sets.TaskRunEndCancel),
+    deadlines=codes_of(perennial.sets.TaskRunEndDeadline),
 )
 WORKFLOW_ENDS: Final = EndCodes(
-    failures=codes_of(horsies.sets.WorkflowRunEndFailure),
-    cancels=codes_of(horsies.sets.WorkflowRunEndCancel),
-    deadlines=codes_of(horsies.sets.WorkflowRunEndDeadline),
+    failures=codes_of(perennial.sets.WorkflowRunEndFailure),
+    cancels=codes_of(perennial.sets.WorkflowRunEndCancel),
+    deadlines=codes_of(perennial.sets.WorkflowRunEndDeadline),
 )
 CHILD_ENDS: Final = EndCodes(
-    failures=codes_of(horsies.sets.ChildEndFailure),
-    cancels=codes_of(horsies.sets.ChildEndCancel),
-    deadlines=codes_of(horsies.sets.ChildEndDeadline),
+    failures=codes_of(perennial.sets.ChildEndFailure),
+    cancels=codes_of(perennial.sets.ChildEndCancel),
+    deadlines=codes_of(perennial.sets.ChildEndDeadline),
 )
 NODE_ENDS: Final = EndCodes(
-    failures=codes_of(horsies.sets.NodeEndFailure),
-    cancels=codes_of(horsies.sets.NodeEndCancel),
-    deadlines=codes_of(horsies.sets.NodeEndDeadline),
+    failures=codes_of(perennial.sets.NodeEndFailure),
+    cancels=codes_of(perennial.sets.NodeEndCancel),
+    deadlines=codes_of(perennial.sets.NodeEndDeadline),
 )
 STEP_ENDS: Final = EndCodes(
-    failures=codes_of(horsies.sets.StepEndFailure),
-    cancels=codes_of(horsies.sets.StepEndCancel),
-    deadlines=codes_of(horsies.sets.StepEndDeadline),
+    failures=codes_of(perennial.sets.StepEndFailure),
+    cancels=codes_of(perennial.sets.StepEndCancel),
+    deadlines=codes_of(perennial.sets.StepEndDeadline),
 )
 
 

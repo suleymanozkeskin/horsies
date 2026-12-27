@@ -8,7 +8,7 @@ tags: [internals, indexes, postgres, performance, partitions]
 
 # Operational Indexes
 
-The 14 fact tables hold the history of runs. Horsies defines their indexes on the table. A new leaf partition gets the same indexes when it is attached. An index for a query of your application is yours to create.
+The 14 fact tables hold the history of runs. Perennial defines their indexes on the table. A new leaf partition gets the same indexes when it is attached. An index for a query of your application is yours to create.
 
 ## Partition Layout
 
@@ -16,11 +16,11 @@ Each fact table is partitioned in two levels:
 
 | Level | Relation name | Partitioned by |
 |-------|---------------|----------------|
-| Table | `horsies_<table>` | `LIST (retention_class_id)` |
-| Class partition | `horsies_<table>_c<class id>` | `RANGE` of the id column (a UUIDv7). A class that keeps data forever has one plain table here, and no leaf below it |
-| Leaf | `horsies_<table>_c<class id>_<YYYYMMDD>` | One leaf for each window of `leaf_days` days |
+| Table | `perennial_<table>` | `LIST (retention_class_id)` |
+| Class partition | `perennial_<table>_c<class id>` | `RANGE` of the id column (a UUIDv7). A class that keeps data forever has one plain table here, and no leaf below it |
+| Leaf | `perennial_<table>_c<class id>_<YYYYMMDD>` | One leaf for each window of `leaf_days` days |
 
-`<YYYYMMDD>` is the first day of the window. A period class has windows of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. The class table is `horsies_retention_classes`. See [Database Schema](/horsies/internals/database-schema/#horsies_retention_classes).
+`<YYYYMMDD>` is the first day of the window. A period class has windows of `max(1, ceil(period_days / 16))` days, aligned to 1970-01-01 UTC. The class table is `perennial_retention_classes`. See [Database Schema](/perennial/internals/database-schema/#perennial_retention_classes).
 
 The default retention of a definition is 7 days in all three clients (`default_retention` of `Definitions`). That class has one-day leaves.
 
@@ -33,26 +33,26 @@ Run this query to list the indexes of one fact table and of one of its leaves:
 ```sql
 SELECT tablename, indexname
 FROM pg_indexes
-WHERE schemaname = 'horsies'
-  AND tablename IN ('horsies_task_runs', 'horsies_task_runs_c1_20261218')
+WHERE schemaname = 'perennial'
+  AND tablename IN ('perennial_task_runs', 'perennial_task_runs_c1_20261218')
 ORDER BY tablename, indexname;
 ```
 
 ```text
            tablename           |                       indexname                        
 -------------------------------+--------------------------------------------------------
- horsies_task_runs             | horsies_task_runs_fires
- horsies_task_runs             | horsies_task_runs_pkey
- horsies_task_runs             | horsies_task_runs_reruns
- horsies_task_runs_c1_20261218 | horsies_task_runs_c1_20261218_pkey
- horsies_task_runs_c1_20261218 | horsies_task_runs_c1_20261218_rerun_of_task_run_id_idx
- horsies_task_runs_c1_20261218 | horsies_task_runs_c1_20261218_schedule_name_id_id_idx
+ perennial_task_runs             | perennial_task_runs_fires
+ perennial_task_runs             | perennial_task_runs_pkey
+ perennial_task_runs             | perennial_task_runs_reruns
+ perennial_task_runs_c1_20261218 | perennial_task_runs_c1_20261218_pkey
+ perennial_task_runs_c1_20261218 | perennial_task_runs_c1_20261218_rerun_of_task_run_id_idx
+ perennial_task_runs_c1_20261218 | perennial_task_runs_c1_20261218_schedule_name_id_id_idx
 (6 rows)
 ```
 
 A leaf index has the name `<leaf>_<columns>_idx`.
 
-The shipped indexes of every table, with their columns and predicates, are in [Database Schema](/horsies/internals/database-schema/#task-run-facts). Horsies owns them.
+The shipped indexes of every table, with their columns and predicates, are in [Database Schema](/perennial/internals/database-schema/#task-run-facts). Perennial owns them.
 
 ## Add an Index for Your Own Query
 
@@ -60,7 +60,7 @@ Add an index only for a query that your application runs. This query reads task 
 
 ```sql
 SELECT id, task_name_id
-FROM horsies.horsies_task_runs
+FROM perennial.perennial_task_runs
 WHERE task_name_id = 1
 ORDER BY id DESC
 LIMIT 20;
@@ -71,20 +71,20 @@ An index on a class partition covers each leaf of the class and each leaf that i
 PostgreSQL builds an index on a partitioned table in one transaction, so the build blocks writes to every leaf for its duration. To build with no write block, build the index on each leaf with `CONCURRENTLY`, then attach the leaf indexes:
 
 ```sql
-CREATE INDEX horsies_task_runs_c1_task_name_idx
-ON ONLY horsies.horsies_task_runs_c1 (task_name_id, id);
+CREATE INDEX perennial_task_runs_c1_task_name_idx
+ON ONLY perennial.perennial_task_runs_c1 (task_name_id, id);
 
-CREATE INDEX CONCURRENTLY horsies_task_runs_c1_20261218_task_name_idx
-ON horsies.horsies_task_runs_c1_20261218 (task_name_id, id);
+CREATE INDEX CONCURRENTLY perennial_task_runs_c1_20261218_task_name_idx
+ON perennial.perennial_task_runs_c1_20261218 (task_name_id, id);
 -- the same statement for each other leaf of the class
 
-ALTER INDEX horsies.horsies_task_runs_c1_task_name_idx
-ATTACH PARTITION horsies.horsies_task_runs_c1_20261218_task_name_idx;
+ALTER INDEX perennial.perennial_task_runs_c1_task_name_idx
+ATTACH PARTITION perennial.perennial_task_runs_c1_20261218_task_name_idx;
 -- the same statement for each other leaf index
 
 SELECT indexrelid::regclass AS index, indisvalid
 FROM pg_index
-WHERE indexrelid = 'horsies.horsies_task_runs_c1_task_name_idx'::regclass;
+WHERE indexrelid = 'perennial.perennial_task_runs_c1_task_name_idx'::regclass;
 ```
 
 The query shows `indisvalid = f` after the `ONLY` statement and after each attach, except the last. It shows `t` after the last attach of a class with three leaves:
@@ -92,7 +92,7 @@ The query shows `indisvalid = f` after the `ONLY` statement and after each attac
 ```text
                    index                    | indisvalid 
 --------------------------------------------+------------
- horsies.horsies_task_runs_c1_task_name_idx | t
+ perennial.perennial_task_runs_c1_task_name_idx | t
 (1 row)
 ```
 
@@ -101,10 +101,10 @@ After the build, attach a new plain leaf to the class partition. The leaf gets t
 ```text
                        indexname                        
 --------------------------------------------------------
- horsies_task_runs_c1_20261221_pkey
- horsies_task_runs_c1_20261221_rerun_of_task_run_id_idx
- horsies_task_runs_c1_20261221_schedule_name_id_id_idx
- horsies_task_runs_c1_20261221_task_name_id_id_idx
+ perennial_task_runs_c1_20261221_pkey
+ perennial_task_runs_c1_20261221_rerun_of_task_run_id_idx
+ perennial_task_runs_c1_20261221_schedule_name_id_id_idx
+ perennial_task_runs_c1_20261221_task_name_id_id_idx
 (4 rows)
 ```
 
@@ -117,7 +117,7 @@ After the build, attach a new plain leaf to the class partition. The leaf gets t
 
 ## Write Cost
 
-Each fact row is inserted once. The two published-value tables are written again at each publish (an upsert). Rows of `horsies_workflow_runs`, `horsies_workflow_run_steps` and `horsies_workflow_run_signals` are also updated: an extra index on a column that an update changes makes that update a non-HOT update. Each extra index adds one index entry to each insert, and build and storage cost to each leaf. The live tables are not partitioned and are not in this page.
+Each fact row is inserted once. The two published-value tables are written again at each publish (an upsert). Rows of `perennial_workflow_runs`, `perennial_workflow_run_steps` and `perennial_workflow_run_signals` are also updated: an extra index on a column that an update changes makes that update a non-HOT update. Each extra index adds one index entry to each insert, and build and storage cost to each leaf. The live tables are not partitioned and are not in this page.
 
 Start from the query shape. Confirm the plan with `EXPLAIN (ANALYZE, BUFFERS)`.
 
@@ -135,4 +135,4 @@ Drop the invalid index with `DROP INDEX CONCURRENTLY`, then build it again.
 
 ## Ownership
 
-Horsies owns the indexes that its table definitions declare. Your application owns every other index. The purge of a pinned range builds and drops its own indexes on a leaf, named `<leaf>_purge_*`. They are owned by horsies. Retention drops whole leaves, and a leaf drop drops each index on it.
+Perennial owns the indexes that its table definitions declare. Your application owns every other index. The purge of a pinned range builds and drops its own indexes on a leaf, named `<leaf>_purge_*`. They are owned by Perennial. Retention drops whole leaves, and a leaf drop drops each index on it.

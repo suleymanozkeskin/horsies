@@ -77,7 +77,7 @@ async fn a_call_that_an_attempt_left_in_its_isolated_child_never_writes_as_the_n
         .database
         .client()
         .query(
-            "SELECT attempt, seq FROM horsies.horsies_task_run_output WHERE task_run_id = $1",
+            "SELECT attempt, seq FROM perennial.perennial_task_run_output WHERE task_run_id = $1",
             &[&run],
         )
         .await

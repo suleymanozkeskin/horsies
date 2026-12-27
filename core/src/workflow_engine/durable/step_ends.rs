@@ -47,7 +47,7 @@ pub(super) struct StepEnd {
 pub(super) fn end_step_rows_sql(steps_leaf: &str) -> String {
     format!(
         "WITH ended AS ( \
-             UPDATE horsies.{steps_leaf} AS s \
+             UPDATE perennial.{steps_leaf} AS s \
              SET state = e.state, ended_at = $3, ended_rank = e.ended_rank \
              FROM ( \
                  SELECT probe.row_id, u.state, u.ended_rank \
@@ -55,7 +55,7 @@ pub(super) fn end_step_rows_sql(steps_leaf: &str) -> String {
                       AS u(step_seq, state, ended_rank) \
                  CROSS JOIN LATERAL ( \
                      SELECT r.ctid AS row_id \
-                     FROM horsies.{steps_leaf} AS r \
+                     FROM perennial.{steps_leaf} AS r \
                      WHERE r.workflow_run_id = $1 \
                        AND r.step_seq = u.step_seq \
                        AND r.retention_class_id = $2 \
@@ -172,7 +172,7 @@ mod linear_batch_tests {
     #[tokio::test]
     async fn the_update_of_the_ended_steps_is_linear() {
         assert_linear_in_the_batch(
-        "CREATE TABLE horsies.linear_steps PARTITION OF horsies.horsies_workflow_run_steps DEFAULT",
+        "CREATE TABLE perennial.linear_steps PARTITION OF perennial.perennial_workflow_run_steps DEFAULT",
         &["linear_steps"],
         &[BatchStatement { name: END_STEP_ROWS, sql: &end_step_rows_sql("linear_steps"), members: &["u", "e"] }],
     )

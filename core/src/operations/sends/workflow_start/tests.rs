@@ -936,7 +936,7 @@ async fn a_batch_with_a_key_conflict_names_the_item_and_writes_nothing() {
     dispatch(&on, first, CallMode::FIRST_FROM_APP, &FaultSeam::Production)
         .await
         .expect("the first start");
-    let runs_before = super::fixture::row_count(&h, "horsies_workflow_runs").await;
+    let runs_before = super::fixture::row_count(&h, "perennial_workflow_runs").await;
     let batch = crate::workflow_engine::start::PreparedWorkflowStartBatch {
         total_stored_bytes: 0,
         items: vec![
@@ -950,7 +950,7 @@ async fn a_batch_with_a_key_conflict_names_the_item_and_writes_nothing() {
         .expect_err("item 1 names another request");
     assert_eq!(refusal.code(), RefusalCode::BatchItemKeyConflict);
     assert_eq!(
-        super::fixture::row_count(&h, "horsies_workflow_runs").await,
+        super::fixture::row_count(&h, "perennial_workflow_runs").await,
         runs_before
     );
     h.teardown().await;
@@ -966,8 +966,8 @@ async fn a_repeat_after_the_id_window_closed_answers_first_call_not_committed_th
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .execute(
-            "UPDATE horsies.horsies_partition_ranges \
-             SET state = 2, closed_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_partition_ranges \
+             SET state = 2, closed_at = perennial.perennial_now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.workflow_class_id, &run],
         )
@@ -980,7 +980,7 @@ async fn a_repeat_after_the_id_window_closed_answers_first_call_not_committed_th
     );
     client
         .execute(
-            "UPDATE horsies.horsies_partition_ranges SET purged_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_partition_ranges SET purged_at = perennial.perennial_now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.workflow_class_id, &run],
         )
@@ -1003,8 +1003,8 @@ async fn a_repeat_of_a_rerun_whose_id_window_closed_answers_first_call_not_commi
     let closed = crate::test_support::connect(h.db.url())
         .await
         .execute(
-            "UPDATE horsies.horsies_partition_ranges \
-             SET state = 2, closed_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_partition_ranges \
+             SET state = 2, closed_at = perennial.perennial_now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.workflow_class_id, &request.command_id],
         )

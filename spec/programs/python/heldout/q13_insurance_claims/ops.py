@@ -1,11 +1,11 @@
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AlreadyInTargetState,
     AlreadyRerun,
     Applied,
-    AsyncHorsies,
+    AsyncPerennial,
     Err,
     Found,
     KeyConflict,
@@ -28,7 +28,7 @@ from horsies import (
     WorkflowRunQuarantinedWhilePaused,
     WorkflowRunState,
 )
-from horsies.sets import UnblockOutcome, WorkflowCommandOutcome
+from perennial.sets import UnblockOutcome, WorkflowCommandOutcome
 
 from .claim_graph import process_insurance_claim
 from .domain import (
@@ -72,7 +72,7 @@ RERUN_KEY_KEEP = timedelta(days=7)
 
 
 async def rerun_failed_claim(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     source_run_id_text: str,
     *,
     reason: str,
@@ -107,11 +107,11 @@ async def rerun_failed_claim(
     )
 
 
-async def _rerun_started(app: AsyncHorsies, new_id: WorkflowRunId, replayed: bool) -> RerunStartedView:
+async def _rerun_started(app: AsyncPerennial, new_id: WorkflowRunId, replayed: bool) -> RerunStartedView:
     return RerunStartedView(new_run_id=new_id.to_text(), source=await _recorded_source(app, new_id), replayed=replayed)
 
 
-async def _recorded_source(app: AsyncHorsies, new_id: WorkflowRunId) -> RerunSourceView:
+async def _recorded_source(app: AsyncPerennial, new_id: WorkflowRunId) -> RerunSourceView:
     """The source that the new run records, as the database has it."""
     match await app.state(process_insurance_claim.ref(new_id)):
         case Found(wf_state):
@@ -146,7 +146,7 @@ async def _issue_command(
 
 
 async def fail_unfixable_claim(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     run_id_text: str,
     *,
     reason: str,
@@ -165,7 +165,7 @@ async def fail_unfixable_claim(
 
 
 async def unblock_fixed_claim(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     run_id_text: str,
     *,
     reason: str,

@@ -39,7 +39,7 @@ use crate::operations::commands::test_kit::{
 };
 use crate::operations::commands::types::{EndWindow, VersionNumber};
 use crate::operations::{CallName, CallOrigin};
-use crate::refusal::{CurrentQuarantine, HorsiesDefect, RefusalCode, RefusalKind, RunStateCode};
+use crate::refusal::{CurrentQuarantine, PerennialDefect, RefusalCode, RefusalKind, RunStateCode};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal};
@@ -104,12 +104,12 @@ async fn send_plain(fx: &TaskSendFixture, tag: &str) -> Uuid {
 /// returns its claim generation.
 async fn claim_entry(fx: &TaskSendFixture, task_run_id: Uuid, state: i16) -> i64 {
     sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = $3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), \
-             begun_at = CASE WHEN $3 = 3 THEN horsies.horsies_now() ELSE NULL END, \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), \
+             begun_at = CASE WHEN $3 = 3 THEN perennial.perennial_now() ELSE NULL END, \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(task_run_id)
@@ -211,11 +211,11 @@ async fn a_cancel_of_a_running_task_run_with_the_scope_only_if_not_running_is_re
     assert_eq!(refusal.kind, RefusalKind::CancelRefusedTaskRunning);
 }
 
-/// Drops the `horsies_task_run_ends` leaf partition of `run` in `class_id`
+/// Drops the `perennial_task_run_ends` leaf partition of `run` in `class_id`
 /// and returns its relation name.
 async fn drop_task_run_ends_leaf(fx: &TaskSendFixture, run: Uuid, class_id: i16) -> String {
     let lower_id: Uuid = sql::query_scalar(
-        "SELECT lower_id FROM horsies.horsies_partition_ranges \
+        "SELECT lower_id FROM perennial.perennial_partition_ranges \
          WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
     )
     .bind(class_id)
@@ -226,12 +226,12 @@ async fn drop_task_run_ends_leaf(fx: &TaskSendFixture, run: Uuid, class_id: i16)
     let lower_date =
         crate::core::history::periods::uuid_utc_date(lower_id).expect("the range lower date");
     let ends_leaf = crate::core::history::ddl::runtime_names::period_leaf_name(
-        "horsies_task_run_ends",
+        "perennial_task_run_ends",
         class_id,
         lower_date,
     )
     .expect("the end leaf name");
-    sql::raw_sql(&format!("DROP TABLE horsies.{}", ends_leaf.as_str()))
+    sql::raw_sql(&format!("DROP TABLE perennial.{}", ends_leaf.as_str()))
         .execute(&fx.pool)
         .await
         .expect("drop the task run ends leaf");
@@ -239,7 +239,7 @@ async fn drop_task_run_ends_leaf(fx: &TaskSendFixture, run: Uuid, class_id: i16)
 }
 
 /// When a waiting task run belongs to an earlier open window whose
-/// `horsies_task_run_ends` leaf is dropped outside retention, partition
+/// `perennial_task_run_ends` leaf is dropped outside retention, partition
 /// maintenance does not recreate that leaf. Cancelling the run must answer
 /// `DATABASE_PARTITION_MISSING` (retry `AFTER_DEPLOYMENT_CHANGE`), not
 /// `ID_RANGE_NOT_OPEN` (retry `LATER`).
@@ -257,7 +257,7 @@ async fn a_cancel_of_a_waiting_task_run_in_an_earlier_window_with_a_lost_end_lea
 
     // A normal maintenance pass covers today and ahead, not the earlier window.
     fx.ensure_coverage_now().await;
-    let recreated: bool = sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
+    let recreated: bool = sql::query_scalar("SELECT to_regclass('perennial.' || $1) IS NOT NULL")
         .bind(leaf_name.as_str())
         .fetch_one(&fx.pool)
         .await
@@ -278,7 +278,7 @@ async fn a_cancel_of_a_waiting_task_run_in_an_earlier_window_with_a_lost_end_lea
 }
 
 /// When a waiting task run belongs to today's open window whose
-/// `horsies_task_run_ends` leaf is missing, partition maintenance recreates it
+/// `perennial_task_run_ends` leaf is missing, partition maintenance recreates it
 /// on the next pass, so cancelling keeps answering `ID_RANGE_NOT_OPEN` (retry
 /// `LATER`) and succeeds once maintenance runs.
 #[tokio::test]
@@ -648,7 +648,9 @@ async fn a_lost_reply_of_a_pause_names_the_same_call_and_the_same_command_answer
 fn failure_kind(failure: Failure) -> RefusalKind {
     match failure {
         Failure::Refused { kind, .. } => kind,
-        Failure::Defect(HorsiesDefect { cause, .. }) => panic!("expected a refusal, met {cause:?}"),
+        Failure::Defect(PerennialDefect { cause, .. }) => {
+            panic!("expected a refusal, met {cause:?}")
+        }
     }
 }
 
@@ -875,7 +877,7 @@ fn a_refusal_that_the_signal_of_an_end_request_cannot_get_is_a_defect() {
         run: run(),
     };
     match error.failure(&site()) {
-        Failure::Defect(HorsiesDefect { cause, .. }) => assert_eq!(
+        Failure::Defect(PerennialDefect { cause, .. }) => assert_eq!(
             cause,
             crate::refusal::DefectCause::ContractBroken {
                 what: crate::refusal::ContractDefect::EndRequestSignalRefused
@@ -959,7 +961,7 @@ fn a_cancel_error_of_a_typed_value_is_a_defect_and_a_broker_error_keeps_its_clas
         run: run(),
     };
     match invalid.failure(&site()) {
-        Failure::Defect(HorsiesDefect { cause, .. }) => assert_eq!(
+        Failure::Defect(PerennialDefect { cause, .. }) => assert_eq!(
             cause,
             crate::refusal::DefectCause::ContractBroken {
                 what: crate::refusal::ContractDefect::TypedValueRefusedByBroker

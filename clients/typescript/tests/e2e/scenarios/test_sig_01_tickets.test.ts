@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import type * as H from "../../../horsies/src/index.ts";
+import type * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -54,7 +54,7 @@ function waitStepNumber(consumed: number): number {
   return WAIT_STEP_FIRST + 2 * consumed;
 }
 
-async function parkedInWait(app: H.Horsies, run: invariants.AnyWorkflowRunRef, consumed: number): Promise<boolean> {
+async function parkedInWait(app: H.Perennial, run: invariants.AnyWorkflowRunRef, consumed: number): Promise<boolean> {
   const number = waitStepNumber(consumed);
   const events = await invariants.history(app, run);
 
@@ -72,7 +72,7 @@ async function parkedInWait(app: H.Horsies, run: invariants.AnyWorkflowRunRef, c
 }
 
 async function waitParked(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   consumed: number,
   options: { readonly what: string },
@@ -84,7 +84,7 @@ async function waitParked(
 }
 
 async function sendReply(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   text: string,
   options: { readonly matchKey: string; readonly delivery: H.SignalDelivery; readonly dedupKey?: string },
@@ -109,7 +109,7 @@ async function sendReply(
 }
 
 /** Send a note, a signal that no wait of a ticket asks for, with the match key of T1: it waits in the buffer. */
-async function sendNote(app: H.Horsies, run: invariants.AnyWorkflowRunRef, text: string): Promise<void> {
+async function sendNote(app: H.Perennial, run: invariants.AnyWorkflowRunRef, text: string): Promise<void> {
   const sent = await app.signal(run, KeyedCustomerNote, { text }, { matchKey: T1 });
 
   assert.equal(helpers.signalAnswer(sent), "BUFFERED", `${text}: ${JSON.stringify(sent)}`);
@@ -401,7 +401,7 @@ const NOTE_CASES: Readonly<Record<string, NoteCase>> = {
   },
 };
 
-async function sendNoteOf(app: H.Horsies, run: invariants.AnyWorkflowRunRef, note: NoteWait & { readonly text: string }) {
+async function sendNoteOf(app: H.Perennial, run: invariants.AnyWorkflowRunRef, note: NoteWait & { readonly text: string }) {
   return note.matchKey === undefined
     ? await app.signal(run, CustomerNote, { text: note.text })
     : await app.signal(run, KeyedCustomerNote, { text: note.text }, { matchKey: note.matchKey });

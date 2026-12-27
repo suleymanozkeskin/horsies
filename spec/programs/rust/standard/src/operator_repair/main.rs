@@ -1,6 +1,6 @@
 //! Operator repair tool: list up to 100 quarantined runs of one workflow name across all versions and act by reason.
 
-use horsies::{Client, PageRequest, QuarantineReason, RunFilter, RunSummary, WorkflowRunState};
+use perennial::{Client, PageRequest, QuarantineReason, RunFilter, RunSummary, WorkflowRunState};
 
 use crate::operator_repair::app::{build_app, exit_with};
 use crate::operator_repair::commands::{move_run_to_version, unblock_run};

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { newSeatStopCell, writeSeatStopRequested } from "../../horsies/src/engine/seat_protocol.ts";
+import { newSeatStopCell, writeSeatStopRequested } from "../../perennial/src/engine/seat_protocol.ts";
 
 const READER = fileURLToPath(new URL("../support/stop_cell_reader.ts", import.meta.url));
 const FIRST_CAUSE = "WORKER_DRAINING";

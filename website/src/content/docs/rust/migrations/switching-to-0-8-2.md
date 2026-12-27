@@ -7,7 +7,7 @@ tags: [rust, migration, 0.8.2, 0.8.1, breaking-changes, renames, drain, fail-clo
 
 # Switching to 0.8.2
 
-0.8.2 renames public names so that one concept has one name in every client. No old name stays as an alias. This page lists the Rust renames by area. The Python names are on [Migrating to 0.8.2](/horsies/migrations/migration-to-0-8-2/). The full list is in the [Changelog](/horsies/changelog/).
+0.8.2 renames public names so that one concept has one name in every client. No old name stays as an alias. This page lists the Rust renames by area. The Python names are on [Migrating to 0.8.2](/perennial/migrations/migration-to-0-8-2/). The full list is in the [Changelog](/perennial/changelog/).
 
 ## Switch Order
 
@@ -159,7 +159,7 @@ CLI: `--loglevel` is `--log-level` on every command. `horsies metrics --listen` 
 | `TrustedHeader::new(header_name, allow_actions: bool)`, `allows_actions()` | `TrustedHeader::new(header_name, actions: Actions)`, `actions()` |
 | `TraceLink::NoTraceLink` | `TraceLink::Text` |
 
-The web API names and the JSON keys are the same for every client. They are listed on [Migrating to 0.8.2](/horsies/migrations/migration-to-0-8-2/#monitoring-and-the-web-mount).
+The web API names and the JSON keys are the same for every client. They are listed on [Migrating to 0.8.2](/perennial/migrations/migration-to-0-8-2/#monitoring-and-the-web-mount).
 
 ## Rerun and Events
 

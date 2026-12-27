@@ -12,7 +12,7 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   Retry,
   defineTask,
@@ -20,10 +20,10 @@ import {
   implement,
   ok,
   type TaskDefinition,
-} from "../../horsies/src/index.ts";
-import type { SendOutcome } from "../../horsies/src/sets.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import type { SendOutcome } from "../../perennial/src/sets.ts";
+import { getAddon, unwrapSync } from "../../perennial/src/engine/bridge.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
@@ -124,7 +124,7 @@ const SENDER_DEFS = Definitions({
 function workerSource(): string {
   return [
     `import { appendFileSync } from "node:fs";`,
-    `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));`,
     `const append = (file, line) => appendFileSync(file, line + "\\n");`,
     `const seconds = () => (Date.now() / 1000).toFixed(6);`,
@@ -196,7 +196,7 @@ function workerSource(): string {
     `  awaits_many_timers: {`,
     `    timeout: 60, grace: 1,`,
     `    body: async (input) => {`,
-    `      const bound = Number(process.env.HORSIES_E2E_RUN_WORK_BOUND ?? "0");`,
+    `      const bound = Number(process.env.PERENNIAL_E2E_RUN_WORK_BOUND ?? "0");`,
     `      const total = bound + 1;`,
     `      const waits = [];`,
     `      for (let index = 0; index < total; index += 1) {`,
@@ -225,8 +225,8 @@ function workerSource(): string {
     `  }`,
     `}`,
     `const definitions = Definitions({ tasks });`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: {`,
     `    name: "ts-left-work-worker",`,
     `    isolated: { count: 1 },`,
@@ -294,7 +294,7 @@ async function runLeftCase(
   label: string,
   waitSeconds = 30,
 ): Promise<LeftRun> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-left-work-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-left-work-"));
 
   try {
     return await withTempDatabase(`left_${kind}_${caseName}`, async (databaseUrl) => {
@@ -303,8 +303,8 @@ async function runLeftCase(
 
       writeFileSync(scriptPath, workerSource(), "utf8");
 
-      const worker = spawnWorker([scriptPath], databaseUrl, { HORSIES_E2E_RUN_WORK_BOUND: String(RUN_WORK_BOUND) });
-      const created = Horsies.create(SENDER_DEFS, { database: { url: databaseUrl } });
+      const worker = spawnWorker([scriptPath], databaseUrl, { PERENNIAL_E2E_RUN_WORK_BOUND: String(RUN_WORK_BOUND) });
+      const created = Perennial.create(SENDER_DEFS, { database: { url: databaseUrl } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
 

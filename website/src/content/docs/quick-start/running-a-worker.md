@@ -8,7 +8,7 @@ tags: [quickstart, worker, execution mode, cli]
 
 # Running a Worker
 
-A worker is a process that claims runs from the database and executes them in child processes. A `Worker` value describes the child processes. `horsies worker` runs it.
+A worker is a process that claims runs from the database and executes them in child processes. A `Worker` value describes the child processes. `perennial worker` runs it.
 
 ## Execution Modes and Child Processes
 
@@ -20,7 +20,7 @@ A task declares where it runs with `execution=` and the kind of its body.
 | `Execution.SHARED`, `def` body | a thread seat in a shared child process | `shared_thread=SharedThreadProcesses(...)` |
 | `Execution.ISOLATED`, `async def` or `def` body | a child process that serves one run at a time | `isolated=IsolatedProcesses(...)` |
 
-A worker has one or more of the three groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the mode of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any mode. After a crash of a shared child process, the next attempt of a run needs [an isolated child process](/horsies/workers/execution-modes/#where-the-next-attempt-runs). A worker with no isolated group starts one for it, in the place of one shared seat.
+A worker has one or more of the three groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the mode of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any mode. After a crash of a shared child process, the next attempt of a run needs [an isolated child process](/perennial/workers/execution-modes/#where-the-next-attempt-runs). A worker with no isolated group starts one for it, in the place of one shared seat.
 
 A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_limit=...)`. A definition set with workflows and a worker without the policy is refused with `WORKFLOW_POLICY_MISSING`.
 
@@ -29,7 +29,7 @@ A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_lim
 | `count` | all | The number of child processes. |
 | `seats_per_process` | shared | The number of runs that one child process serves at the same time. |
 | `max_drain_time` | shared | The bound for a child process with a stuck run (a body that did not stop after its timeout). The child takes no new run, and the worker kills it this time later at the latest. At a stop of the worker, `shutdown_wait_limit` counts, not this time. |
-| `database_step_connections` | shared | A number that `horsies check --live` adds to the connections of each child process. Not set: as many as its pool for wake-ups has, when a workflow of the mode runs a database step. 0 disables database steps. A database step runs with every value. |
+| `database_step_connections` | shared | A number that `perennial check --live` adds to the connections of each child process. Not set: as many as its pool for wake-ups has, when a workflow of the mode runs a database step. 0 disables database steps. A database step runs with every value. |
 | `recycle_after_count` | all | Recycle a child process after it served this number of runs. The default is no recycling. |
 | `recycle_above_memory_bytes` | all | Recycle a child process above this memory size in bytes. The default is no limit. |
 
@@ -41,22 +41,22 @@ A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_lim
 import time
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Attempt, Definitions, Execution, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Attempt, Definitions, Execution, Ok, TaskResult
 
 
-@horsies.task("fetch_title", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("fetch_title", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def fetch_title(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     return Ok(f"title of {input}")
 
 
-@horsies.task("resize_image", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("resize_image", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 def resize_image(attempt: Attempt, input: str) -> TaskResult[str]:
     time.sleep(0.1)
     return Ok(f"resized {input}")
 
 
-@horsies.task(
+@perennial.task(
     "render_report",
     execution=Execution.ISOLATED,
     timeout=timedelta(minutes=1),
@@ -75,8 +75,8 @@ DEFINITIONS = Definitions(tasks=(fetch_title, resize_image, render_report))
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Err,
     IsolatedProcesses,
@@ -96,8 +96,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -105,7 +105,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -113,7 +113,7 @@ app = build_app()
 
 This worker starts one shared child with 16 async seats, one shared child with 4 thread seats, and 2 isolated children. `fetch_title` runs on an async seat. `resize_image` runs on a thread seat. `render_report` runs alone in an isolated child.
 
-`AsyncHorsies.create` refuses a worker that does not fit its definitions. The refusal lists each problem with its code and its detail. A worker with only the async group cannot serve `resize_image`:
+`AsyncPerennial.create` refuses a worker that does not fit its definitions. The refusal lists each problem with its code and its detail. A worker with only the async group cannot serve `resize_image`:
 
 ```text
 WORKER_HAS_NO_SEAT_FOR_TASK_MODE: the profile runs no child for the mode SHARED_THREAD, and no isolated child serves it; 1 definition(s) need it: task resize_image
@@ -131,30 +131,30 @@ These parameters of `Worker` have defaults. Change them only for a reason that y
 | `liveness_margin` | 30 s | 1 s to 10 min | The grace of the reaper beyond `self_stop_after`. |
 | `shutdown_wait_limit` | 300 s | 1 s to 1 h | The drain timeout of the worker. |
 
-See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what these times do to a crashed worker.
+See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what these times do to a crashed worker.
 
 ## Run It from the Command Line
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
-horsies check app:app
-horsies worker app:app
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial check app:app
+perennial worker app:app
 ```
 
 `app:app` names the module and the variable of the app. A name without a colon (`app`) means the variable `app` of that module.
 
 | Command | Does |
 |---------|------|
-| `horsies check <app>` | Validates the definitions. No database connection. |
-| `horsies check <app> --live` | Also reads the database and its server settings. |
-| `horsies worker <app>` | Runs the worker until a stop. |
-| `horsies installation reset <app> --current <uuid>` | Resets the installation id after a restore of a database copy. |
+| `perennial check <app>` | Validates the definitions. No database connection. |
+| `perennial check <app> --live` | Also reads the database and its server settings. |
+| `perennial worker <app>` | Runs the worker until a stop. |
+| `perennial installation reset <app> --current <uuid>` | Resets the installation id after a restore of a database copy. |
 
-`horsies check` exits with 0 when it lists nothing, with 7 for findings only, and with 8 for at least one problem. `horsies worker` exits with 0 after a stop. Every other code names a cause: see [Exit Codes](/horsies/cli/#exit-codes).
+`perennial check` exits with 0 when it lists nothing, with 7 for findings only, and with 8 for at least one problem. `perennial worker` exits with 0 after a stop. Every other code names a cause: see [Exit Codes](/perennial/cli/#exit-codes).
 
 ## Run It from Your Own Program
 
-`app.serve()` runs the same worker from a program that you start yourself. Each child process runs the command line of the program again (`sys.orig_argv`). A program that cannot run again is refused with `WORKER_ENTRY_NOT_RERUNNABLE` before any child starts. Examples are an interactive interpreter, `-c`, a script from standard input and a missing script path. Serve one app in one program: a child takes no run when it reaches the `serve` of another app. See [The Files of a Running Worker](/horsies/workers/worker-architecture/#the-files-of-a-running-worker).
+`app.serve()` runs the same worker from a program that you start yourself. Each child process runs the command line of the program again (`sys.orig_argv`). A program that cannot run again is refused with `WORKER_ENTRY_NOT_RERUNNABLE` before any child starts. Examples are an interactive interpreter, `-c`, a script from standard input and a missing script path. Serve one app in one program: a child takes no run when it reaches the `serve` of another app. See [The Files of a Running Worker](/perennial/workers/worker-architecture/#the-files-of-a-running-worker).
 
 A cancel of `await app.serve()` is a stop request: the worker drains, and the cancel goes on after the worker stopped. When the program closes the app while the worker drains, the calls of the running attempts go on, because the worker has connections of its own.
 
@@ -162,7 +162,7 @@ The worker child processes import the same locator. Keep the import of `app.py` 
 
 ## Stop the Worker
 
-Send `SIGTERM` or `SIGINT` to the process. A supervisor must give the worker more time to stop than `shutdown_wait_limit`: see [Run the Worker under a Supervisor](/horsies/workers/worker-architecture/#run-the-worker-under-a-supervisor). The worker drains and exits with the code 0:
+Send `SIGTERM` or `SIGINT` to the process. A supervisor must give the worker more time to stop than `shutdown_wait_limit`: see [Run the Worker under a Supervisor](/perennial/workers/worker-architecture/#run-the-worker-under-a-supervisor). The worker drains and exits with the code 0:
 
 ```text
 worker stopped (STOP_SIGNAL) at 2026-12-18T13:08:47.871180+00:00
@@ -172,6 +172,6 @@ A program can also cancel `await app.serve()`, for example with `asyncio.timeout
 
 ## Next Steps
 
-- [Choosing an Execution Mode](/horsies/workers/execution-modes/)
-- [Worker Architecture](/horsies/workers/worker-architecture/)
-- [CLI Reference](/horsies/cli/)
+- [Choosing an Execution Mode](/perennial/workers/execution-modes/)
+- [Worker Architecture](/perennial/workers/worker-architecture/)
+- [CLI Reference](/perennial/cli/)

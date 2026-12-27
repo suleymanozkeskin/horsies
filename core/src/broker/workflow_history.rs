@@ -6,9 +6,9 @@
 //! | source | rows | event |
 //! |---|---|---|
 //! | the run row | one | the run started |
-//! | `horsies_workflow_run_events` | one per stored event | state changes, the end, quarantines, step records, dropped duplicates, kept children, version moves, end hooks that did not start, consumed signals, signals not consumed, commands that changed no state |
-//! | `horsies_workflow_run_signals` | one per accepted signal | the signal accepted, or the end request |
-//! | `horsies_workflow_run_wake_ups` | one per wake-up that began | the wake-up ended |
+//! | `perennial_workflow_run_events` | one per stored event | state changes, the end, quarantines, step records, dropped duplicates, kept children, version moves, end hooks that did not start, consumed signals, signals not consumed, commands that changed no state |
+//! | `perennial_workflow_run_signals` | one per accepted signal | the signal accepted, or the end request |
+//! | `perennial_workflow_run_wake_ups` | one per wake-up that began | the wake-up ended |
 //!
 //! The events are ordered by `(time, source, id)`: the time of the event, then
 //! the source in the order of the table above, then the id of the row in its
@@ -433,7 +433,7 @@ async fn read_events(
     let (condition, types) = keyset.condition("e.at", "e.seq", 4);
     let sql = format!(
         "SELECT e.seq, e.at, e.step_seq, e.kind, e.code, e.data, e.operator_reason \
-         FROM horsies.{} e \
+         FROM perennial.{} e \
          WHERE e.workflow_run_id = $1 AND e.retention_class_id = $2{condition} \
          ORDER BY e.at, e.seq LIMIT $3",
         leaves.events
@@ -476,8 +476,8 @@ async fn read_signals(
     let (condition, types) = keyset.condition("s.arrived_at", "s.signal_seq", 4);
     let sql = format!(
         "SELECT s.signal_seq, s.arrived_at, n.name, s.accept_answer, s.payload \
-         FROM horsies.{} s \
-         JOIN horsies.horsies_signal_names n ON n.signal_name_id = s.signal_name_id \
+         FROM perennial.{} s \
+         JOIN perennial.perennial_signal_names n ON n.signal_name_id = s.signal_name_id \
          WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2{condition} \
          ORDER BY s.arrived_at, s.signal_seq LIMIT $3",
         leaves.signals
@@ -516,7 +516,7 @@ async fn read_wake_ups(
     let sql = format!(
         "SELECT w.wake_up_generation, w.span_id, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
                 w.ended_how, w.exit_kind, w.exit_value \
-         FROM horsies.{} w \
+         FROM perennial.{} w \
          WHERE w.workflow_run_id = $1 AND w.retention_class_id = $2{condition} \
          ORDER BY w.ended_at, w.wake_up_generation LIMIT $3",
         leaves.wake_ups
@@ -585,8 +585,8 @@ async fn read_state_events(
     const STMT: &str = "workflow_history_state_events";
     let sql = format!(
         "SELECT e.seq, e.kind, e.code, replaced.version AS replaced_version \
-         FROM horsies.{} e \
-         LEFT JOIN horsies.horsies_workflow_versions replaced \
+         FROM perennial.{} e \
+         LEFT JOIN perennial.perennial_workflow_versions replaced \
            ON e.kind = 9 AND replaced.workflow_version_id = \
               ('x' || encode(substr(e.data, 1, 4), 'hex'))::bit(32)::integer \
          WHERE e.workflow_run_id = $1 AND e.retention_class_id = $2 AND e.kind IN (1, 2, 9) \

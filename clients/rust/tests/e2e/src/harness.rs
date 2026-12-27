@@ -13,7 +13,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use horsies::{
+use perennial::{
     BatchStartOutcome, Client, Config, Database, Definitions, InvalidConfig, KeyedBatchSendOutcome,
     KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome, SendOutcome, SignalOrStartOutcome,
     StartOutcome, WorkerEntry, WorkerId, WorkerStateCode,
@@ -24,8 +24,8 @@ use horsies::{
         SignalOrStartTransient, StartReason, StartTransient,
     },
 };
-use horsies_program_test_support::database::ScratchDatabase;
-use horsies_program_test_support::error::SupportError;
+use perennial_program_test_support::database::ScratchDatabase;
+use perennial_program_test_support::error::SupportError;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
 use crate::ledger;
@@ -33,7 +33,7 @@ use crate::selection::Selection;
 
 /// The variable that names the worker binary. A scenario passes the binary that cargo built for it; this variable
 /// names another copy (a copy outside the shared build folder).
-pub const WORKER_BINARY_VARIABLE: &str = "HORSIES_E2E_WORKER_BINARY";
+pub const WORKER_BINARY_VARIABLE: &str = "PERENNIAL_E2E_WORKER_BINARY";
 
 /// How long a fresh worker may take to appear in `ops().health()`: the boot of its child processes on a loaded
 /// machine (other agents build here). A worker that is not visible by then failed to start.
@@ -50,7 +50,7 @@ pub const CHILD_EXIT_BOUND: Duration = Duration::from_secs(10);
 /// The environment variable that marks a worker process; its value is different for each worker. Every child process of
 /// the worker inherits it. The process group does not name the children: each task child leads a session of its own (the
 /// core calls `setsid` before the exec).
-pub const WORKER_MARK_VARIABLE: &str = "HORSIES_E2E_WORKER_MARK";
+pub const WORKER_MARK_VARIABLE: &str = "PERENNIAL_E2E_WORKER_MARK";
 
 /// How long a send may meet the transient `IdRangeNotOpen` on a fresh database: a worker opens the id range at its
 /// boot, late on a loaded machine.
@@ -633,7 +633,7 @@ impl Scenario {
         ledger::install(&url).await.map_err(HarnessError::Ledger)?;
         let count = FOLDER_COUNT.fetch_add(1, Ordering::SeqCst);
         let log_folder =
-            std::env::temp_dir().join(format!("horsies-e2e-{}-{count}", std::process::id()));
+            std::env::temp_dir().join(format!("perennial-e2e-{}-{count}", std::process::id()));
         std::fs::create_dir_all(&log_folder)
             .map_err(|cause| system_error("create the log folder", cause))?;
         let workers = Workers::new(
@@ -784,7 +784,7 @@ pub async fn wait_child_modes(
     app: &Client,
     worker_pid: u32,
     pids: &BTreeSet<u32>,
-    mode: horsies::ExecutionKind,
+    mode: perennial::ExecutionKind,
     what: &str,
 ) {
     let read = async || {
@@ -794,7 +794,7 @@ pub async fn wait_child_modes(
                 && facts.pid == worker_pid
                 && !facts.child_processes.is_empty()
             {
-                let known: BTreeMap<u32, horsies::ExecutionKind> = facts
+                let known: BTreeMap<u32, perennial::ExecutionKind> = facts
                     .child_processes
                     .iter()
                     .map(|child| (child.pid, child.execution))

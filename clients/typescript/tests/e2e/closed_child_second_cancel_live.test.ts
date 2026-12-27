@@ -21,8 +21,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -72,7 +72,7 @@ const CLIENT_DEFINITIONS = Definitions({
 /** The program of the worker: its own worker and its own child. `stubborn` never looks at its stop request. */
 const WORKER_SOURCE = `
 import { appendFileSync, writeFileSync } from "node:fs";
-import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
+import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const options = { execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(1), timeout: Duration.seconds(600), retry: Retry.none(), retention: Retention.days(1) };
@@ -90,8 +90,8 @@ const definitions = Definitions({
     implement(next, async (_attempt, input) => ok(input)),
   ],
 });
-const created = Horsies.create(definitions, {
-  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },
+const created = Perennial.create(definitions, {
+  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },
   worker: { name: "second-cancel-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(60) },
 });
 if (created.kind !== "OK") { process.stderr.write(JSON.stringify(created.error.problems)); process.exit(2); }
@@ -129,7 +129,7 @@ function processExists(pid: number): boolean {
 for (const runtime of RUNTIMES) {
   describe(`a closed shared async child on ${runtime.label}`, () => {
     test("a child whose only occupants are second-cancelled stops at once, and the bodies do not run on", async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-second-cancel-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-second-cancel-"));
       const bodyPaths = [path.join(directory, "stubborn-a"), path.join(directory, "stubborn-b")];
 
       try {
@@ -139,7 +139,7 @@ for (const runtime of RUNTIMES) {
           writeFileSync(scriptPath, WORKER_SOURCE, "utf8");
 
           const worker = spawnWorker([scriptPath], databaseUrl, {}, runtime.path);
-          const created = Horsies.create(CLIENT_DEFINITIONS, { database: { url: databaseUrl } });
+          const created = Perennial.create(CLIENT_DEFINITIONS, { database: { url: databaseUrl } });
 
           assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -236,7 +236,7 @@ for (const runtime of RUNTIMES) {
     }, TIMEOUT_MS);
 
     test("control: the same body writes its effect when no cancel stops it", async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-second-cancel-control-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-second-cancel-control-"));
       const bodyPath = path.join(directory, "control");
 
       try {
@@ -246,7 +246,7 @@ for (const runtime of RUNTIMES) {
           writeFileSync(scriptPath, WORKER_SOURCE, "utf8");
 
           const worker = spawnWorker([scriptPath], databaseUrl, {}, runtime.path);
-          const created = Horsies.create(CLIENT_DEFINITIONS, { database: { url: databaseUrl } });
+          const created = Perennial.create(CLIENT_DEFINITIONS, { database: { url: databaseUrl } });
 
           assert.equal(created.kind, "OK", JSON.stringify(created));
 

@@ -26,27 +26,27 @@ from tests.deploy_checks import (
 )
 
 CATALOG = load_catalog()
-DASHBOARD: dict[str, Any] = json.loads((DEPLOY_ROOT / 'grafana' / 'horsies-dashboard.json').read_text())  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
-ALERTS: dict[str, Any] = yaml.safe_load((DEPLOY_ROOT / 'prometheus' / 'horsies-alerts.yaml').read_text())  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
-PROMTOOL: dict[str, Any] = yaml.safe_load((DEPLOY_ROOT / 'prometheus' / 'horsies-alerts.test.yaml').read_text())  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
+DASHBOARD: dict[str, Any] = json.loads((DEPLOY_ROOT / 'grafana' / 'perennial-dashboard.json').read_text())  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
+ALERTS: dict[str, Any] = yaml.safe_load((DEPLOY_ROOT / 'prometheus' / 'perennial-alerts.yaml').read_text())  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
+PROMTOOL: dict[str, Any] = yaml.safe_load((DEPLOY_ROOT / 'prometheus' / 'perennial-alerts.test.yaml').read_text())  # SAFETY: the file is parsed JSON or YAML: a mapping with text keys and values of different types, read by key
 
 ALERT_NAMES = (
-    'HorsiesOldestWaitingTaskTooOld',
-    'HorsiesTaskFailureRatioHigh',
-    'HorsiesNoLiveWorker',
-    'HorsiesUnservedClass',
-    'HorsiesEventsDropped',
-    'HorsiesTelemetryDown',
-    'HorsiesFleetQueryFailed',
-    'HorsiesWorkflowRunQuarantined',
-    'HorsiesScheduleFireRefused',
-    'HorsiesHeldCallRefused',
-    'HorsiesHeldEndsRefused',
-    'HorsiesReaperPassFailing',
-    'HorsiesFeedSequencerStalled',
-    'HorsiesSeriesDropped',
-    'HorsiesWorkerBeatsFailing',
-    'HorsiesListenerStopped',
+    'PerennialOldestWaitingTaskTooOld',
+    'PerennialTaskFailureRatioHigh',
+    'PerennialNoLiveWorker',
+    'PerennialUnservedClass',
+    'PerennialEventsDropped',
+    'PerennialTelemetryDown',
+    'PerennialFleetQueryFailed',
+    'PerennialWorkflowRunQuarantined',
+    'PerennialScheduleFireRefused',
+    'PerennialHeldCallRefused',
+    'PerennialHeldEndsRefused',
+    'PerennialReaperPassFailing',
+    'PerennialFeedSequencerStalled',
+    'PerennialSeriesDropped',
+    'PerennialWorkerBeatsFailing',
+    'PerennialListenerStopped',
 )
 DATASOURCE = {'type': 'prometheus', 'uid': '${datasource}'}
 
@@ -99,7 +99,7 @@ def test_the_dashboard_has_the_pinned_schema_version_the_uid_unique_panel_ids_an
     ids = [panel['id'] for panel in panels]
     queried = [panel for panel in panels if panel.get('targets')]
     assert DASHBOARD['schemaVersion'] == 42
-    assert DASHBOARD['uid'] == 'horsies-overview'
+    assert DASHBOARD['uid'] == 'perennial-overview'
     assert len(ids) == len(set(ids))
     assert queried
     assert [panel['id'] for panel in queried if panel.get('datasource') != DATASOURCE] == []
@@ -193,12 +193,12 @@ def test_every_expected_alert_label_of_the_promtool_file_holds_a_catalog_value()
 
 
 def test_the_expected_label_check_refuses_a_value_outside_the_catalog_and_skips_rule_and_scrape_labels() -> None:
-    expression = 'sum by (schedule, cause) (increase(horsies_schedule_fires_refused_total[10m])) > 0'
+    expression = 'sum by (schedule, cause) (increase(perennial_schedule_fires_refused_total[10m])) > 0'
     accepted = {'severity': 'warning', 'instance': 'worker-1:9464', 'schedule': 'nightly', 'cause': 'RUN_LIMIT_FULL'}
     refused = {**accepted, 'cause': 'TARGET_NOT_REGISTERED'}
     assert _expected_label_problems(expression, accepted) == []
     assert _expected_label_problems(expression, refused) == [
-        "horsies_schedule_fires_refused_total: cause has no value 'TARGET_NOT_REGISTERED'"
+        "perennial_schedule_fires_refused_total: cause has no value 'TARGET_NOT_REGISTERED'"
     ]
 
 
@@ -208,24 +208,24 @@ def test_the_expected_label_check_refuses_a_value_outside_the_catalog_and_skips_
 @pytest.mark.parametrize(
     ('query', 'expected'),
     [
-        pytest.param('horsies_no_such_series', 'not a series of the catalog', id='unknown-series'),
+        pytest.param('perennial_no_such_series', 'not a series of the catalog', id='unknown-series'),
         pytest.param(
-            'horsies_task_attempts_total{outcome="DONE"}', "outcome has no value 'DONE'", id='value-not-in-the-catalog'
+            'perennial_task_attempts_total{outcome="DONE"}', "outcome has no value 'DONE'", id='value-not-in-the-catalog'
         ),
         pytest.param(
-            'horsies_task_attempts_total{queue="reports"}', 'queue is not a label of the series', id='label-the-series-lacks'
+            'perennial_task_attempts_total{queue="reports"}', 'queue is not a label of the series', id='label-the-series-lacks'
         ),
         pytest.param(
-            'horsies_task_attempts_total{outcome=~"FAILED|.*"}', 'is not a list of values', id='regex-that-is-no-value-list'
+            'perennial_task_attempts_total{outcome=~"FAILED|.*"}', 'is not a list of values', id='regex-that-is-no-value-list'
         ),
         pytest.param(
-            'sum by (queue) (horsies_task_attempts_total)', 'by/without queue: not a label', id='grouping-label-of-no-series'
+            'sum by (queue) (perennial_task_attempts_total)', 'by/without queue: not a label', id='grouping-label-of-no-series'
         ),
         pytest.param(
-            'horsies_task_attempts_total{outcome=~"FAILED|DONE"}', "outcome has no value 'DONE'", id='bad-value-in-a-list'
+            'perennial_task_attempts_total{outcome=~"FAILED|DONE"}', "outcome has no value 'DONE'", id='bad-value-in-a-list'
         ),
         pytest.param(
-            'horsies_recovery_pass_failures_total{job="horsies-worker", instance="worker-1:9464", step="lost_attempts"}',
+            'perennial_recovery_pass_failures_total{job="perennial-worker", instance="worker-1:9464", step="lost_attempts"}',
             "step has no value 'lost_attempts'",
             id='promtool-input-series-value-not-in-the-catalog',
         ),
@@ -240,16 +240,16 @@ def test_the_check_refuses_a_query_that_names_a_series_a_value_a_label_or_a_rege
 
 def test_the_check_accepts_the_values_of_the_catalog_a_declared_name_a_variable_and_the_scrape_labels() -> None:
     query = (
-        'sum by (task, instance) (rate(horsies_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE", '
-        'task="send_email", queue=~"$queue", job="horsies-worker"}[10m]))'
+        'sum by (task, instance) (rate(perennial_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE", '
+        'task="send_email", queue=~"$queue", job="perennial-worker"}[10m]))'
     )
-    assert names_in(query) == ['horsies_task_attempts_total']
+    assert names_in(query) == ['perennial_task_attempts_total']
     problems = query_problems(query, CATALOG)
     assert [problem for problem in problems if 'queue' not in problem] == []
 
 
 def test_the_check_refuses_a_legend_and_an_annotation_that_name_a_label_that_the_query_lacks() -> None:
-    query = 'max by (queue, execution) (horsies_queue_oldest_waiting_age_seconds)'
+    query = 'max by (queue, execution) (perennial_queue_oldest_waiting_age_seconds)'
     assert legend_problems('{{queue}} {{execution}}', query, CATALOG) == []
     assert len(legend_problems('{{queue}} {{task}}', query, CATALOG)) == 1
     assert annotation_problems('{{ $labels.queue }}', query, CATALOG) == []
@@ -264,4 +264,4 @@ def test_the_labels_of_by_and_without_clauses_are_the_grouping_labels_of_a_query
 def test_the_otel_collector_kubernetes_receiver_has_no_worker_scrape_job() -> None:
     collector = yaml.safe_load((DEPLOY_ROOT / 'otel-collector' / 'collector.yaml').read_text())
     receiver = collector['receivers']['prometheus/kubernetes']['config']
-    assert [job['job_name'] for job in receiver['scrape_configs']] == ['horsies-fleet']
+    assert [job['job_name'] for job in receiver['scrape_configs']] == ['perennial-fleet']

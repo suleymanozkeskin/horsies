@@ -1,4 +1,4 @@
-# horsies API v10: the records, enums and closed unions that the model names beyond calls, outcomes and reasons.
+# Perennial API v10: the records, enums and closed unions that the model names beyond calls, outcomes and reasons.
 # [record.X]: `fields` (the field names in snake_case; each language spells them in its own case). `codes` limits a
 #   code field of the record to some members of its enum.
 # [enum.X]: `members` (SCREAMING_SNAKE_CASE).
@@ -160,8 +160,8 @@ meaning = "A child workflow step that the parent run left running when it ended 
 [union.AttemptFacts]
 variants = [{ name = "AttemptOpen", kind = "OPEN", text = "OPEN" }, { name = "AttemptReleasedAtDrain", kind = "RELEASED_AT_DRAIN", text = "RELEASED_AT_DRAIN" }, { name = "AttemptEnded", kind = "ENDED", text = "ENDED {end}" }]
 meaning = "One attempt of a task run (`app.attempts`): open (claimed or running, no end), released at a drain (the attempt began, its worker released it; not ended), or ended (with its end and the exit facts that exist only after the end)."
-text_form = "OPEN; RELEASED_AT_DRAIN; ENDED COMPLETED; ENDED FAILED; ENDED BY_HORSIES TASK_STUCK; ENDED CANCELLED TASK_RUN_CANCEL"
-decision = "`ended_how`, `exit_kind` and `exit_value` move into the ended variant: an attempt that has not ended has none of them. The end words in the text are COMPLETED, FAILED, BY_HORSIES <code> and CANCELLED <cause>. The exit facts are held once, in the ended variant; the end variant for a cancelled attempt (`AttemptCancelled` in Python and TypeScript, `AttemptEnd::Cancelled` in Rust) carries only `cause` and `ended_at`, the same shape in all three. A drain release writes a history row, so the run's history keeps the fact that the attempt ran: `AttemptReleasedAtDrain` is the third variant; one such variant stands in the list for each release, so the same `number` can appear several times (once per drain release), and again as open or ended when a worker claims the attempt again."
+text_form = "OPEN; RELEASED_AT_DRAIN; ENDED COMPLETED; ENDED FAILED; ENDED BY_ENGINE TASK_STUCK; ENDED CANCELLED TASK_RUN_CANCEL"
+decision = "`ended_how`, `exit_kind` and `exit_value` move into the ended variant: an attempt that has not ended has none of them. The end words in the text are COMPLETED, FAILED, BY_PERENNIAL <code> and CANCELLED <cause>. The exit facts are held once, in the ended variant; the end variant for a cancelled attempt (`AttemptCancelled` in Python and TypeScript, `AttemptEnd::Cancelled` in Rust) carries only `cause` and `ended_at`, the same shape in all three. A drain release writes a history row, so the run's history keeps the fact that the attempt ran: `AttemptReleasedAtDrain` is the third variant; one such variant stands in the list for each release, so the same `number` can appear several times (once per drain release), and again as open or ended when a worker claims the attempt again."
 
 [record.AttemptOpen]
 fields = ["number", "worker", "claimed_at", "began_at", "claims"]
@@ -173,7 +173,7 @@ meaning = "The attempt began, and its worker released it at a drain. The attempt
 
 [record.AttemptEnded]
 fields = ["number", "worker", "claimed_at", "began_at", "claims", "end", "ended_how", "exit_kind", "exit_value"]
-meaning = "An attempt that ended; `end` says how (completed, failed with a declared error, ended by horsies with a built-in code, or cancelled)."
+meaning = "An attempt that ended; `end` says how (completed, failed with a declared error, ended by Perennial with a built-in code, or cancelled)."
 
 [union.TaskRunQueue]
 variants = [
@@ -281,9 +281,9 @@ meaning = "The defaults that one definition uses: at least one (a definition tha
 [record.CheckPassed]
 fields = ["definitions", "builders_run", "findings", "defaults"]
 types = { findings = "list of ConfigProblem", defaults = "list of DefinitionDefaults" }
-meaning = "`check` found no problem that blocks a start. `findings` lists what it could not check; `defaults` lists the defaults that each definition uses, tasks first and then workflow versions, each in the order of the definitions. `horsies check` prints one line for each default: `[DEFAULT] <option> (<subject>): <value>`, with the option in lower case (`queue (task charge): default (priority 50)`). The exit status of the command is the closed CheckExitCode set of the core: 0 no finding, 1 findings only, 2 a problem (or a live check that the deployment refused), 3 a live check that a transient fault stopped, 5 an app module that raised on import, 64 a command line called wrong."
+meaning = "`check` found no problem that blocks a start. `findings` lists what it could not check; `defaults` lists the defaults that each definition uses, tasks first and then workflow versions, each in the order of the definitions. `perennial check` prints one line for each default: `[DEFAULT] <option> (<subject>): <value>`, with the option in lower case (`queue (task charge): default (priority 50)`). The exit status of the command is the closed CheckExitCode set of the core: 0 no finding, 1 findings only, 2 a problem (or a live check that the deployment refused), 3 a live check that a transient fault stopped, 5 an app module that raised on import, 64 a command line called wrong."
 
-[record.HorsiesDefect]
+[record.PerennialDefect]
 fields = ["subject", "cause"]
 meaning = "The one raise: a defect of the code."
 

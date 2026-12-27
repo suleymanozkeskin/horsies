@@ -1,7 +1,7 @@
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Once,
   PROCESS_LOSS_CODES,
   Queue,
@@ -18,7 +18,7 @@ import {
   implement,
   Instant,
   ok,
-} from "horsies";
+} from "perennial-engine";
 import type {
   AlreadyInTargetState,
   Applied,
@@ -29,7 +29,7 @@ import type {
   TaskRunState,
   WorkflowResult,
   WorkflowRunState,
-} from "horsies";
+} from "perennial-engine";
 import type { DirectoryClient, EquipmentVendorClient, OnboardingMailClient } from "./clients.js";
 
 /** The state of a run as text: its state code (the kind of a paused or ended run), and the end of an ended run. */
@@ -468,7 +468,7 @@ export function createOnboardingApp(
   directory: DirectoryClient,
   vendor: EquipmentVendorClient,
   mail: OnboardingMailClient,
-): Horsies {
+): Perennial {
   const defs = buildOnboardingDefinitions(directory, vendor, mail);
   const checked = check(defs);
   switch (checked.kind) {
@@ -480,7 +480,7 @@ export function createOnboardingApp(
       return assertNever(checked);
   }
 
-  const created = Horsies.create(defs, {
+  const created = Perennial.create(defs, {
     database: { url: databaseUrl },
     worker: {
       name: "hr-onboarding-worker",
@@ -539,7 +539,7 @@ function keyConflictReason(otherRunId: string): string {
 }
 
 export async function startHireOnboarding(
-  app: Horsies,
+  app: Perennial,
   request: HireOnboardingRequest,
 ): Promise<StartOnboardingOutcome> {
   const key = Once(`hire-onboarding:${request.hireId}`, { keep: Duration.days(30) });
@@ -577,7 +577,7 @@ export async function startHireOnboarding(
 }
 
 export async function pauseOnboardingRun(
-  app: Horsies,
+  app: Perennial,
   rawRunId: string,
   reason: string,
 ): Promise<ControlOutcome> {
@@ -596,7 +596,7 @@ export async function pauseOnboardingRun(
 }
 
 export async function resumeOnboardingRun(
-  app: Horsies,
+  app: Perennial,
   rawRunId: string,
   reason: string,
 ): Promise<ControlOutcome> {
@@ -615,7 +615,7 @@ export async function resumeOnboardingRun(
 }
 
 export async function inspectOnboardingState(
-  app: Horsies,
+  app: Perennial,
   rawRunId: string,
 ): Promise<OnboardingStateView> {
   const parsed = WorkflowRunId.parse(rawRunId);

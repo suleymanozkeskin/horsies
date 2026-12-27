@@ -365,11 +365,11 @@ fn source(relative: &str) -> PathBuf {
 }
 
 fn spec_crate() -> Crate {
-    read_crate(&source("../../../../spec/rust/horsies/src"), None)
+    read_crate(&source("../../../../spec/rust/perennial/src"), None)
 }
 
 fn client_crate(replaced: Option<(&str, &str, &str)>) -> Crate {
-    read_crate(&source("../../horsies/src"), replaced)
+    read_crate(&source("../../perennial/src"), replaced)
 }
 
 #[test]

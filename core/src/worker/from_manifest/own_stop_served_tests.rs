@@ -53,7 +53,10 @@ async fn a_worker_that_stops_with_nothing_held_reads_stopped_in_the_operations_r
     assert_eq!(states_after, [WorkerStateOfRow::Stopped { stopped_at }]);
     let dead_at_is_null: bool = database
         .client()
-        .query_one("SELECT dead_at IS NULL FROM horsies.horsies_workers", &[])
+        .query_one(
+            "SELECT dead_at IS NULL FROM perennial.perennial_workers",
+            &[],
+        )
         .await
         .expect("read the row")
         .get(0);
@@ -69,7 +72,10 @@ pub(super) async fn until_serving(database: &TestDatabase) {
     until("a worker serves", BOOT_WAIT, || async {
         database
             .client()
-            .query_one("SELECT count(*) FROM horsies.horsies_worker_states", &[])
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_worker_states",
+                &[],
+            )
             .await
             .expect("read the snapshots")
             .get::<_, i64>(0)

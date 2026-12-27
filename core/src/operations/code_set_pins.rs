@@ -348,7 +348,7 @@ const REASON_OF_A_WORKFLOW_RUN_ONLY: (&str, &str) =
     ("rerun_task_run_in_caller", "RERUN_SOURCE_IS_CHILD");
 
 /// The list of an operation in a caller's transaction has the transient codes
-/// for the connect to the horsies database only. The refusal of that connect
+/// for the connect to the Perennial database only. The refusal of that connect
 /// becomes the cause of `CallerTransactionFailed` before the caller sees it
 /// (`lift_refusal`).
 const REASON_OF_A_CONNECT_BEFORE_ITS_LIFT: &str = "TRANSIENT_ERROR";

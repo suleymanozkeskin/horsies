@@ -50,7 +50,7 @@ use crate::operations::{
 };
 use crate::refusal::{
     BoundedRunIds, CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
-    HorsiesDefect, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId, SubjectTarget, TaskRunId,
+    PerennialDefect, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId, SubjectTarget, TaskRunId,
 };
 
 /// The send lineage of `origin`: a caller sends with no sender run; a queued
@@ -126,7 +126,7 @@ pub struct SendTask {
 /// The defect of a value that repeats a lost call from its text and ran as a first
 /// copy: the call `repeat` runs only the repeat copy of it.
 pub(crate) fn repeat_by_text_ran_as_first_copy() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::RepeatByTextRanAsFirstCopy,

@@ -41,7 +41,7 @@ use crate::core::value_codec::{NoValueCodec, ValueCodec};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::process_runtime::spawn_on_process_runtime;
 use crate::refusal::convert::{Failure, RefusalOf};
-use crate::refusal::{defect_of_panic, CoreComponent, DefectSubject, HorsiesDefect};
+use crate::refusal::{defect_of_panic, CoreComponent, DefectSubject, PerennialDefect};
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
 
 /// The stage of one client.
@@ -87,11 +87,11 @@ pub(crate) enum ConnectResult {
     /// each waiting call gives its own.
     Failed(Failure),
     /// The attempt met a database that was never installed (no schema
-    /// `horsies`, or an empty one). The failure is the one that a call refuses
+    /// `perennial`, or an empty one). The failure is the one that a call refuses
     /// with; a call whose answer needs no schema answers instead.
     NeverInstalled(Failure),
     /// The attempt panicked with this defect. Each waiting call raises it.
-    Defect(HorsiesDefect),
+    Defect(PerennialDefect),
     /// `close` ended the attempt.
     StoppedByClose,
 }
@@ -136,7 +136,7 @@ pub(crate) enum NotConnected {
     Closed,
     /// The attempt panicked with this defect. The stage is `NotConnected`
     /// again, so a later call connects.
-    Defect(HorsiesDefect),
+    Defect(PerennialDefect),
     /// The task of the attempt ended with no result: its runtime stopped. The
     /// stage is `NotConnected` again, so a later call connects.
     AttemptLost,

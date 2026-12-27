@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, HorsiesError, OnStopRequest,
+use perennial::{
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, OnStopRequest, PerennialError,
     Retention, StopRequestAnswer, Task, TaskSpec, blocking,
 };
 use serde::{Deserialize, Serialize};
@@ -12,9 +12,9 @@ use crate::instance::DEFAULT_QUEUE;
 use crate::markers;
 use crate::tasks::basic::TokenInput;
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum CancelCode {
-    #[horsies(code = "MARKER_FAILED")]
+    #[perennial(code = "MARKER_FAILED")]
     MarkerFailed { detail: String },
 }
 
@@ -87,7 +87,7 @@ fn wait_for_stop_blocking(
 }
 
 pub struct CancelIsolatedAsync;
-#[horsies::task]
+#[perennial::task]
 impl Task for CancelIsolatedAsync {
     const NAME: &'static str = "e2e_cancel_isolated_async";
     type Input = TokenInput;
@@ -105,7 +105,7 @@ impl Task for CancelIsolatedAsync {
 }
 
 pub struct CancelIsolatedBlocking;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for CancelIsolatedBlocking {
     const NAME: &'static str = "e2e_cancel_isolated_blocking";
     type Input = TokenInput;
@@ -126,7 +126,7 @@ impl BlockingTask for CancelIsolatedBlocking {
 }
 
 pub struct CancelSharedAsync;
-#[horsies::task]
+#[perennial::task]
 impl Task for CancelSharedAsync {
     const NAME: &'static str = "e2e_cancel_shared_async";
     type Input = TokenInput;
@@ -159,7 +159,7 @@ async fn sleep_until_a_stop(
 }
 
 pub struct CancelWaitedShared;
-#[horsies::task]
+#[perennial::task]
 impl Task for CancelWaitedShared {
     const NAME: &'static str = "e2e_cancel_waited_shared";
     type Input = TokenInput;
@@ -177,7 +177,7 @@ impl Task for CancelWaitedShared {
 }
 
 pub struct CancelWaitedIsolated;
-#[horsies::task]
+#[perennial::task]
 impl Task for CancelWaitedIsolated {
     const NAME: &'static str = "e2e_cancel_waited_isolated";
     type Input = TokenInput;
@@ -195,7 +195,7 @@ impl Task for CancelWaitedIsolated {
 }
 
 pub struct CancelSharedThread;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for CancelSharedThread {
     const NAME: &'static str = "e2e_cancel_shared_thread";
     type Input = TokenInput;
@@ -215,7 +215,7 @@ impl BlockingTask for CancelSharedThread {
 }
 
 pub struct CancelIgnoredWithGrace;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for CancelIgnoredWithGrace {
     const NAME: &'static str = "e2e_cancel_ignored_with_grace";
     type Input = TokenInput;
@@ -239,7 +239,7 @@ impl BlockingTask for CancelIgnoredWithGrace {
 }
 
 pub struct CancelIgnoredLeaveToBody;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for CancelIgnoredLeaveToBody {
     const NAME: &'static str = "e2e_cancel_ignored_no_grace";
     type Input = TokenInput;

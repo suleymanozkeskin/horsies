@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import { CaseTextError, parseCase } from "./case.ts";
 import type { Case, Mode } from "./case.ts";
@@ -13,10 +13,10 @@ import { beginRanksOf, endOfOutcome, readsJson } from "./observe.ts";
 import { palette } from "./palette.ts";
 import { runCase } from "./run_case.ts";
 import { digestOfBound, payloadText, valueJson, viewOfOutcome } from "./views.ts";
-import { Instant } from "../../../horsies/src/engine/value_kinds.ts";
+import { Instant } from "../../../perennial/src/engine/value_kinds.ts";
 
 describe("generated programs: palette", () => {
-  test("all four case modes pass horsies check", () => {
+  test("all four case modes pass perennial check", () => {
     for (const mode of ["isolated", "shared_async", "shared_thread", "mixed"] as Mode[]) {
       const checked = H.check(palette(mode).definitions as never);
 

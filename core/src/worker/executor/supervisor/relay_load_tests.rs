@@ -127,10 +127,10 @@ async fn load_fixture() -> LoadFixture {
         panic!("the send created a new run");
     };
     let generation: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue SET state = 3, worker_id = $2, \
-         claim_generation = nextval('horsies.horsies_claim_generation'), \
-         claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-         lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+        "UPDATE perennial.perennial_attempt_queue SET state = 3, worker_id = $2, \
+         claim_generation = nextval('perennial.perennial_claim_generation'), \
+         claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+         lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 AND state = 1 RETURNING claim_generation",
     )
     .bind(task_run_id)
@@ -139,13 +139,13 @@ async fn load_fixture() -> LoadFixture {
     .await
     .expect("the attempt begins");
     let value_name_id: i32 = sql::query_scalar(
-        "SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies.horsies_value_names",
+        "SELECT coalesce(max(value_name_id), 0) + 1 FROM perennial.perennial_value_names",
     )
     .fetch_one(&fixture.pool)
     .await
     .expect("an id");
     sql::query(
-        "INSERT INTO horsies.horsies_value_names \
+        "INSERT INTO perennial.perennial_value_names \
          (value_name_id, workflow_id, task_name_id, owner_kind, name) VALUES ($1, NULL, $2, 1, $3)",
     )
     .bind(value_name_id)
@@ -296,7 +296,7 @@ async fn two_hundred_seats_that_call_at_once_leave_the_connection_that_a_begin_n
     // on its connection, so the calls that run hold connections.
     let locker = crate::test_support::connect(load.fixture.pool.url()).await;
     locker
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_value_names IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE perennial.perennial_value_names IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("lock the value names");
     let watcher = crate::test_support::connect(load.fixture.pool.url()).await;
@@ -361,13 +361,13 @@ async fn two_hundred_seats_that_call_at_once_leave_the_connection_that_a_begin_n
 async fn lock_names_and_values(url: &str) -> (tokio_postgres::Client, tokio_postgres::Client) {
     let names = crate::test_support::connect(url).await;
     names
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_value_names IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE perennial.perennial_value_names IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("lock the value names");
     let values = crate::test_support::connect(url).await;
     values
         .batch_execute(
-            "BEGIN; LOCK TABLE horsies.horsies_task_run_published_values IN ACCESS EXCLUSIVE MODE",
+            "BEGIN; LOCK TABLE perennial.perennial_task_run_published_values IN ACCESS EXCLUSIVE MODE",
         )
         .await
         .expect("lock the published values");
@@ -473,11 +473,13 @@ fn output_frame(load: &LoadFixture, occupant: AttemptOccupant) -> AttemptCallFra
 
 /// How many output chunks the run of `load` has.
 async fn output_chunks(load: &LoadFixture) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_run_output WHERE task_run_id = $1")
-        .bind(load.attempt.fence.task_run_id)
-        .fetch_one(&load.fixture.pool)
-        .await
-        .expect("read the output of the run")
+    sql::query_scalar(
+        "SELECT count(*) FROM perennial.perennial_task_run_output WHERE task_run_id = $1",
+    )
+    .bind(load.attempt.fence.task_run_id)
+    .fetch_one(&load.fixture.pool)
+    .await
+    .expect("read the output of the run")
 }
 
 /// Waits until `line` has `count` replies.
@@ -511,7 +513,7 @@ async fn a_call_whose_run_ended_while_it_waited_for_its_place_never_runs() {
     } = flood_on(&load, pools, ONE_PLACE_CONNECTIONS);
     let locker = crate::test_support::connect(load.fixture.pool.url()).await;
     locker
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_value_names IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE perennial.perennial_value_names IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("lock the value names");
     let watcher = crate::test_support::connect(load.fixture.pool.url()).await;

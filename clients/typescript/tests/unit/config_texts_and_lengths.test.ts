@@ -1,25 +1,25 @@
 // A text of the configuration that UTF-8 cannot encode, a length with a part below one microsecond, and a choice outside
-// its closed set: `Horsies.create` answers `INVALID_CONFIG` with the place of each one and throws nothing. One answer holds every
+// its closed set: `Perennial.create` answers `INVALID_CONFIG` with the place of each one and throws nothing. One answer holds every
 // problem of the configuration and of the definitions. A definition problem that the core finds needs the addon
-// (HORSIES_NATIVE_ADDON_PATH). No database is opened.
+// (PERENNIAL_NATIVE_ADDON_PATH). No database is opened.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { serializeAppConfigForBridge } from "../../horsies/src/engine/app.ts";
-import { type AppDatabase, Definitions, defineTask, Duration, h, Horsies, implement, ok, Queue, Retention, type Telemetry } from "../../horsies/src/index.ts";
+import { serializeAppConfigForBridge } from "../../perennial/src/engine/app.ts";
+import { type AppDatabase, Definitions, defineTask, Duration, h, Perennial, implement, ok, Queue, Retention, type Telemetry } from "../../perennial/src/index.ts";
 
 const LONE_SURROGATE = "a\ud800b";
-const URL_TEXT = "postgresql://user@127.0.0.1:55433/horsies_never_opened";
+const URL_TEXT = "postgresql://user@127.0.0.1:55433/perennial_never_opened";
 const DATABASE = { url: URL_TEXT };
 const LEDGER: AppDatabase = { name: "ledger", url: URL_TEXT, relayWake: { kind: "LISTEN_ON_DATABASE_URL" } };
 const POOL = { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) };
 
-type Config = Parameters<typeof Horsies.create>[1];
+type Config = Parameters<typeof Perennial.create>[1];
 
 /** The code and the subject of each problem of a refused configuration. */
 function problemsOf(definitions: Definitions, config: Config): readonly (readonly [string, string])[] {
-  const created = Horsies.create(definitions, config);
+  const created = Perennial.create(definitions, config);
 
   assert.ok(created.kind === "ERR", "the configuration was accepted");
 
@@ -90,7 +90,7 @@ describe("a choice of the configuration outside its closed set", () => {
   }
 
   test("names the value and the set", () => {
-    const created = Horsies.create(Definitions({}), wrongLogs());
+    const created = Perennial.create(Definitions({}), wrongLogs());
 
     assert.ok(created.kind === "ERR");
     assert.equal(created.error.problems[0].detail, 'config telemetry.logs is "YAML"; it is one of TEXT, JSON');

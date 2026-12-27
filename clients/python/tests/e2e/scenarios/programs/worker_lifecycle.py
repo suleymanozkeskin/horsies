@@ -7,7 +7,7 @@ worker killed or drained while `hold` stands at the gate loses that attempt and 
 program.
 
 `app_<mode>` is the async worker app (the command and `app.serve()` entries); `blocking_app_<mode>` is the blocking
-worker app (`Horsies.serve()`).
+worker app (`Perennial.serve()`).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -61,10 +61,10 @@ def hold_gate(key: str) -> str:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    run: horsies.DurableFunction[RunIn, Done, None]
-    hold: horsies.Task[RunIn, Done, None]
-    step: horsies.Task[RunIn, Done, None]
+    definitions: perennial.Definitions
+    run: perennial.DurableFunction[RunIn, Done, None]
+    hold: perennial.Task[RunIn, Done, None]
+    step: perennial.Task[RunIn, Done, None]
 
 
 @functools.cache
@@ -75,52 +75,52 @@ def program(mode: Mode) -> Program:
         case Mode.SHARED_THREAD:
             raise ValueError('WRK-02 runs on isolated and shared async seats')
     execution = mode.execution
-    hold_retry = horsies.Retry.fixed(max_attempts=HOLD_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
+    hold_retry = perennial.Retry.fixed(max_attempts=HOLD_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
 
-    @horsies.task('wrk02_hold', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=hold_retry)
-    async def hold(attempt: horsies.AsyncAttempt, value: RunIn) -> horsies.TaskResult[Done]:
+    @perennial.task('wrk02_hold', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=hold_retry)
+    async def hold(attempt: perennial.AsyncAttempt, value: RunIn) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('hold', value.key, facts_of(attempt))
         closed = await ledger.wait_gate_async(hold_gate(value.key))
         if closed is not None:
             raise RuntimeError(f'hold {value.key}: the gate {closed.gate} was never opened')
-        return horsies.Ok(Done(key=value.key))
+        return perennial.Ok(Done(key=value.key))
 
-    @horsies.task('wrk02_step', execution=execution, timeout=BODY_TIMEOUT)
-    async def step(attempt: horsies.AsyncAttempt, value: RunIn) -> horsies.TaskResult[Done]:
+    @perennial.task('wrk02_step', execution=execution, timeout=BODY_TIMEOUT)
+    async def step(attempt: perennial.AsyncAttempt, value: RunIn) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('step', value.key, facts_of(attempt))
         await ledger.apply_effect_async('step', value.key, facts_of(attempt))
-        return horsies.Ok(Done(key=value.key))
+        return perennial.Ok(Done(key=value.key))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'wrk02_run', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
     )
-    async def run(ctx: horsies.AsyncWorkflowContext, value: RunIn) -> horsies.WorkflowResult[Done]:
+    async def run(ctx: perennial.AsyncWorkflowContext, value: RunIn) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(hold, value):
-            case horsies.Completed():
+            case perennial.Completed():
                 pass
-            case horsies.NotCompleted() as failure:
+            case perennial.NotCompleted() as failure:
                 return failure
         match await ctx.run_step(step, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(tasks=(hold, step), workflows=(run,))
+    definitions = perennial.Definitions(tasks=(hold, step), workflows=(run,))
     return Program(mode=mode, definitions=definitions, run=run, hold=hold, step=step)
 
 
-def _worker(mode: Mode) -> horsies.Worker:
-    return horsies.Worker(
+def _worker(mode: Mode) -> perennial.Worker:
+    return perennial.Worker(
         f'wrk02-{mode.value}',
-        isolated=horsies.IsolatedProcesses(count=ISOLATED_PROCESSES),
-        shared_async=horsies.SharedAsyncProcesses(
+        isolated=perennial.IsolatedProcesses(count=ISOLATED_PROCESSES),
+        shared_async=perennial.SharedAsyncProcesses(
             count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME
         ),
-        shared_thread=horsies.SharedThreadProcesses(
+        shared_thread=perennial.SharedThreadProcesses(
             count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME
         ),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -129,15 +129,15 @@ def _worker(mode: Mode) -> horsies.Worker:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     return worker_app(program(mode).definitions, _worker(mode))
 
 
-def _blocking_app(mode: Mode) -> horsies.Horsies:
+def _blocking_app(mode: Mode) -> perennial.Perennial:
     return blocking_worker_app(program(mode).definitions, _worker(mode))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies | horsies.Horsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial | perennial.Perennial:
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':
             return _app(mode)

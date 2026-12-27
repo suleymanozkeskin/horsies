@@ -18,13 +18,13 @@ A send gives a run ref: `Sent(run)`. The ref is typed with the input, the output
 import asyncio
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Execution, Ok, PublishedValue, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, PublishedValue, TaskResult
 
 PERCENT = PublishedValue("percent", int)
 
 
-@horsies.task(
+@perennial.task(
     "copy_files",
     execution=Execution.SHARED,
     timeout=timedelta(minutes=1),
@@ -41,13 +41,13 @@ async def copy_files(attempt: AsyncAttempt, input: int) -> TaskResult[int]:
 DEFINITIONS = Definitions(tasks=(copy_files,))
 ```
 
-`app.py` is the app of the worker, as in [Defining Tasks](/horsies/tasks/defining-tasks/):
+`app.py` is the app of the worker, as in [Defining Tasks](/perennial/tasks/defining-tasks/):
 
 ```python title="app.py"
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -57,8 +57,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -66,7 +66,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -79,8 +79,8 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     ChangeToken,
     Completed,
     Database,
@@ -104,11 +104,11 @@ from tasks import DEFINITIONS, PERCENT, copy_files
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.send(copy_files, 4):
@@ -190,8 +190,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -223,14 +223,14 @@ The answer of a task run is one of these:
 |--------|---------|
 | `Completed(value)` | The run completed. `value` has the output type of the task. |
 | a declared error | The run ended with `Err(error)`. The instance of the declared error is the answer itself: `case DivisionByZero(numerator=n)`. |
-| `NotCompleted(BuiltInFailure)` | The run failed with a horsies code, such as `UNHANDLED_EXCEPTION` or `TASK_TIMEOUT`. |
+| `NotCompleted(BuiltInFailure)` | The run failed with a Perennial code, such as `UNHANDLED_EXCEPTION` or `TASK_TIMEOUT`. |
 | `NotCompleted(FailedOutcomeReturned)` | The body returned the failed outcome of one of its calls (`FAILED_OUTCOME_RETURNED`). `cause` holds the returned outcome. |
 | `NotCompleted(Cancelled)` | The run was cancelled. |
 | `NotCompleted(DeadlinePassed)` | The start bound (`start_by`) passed before an attempt began. |
 | `StillOpen(state)` | `max_wait` passed and the run is open. `state` is a `TaskRunStateCode`. |
 | `NotRead(reason)` | The wait could not read: the run does not exist or retention dropped it (`RunDroppedByRetention`), something else dropped its partition (`RunDroppedOutsideRetention`), its value was erased (`ValueErased`), the call is invalid, or the database failed. |
 
-The type checker knows this list from the ref. A task with no declared error has no declared-error case. See [Error Handling](/horsies/tasks/error-handling/).
+The type checker knows this list from the ref. A task with no declared error has no declared-error case. See [Error Handling](/perennial/tasks/error-handling/).
 
 ## State
 
@@ -243,17 +243,17 @@ A task declares a `PublishedValue(name, type)` in `published=` and writes it wit
 - `app.published(run, declaration)` gives `Published(value)`, or `NotPublishedYet` when the run has not written one.
 - `app.wait_published(run, declaration, after=token, max_wait=)` waits for a value newer than `token`. `Seen(value, token)` carries the value and its token. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NoNewValueYet(state)` says that no newer value came within `max_wait` and that the run is open: wait again. `NoMoreValues(end)` says that the run ended and published no newer value: leave the loop. It comes at once after the end of the run. A value that the run published before its end and that you have not seen comes first, as `Seen`.
 - A token belongs to one run. A token of another run gives `NotRead(TokenOfAnotherRun)`.
-- A task body that fails to write gets no outcome: horsies records the failure and the attempt goes on. A value over the protocol size is a defect (`HorsiesDefect`).
+- A task body that fails to write gets no outcome: Perennial records the failure and the attempt goes on. A value over the protocol size is a defect (`PerennialDefect`).
 
 ## Live Output
 
-`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. A chunk of another size is a defect (`HorsiesDefect`). Chunk numbers start at 1 in every attempt. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. Writes that a body starts at once are appended one after the other.
+`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. A chunk of another size is a defect (`PerennialDefect`). Chunk numbers start at 1 in every attempt. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. Writes that a body starts at once are appended one after the other.
 
 `app.wait_output(run, after=position, max_wait=)` reads the chunks after `position`. With no position it reads from chunk 1 of the newest attempt. `OutputRead` carries the attempt number and up to 1,000 chunks (4 MiB). `OutputDone` says that the run ended and every chunk was read. `NoOutputYet(state)` says that `max_wait` passed with no new chunk. Chunks send no notice: a waiting call reads again each second and at the end of the task, so it sees a chunk at most about 1 second after the write of the chunk.
 
 An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `output_limit=OutputLimit.at_most(bytes)`, or none with `OutputLimit.UNLIMITED`.
 
-- The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and horsies records the cut once with the code `OUTPUT_AFTER_LIMIT`.
+- The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and Perennial records the cut once with the code `OUTPUT_AFTER_LIMIT`.
 - The limit is for each attempt. A retry starts its own output from chunk 1.
 - `OutputCut(position)` says that the output of the attempt was cut and that every stored chunk was read. Read on with its `position`: the call then waits for the next attempt or the end of the run.
 - With no limit the output of an attempt is cut only before chunk number 2,147,483,647.
@@ -289,10 +289,10 @@ An id-only ref names no definition, so its calls check no name. A workflow ref n
 Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RunOfAnotherDefinition` and changes nothing.
 
 ```python
-from horsies import AsyncHorsies, DurableRunRef, NOT_KNOWN, TaskRunId, TaskRunRef, WorkflowRunId
+from perennial import AsyncPerennial, DurableRunRef, NOT_KNOWN, TaskRunId, TaskRunRef, WorkflowRunId
 
 
-async def read_runs_by_id(app: AsyncHorsies, task_id: TaskRunId, workflow_id: WorkflowRunId) -> None:
+async def read_runs_by_id(app: AsyncPerennial, task_id: TaskRunId, workflow_id: WorkflowRunId) -> None:
     task_ref = TaskRunRef.of_id(task_id)
     assert task_ref.task_name is NOT_KNOWN
 
@@ -306,6 +306,6 @@ async def read_runs_by_id(app: AsyncHorsies, task_id: TaskRunId, workflow_id: Wo
 
 ## Next Steps
 
-- [Retry Policy](/horsies/tasks/retry-policy/)
-- [Error Handling](/horsies/tasks/error-handling/)
-- [Outcomes](/horsies/concepts/result-handling/)
+- [Retry Policy](/perennial/tasks/retry-policy/)
+- [Error Handling](/perennial/tasks/error-handling/)
+- [Outcomes](/perennial/concepts/result-handling/)

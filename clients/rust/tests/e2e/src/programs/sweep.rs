@@ -3,12 +3,12 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, BoundedWaitAnswer, CallerTransaction, DatabaseStepSpec,
     DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeOutcome, NodeOutcomeValue,
-    NodeValue, Reason, Retry, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker,
+    GraphRunRef, GraphSpec, MatchKeyRequired, NoError, NodeOutcome, NodeOutcomeValue, NodeValue,
+    PerennialError, Reason, Retry, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext, outcomes_of,
     sets::{GraphChildEndReason, NodeEndReason},
     values_of,
@@ -127,21 +127,21 @@ pub struct BatchReport {
     pub failed: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum PricingBusy {
-    #[horsies(code = "PRICING_BUSY")]
+    #[perennial(code = "PRICING_BUSY")]
     Busy { batch_id: String },
 }
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum ItemDamaged {
-    #[horsies(code = "ITEM_DAMAGED")]
+    #[perennial(code = "ITEM_DAMAGED")]
     Damaged { item: String },
 }
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum OrderError {
-    #[horsies(code = "PACK_FAILED")]
+    #[perennial(code = "PACK_FAILED")]
     PackFailed { order_id: String },
-    #[horsies(code = "APPROVAL_EXPIRED")]
+    #[perennial(code = "APPROVAL_EXPIRED")]
     ApprovalExpired { order_id: String },
 }
 
@@ -172,12 +172,12 @@ pub fn report_of(summary: SummaryIn) -> BatchReport {
     }
 }
 
-fn loss_retry<E: HorsiesError>() -> Retry<E> {
+fn loss_retry<E: PerennialError>() -> Retry<E> {
     Retry::fixed(LOSS_ATTEMPTS, RETRY_DELAY).on_built_in(&LOSS_CODES)
 }
 
 pub struct PriceBatch;
-#[horsies::task]
+#[perennial::task]
 impl Task for PriceBatch {
     const NAME: &'static str = "flt07_price_batch";
     type Input = PriceIn;
@@ -209,7 +209,7 @@ impl Task for PriceBatch {
 }
 
 pub struct ReserveStock;
-#[horsies::task]
+#[perennial::task]
 impl Task for ReserveStock {
     const NAME: &'static str = "flt07_reserve_stock";
     type Input = ReserveIn;
@@ -230,7 +230,7 @@ impl Task for ReserveStock {
 }
 
 pub struct PackItem;
-#[horsies::task]
+#[perennial::task]
 impl Task for PackItem {
     const NAME: &'static str = "flt07_pack_item";
     type Input = PackItemIn;
@@ -259,7 +259,7 @@ impl Task for PackItem {
 }
 
 pub struct SealBox;
-#[horsies::task]
+#[perennial::task]
 impl Task for SealBox {
     const NAME: &'static str = "flt07_seal_box";
     type Input = SealIn;
@@ -285,7 +285,7 @@ impl Task for SealBox {
 }
 
 pub struct ShipOrder;
-#[horsies::task]
+#[perennial::task]
 impl Task for ShipOrder {
     const NAME: &'static str = "flt07_ship_order";
     type Input = ShipIn;
@@ -307,7 +307,7 @@ impl Task for ShipOrder {
 }
 
 pub struct Summarize;
-#[horsies::task]
+#[perennial::task]
 impl Task for Summarize {
     const NAME: &'static str = "flt07_summarize";
     type Input = SummaryIn;
@@ -365,7 +365,7 @@ impl DatabaseStepTask for RecordOrderRow {
 }
 
 pub struct PackOrder;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for PackOrder {
     const NAME: &'static str = "flt07_pack_order";
     const VERSION: u16 = 1;
@@ -441,7 +441,7 @@ impl Graph for PackOrder {
 }
 
 pub struct FulfilOrder;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for FulfilOrder {
     const NAME: &'static str = "flt07_fulfil_order";
     const VERSION: u16 = 1;
@@ -509,7 +509,7 @@ impl DurableFunction for FulfilOrder {
 }
 
 pub struct FulfilBatch;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for FulfilBatch {
     const NAME: &'static str = "flt07_fulfil_batch";
     const VERSION: u16 = 1;
@@ -610,30 +610,30 @@ pub type ReserveTaskRef = TaskRunRef<ReserveIn, Reservation, NoError>;
 pub type ShipTaskRef = TaskRunRef<ShipIn, Shipment, NoError>;
 pub type SummaryTaskRef = TaskRunRef<SummaryIn, BatchReport, NoError>;
 
-pub fn fulfil_batch_ref(id: horsies::WorkflowRunId) -> FulfilBatchRef {
+pub fn fulfil_batch_ref(id: perennial::WorkflowRunId) -> FulfilBatchRef {
     FulfilBatch::ref_of(id)
 }
-pub fn fulfil_order_ref(id: horsies::WorkflowRunId) -> FulfilOrderRef {
+pub fn fulfil_order_ref(id: perennial::WorkflowRunId) -> FulfilOrderRef {
     FulfilOrder::ref_of(id)
 }
-pub fn pack_order_ref(id: horsies::WorkflowRunId) -> PackOrderRef {
+pub fn pack_order_ref(id: perennial::WorkflowRunId) -> PackOrderRef {
     PackOrder::ref_of(id)
 }
-pub fn price_task_ref(id: horsies::TaskRunId) -> PriceTaskRef {
+pub fn price_task_ref(id: perennial::TaskRunId) -> PriceTaskRef {
     PriceBatch::ref_of(id)
 }
-pub fn pack_task_ref(id: horsies::TaskRunId) -> PackTaskRef {
+pub fn pack_task_ref(id: perennial::TaskRunId) -> PackTaskRef {
     PackItem::ref_of(id)
 }
-pub fn seal_task_ref(id: horsies::TaskRunId) -> SealTaskRef {
+pub fn seal_task_ref(id: perennial::TaskRunId) -> SealTaskRef {
     SealBox::ref_of(id)
 }
-pub fn reserve_task_ref(id: horsies::TaskRunId) -> ReserveTaskRef {
+pub fn reserve_task_ref(id: perennial::TaskRunId) -> ReserveTaskRef {
     ReserveStock::ref_of(id)
 }
-pub fn ship_task_ref(id: horsies::TaskRunId) -> ShipTaskRef {
+pub fn ship_task_ref(id: perennial::TaskRunId) -> ShipTaskRef {
     ShipOrder::ref_of(id)
 }
-pub fn summary_task_ref(id: horsies::TaskRunId) -> SummaryTaskRef {
+pub fn summary_task_ref(id: perennial::TaskRunId) -> SummaryTaskRef {
     Summarize::ref_of(id)
 }

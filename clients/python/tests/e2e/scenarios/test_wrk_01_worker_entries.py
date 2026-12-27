@@ -9,7 +9,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import helpers_k
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
@@ -94,10 +94,10 @@ def expected_body_starts(batch: Batch) -> dict[tuple[str, str], int]:
     return starts
 
 
-async def order_runs(app: horsies.AsyncHorsies, prog: worker_batch.Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def order_runs(app: perennial.AsyncPerennial, prog: worker_batch.Program, root: perennial.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
-        async def read(node: str = f'order_{order.order_id}') -> horsies.WorkflowRunId | None:
+        async def read(node: str = f'order_{order.order_id}') -> perennial.WorkflowRunId | None:
             return await inv.step_run_id(app, root, node, prog.fulfil_order)
 
         run_id = await wait_until(read, bound=STEP_BOUND, what=f'the run of node order_{order.order_id}')
@@ -128,14 +128,14 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
     async with open_app(prog.definitions, scenario.url) as app:
         worker_id = await live_worker_id(app, worker.pid)
 
-        async def read_live_workers_with_children() -> list[horsies.WorkerFacts] | None:
+        async def read_live_workers_with_children() -> list[perennial.WorkerFacts] | None:
             # The first snapshot of a worker declares its seats before any child process runs.
             health = await app.ops.health()
             # guarantee: X13
-            assert isinstance(health, horsies.Found), health
+            assert isinstance(health, perennial.Found), health
             live = [
                 facts for facts in health.value.workers
-                if isinstance(facts, horsies.WorkerFacts) and facts.state is horsies.WorkerStateCode.LIVE
+                if isinstance(facts, perennial.WorkerFacts) and facts.state is perennial.WorkerStateCode.LIVE
             ]
             # guarantee: L14
             assert len(live) == 1, health
@@ -158,35 +158,35 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
         assert len(direct_children) == WORKER_CHILD_PROCESSES, direct_children
 
         started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         root = started.run
         orders = await order_runs(app, prog, root)
         for order_id in ('o1', 'o2'):
             await wait_for_open_step(
-                app, orders[order_id], horsies.StepKind.WAIT_FOR_FIRST, what=f'order {order_id} waiting for approval'
+                app, orders[order_id], perennial.StepKind.WAIT_FOR_FIRST, what=f'order {order_id} waiting for approval'
             )
             sent = await app.signal(orders[order_id], Approved(approver=APPROVER), match_key=order_id)
-            assert isinstance(sent, horsies.Signaled), f'signal to {order_id}: {sent}'
+            assert isinstance(sent, perennial.Signaled), f'signal to {order_id}: {sent}'
 
         end = await wait_for_end(app, root, bound=STEP_BOUND)
-        assert end == horsies.Completed(expected_report(BATCH)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(expected_report(BATCH)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
 
         order_ends: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for order_id in ('o1', 'o2'):
-            expected = horsies.Completed(Shipment(order_id=order_id, approver=APPROVER))
+            expected = perennial.Completed(Shipment(order_id=order_id, approver=APPROVER))
             order_end = await wait_for_end(app, orders[order_id], bound=STEP_BOUND)
             assert order_end == expected, (order_id, order_end)
-            await inv.check_workflow_end(app, orders[order_id], horsies.RunEndKind.COMPLETED, order_end)
+            await inv.check_workflow_end(app, orders[order_id], perennial.RunEndKind.COMPLETED, order_end)
             node = await app.step(root, f'order_{order_id}', prog.fulfil_order)
-            assert isinstance(node, horsies.Found) and node.value.outcome == expected, node
+            assert isinstance(node, perennial.Found) and node.value.outcome == expected, node
             order_ends[order_id] = order_end
         failed = PackFailed(order_id='o3')
         o3_end = await wait_for_end(app, orders['o3'], bound=STEP_BOUND)
         assert o3_end == failed, o3_end
-        await inv.check_workflow_end(app, orders['o3'], horsies.RunEndKind.FAILED, o3_end)
+        await inv.check_workflow_end(app, orders['o3'], perennial.RunEndKind.FAILED, o3_end)
         node = await app.step(root, 'order_o3', prog.fulfil_order)
-        assert isinstance(node, horsies.Found) and node.value.outcome == failed, node
+        assert isinstance(node, perennial.Found) and node.value.outcome == failed, node
         order_ends['o3'] = o3_end
 
         child_graphs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -197,19 +197,19 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
             child_graphs[order.order_id] = graph
             if order.damaged_item is None:
                 graph_end = await wait_for_end(app, graph, bound=timedelta(0))
-                assert graph_end == horsies.Completed(
+                assert graph_end == perennial.Completed(
                     Packed(order_id=order.order_id, items=order.items)
                 ), (order.order_id, graph_end)
-                await inv.check_workflow_end(app, graph, horsies.RunEndKind.COMPLETED, graph_end)
+                await inv.check_workflow_end(app, graph, perennial.RunEndKind.COMPLETED, graph_end)
             else:
                 graph_end = await app.wait(graph, max_wait=timedelta(0))
-                assert isinstance(graph_end, horsies.NotCompleted) and isinstance(
-                    graph_end.reason, horsies.EndJoinNotMet
+                assert isinstance(graph_end, perennial.NotCompleted) and isinstance(
+                    graph_end.reason, perennial.EndJoinNotMet
                 ), (order.order_id, graph_end)
                 await inv.check_end_reads(
-                    app, graph, horsies.RunEndKind.FAILED,
-                    lambda outcome: isinstance(outcome, horsies.NotCompleted)
-                    and isinstance(outcome.reason, horsies.EndJoinNotMet),
+                    app, graph, perennial.RunEndKind.FAILED,
+                    lambda outcome: isinstance(outcome, perennial.NotCompleted)
+                    and isinstance(outcome.reason, perennial.EndJoinNotMet),
                     subject=f'{order.order_id} pack_order',
                 )
 
@@ -256,20 +256,20 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
         await check_attempts_match_ledger(app, scenario.url, task_runs)
 
         # signals_once, lineage and no_stuck_run.
-        await inv.check_signals_once(app, orders['o1'], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
-        await inv.check_signals_once(app, orders['o2'], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
+        await inv.check_signals_once(app, orders['o1'], [(perennial.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
+        await inv.check_signals_once(app, orders['o2'], [(perennial.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
         await inv.check_signals_once(app, orders['o3'], [])
-        await inv.check_origin(app, root, horsies.SentByCaller())
+        await inv.check_origin(app, root, perennial.SentByCaller())
         for order in BATCH.orders:
             node = await app.step(root, f'order_{order.order_id}', prog.fulfil_order)
-            assert isinstance(node, horsies.Found), node
+            assert isinstance(node, perennial.Found), node
             await inv.check_origin(
                 app, orders[order.order_id],
-                horsies.SentByRun(run_id=root.id, step=node.value.facts.number),
+                perennial.SentByRun(run_id=root.id, step=node.value.facts.number),
             )
             await inv.check_origin(
                 app, child_graphs[order.order_id],
-                horsies.SentByRun(run_id=orders[order.order_id].id, step=2),
+                perennial.SentByRun(run_id=orders[order.order_id].id, step=2),
             )
         await inv.check_no_stuck_run(app)
 
@@ -294,14 +294,14 @@ async def test_wrk_01_every_worker_entry_serves_the_batch_with_interpreter_optio
         assert exit_code == 0, (exit_code, worker.log_tail())
         assert worker.leaked_children() == []
         health_after = await app.ops.health()
-        assert isinstance(health_after, horsies.Found), health_after
+        assert isinstance(health_after, perennial.Found), health_after
         assert {getattr(w, 'pid', None) for w in health_after.value.workers} <= {worker.pid}, health_after
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_wrk_01_repro_cli_children_keep_interpreter_options(scenario: Scenario) -> None:
-    """Smallest reproduction: `horsies worker` with interpreter options must pass them to its child processes."""
+    """Smallest reproduction: `perennial worker` with interpreter options must pass them to its child processes."""
     prog = worker_options_probe.program()
     worker = scenario.workers.start(
         'tests.e2e.scenarios.programs.worker_options_probe:app_shared_async',
@@ -314,9 +314,9 @@ async def test_wrk_01_repro_cli_children_keep_interpreter_options(scenario: Scen
         sent = await when_range_open(
             lambda: app.send(prog.options_probe, worker_options_probe.ProbeIn(label='probe'))
         )
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         end = await wait_for_end(app, sent.run, bound=STEP_BOUND)
-        assert end == horsies.Completed(
+        assert end == perennial.Completed(
             worker_options_probe.Facts(dev_mode=True, warning='default')
         ), end
         assert worker.terminate() == 0

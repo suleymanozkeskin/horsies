@@ -12,8 +12,8 @@ from typing import Any, Final
 import psutil
 import pytest
 
-import horsies
-from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
+import perennial
+from perennial._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.claim_writes import (
@@ -82,23 +82,23 @@ EXPECTED_BULK_ORDER: Final = [('bulk', f'p{priority}') for priority in sorted(SW
 """Inside the bulk queue the step priority decides: priority 1 first."""
 
 
-async def queued_task_steps(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, count: int) -> bool | None:
-    open_tasks = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK]
+async def queued_task_steps(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, count: int) -> bool | None:
+    open_tasks = [s for s in await inv.steps(app, run) if s.kind is perennial.StepKind.TASK]
     return True if len(open_tasks) >= count else None
 
 
 async def queue_of(
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, number: int, definition: horsies.Task[object, object, object]
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, number: int, definition: perennial.Task[object, object, object]
 ) -> str:
     made = await inv.step_run_id(app, run, number, definition)
     # guarantee: C2
     assert made is not None, f'{run.id} step {number} made no run'
     state = await app.state(definition.ref(made))
     # guarantee: C4
-    assert isinstance(state, horsies.Found), state
+    assert isinstance(state, perennial.Found), state
     queue = state.value.queue
     # guarantee: D62p
-    assert isinstance(queue, horsies.OnQueue), queue
+    assert isinstance(queue, perennial.OnQueue), queue
     return str(queue.name)
 
 
@@ -117,7 +117,7 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         # seat is freed and claims in order.
         blocker = await when_range_open(lambda: app.send(prog.tasks['blocker'], StepIn(key='blocker', gate=BLOCKER_GATE)))
         # guarantee: C11
-        assert isinstance(blocker, horsies.Sent), blocker
+        assert isinstance(blocker, perennial.Sent), blocker
 
         async def blocker_holds() -> bool | None:
             return True if ledger.body_starts(scenario.url, 'blocker') else None
@@ -126,7 +126,7 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         sweep = await app.start(prog.sweep, RunIn(label='sweep'))
         rush = await app.start(prog.rush, RunIn(label='rush'))
         # guarantee: D12p
-        assert isinstance(sweep, horsies.Started) and isinstance(rush, horsies.Started), (sweep, rush)
+        assert isinstance(sweep, perennial.Started) and isinstance(rush, perennial.Started), (sweep, rush)
 
         async def everything_queued() -> bool | None:
             if not await queued_task_steps(app, sweep.run, len(SWEEP_PRIORITIES)):
@@ -137,10 +137,10 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
             if len(graphs) != 1:
                 return None
             child_run = graphs[0].run_id
-            assert isinstance(child_run, horsies.WorkflowRunId), graphs
+            assert isinstance(child_run, perennial.WorkflowRunId), graphs
             nodes = [
                 s for s in await inv.steps(app, prog.report_graph.ref(child_run))
-                if s.kind is horsies.StepKind.TASK
+                if s.kind is perennial.StepKind.TASK
             ]
             return True if len(nodes) >= 2 else None
 
@@ -154,8 +154,8 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         ledger.open_gate(scenario.url, BLOCKER_GATE)
         sweep_end = await wait_for_end(app, sweep.run, bound=STEP_BOUND * 2)
         rush_end = await wait_for_end(app, rush.run, bound=STEP_BOUND * 2)
-        assert isinstance(sweep_end, horsies.Completed), f'{sweep_end}: {await describe_run(app, sweep.run)}'
-        assert isinstance(rush_end, horsies.Completed), f'{rush_end}: {await describe_run(app, rush.run)}'
+        assert isinstance(sweep_end, perennial.Completed), f'{sweep_end}: {await describe_run(app, sweep.run)}'
+        assert isinstance(rush_end, perennial.Completed), f'{rush_end}: {await describe_run(app, rush.run)}'
         order = [(s.body, s.key) for s in ledger.body_starts(scenario.url) if s.body != 'blocker']
         position = 0
         for body, keys in EXPECTED_CLAIM_GROUPS:
@@ -167,54 +167,54 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         assert rush_end.value.detail == ','.join(['COMPLETED'] * (URGENT_STEPS + 1)), rush_end
 
         # TaskRunFacts.queue names each step's queue, the child graph's tasks on their own queue.
-        sweep_numbers = [s.number for s in await inv.steps(app, sweep.run) if s.kind is horsies.StepKind.TASK]
+        sweep_numbers = [s.number for s in await inv.steps(app, sweep.run) if s.kind is perennial.StepKind.TASK]
         for number in sweep_numbers:
             assert await queue_of(app, sweep.run, number, prog.tasks['bulk_step']) == BULK_QUEUE
-        urgent_numbers = [s.number for s in await inv.steps(app, rush.run) if s.kind is horsies.StepKind.TASK]
+        urgent_numbers = [s.number for s in await inv.steps(app, rush.run) if s.kind is perennial.StepKind.TASK]
         for number in urgent_numbers:
             assert await queue_of(app, rush.run, number, prog.tasks['urgent_step']) == URGENT_QUEUE
         graphs = await inv.every_workflow_run(app, prog.report_graph)
         assert len(graphs) == 1, graphs
         child_run = graphs[0].run_id
-        assert isinstance(child_run, horsies.WorkflowRunId), graphs
+        assert isinstance(child_run, perennial.WorkflowRunId), graphs
         child = prog.report_graph.ref(child_run)
         for node_id in ('first', 'second'):
             made = await inv.step_run_id(app, child, node_id, prog.tasks['report_task'])
             assert made is not None
             state = await app.state(prog.tasks['report_task'].ref(made))
-            assert isinstance(state, horsies.Found) and str(state.value.queue.name) == REPORTS_QUEUE, state
+            assert isinstance(state, perennial.Found) and str(state.value.queue.name) == REPORTS_QUEUE, state
 
         # queue_pause, compose_end durable>task|deadline_passed: a paused queue lets the deadline of a waiting step
         # pass; the bulk work that was running goes on and finishes.
         single = await app.send(
             prog.tasks['hold_bulk'], StepIn(key='single', gate=SINGLE_HOLD_GATE)
         )
-        assert isinstance(single, horsies.Sent), single
+        assert isinstance(single, perennial.Sent), single
 
         async def single_holds() -> bool | None:
             return True if any(s.key == 'single' for s in ledger.body_starts(scenario.url, 'hold_bulk')) else None
 
         await wait_until(single_holds, bound=STEP_BOUND, what='the running bulk task at its gate')
         paused = await app.queues.pause(BULK_QUEUE, reason='scenario')
-        assert isinstance(paused, horsies.Applied), paused
+        assert isinstance(paused, perennial.Applied), paused
         watch = await app.start(prog.pause_watch, RunIn(label='watch'))
-        assert isinstance(watch, horsies.Started), watch
+        assert isinstance(watch, perennial.Started), watch
         watch_end = await wait_for_end(app, watch.run, bound=STEP_BOUND)
-        assert isinstance(watch_end, horsies.Completed), f'{watch_end}: {await describe_run(app, watch.run)}'
+        assert isinstance(watch_end, perennial.Completed), f'{watch_end}: {await describe_run(app, watch.run)}'
         assert watch_end.value.detail == 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', watch_end
         assert not any(s.key == 'paused' for s in ledger.body_starts(scenario.url, 'bulk')), 'a paused queue began a step'
         assert not any(e.key == 'single' for e in ledger.effects(scenario.url)), 'the running task ended before its gate'
         ledger.open_gate(scenario.url, SINGLE_HOLD_GATE)
-        assert await app.wait(single.run, max_wait=STEP_BOUND) == horsies.Completed(prog_stepped('single'))
+        assert await app.wait(single.run, max_wait=STEP_BOUND) == perennial.Completed(prog_stepped('single'))
         resumed = await app.queues.resume(BULK_QUEUE, reason='scenario')
-        assert isinstance(resumed, horsies.Applied), resumed
+        assert isinstance(resumed, perennial.Applied), resumed
         one_seat.terminate()
 
         # queue_cap_wake_ups: the wake-ups and the steps of a bulk durable together never exceed the bulk cap.
         many = scenario.workers.start(f'tests.e2e.scenarios.programs.queues:app_{mode.value}', name='w-many')
         await live_worker_id(app, many.pid)
         capped = await app.start(prog.capped_fan, RunIn(label='capped'))
-        assert isinstance(capped, horsies.Started), capped
+        assert isinstance(capped, perennial.Started), capped
 
         async def standing(body: str, keys: set[str]) -> int:
             return sum(1 for s in ledger.body_starts(scenario.url, body) if s.key in keys)
@@ -229,12 +229,12 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         assert await standing('hold_bulk', c_keys) == BULK_CAP, 'more bulk steps than the bulk cap run at once'
         ledger.open_gate(scenario.url, FAN_GATE)
         capped_end = await wait_for_end(app, capped.run, bound=STEP_BOUND * 2)
-        assert isinstance(capped_end, horsies.Completed), f'{capped_end}: {await describe_run(app, capped.run)}'
+        assert isinstance(capped_end, perennial.Completed), f'{capped_end}: {await describe_run(app, capped.run)}'
         # The bulk cap bounds wake-ups and steps together: overlay the wake-up intervals of the root with the spans of
         # its four gated steps.
         capped_wake_ups = [
             (e.began_at, e.ended_at)
-            for e in inv.events_of(await inv.history(app, capped.run), horsies.WakeUpEndedEvent)
+            for e in inv.events_of(await inv.history(app, capped.run), perennial.WakeUpEndedEvent)
         ]
         capped_effects = ledger.effect_times(scenario.url, 'hold_bulk')
         capped_spans = [
@@ -249,7 +249,7 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
 
         # cluster_cap_steps: with the gate closed, three steps run in the whole cluster, two of them bulk at most.
         fan = await app.start(prog.cluster_fan, RunIn(label='cluster'))
-        assert isinstance(fan, horsies.Started), fan
+        assert isinstance(fan, perennial.Started), fan
         fan_keys = {f'h{n}' for n in range(1, CLUSTER_FAN_URGENT + 1)} | {f'b{n}' for n in range(1, CLUSTER_FAN_BULK + 1)}
 
         async def standing_fan() -> int:
@@ -266,10 +266,10 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
         assert sum(1 for s in ledger.body_starts(scenario.url, 'hold_bulk') if s.key.startswith('b')) <= BULK_CAP
         ledger.open_gate(scenario.url, CLUSTER_GATE)
         fan_end = await wait_for_end(app, fan.run, bound=STEP_BOUND * 3)
-        assert isinstance(fan_end, horsies.Completed), f'{fan_end}: {await describe_run(app, fan.run)}'
+        assert isinstance(fan_end, perennial.Completed), f'{fan_end}: {await describe_run(app, fan.run)}'
         fan_wake_ups = [
             (e.began_at, e.ended_at)
-            for e in inv.events_of(await inv.history(app, fan.run), horsies.WakeUpEndedEvent)
+            for e in inv.events_of(await inv.history(app, fan.run), perennial.WakeUpEndedEvent)
         ]
         fan_spans: list[tuple[Any, Any]] = []
         for body in ('hold_urgent', 'hold_bulk'):
@@ -312,7 +312,7 @@ async def test_que_01_queues_claim_by_priority_pause_past_a_deadline_and_cap_wak
             (sweep.run, sweep_end), (rush.run, rush_end), (watch.run, watch_end),
             (capped.run, capped_end), (fan.run, fan_end), (child, child_end),
         ):
-            await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, outcome)
+            await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, outcome)
         await check_fresh_app_reads(
             prog.definitions, scenario.url,
             [(sweep.run, sweep_end), (rush.run, rush_end), (watch.run, watch_end), (capped.run, capped_end),
@@ -325,25 +325,25 @@ def prog_stepped(key: str) -> Stepped:
     return Stepped(key=key)
 
 
-def completion_of(key: str) -> horsies.Completed[Stepped]:
-    return horsies.Completed(prog_stepped(key))
+def completion_of(key: str) -> perennial.Completed[Stepped]:
+    return perennial.Completed(prog_stepped(key))
 
 
-async def _graphs(app: horsies.AsyncHorsies, prog: Program) -> str:
+async def _graphs(app: perennial.AsyncPerennial, prog: Program) -> str:
     descriptions: list[str] = []
     for item in await inv.every_workflow_run(app, prog.report_graph):
         child_run = item.run_id
-        assert isinstance(child_run, horsies.WorkflowRunId), item
+        assert isinstance(child_run, perennial.WorkflowRunId), item
         descriptions.append(await describe_run(app, prog.report_graph.ref(child_run)))
     return '; '.join(descriptions)[:1500]
 
 
 async def wait_task_state(
-    app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, code: horsies.TaskRunStateCode, *, what: str
+    app: perennial.AsyncPerennial, run: perennial.AnyTaskRunRef, code: perennial.TaskRunStateCode, *, what: str
 ) -> None:
     async def read() -> bool | None:
         found = await app.state(run)
-        if isinstance(found, horsies.Found) and isinstance(found.value.state, horsies.TaskRunOpen):
+        if isinstance(found, perennial.Found) and isinstance(found.value.state, perennial.TaskRunOpen):
             return True if found.value.state.code is code else None
         return None
 
@@ -358,7 +358,7 @@ async def test_que_01_a_retry_joins_the_claim_order_at_its_new_due_time(scenario
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         first = await when_range_open(lambda: app.send(prog.ordered_retry, qc.ClaimIn(key='a')))
-        assert isinstance(first, horsies.Sent), first
+        assert isinstance(first, perennial.Sent), first
 
         async def first_at_gate() -> bool | None:
             starts = ledger.body_starts(scenario.url, 'claim_order')
@@ -366,13 +366,13 @@ async def test_que_01_a_retry_joins_the_claim_order_at_its_new_due_time(scenario
 
         await wait_until(first_at_gate, bound=STEP_BOUND, what='the first attempt of task a at its gate')
         second = await app.send(prog.ordered_ok, qc.ClaimIn(key='b'))
-        assert isinstance(second, horsies.Sent), second
-        await wait_task_state(app, second.run, horsies.TaskRunStateCode.WAITING, what='task b waiting behind the one seat')
+        assert isinstance(second, perennial.Sent), second
+        await wait_task_state(app, second.run, perennial.TaskRunStateCode.WAITING, what='task b waiting behind the one seat')
         ledger.open_gate(scenario.url, qc.RETRY_GATE)
         first_end = await wait_for_end(app, first.run, bound=STEP_BOUND)
         second_end = await wait_for_end(app, second.run, bound=STEP_BOUND)
-        assert first_end == horsies.Completed(qc.Claimed(key='a')), first_end
-        assert second_end == horsies.Completed(qc.Claimed(key='b')), second_end
+        assert first_end == perennial.Completed(qc.Claimed(key='a')), first_end
+        assert second_end == perennial.Completed(qc.Claimed(key='b')), second_end
         starts = ledger.body_starts(scenario.url, 'claim_order')
         order = [(start.key, start.attempt) for start in starts]
         # guarantee: R5
@@ -391,7 +391,7 @@ async def test_que_01_a_claimed_task_of_a_killed_child_runs_once_with_no_lost_at
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         hold = await when_range_open(lambda: app.send(prog.hold, qc.HoldIn(key='h')))
-        assert isinstance(hold, horsies.Sent), hold
+        assert isinstance(hold, perennial.Sent), hold
 
         async def hold_started() -> list[ledger.BodyStart] | None:
             starts = ledger.body_starts(scenario.url, 'hold')
@@ -399,20 +399,20 @@ async def test_que_01_a_claimed_task_of_a_killed_child_runs_once_with_no_lost_at
 
         hold_starts = await wait_until(hold_started, bound=STEP_BOUND, what='the hold body on the only child')
         quick = await app.send(prog.quick, qc.ClaimIn(key='q'))
-        assert isinstance(quick, horsies.Sent), quick
+        assert isinstance(quick, perennial.Sent), quick
         await wait_task_state(
-            app, quick.run, horsies.TaskRunStateCode.CLAIMED, what='the quick task claimed ahead behind the busy seat'
+            app, quick.run, perennial.TaskRunStateCode.CLAIMED, what='the quick task claimed ahead behind the busy seat'
         )
         before = await app.attempts(quick.run)
-        assert isinstance(before, horsies.Found) and len(before.value) == 1, before
-        assert isinstance(before.value[0], horsies.AttemptOpen) and before.value[0].began_at is None, before
+        assert isinstance(before, perennial.Found) and len(before.value) == 1, before
+        assert isinstance(before.value[0], perennial.AttemptOpen) and before.value[0].began_at is None, before
         psutil.Process(hold_starts[0].pid).kill()
         quick_end = await app.wait(quick.run, max_wait=STEP_BOUND)
-        assert quick_end == horsies.Completed(qc.Claimed(key='q')), quick_end
+        assert quick_end == perennial.Completed(qc.Claimed(key='q')), quick_end
         assert worker.alive(), 'the worker parent died with its isolated child'
         attempts = await inv.attempts(app, quick.run)
-        assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), attempts
-        assert isinstance(attempts[0].end, horsies.AttemptCompleted), attempts
+        assert len(attempts) == 1 and isinstance(attempts[0], perennial.AttemptEnded), attempts
+        assert isinstance(attempts[0].end, perennial.AttemptCompleted), attempts
         # guarantee: R8
         assert attempts[0].claimed_at == before.value[0].claimed_at, 'the kill of another child took the claim away'
         quick_starts = ledger.body_starts(scenario.url, 'quick')
@@ -420,7 +420,7 @@ async def test_que_01_a_claimed_task_of_a_killed_child_runs_once_with_no_lost_at
         inv.check_effects_once(scenario.url, {'quick': {'q'}})
         ledger.open_gate(scenario.url, qc.hold_gate('h'))
         hold_end = await app.wait(hold.run, max_wait=STEP_BOUND)
-        assert hold_end == horsies.Completed(qc.Held(key='h')), hold_end
+        assert hold_end == perennial.Completed(qc.Held(key='h')), hold_end
         inv.check_effects_once(scenario.url, {'quick': {'q'}, 'hold': {'h'}})
         inv.check_body_starts(scenario.url, {('quick', 'q'): 1, ('hold', 'h'): 2})
         worker_exit = worker.terminate()
@@ -453,31 +453,31 @@ async def test_que_01_a_claimed_task_that_no_seat_began_waits_again_after_its_wo
         await send_task(app, prog.hold, qc.HoldIn(key='h'))
         await wait_body_starts(scenario.url, 'hold', 'h', 1)
         quick = await send_task(app, prog.quick, qc.ClaimIn(key='q'))
-        await wait_task_state(app, quick, horsies.TaskRunStateCode.CLAIMED, what='quick claimed ahead of the busy seat')
+        await wait_task_state(app, quick, perennial.TaskRunStateCode.CLAIMED, what='quick claimed ahead of the busy seat')
         (claimed,) = await inv.attempts(app, quick)
         # guarantee: R8
-        assert isinstance(claimed, horsies.AttemptOpen) and claimed.began_at is None, claimed
+        assert isinstance(claimed, perennial.AttemptOpen) and claimed.began_at is None, claimed
 
         # The peer takes no work of the scenario, so the task keeps the state that the loss of the claim gives it.
         match loss:
             case ClaimLoss.WORKER_STOPPED:
                 holder_exit = holder.terminate()
                 assert holder_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (holder_exit, holder.log_tail())
-                holder_state = horsies.WorkerStateCode.STOPPED
+                holder_state = perennial.WorkerStateCode.STOPPED
             case ClaimLoss.LEASE_ENDED:
                 peer = scenario.workers.start(f'{CLAIM_APPS}:app_peer_patient', name='peer')
                 await live_worker_id(app, peer.pid)
                 holder.stop_signal(signal.SIGSTOP)
-                holder_state = horsies.WorkerStateCode.LIVE
+                holder_state = perennial.WorkerStateCode.LIVE
             case ClaimLoss.WORKER_DECLARED_DEAD:
                 peer = scenario.workers.start(f'{CLAIM_APPS}:app_peer', name='peer')
                 await live_worker_id(app, peer.pid)
                 holder.kill_tree()
-                holder_state = horsies.WorkerStateCode.DECLARED_DEAD
-        status = await task_status_within(app, quick, horsies.TaskRunStateCode.WAITING, bound=STEP_BOUND)
+                holder_state = perennial.WorkerStateCode.DECLARED_DEAD
+        status = await task_status_within(app, quick, perennial.TaskRunStateCode.WAITING, bound=STEP_BOUND)
         # guarantee: R8
         # guarantee: R7
-        assert status == horsies.TaskRunOpen(code=horsies.TaskRunStateCode.WAITING), f'{loss.value}: {status}'
+        assert status == perennial.TaskRunOpen(code=perennial.TaskRunStateCode.WAITING), f'{loss.value}: {status}'
         # The state of the holder tells the causes apart: only the reaper needs a dead worker, only the lease a live one.
         assert await worker_state(app, holder_id) is holder_state, f'{loss.value}: another cause gave the task back'
         # guarantee: R8
@@ -489,11 +489,11 @@ async def test_que_01_a_claimed_task_that_no_seat_began_waits_again_after_its_wo
         last = scenario.workers.start(f'{CLAIM_APPS}:app_one_seat', name='last')
         last_id = await live_worker_id(app, last.pid)
         ledger.open_gate(scenario.url, qc.hold_gate('h'))
-        assert await wait_for_end(app, quick, bound=RECOVERY_BOUND) == horsies.Completed(qc.Claimed(key='q'))
+        assert await wait_for_end(app, quick, bound=RECOVERY_BOUND) == perennial.Completed(qc.Claimed(key='q'))
         (attempt,) = await inv.attempts(app, quick)
         # guarantee: R8
-        assert isinstance(attempt, horsies.AttemptEnded) and attempt.number == 1, f'{loss.value}: {attempt}'
-        assert isinstance(attempt.end, horsies.AttemptCompleted) and attempt.worker == last_id, attempt
+        assert isinstance(attempt, perennial.AttemptEnded) and attempt.number == 1, f'{loss.value}: {attempt}'
+        assert isinstance(attempt.end, perennial.AttemptCompleted) and attempt.worker == last_id, attempt
         assert [(s.key, s.attempt) for s in ledger.body_starts(scenario.url, 'quick')] == [('q', 1)]
         assert [(e.key, e.attempt) for e in ledger.effects(scenario.url) if e.effect == 'quick'] == [('q', 1)]
 
@@ -514,7 +514,7 @@ async def test_que_01_a_late_release_does_not_touch_a_row_that_another_worker_cl
             begun = await send_task(app, prog.quick_gated, qc.ClaimIn(key='begun'))
             claimed = await send_task(app, prog.quick_gated, qc.ClaimIn(key='claimed'))
             for task in (begun, claimed):
-                await wait_task_state(app, task, horsies.TaskRunStateCode.CLAIMED, what=f'{task.id} claimed by W1')
+                await wait_task_state(app, task, perennial.TaskRunStateCode.CLAIMED, what=f'{task.id} claimed by W1')
             held_by_w1 = [attempt_claim(scenario.url, task) for task in (begun, claimed)]
             assert [claim.state for claim in held_by_w1] == [ClaimState.CLAIMED, ClaimState.CLAIMED], held_by_w1
 
@@ -537,7 +537,7 @@ async def test_que_01_a_late_release_does_not_touch_a_row_that_another_worker_cl
             last_beat = (await worker_facts(app, w1_id)).last_beat_at
             count_calls_of_new_sessions(scenario.url)
             outage.end()
-            assert await state_at_next_beat(app, w1_id, last_beat) is horsies.WorkerStateCode.LIVE
+            assert await state_at_next_beat(app, w1_id, last_beat) is perennial.WorkerStateCode.LIVE
             w1_exit = w1.terminate()
             assert w1_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (w1_exit, w1.log_tail())
 
@@ -553,11 +553,11 @@ async def test_que_01_a_late_release_does_not_touch_a_row_that_another_worker_cl
             for gate in (qc.hold_gate('h'), qc.quick_gate('begun'), qc.quick_gate('claimed')):
                 ledger.open_gate(scenario.url, gate)
             for task, key in ((begun, 'begun'), (claimed, 'claimed')):
-                assert await wait_for_end(app, task, bound=RECOVERY_BOUND) == horsies.Completed(qc.Claimed(key=key))
+                assert await wait_for_end(app, task, bound=RECOVERY_BOUND) == perennial.Completed(qc.Claimed(key=key))
                 (attempt,) = await inv.attempts(app, task)
-                assert isinstance(attempt, horsies.AttemptEnded) and attempt.number == 1, attempt
-                assert isinstance(attempt.end, horsies.AttemptCompleted) and attempt.worker == w2_id, attempt
-            assert await wait_for_end(app, hold, bound=RECOVERY_BOUND) == horsies.Completed(qc.Held(key='h'))
+                assert isinstance(attempt, perennial.AttemptEnded) and attempt.number == 1, attempt
+                assert isinstance(attempt.end, perennial.AttemptCompleted) and attempt.worker == w2_id, attempt
+            assert await wait_for_end(app, hold, bound=RECOVERY_BOUND) == perennial.Completed(qc.Held(key='h'))
             inv.check_effects_once(scenario.url, {'quick_gated': {'begun', 'claimed'}, 'hold': {'h'}})
             inv.check_body_starts(
                 scenario.url, {('quick_gated', 'begun'): 1, ('quick_gated', 'claimed'): 1, ('hold', 'h'): 2}
@@ -585,7 +585,7 @@ async def test_que_01_a_worker_that_claims_a_task_again_uses_only_its_new_claim(
             hold = await send_task(app, prog.hold, qc.HoldIn(key='h'))
             await wait_body_starts(scenario.url, 'hold', 'h', 1)
             task = await send_task(app, prog.quick_gated, qc.ClaimIn(key='q'))
-            await wait_task_state(app, task, horsies.TaskRunStateCode.CLAIMED, what='the task claimed ahead of the busy seat')
+            await wait_task_state(app, task, perennial.TaskRunStateCode.CLAIMED, what='the task claimed ahead of the busy seat')
             lost = await lose_claim_in_outage(app, scenario.url, outage, w1_id, task)
 
             # The release of the lost claim while the seat of W1 is busy: the task waits, or W1 holds it again.
@@ -608,14 +608,14 @@ async def test_que_01_a_worker_that_claims_a_task_again_uses_only_its_new_claim(
             assert release.after == release.before, 'the refused release changed the row while the body ran'
 
             ledger.open_gate(scenario.url, qc.quick_gate('q'))
-            assert await wait_for_end(app, task, bound=STEP_BOUND) == horsies.Completed(qc.Claimed(key='q'))
+            assert await wait_for_end(app, task, bound=STEP_BOUND) == perennial.Completed(qc.Claimed(key='q'))
             starts = [(start.key, start.attempt) for start in ledger.body_starts(scenario.url, 'quick_gated')]
             assert starts == [('q', 1)], f'the body of the task ran {len(starts)} times'
             (attempt,) = await inv.attempts(app, task)
-            assert isinstance(attempt, horsies.AttemptEnded) and attempt.worker == w1_id, attempt
+            assert isinstance(attempt, perennial.AttemptEnded) and attempt.worker == w1_id, attempt
             assert (attempt.number, attempt.claims) == (1, 2), attempt
-            assert isinstance(attempt.end, horsies.AttemptCompleted), attempt
-            assert await wait_for_end(app, hold, bound=STEP_BOUND) == horsies.Completed(qc.Held(key='h'))
+            assert isinstance(attempt.end, perennial.AttemptCompleted), attempt
+            assert await wait_for_end(app, hold, bound=STEP_BOUND) == perennial.Completed(qc.Held(key='h'))
             inv.check_effects_once(scenario.url, {'quick_gated': {'q'}, 'hold': {'h'}})
             inv.check_body_starts(scenario.url, {('quick_gated', 'q'): 1, ('hold', 'h'): 1})
             assert w1.alive(), w1.log_tail()
@@ -641,7 +641,7 @@ async def test_que_01_a_worker_does_not_begin_a_task_that_another_worker_claimed
             holds = [await send_task(app, prog.hold, qc.HoldIn(key='w1'))]
             await wait_body_starts(scenario.url, 'hold', 'w1', 1)
             task = await send_task(app, prog.quick, qc.ClaimIn(key='q'))
-            await wait_task_state(app, task, horsies.TaskRunStateCode.CLAIMED, what='the task claimed by W1')
+            await wait_task_state(app, task, perennial.TaskRunStateCode.CLAIMED, what='the task claimed by W1')
             lost = attempt_claim(scenario.url, task)
 
             # W1 is cut off, and W2 starts with two tasks to claim: one for its seat, one for the first of its two places.
@@ -664,9 +664,9 @@ async def test_que_01_a_worker_does_not_begin_a_task_that_another_worker_claimed
             # W1 is back. W2 has no place left, so W1 claims the next task, behind its lost claim.
             last_beat = (await worker_facts(app, w1_id)).last_beat_at
             outage.end()
-            assert await state_at_next_beat(app, w1_id, last_beat) is horsies.WorkerStateCode.LIVE
+            assert await state_at_next_beat(app, w1_id, last_beat) is perennial.WorkerStateCode.LIVE
             next_task = await send_task(app, prog.quick, qc.ClaimIn(key='next'))
-            await wait_task_state(app, next_task, horsies.TaskRunStateCode.CLAIMED, what='the next task claimed by W1')
+            await wait_task_state(app, next_task, perennial.TaskRunStateCode.CLAIMED, what='the next task claimed by W1')
             assert attempt_claim(scenario.url, next_task).worker_id == lost.worker_id
 
             # The seat of W1 gets free. W1 begins its oldest claim first, the lost one, so the database answered that begin
@@ -680,11 +680,11 @@ async def test_que_01_a_worker_does_not_begin_a_task_that_another_worker_claimed
 
             ledger.open_gate(scenario.url, qc.hold_gate('w2'))
             for run, key in ((task, 'q'), (filler, 'filler'), (next_task, 'next')):
-                assert await wait_for_end(app, run, bound=STEP_BOUND) == horsies.Completed(qc.Claimed(key=key))
+                assert await wait_for_end(app, run, bound=STEP_BOUND) == perennial.Completed(qc.Claimed(key=key))
             for run, key in zip(holds, ('w1', 'w2'), strict=True):
-                assert await wait_for_end(app, run, bound=STEP_BOUND) == horsies.Completed(qc.Held(key=key))
+                assert await wait_for_end(app, run, bound=STEP_BOUND) == perennial.Completed(qc.Held(key=key))
             (attempt,) = await inv.attempts(app, task)
-            assert isinstance(attempt, horsies.AttemptEnded) and attempt.worker == w2_id, attempt
+            assert isinstance(attempt, perennial.AttemptEnded) and attempt.worker == w2_id, attempt
             assert (attempt.number, attempt.claims) == (1, 2), attempt
             inv.check_effects_once(scenario.url, {'quick': {'q', 'filler', 'next'}, 'hold': {'w1', 'w2'}})
             inv.check_body_starts(

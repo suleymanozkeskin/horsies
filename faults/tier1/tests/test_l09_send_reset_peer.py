@@ -1,10 +1,10 @@
 """Fault Row L9: Network drop (``reset_peer``) on producer ``send()`` / ``send_keyed()``.
 
-Routes a dedicated producer ``AsyncHorsies`` instance (``pool_size=1``,
+Routes a dedicated producer ``AsyncPerennial`` instance (``pool_size=1``,
 ``give_up_after=timedelta(0)``) through an in-process PostgreSQL wire-protocol
 proxy targeting ``postgres:5432`` that injects a real TCP ``RST``
 (``SO_LINGER=(1, 0)``) on the downstream ``ReadyForQuery('I')`` reply right
-after ``INSERT INTO horsies.horsies_task_runs`` commits (in 0.9.0, a cold send
+after ``INSERT INTO perennial.perennial_task_runs`` commits (in 0.9.0, a cold send
 issues read-only lookups such as ``wire_retention_period_class`` before the
 write, so an untargeted Toxiproxy RST drops a read instead of the commit reply).
 
@@ -33,7 +33,7 @@ from uuid import UUID
 
 import pytest
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance
 from faults.tier1.harness.invariants import ExitExpectation
@@ -48,7 +48,7 @@ from faults.tier1.tests.conftest import FaultEnv
 
 TASK_TERMINAL_TIMEOUT_S: Final = 30.0
 KEY_KEEP: Final = timedelta(hours=1)
-_WRITE_MARKER: Final = b'INSERT INTO horsies.horsies_task_runs'
+_WRITE_MARKER: Final = b'INSERT INTO perennial.perennial_task_runs'
 
 
 class _PostCommitRstProxy:
@@ -198,9 +198,9 @@ class _PostCommitRstProxy:
 
 def _proxy_db_url(base_db_url: str, port: int) -> str:
     parsed = urllib.parse.urlsplit(base_db_url)
-    user = parsed.username or 'horsies'
-    password = parsed.password or 'horsies'
-    path = parsed.path or '/horsies_faults'
+    user = parsed.username or 'perennial'
+    password = parsed.password or 'perennial'
+    path = parsed.path or '/perennial_faults'
     query = parsed.query
     netloc = f'{user}:{password}@127.0.0.1:{port}'
     return urllib.parse.urlunsplit(('postgresql', netloc, path, query, ''))
@@ -219,15 +219,15 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
     )
     await proxy.start()
 
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         instance.definitions,
-        database=horsies.Database(
+        database=perennial.Database(
             url=_proxy_db_url(fault_env.producer_proxy_db_url, proxy.port),
             pool_size=1,
         ),
         give_up_after=timedelta(0),
     )
-    assert isinstance(created, horsies.Ok), f'l9_app create failed: {created!r}'
+    assert isinstance(created, perennial.Ok), f'l9_app create failed: {created!r}'
     l9_app = created.value
 
     tracked_task_ids: list[str] = []
@@ -236,7 +236,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         fault_env.clear_fault_injected()
         proxy.disarm()
         w = await l9_app.send(instance.fault_echo, {'label': f'l9_warmup_{tag}'})
-        assert isinstance(w, horsies.Sent), f'Warmup send failed: {w!r}'
+        assert isinstance(w, perennial.Sent), f'Warmup send failed: {w!r}'
         tid = db_uuid_of(w.run)
         tracked_task_ids.append(tid)
         await wait_tasks_detail(
@@ -250,7 +250,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         await _warmup('9a')
         label_9a = f'l9a_{uuid.uuid4().hex[:8]}'
         key_9a = f'idem_{uuid.uuid4().hex[:12]}'
-        once_9a = horsies.Once(key_9a, keep=KEY_KEEP)
+        once_9a = perennial.Once(key_9a, keep=KEY_KEEP)
         before_9a = set(await list_task_ids_by_name(instance.app, task_name='fault_l9_echo_9a'))
         proxy.arm_next_write_rst()
         fault_env.mark_fault_injected('L9 9A post-commit downstream RST on send_keyed()')
@@ -261,7 +261,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         )
         proxy.disarm()
 
-        assert isinstance(res_9a_1, horsies.MaybeKeyedSent), (
+        assert isinstance(res_9a_1, perennial.MaybeKeyedSent), (
             f'Expected MaybeKeyedSent on downstream RST (9A), got {res_9a_1!r}'
         )
         after_rst_9a = set(await list_task_ids_by_name(instance.app, task_name='fault_l9_echo_9a'))
@@ -272,13 +272,13 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
             {'label': label_9a},
             key=once_9a,
         )
-        assert isinstance(res_9a_2, (horsies.Sent, horsies.AlreadySent)), f'9A repeat keyed send failed: {res_9a_2!r}'
+        assert isinstance(res_9a_2, (perennial.Sent, perennial.AlreadySent)), f'9A repeat keyed send failed: {res_9a_2!r}'
         res_9a_3 = await l9_app.send_keyed(
             instance.fault_l9_echo_9a,
             {'label': label_9a},
             key=once_9a,
         )
-        assert isinstance(res_9a_3, horsies.AlreadySent), f'9A third keyed send failed: {res_9a_3!r}'
+        assert isinstance(res_9a_3, perennial.AlreadySent), f'9A third keyed send failed: {res_9a_3!r}'
         id_9a_2 = db_uuid_of(res_9a_2.run)
         id_9a_3 = db_uuid_of(res_9a_3.run)
         same_id_9a = id_9a_2 == id_9a_3
@@ -298,7 +298,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
                 {'label': label_9a},
                 key=once_9a,
             )
-            assert isinstance(replayed, horsies.AlreadySent), (
+            assert isinstance(replayed, perennial.AlreadySent), (
                 f'INV-6 replay probe failed for {key_9a}: {replayed!r}'
             )
             return db_uuid_of(replayed.run)
@@ -318,14 +318,14 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         res_9b_1 = await l9_app.send(instance.fault_l9_echo_9b, {'label': label_9b})
         proxy.disarm()
 
-        assert isinstance(res_9b_1, horsies.MaybeSent), (
+        assert isinstance(res_9b_1, perennial.MaybeSent), (
             f'Expected MaybeSent on downstream RST (9B), got {res_9b_1!r}'
         )
         after_rst_9b = set(await list_task_ids_by_name(instance.app, task_name='fault_l9_echo_9b'))
         committed_before_rst_9b = len(after_rst_9b - before_9b) > 0
 
         res_9b_2 = await l9_app.repeat(res_9b_1)
-        assert isinstance(res_9b_2, horsies.Sent), f'9B repeat failed: {res_9b_2!r}'
+        assert isinstance(res_9b_2, perennial.Sent), f'9B repeat failed: {res_9b_2!r}'
 
         ids_9b = await list_task_ids_by_name(instance.app, task_name='fault_l9_echo_9b')
         await wait_tasks_detail(
@@ -345,14 +345,14 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         res_9c_1 = await l9_app.send(instance.fault_l9_echo_9c, {'label': label_9c})
         proxy.disarm()
 
-        assert isinstance(res_9c_1, horsies.MaybeSent), (
+        assert isinstance(res_9c_1, perennial.MaybeSent), (
             f'Expected MaybeSent on downstream RST (9C), got {res_9c_1!r}'
         )
         after_rst_9c = set(await list_task_ids_by_name(instance.app, task_name='fault_l9_echo_9c'))
         committed_before_rst_9c = len(after_rst_9c - before_9c) > 0
 
         res_9c_2 = await l9_app.send(instance.fault_l9_echo_9c, {'label': label_9c})
-        assert isinstance(res_9c_2, horsies.Sent), f'9C fresh unkeyed send failed: {res_9c_2!r}'
+        assert isinstance(res_9c_2, perennial.Sent), f'9C fresh unkeyed send failed: {res_9c_2!r}'
 
         ids_9c = await list_task_ids_by_name(instance.app, task_name='fault_l9_echo_9c')
         await wait_tasks_detail(

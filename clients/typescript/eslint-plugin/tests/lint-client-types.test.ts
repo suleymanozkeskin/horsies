@@ -37,7 +37,7 @@ function readdirSyncSafe(dir: string): string[] {
   return readdirSync(dir);
 }
 
-describe("horsies/no-dropped-result on the real client types", () => {
+describe("perennial/no-dropped-result on the real client types", () => {
   it("reports the lines that shape test N3 marks `// expect:` and nothing else", async () => {
     const file = path.join(SPEC_ROOT, "tests/typescript/shape/n3-dropped-outcome.ts");
     const reports = await lintFiles([file, path.join(SPEC_ROOT, "tests/typescript/shape/fixture.ts")]);
@@ -57,7 +57,7 @@ describe("horsies/no-dropped-result on the real client types", () => {
   });
 
   it("reports a planted `void <outcome>` and a planted `app.send(...)` statement in a program", async () => {
-    const tmp = mkdtempSync(path.join(os.tmpdir(), "horsies-planted-"));
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "perennial-planted-"));
 
     try {
       cpSync(path.join(PROGRAMS, "quick_start"), tmp, { recursive: true });
@@ -66,9 +66,9 @@ describe("horsies/no-dropped-result on the real client types", () => {
       writeFileSync(
         planted,
         [
-          'import type { Horsies } from "horsies";',
+          'import type { Perennial } from "perennial-engine";',
           'import { sendWelcomeEmail } from "./tasks";',
-          "export async function planted(app: Horsies): Promise<void> {",
+          "export async function planted(app: Perennial): Promise<void> {",
           '  const input = { userName: "a", emailAddress: "b" };',
           "  await app.send(sendWelcomeEmail, input);",
           "  void (await app.send(sendWelcomeEmail, input));",

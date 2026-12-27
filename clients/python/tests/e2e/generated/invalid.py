@@ -5,7 +5,7 @@
 A mutation takes a valid generated `Graph` and gives a graph with ONE defect. The same mutated graph meets the engine at two
 places, and each place has its own expectation:
 
-- **check and create:** the mutated graph is the `check_inputs` of the palette graph. `horsies.check` and
+- **check and create:** the mutated graph is the `check_inputs` of the palette graph. `perennial.check` and
   `TestRuntime.create` refuse it with `CheckProblemCode` values (`CheckExpectation`).
 - **start:** the mutated graph is the input of a run on the VALID palette. The start is accepted; the first wake-up builds
   the graph, the core refuses the build and quarantines the run (`GRAPH_BUILD_REFUSED` with the `GraphValidationProblem`
@@ -29,7 +29,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Callable, Final, Literal
 
-import horsies
+import perennial
 from tests.e2e.generated.bounds import IDLE_STEPS
 from tests.e2e.generated.case import (
     AllOf,
@@ -60,14 +60,14 @@ from tests.e2e.scenarios import ledger
 
 @dataclass(frozen=True, slots=True)
 class Refuses:
-    """`horsies.check` and `create` refuse with exactly these `CheckProblemCode` values (a set: one code can repeat)."""
+    """`perennial.check` and `create` refuse with exactly these `CheckProblemCode` values (a set: one code can repeat)."""
 
     codes: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
 class Panics:
-    """Open defect: `horsies.check` raises a `HorsiesDefect` that says `the core panicked`, because the core routes this
+    """Open defect: `perennial.check` raises a `PerennialDefect` that says `the core panicked`, because the core routes this
     problem as a client defect (`route_of` gives `ClientDefect`) while the Python builder can make it. `reason` names the
     defect. When the check gives a code, the test fails and the expectation becomes `Refuses`."""
 
@@ -76,7 +76,7 @@ class Panics:
 
 @dataclass(frozen=True, slots=True)
 class Passes:
-    """`horsies.check` and `create` accept the program. `findings`: the codes of the findings that the passed check lists
+    """`perennial.check` and `create` accept the program. `findings`: the codes of the findings that the passed check lists
     (exact set; a finding does not refuse the program)."""
 
     findings: frozenset[str] = frozenset()
@@ -465,7 +465,7 @@ GRAPH_MUTATIONS: Final[tuple[GraphMutation, ...]] = (
 
 
 def generated_graphs(count: int) -> tuple[tuple[int, Graph], ...]:
-    """The first `count` seeds (from 1) whose generated case has a graph as its root program that `horsies check` accepts,
+    """The first `count` seeds (from 1) whose generated case has a graph as its root program that `perennial check` accepts,
     with that graph. Each graph is valid (`validate`), so a run of it starts; the check also refuses an `ended()` that has no
     effect (`has_an_ended_member_with_no_effect`). The seeds are the generator's, never invented here."""
     found: list[tuple[int, Graph]] = []
@@ -530,7 +530,7 @@ MODE: Final = 'isolated'
 
 
 def palette_checking(graph: Graph, other_targets_without: frozenset[str]) -> Palette:
-    """The palette whose graph builds `graph` in `horsies check`."""
+    """The palette whose graph builds `graph` in `perennial check`."""
     return palette_with(MODE, (run_input(graph),), other_targets_without)
 
 
@@ -541,21 +541,21 @@ def palette_starting(other_targets_without: frozenset[str]) -> Palette:
 
 @dataclass(frozen=True, slots=True)
 class CheckRefused:
-    """What `horsies.check` or `create` gave: a refusal with these codes."""
+    """What `perennial.check` or `create` gave: a refusal with these codes."""
 
     codes: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
 class CheckPanicked:
-    """`horsies.check` raised a `HorsiesDefect` that says the core panicked."""
+    """`perennial.check` raised a `PerennialDefect` that says the core panicked."""
 
     detail: str
 
 
 @dataclass(frozen=True, slots=True)
 class CheckPassed:
-    """`horsies.check` accepted the program; `findings` are the codes of the findings it lists."""
+    """`perennial.check` accepted the program; `findings` are the codes of the findings it lists."""
 
     findings: frozenset[str]
 
@@ -563,20 +563,20 @@ class CheckPassed:
 CheckObserved = CheckRefused | CheckPanicked | CheckPassed
 
 
-def observe_check(definitions: horsies.Definitions) -> CheckObserved:
-    """Runs `horsies.check`. A `HorsiesDefect` that says `the core panicked` is data (an open defect); any other
+def observe_check(definitions: perennial.Definitions) -> CheckObserved:
+    """Runs `perennial.check`. A `PerennialDefect` that says `the core panicked` is data (an open defect); any other
     exception is a defect of the test and rises."""
     try:
-        checked = horsies.check(definitions)
-    except horsies.HorsiesDefect as defect:
+        checked = perennial.check(definitions)
+    except perennial.PerennialDefect as defect:
         assert 'core panicked' in str(defect), f'a defect of another kind: {defect}'
         return CheckPanicked(str(defect))
     match checked:
-        case horsies.Ok(value=passed):
+        case perennial.Ok(value=passed):
             return CheckPassed(frozenset(finding.code.value for finding in passed.findings))
-        case horsies.Err(error=horsies.InvalidConfig() as invalid):
+        case perennial.Err(error=perennial.InvalidConfig() as invalid):
             return CheckRefused(frozenset(problem.code.value for problem in invalid.problems))
-    raise AssertionError(f'horsies.check gave {checked!r}')
+    raise AssertionError(f'perennial.check gave {checked!r}')
 
 
 BUILD_PROBLEM: Final = re.compile(r'^(?P<code>[A-Z_]+): ')
@@ -620,18 +620,18 @@ class StartRuntime:
 
     def __init__(self, url: str) -> None:
         self._url = url
-        self._open: tuple[frozenset[str], Palette, horsies.TestRuntime] | None = None
+        self._open: tuple[frozenset[str], Palette, perennial.TestRuntime] | None = None
         self.created = 0
 
-    async def of(self, other_targets_without: frozenset[str]) -> tuple[Palette, horsies.TestRuntime]:
+    async def of(self, other_targets_without: frozenset[str]) -> tuple[Palette, perennial.TestRuntime]:
         """The palette whose graph version does not list `other_targets_without`, and its runtime."""
         if self._open is not None and self._open[0] == other_targets_without:
             return self._open[1], self._open[2]
         await self.close()
         pal = palette_starting(other_targets_without)
         os.environ[ledger.DATABASE_URL_VARIABLE] = self._url
-        created = await horsies.TestRuntime.create(pal.definitions, url=self._url)
-        assert isinstance(created, horsies.Ok), f'the valid palette was refused: {created!r}'
+        created = await perennial.TestRuntime.create(pal.definitions, url=self._url)
+        assert isinstance(created, perennial.Ok), f'the valid palette was refused: {created!r}'
         self._open = (other_targets_without, pal, created.value)
         self.created += 1
         return pal, created.value
@@ -648,31 +648,31 @@ async def observe_start(graph: Graph, other_targets_without: frozenset[str], run
     pal, runtime = await runtimes.of(other_targets_without)
     started = await runtime.app.start(pal.workflows.graph, run_input(graph))
     match started:
-        case horsies.NotStarted(reason=horsies.DeployError(code=code)):
+        case perennial.NotStarted(reason=perennial.DeployError(code=code)):
             return StartRefused(code.value)
-        case horsies.Started():
+        case perennial.Started():
             await _step_until_idle(runtime)
             return await _state_of(runtime, started.run)
         case _:
             raise AssertionError(f'app.start gave {started!r}')
 
 
-async def _step_until_idle(runtime: horsies.TestRuntime) -> None:
+async def _step_until_idle(runtime: perennial.TestRuntime) -> None:
     for _ in range(IDLE_STEPS):
         stepped = await runtime.run_next()
-        assert isinstance(stepped, horsies.Ok), f'test_runtime.step: {stepped!r}'
+        assert isinstance(stepped, perennial.Ok), f'test_runtime.step: {stepped!r}'
         if not stepped.value:
             return
     raise AssertionError(f'the engine did not go idle in {IDLE_STEPS} steps')
 
 
 async def _state_of(
-    runtime: horsies.TestRuntime, run: horsies.GraphRunRef[object, object]
+    runtime: perennial.TestRuntime, run: perennial.GraphRunRef[object, object]
 ) -> StartedQuarantined | StartedNotQuarantined:
     read = await runtime.app.state(run)
-    assert isinstance(read, horsies.Found), f'app.state: {read!r}'
+    assert isinstance(read, perennial.Found), f'app.state: {read!r}'
     state = read.value.state
-    if isinstance(state, horsies.WorkflowRunQuarantined):
+    if isinstance(state, perennial.WorkflowRunQuarantined):
         return StartedQuarantined(state.quarantine.reason.value, state.quarantine.detail)
     return StartedNotQuarantined()
 

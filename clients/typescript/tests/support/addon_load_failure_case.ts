@@ -1,12 +1,12 @@
 // A child process of `native_addon_load_failure.test.ts`: the first load of the process is a failed one, and the call
 // layer takes the addon. It writes the name, the code and the message of what the call throws as one JSON line.
 
-import { callAddon } from "../../horsies/src/native/call/callback.ts";
-import { keptLoad } from "../../horsies/src/native/load.ts";
+import { callAddon } from "../../perennial/src/native/call/callback.ts";
+import { keptLoad } from "../../perennial/src/native/load.ts";
 
 keptLoad(() => ({
   kind: "loadFailed",
-  source: { kind: "devBuild", path: "/builds/horsies.node" },
+  source: { kind: "devBuild", path: "/builds/perennial.node" },
   cause: "no such file",
 }));
 

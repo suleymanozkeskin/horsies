@@ -80,7 +80,7 @@ const POOL_SERVING_AT_START: PoolAtFailure = PoolAtFailure {
 /// A Python child closes its task loop after the stop frame within 7 s:
 /// `LOOP_CLOSE_TIMEOUT_S` (5 s), then `ASYNCGEN_SHUTDOWN_MIN_TIMEOUT_S` and
 /// `EXECUTOR_SHUTDOWN_MIN_TIMEOUT_S` (1 s each) of
-/// `clients/python/horsies/core/worker/task_loop.py`. The Python test
+/// `clients/python/perennial/core/worker/task_loop.py`. The Python test
 /// `clients/python/tests/unit/test_task_loop.py::TestClose::test_close_steps_end_before_the_parent_kills_the_child`
 /// pins that sum. The parent waits longer for the exit, so it does not kill
 /// a child that is still closing.
@@ -691,7 +691,7 @@ async fn the_child_gets_its_socket_end_and_the_buffer_sizes() {
 
 /// Set only in the process that the standard stream tests start: the name
 /// of its [`ProbeForm`].
-const STANDARD_STREAMS_PROBE_ENV: &str = "HORSIES_TEST_SPAWNER_STANDARD_STREAMS_PROBE";
+const STANDARD_STREAMS_PROBE_ENV: &str = "PERENNIAL_TEST_SPAWNER_STANDARD_STREAMS_PROBE";
 const STANDARD_STREAMS_PROBE_TEST: &str =
     "worker::executor::supervisor::tests::standard_streams_probe";
 /// The lines that the child of the probe writes to its standard output and
@@ -1005,7 +1005,7 @@ async fn a_child_does_not_hold_the_waker_pipe_of_the_spawner() {
 async fn a_program_that_does_not_exist_is_a_spawn_failure() {
     let spawner = Spawner::start().unwrap();
     let command = ChildCommand {
-        program: "/nonexistent/horsies-child".into(),
+        program: "/nonexistent/perennial-child".into(),
         args: Vec::new(),
     };
     assert!(matches!(

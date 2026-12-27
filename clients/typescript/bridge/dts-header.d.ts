@@ -1,4 +1,4 @@
-/* The declarations of the native addon of horsies, written by `napi build`. */
+/* The declarations of the native addon of Perennial, written by `napi build`. */
 /* eslint-disable */
 
 /** The answer of every addon function: its value, or why it threw. */

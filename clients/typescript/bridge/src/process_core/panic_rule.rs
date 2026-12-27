@@ -209,7 +209,7 @@ pub fn report_defect(code: String, message: String) -> Envelope<DefectAnswer> {
     sync_call("report_defect", || match panic_rule() {
         PanicRule::StopCore => Envelope::Value(DefectAnswer::Throw),
         PanicRule::AbortProcess => {
-            let what = format!("defect {code} of the horsies package: {message}");
+            let what = format!("defect {code} of the Perennial package: {message}");
             write_abort_line(&what);
             let answer = match LEVELS.enabled(LoggerName::Bridge, RecordLevel::Error) {
                 true => DefectAnswer::AbortWithRecord {
@@ -270,7 +270,7 @@ pub fn background_task_panicked(report: PanicReport) {
 fn write_abort_line(what: &str) {
     let _write_failure_ignored = writeln!(
         std::io::stderr(),
-        "horsies: worker process {} aborts: {what}",
+        "perennial: worker process {} aborts: {what}",
         std::process::id()
     );
 }
@@ -315,7 +315,7 @@ fn flush_log_before_abort(log: &LogBridge) {
     };
     let _write_failure_ignored = writeln!(
         std::io::stderr(),
-        "horsies: {unsent} did not reach the log sink before the abort"
+        "perennial: {unsent} did not reach the log sink before the abort"
     );
 }
 
@@ -380,12 +380,12 @@ mod tests {
     use super::*;
     use crate::process_core::runtime::{core_for_call, core_status, pure_call_refusal};
     use crate::process_core::runtime::{task_child_core_state, CallRefusal, CoreStatus};
-    use horsies_core::host::{HostCoreState, HostCoreStop};
+    use perennial_core::host::{HostCoreState, HostCoreStop};
 
     /// The child test to run, set in the environment of a child process. The
     /// panic rule and the core are per process, so the tests that set them
     /// run in a child process of the test binary.
-    const CHILD_TEST_ENV: &str = "HORSIES_TYPESCRIPT_PROCESS_CORE_CHILD_TEST";
+    const CHILD_TEST_ENV: &str = "PERENNIAL_TYPESCRIPT_PROCESS_CORE_CHILD_TEST";
 
     /// The abort signal number on Linux and macOS.
     const SIGABRT: i32 = 6;
@@ -434,7 +434,7 @@ mod tests {
         stderr
             .lines()
             .rev()
-            .find(|line| line.contains(" ERROR horsies.bridge "))
+            .find(|line| line.contains(" ERROR perennial.bridge "))
             .unwrap_or_default()
     }
 
@@ -501,7 +501,7 @@ mod tests {
         assert_eq!(output.status.signal(), Some(SIGABRT), "{stderr}");
         assert!(
             last_bridge_line(&stderr).contains(
-                "the worker process aborts: defect CLIENT_DEFECT of the horsies package: \
+                "the worker process aborts: defect CLIENT_DEFECT of the Perennial package: \
                  taskId: a UUID"
             ),
             "{stderr}"
@@ -604,12 +604,12 @@ mod tests {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(80), "{stderr}");
         assert!(
-            stderr.contains("horsies: the core stopped in process "),
+            stderr.contains("perennial: the core stopped in process "),
             "{stderr}"
         );
         assert!(
             stderr.contains(
-                "horsies: At a core call of this child: the core of this child stopped after a \
+                "perennial: At a core call of this child: the core of this child stopped after a \
                  panic in a core background task (thread rule-test-task: "
             ),
             "{stderr}"

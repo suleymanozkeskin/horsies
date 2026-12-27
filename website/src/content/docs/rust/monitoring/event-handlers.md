@@ -14,7 +14,7 @@ read its unread events with a position.
 ## Local Notice Handler
 
 ```rust
-use horsies::{Client, FeedEvent, Telemetry};
+use perennial::{Client, FeedEvent, Telemetry};
 
 pub fn install_notice_handler(app: &Client) {
     app.ops().on_notice(|event: &FeedEvent| {
@@ -25,7 +25,7 @@ pub fn install_notice_handler(app: &Client) {
 ```
 
 - Register the handler before `app.serve().await`. A call with no worker, after `serve` started, or as the 33rd
-  handler is a defect (a panic with `HorsiesDefect`).
+  handler is a defect (a panic with `PerennialDefect`).
 - A notice is delivered to the handler of the worker process that handled the event. It is local and best-effort:
   an event missed while no handler was registered, or while the process was down, is not replayed. Use the feed for
   durable delivery.
@@ -34,15 +34,15 @@ pub fn install_notice_handler(app: &Client) {
 - `FeedEvent` is the same event union that `app.feed().acknowledge_and_read(..)` returns: task run events, workflow run events,
   schedule fire refusals, refused held calls and child process incidents. The signals and the step records of a run
   are workflow run events. The shared
-  [Event Handlers](/horsies/workers/event-handlers/) page states the meaning of each event.
+  [Event Handlers](/perennial/workers/event-handlers/) page states the meaning of each event.
 
 ## Durable Feed
 
 ```rust
-use horsies::Reason;
+use perennial::Reason;
 use std::time::Duration;
 
-use horsies::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, FeedRegisterOutcome, TaskRunEvent};
+use perennial::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, FeedRegisterOutcome, TaskRunEvent};
 
 pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<FeedPosition, String> {
     let registered = app.feed().register("audit", FeedStart::Oldest, Duration::from_secs(6 * 3_600)).await;
@@ -78,5 +78,5 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 - A feed write (`register`, `unregister`, `read`) has a `Maybe` outcome that the same call again repairs.
 - `app.ops().registered_workflow(name, None)` lists every registered version of a workflow; `Some(version)` reads one.
 
-The checks and health reads are on [Health Reads](/horsies/rust/monitoring/health-reads/). Run lists, queues, limits
-and quarantine commands are on [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
+The checks and health reads are on [Health Reads](/perennial/rust/monitoring/health-reads/). Run lists, queues, limits
+and quarantine commands are on [Monitoring and Operations](/perennial/rust/monitoring/monitoring-queries/).

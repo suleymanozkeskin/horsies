@@ -44,7 +44,7 @@ fn cut_outputs_sql(leaf_name: &str) -> String {
         "SELECT a.attempt::int2 AS attempt, last.seq - 1 AS last_chunk \
          FROM generate_series(1, $3) AS a(attempt) \
          CROSS JOIN LATERAL ( \
-             SELECT seq, kind FROM horsies.{leaf_name} \
+             SELECT seq, kind FROM perennial.{leaf_name} \
              WHERE task_run_id = $1 AND retention_class_id = $2 AND attempt = a.attempt::int2 \
              ORDER BY seq DESC LIMIT 1 \
          ) AS last \
@@ -66,7 +66,7 @@ pub(crate) async fn list_cut_outputs(
 ) -> Result<CutOutputList, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &OUTPUT_CHECKOUT_TAG, deadline).await?;
-    let table = "horsies_task_run_output";
+    let table = "perennial_task_run_output";
     let leaf_name = resolve_leaf_on(
         &mut conn,
         log,

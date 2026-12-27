@@ -4,10 +4,10 @@
 
 use std::time::Duration;
 
-use horsies::{NoError, Task, TaskCall, WaitAnswer};
-use horsies_test_worker::harness::{Must, Suite};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::second_set::{
+use perennial::{NoError, Task, TaskCall, WaitAnswer};
+use perennial_test_worker::harness::{Must, Suite};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::second_set::{
     LeftAliveAfterGraceIsolated, LeftAliveAfterGraceShared, LeftEndsWithinGraceIsolated,
     LeftEndsWithinGraceShared, LeftInput, LeftPastTheDeadlineIsolated, LeftPastTheDeadlineShared,
     LeftStartsMoreInGraceIsolated, LeftStartsMoreInGraceShared, LeftSwallowsEveryCancelIsolated,
@@ -15,7 +15,7 @@ use horsies_test_worker::tasks::second_set::{
 };
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 const SWALLOW_WAIT: Duration = Duration::from_secs(40);
 const AFTER_END_WAIT: Duration = Duration::from_millis(3_500);

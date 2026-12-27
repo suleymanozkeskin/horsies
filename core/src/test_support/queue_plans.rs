@@ -21,19 +21,19 @@ pub(crate) async fn fill_wake_up_queue(client: &Client) {
     client
         .batch_execute(&format!(
             "SET session_replication_role = replica; \
-             CREATE TABLE horsies.queue_plan_runs \
-                 PARTITION OF horsies.horsies_workflow_runs DEFAULT; \
-             INSERT INTO horsies.horsies_claim_routes (route_id, queue_id, kind, execution_mode) \
+             CREATE TABLE perennial.queue_plan_runs \
+                 PARTITION OF perennial.perennial_workflow_runs DEFAULT; \
+             INSERT INTO perennial.perennial_claim_routes (route_id, queue_id, kind, execution_mode) \
              SELECT 9000 + g, 9000 + g, 1, 1 FROM generate_series(1, 10) g; \
-             INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
+             INSERT INTO perennial.perennial_queue_pauses (command_id, paused_at, queue_id) \
              VALUES (gen_random_uuid(), now(), 9001); \
-             INSERT INTO horsies.horsies_wake_up_queue \
+             INSERT INTO perennial.perennial_wake_up_queue \
                  (workflow_run_id, due_at, route_id, priority, state, retention_class_id) \
              SELECT gen_random_uuid(), now() - interval '1 minute', 9001 + g % 10, 50, 1, 1 \
              FROM generate_series(1, {WAITING_ENTRIES}) g; \
-             ANALYZE horsies.horsies_wake_up_queue; \
-             ANALYZE horsies.horsies_claim_routes; \
-             ANALYZE horsies.horsies_queue_pauses; \
+             ANALYZE perennial.perennial_wake_up_queue; \
+             ANALYZE perennial.perennial_claim_routes; \
+             ANALYZE perennial.perennial_queue_pauses; \
              RESET session_replication_role;"
         ))
         .await
@@ -47,16 +47,16 @@ pub(crate) async fn fill_attempt_queue(client: &Client) {
     client
         .batch_execute(&format!(
             "SET session_replication_role = replica; \
-             INSERT INTO horsies.horsies_claim_routes (route_id, queue_id, kind, execution_mode) \
+             INSERT INTO perennial.perennial_claim_routes (route_id, queue_id, kind, execution_mode) \
              SELECT 9000 + g, 9000 + g, 1, 1 FROM generate_series(1, 10) g; \
-             INSERT INTO horsies.horsies_attempt_queue \
+             INSERT INTO perennial.perennial_attempt_queue \
                  (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
                   origin, suspect_count, retention_class_id) \
              SELECT gen_random_uuid(), now() - interval '1 minute', 9001 + g % 10, 1, 50, 1, 1, 0, \
                     1, 0, 1 \
              FROM generate_series(1, {WAITING_ENTRIES}) g; \
-             ANALYZE horsies.horsies_attempt_queue; \
-             ANALYZE horsies.horsies_claim_routes; \
+             ANALYZE perennial.perennial_attempt_queue; \
+             ANALYZE perennial.perennial_claim_routes; \
              RESET session_replication_role;"
         ))
         .await
@@ -145,7 +145,7 @@ pub(crate) fn logged_texts_of(capture: &LogCapture, names: &[&str]) -> Vec<(Stri
     let mut texts: Vec<(String, String)> = capture
         .events()
         .into_iter()
-        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.target == "perennial.sql")
         .filter_map(|event| {
             let name = event.field("statement")?.to_owned();
             names
@@ -178,8 +178,8 @@ pub(crate) async fn assert_no_whole_read_of_a_leaf_of_the_run(
     // The leaves of one run differ only in the name of their table: each
     // name ends with the class and the period of the run.
     let of_the_run = run_leaf
-        .strip_prefix("horsies_workflow_runs")
-        .expect("the leaf of the run is a leaf of horsies_workflow_runs");
+        .strip_prefix("perennial_workflow_runs")
+        .expect("the leaf of the run is a leaf of perennial_workflow_runs");
     let mut failures = Vec::new();
     for statistics in ["no statistics", "after ANALYZE"] {
         for (name, sql) in texts {
@@ -197,11 +197,11 @@ pub(crate) async fn assert_no_whole_read_of_a_leaf_of_the_run(
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The leaf of `horsies_workflow_runs` that holds the row of `run`.
+/// The leaf of `perennial_workflow_runs` that holds the row of `run`.
 async fn leaf_of_the_run(client: &Client, run: Uuid) -> String {
     client
         .query_one(
-            "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
+            "SELECT c.relname::text FROM perennial.perennial_workflow_runs r \
              JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
             &[&run],
         )
@@ -247,7 +247,7 @@ pub(crate) fn relations_of(plan: &[String]) -> Vec<&str> {
 
 /// Asserts that the plan for any values of each of `texts` (the name and the SQL of a
 /// statement) names the leaf of the workflow run `run` and no other leaf of
-/// `horsies_workflow_runs`. A statement that reads the parent table has each of its
+/// `perennial_workflow_runs`. A statement that reads the parent table has each of its
 /// leaves in that plan, and it locks each of them at each run.
 ///
 /// All failures come in one message, with `case`.
@@ -265,7 +265,7 @@ pub(crate) async fn assert_no_other_leaf_of_the_runs(
     let leaves: Vec<String> = client
         .query(
             "SELECT c.relname::text \
-             FROM pg_partition_tree('horsies.horsies_workflow_runs') t \
+             FROM pg_partition_tree('perennial.perennial_workflow_runs') t \
              JOIN pg_class c ON c.oid = t.relid WHERE t.isleaf",
             &[],
         )
@@ -298,7 +298,7 @@ async fn analyze_the_leaves_that_end_with(client: &Client, name_end: &str) {
     let leaves = client
         .query(
             "SELECT c.relname::text FROM pg_class c \
-             WHERE c.relnamespace = 'horsies'::regnamespace AND c.relkind = 'r' \
+             WHERE c.relnamespace = 'perennial'::regnamespace AND c.relkind = 'r' \
                AND right(c.relname, length($1)) = $1",
             &[&name_end],
         )
@@ -307,7 +307,7 @@ async fn analyze_the_leaves_that_end_with(client: &Client, name_end: &str) {
     for leaf in &leaves {
         let name: String = leaf.get(0);
         client
-            .batch_execute(&format!("ANALYZE horsies.{name}"))
+            .batch_execute(&format!("ANALYZE perennial.{name}"))
             .await
             .expect("the statistics of a leaf of the run");
     }
@@ -360,7 +360,7 @@ pub(crate) async fn assert_linear_in_the_batch(
         }
         for table in tables {
             client
-                .batch_execute(&format!("ANALYZE horsies.{table}"))
+                .batch_execute(&format!("ANALYZE perennial.{table}"))
                 .await
                 .expect("read the statistics of a table");
         }
@@ -439,10 +439,10 @@ fn member_scanned_in(node: &Value, members: &[&str]) -> Option<String> {
 #[test]
 fn the_relations_of_a_plan_are_those_of_its_scans_and_its_writes() {
     let plan: Vec<String> = [
-        "Insert on horsies_feed_pending",
+        "Insert on perennial_feed_pending",
         "  CTE ins",
-        "    ->  Insert on horsies_task_runs",
-        "          Conflict Arbiter Indexes: horsies_task_runs_pkey",
+        "    ->  Insert on perennial_task_runs",
+        "          Conflict Arbiter Indexes: perennial_task_runs_pkey",
         "          InitPlan 1",
         "            ->  Append",
         "                  ->  Index Scan using runs_a_pkey on runs_a r_1",
@@ -460,8 +460,8 @@ fn the_relations_of_a_plan_are_those_of_its_scans_and_its_writes() {
     assert_eq!(
         relations_of(&plan),
         [
-            "horsies_feed_pending",
-            "horsies_task_runs",
+            "perennial_feed_pending",
+            "perennial_task_runs",
             "runs_a",
             "runs_b",
             "runs_d",
@@ -488,7 +488,7 @@ async fn a_loop_over_the_members_is_found_and_a_lookup_for_each_member_is_not() 
 
     found.clear();
     let looked_up = "SELECT r.state FROM unnest($1::uuid[]) AS a(id) CROSS JOIN LATERAL ( \
-                     SELECT q.state FROM horsies.horsies_attempt_queue q \
+                     SELECT q.state FROM perennial.perennial_attempt_queue q \
                      WHERE q.task_run_id = a.id OFFSET 0) AS r";
     let plan = generic_plan_tree(&client, looked_up).await;
     loops_over_the_members(&plan, &["a"], &mut found);

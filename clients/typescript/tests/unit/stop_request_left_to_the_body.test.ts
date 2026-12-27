@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
-import { defineTask, Definitions, Duration, h, implement, ok } from "../../horsies/src/index.ts";
-import type { Attempt, OnStopRequest, TaskImplementation } from "../../horsies/src/index.ts";
-import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
+import { parseWithAcorn } from "../../perennial/src/check/acorn_parser.ts";
+import { defineTask, Definitions, Duration, h, implement, ok } from "../../perennial/src/index.ts";
+import type { Attempt, OnStopRequest, TaskImplementation } from "../../perennial/src/index.ts";
+import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
 
 const isolated = (onStopRequest: OnStopRequest) =>
   defineTask({
@@ -77,7 +77,7 @@ describe("a task that leaves a stop request to its body", () => {
     assert.deepEqual(problemsOf(body), []);
   });
 
-  it("has no finding when horsies stops the body itself", () => {
+  it("has no finding when Perennial stops the body itself", () => {
     assert.deepEqual(problemsOf(implement(Killed, async (_attempt, rounds) => ok(rounds))), []);
   });
 });

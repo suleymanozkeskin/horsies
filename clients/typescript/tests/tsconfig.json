@@ -1,5 +1,5 @@
 {
-  "extends": "../horsies/tsconfig.json",
+  "extends": "../perennial/tsconfig.json",
   "compilerOptions": {
     // Tests run on `bun test` and `node --test`: Bun types include the Node types.
     "types": ["bun"],
@@ -7,8 +7,8 @@
     "isolatedDeclarations": false,
     "declaration": false,
     "paths": {
-      "horsies": ["../horsies/src/index.ts"],
-      "horsies/sets": ["../horsies/src/sets.ts"]
+      "perennial-engine": ["../perennial/src/index.ts"],
+      "perennial-engine/sets": ["../perennial/src/sets.ts"]
     }
   },
   "include": ["**/*.ts"],

@@ -24,7 +24,7 @@ from typing import Any, Final
 
 import psycopg
 
-import horsies
+import perennial
 from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
@@ -127,7 +127,7 @@ async def _wait_gate(gate: str) -> None:
         raise RuntimeError(error)
 
 
-async def _member_body(attempt: horsies.AsyncAttempt, value: MemberIn) -> horsies.TaskResult[Member]:
+async def _member_body(attempt: perennial.AsyncAttempt, value: MemberIn) -> perennial.TaskResult[Member]:
     facts = facts_of(attempt)
     key = str(value.index)
     async with _db_slots():
@@ -137,25 +137,25 @@ async def _member_body(attempt: horsies.AsyncAttempt, value: MemberIn) -> horsie
         await _wait_gate(FINISH_GATE)
     async with _db_slots():
         await ledger.apply_effect_async('member', key, facts)
-    return horsies.Ok(Member(index=value.index))
+    return perennial.Ok(Member(index=value.index))
 
 
-def _setup() -> tuple[horsies.Task[MemberIn, Member, Any], horsies.DurableFunction[LoadIn, LoadDone, Any]]:
-    member = horsies.task(
+def _setup() -> tuple[perennial.Task[MemberIn, Member, Any], perennial.DurableFunction[LoadIn, LoadDone, Any]]:
+    member = perennial.task(
         'dur07_member',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=GATED_BODY_TIMEOUT,
-        retry=horsies.Retry.fixed(max_attempts=MEMBER_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES),
+        retry=perennial.Retry.fixed(max_attempts=MEMBER_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES),
     )(_member_body)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'dur07_load_point',
         version=1,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         deadline=WORKFLOW_DEADLINE,
         max_steps_per_segment=SEGMENT_STEPS,
     )
-    async def load_point(ctx: horsies.AsyncWorkflowContext, value: LoadIn) -> horsies.WorkflowResult[LoadDone]:
+    async def load_point(ctx: perennial.AsyncWorkflowContext, value: LoadIn) -> perennial.WorkflowResult[LoadDone]:
         pending = [
             await ctx.start_step(member, MemberIn(index=index, finish=value.finish and index != 0))
             for index in range(value.members)
@@ -163,10 +163,10 @@ def _setup() -> tuple[horsies.Task[MemberIn, Member, Any], horsies.DurableFuncti
         outcomes = await ctx.wait_all_list(pending)
         members: list[int] = []
         for outcome in outcomes:
-            if not isinstance(outcome, horsies.Completed):
+            if not isinstance(outcome, perennial.Completed):
                 return outcome
             members.append(outcome.value.index)
-        return horsies.Ok(LoadDone(count=len(outcomes), members=tuple(members)))
+        return perennial.Ok(LoadDone(count=len(outcomes), members=tuple(members)))
 
     return member, load_point
 
@@ -176,26 +176,26 @@ _member_task, _load_point = _setup()
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    load_point: horsies.DurableFunction[LoadIn, LoadDone, Any]
-    member: horsies.Task[MemberIn, Member, Any]
+    definitions: perennial.Definitions
+    load_point: perennial.DurableFunction[LoadIn, LoadDone, Any]
+    member: perennial.Task[MemberIn, Member, Any]
 
 
 def program() -> Program:
     return Program(
-        definitions=horsies.Definitions(tasks=(_member_task,), workflows=(_load_point,)),
+        definitions=perennial.Definitions(tasks=(_member_task,), workflows=(_load_point,)),
         load_point=_load_point,
         member=_member_task,
     )
 
 
-def _worker(name: str) -> horsies.Worker:
-    return horsies.Worker(
+def _worker(name: str) -> perennial.Worker:
+    return perennial.Worker(
         name,
-        shared_async=horsies.SharedAsyncProcesses(
+        shared_async=perennial.SharedAsyncProcesses(
             count=1, seats_per_process=SEATS, max_drain_time=MAX_DRAIN_TIME
         ),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, linger=WAKE_UP_LINGER),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, linger=WAKE_UP_LINGER),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -205,11 +205,11 @@ def _worker(name: str) -> horsies.Worker:
 
 
 @functools.cache
-def _shared_app() -> horsies.AsyncHorsies:
+def _shared_app() -> perennial.AsyncPerennial:
     return worker_app(program().definitions, _worker('dur07-shared-async'))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_shared_async`: the async worker app of the scenario."""
     if name == f'app_{Mode.SHARED_ASYNC.value}':
         return _shared_app()

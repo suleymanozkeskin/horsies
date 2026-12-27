@@ -1,5 +1,5 @@
 //! The Node-API addon of the TypeScript client: the call bridge from Node and
-//! Bun to horsies-core.
+//! Bun to perennial-core.
 //!
 //! Rules of the addon:
 //! - Loading it starts nothing: no runtime, no thread, no connection.

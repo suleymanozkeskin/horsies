@@ -1,5 +1,5 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""Tasks, graphs, schedules and worker apps (`HORSIES_APP_LOCATOR` entry points) of the live workflow tests."""
+"""Tasks, graphs, schedules and worker apps (`PERENNIAL_APP_LOCATOR` entry points) of the live workflow tests."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from datetime import timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import horsies
+import perennial
 from tests import environment
 from tests.flow_support import FLOW_TASKS, FlowError, Num, Nums, ok_task, sum_task
 
@@ -44,178 +44,178 @@ async def _timed(seconds: float) -> Span:
     return Span(start=start, end=time.time())
 
 
-@horsies.task(
+@perennial.task(
     'live_shared_root',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=20),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def shared_root(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[Span, FlowError]:
+async def shared_root(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[Span, FlowError]:
     _ = attempt
-    return horsies.Ok(await _timed(value.n / 1000))
+    return perennial.Ok(await _timed(value.n / 1000))
 
 
-@horsies.task(
+@perennial.task(
     'live_shared_branch',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=20),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def shared_branch(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[Span, FlowError]:
+async def shared_branch(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[Span, FlowError]:
     _ = attempt
-    return horsies.Ok(await _timed(value.n / 1000))
+    return perennial.Ok(await _timed(value.n / 1000))
 
 
-@horsies.task(
+@perennial.task(
     'live_shared_collect',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=20),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def shared_collect(attempt: horsies.AsyncAttempt, value: RootAndBranches) -> horsies.TaskResult[Timeline, FlowError]:
+async def shared_collect(attempt: perennial.AsyncAttempt, value: RootAndBranches) -> perennial.TaskResult[Timeline, FlowError]:
     _ = attempt
-    return horsies.Ok(Timeline(root=value.root, branches=value.branches))
+    return perennial.Ok(Timeline(root=value.root, branches=value.branches))
 
 
-@horsies.task(
+@perennial.task(
     'live_isolated_root',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(seconds=20),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def isolated_root(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[Span, FlowError]:
+async def isolated_root(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[Span, FlowError]:
     _ = attempt
-    return horsies.Ok(await _timed(value.n / 1000))
+    return perennial.Ok(await _timed(value.n / 1000))
 
 
-@horsies.task(
+@perennial.task(
     'live_isolated_branch',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(seconds=20),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def isolated_branch(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[Span, FlowError]:
+async def isolated_branch(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[Span, FlowError]:
     _ = attempt
-    return horsies.Ok(await _timed(value.n / 1000))
+    return perennial.Ok(await _timed(value.n / 1000))
 
 
-@horsies.task(
+@perennial.task(
     'live_isolated_collect',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(seconds=20),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def isolated_collect(attempt: horsies.AsyncAttempt, value: RootAndBranches) -> horsies.TaskResult[Timeline, FlowError]:
+async def isolated_collect(attempt: perennial.AsyncAttempt, value: RootAndBranches) -> perennial.TaskResult[Timeline, FlowError]:
     _ = attempt
-    return horsies.Ok(Timeline(root=value.root, branches=value.branches))
+    return perennial.Ok(Timeline(root=value.root, branches=value.branches))
 
 
-@horsies.graph(
+@perennial.graph(
     'live_fan_out_shared',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=2),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     check_inputs=(Num(n=100),),
 )
-def fan_out_shared(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[Timeline]:
+def fan_out_shared(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[Timeline]:
     root = g.task('root', shared_root, data)
     branches = [
-        g.task(f'branch_{i}', shared_branch, Num(n=int(BRANCH_SECONDS * 1000)), waits_for=horsies.AllOf(root))
+        g.task(f'branch_{i}', shared_branch, Num(n=int(BRANCH_SECONDS * 1000)), waits_for=perennial.AllOf(root))
         for i in range(3)
     ]
     collect = g.task(
         'collect',
         shared_collect,
-        RootAndBranches(root=root.value(), branches=horsies.values_of(branches)),
-        waits_for=horsies.AllOf(root, *branches),
+        RootAndBranches(root=root.value(), branches=perennial.values_of(branches)),
+        waits_for=perennial.AllOf(root, *branches),
     )
-    return g.end(output=collect, completes_when=horsies.AllOf(collect))
+    return g.end(output=collect, completes_when=perennial.AllOf(collect))
 
 
-@horsies.graph(
+@perennial.graph(
     'live_fan_out_isolated',
     version=1,
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     deadline=timedelta(minutes=2),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     check_inputs=(Num(n=100),),
 )
-def fan_out_isolated(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[Timeline]:
+def fan_out_isolated(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[Timeline]:
     root = g.task('root', isolated_root, data)
     branches = [
-        g.task(f'branch_{i}', isolated_branch, Num(n=int(BRANCH_SECONDS * 1000)), waits_for=horsies.AllOf(root))
+        g.task(f'branch_{i}', isolated_branch, Num(n=int(BRANCH_SECONDS * 1000)), waits_for=perennial.AllOf(root))
         for i in range(3)
     ]
     collect = g.task(
         'collect',
         isolated_collect,
-        RootAndBranches(root=root.value(), branches=horsies.values_of(branches)),
-        waits_for=horsies.AllOf(root, *branches),
+        RootAndBranches(root=root.value(), branches=perennial.values_of(branches)),
+        waits_for=perennial.AllOf(root, *branches),
     )
-    return g.end(output=collect, completes_when=horsies.AllOf(collect))
+    return g.end(output=collect, completes_when=perennial.AllOf(collect))
 
 
-@horsies.task(
+@perennial.task(
     'live_slow_target',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=20),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def slow_target(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
+async def slow_target(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int, FlowError]:
     _ = attempt
-    return horsies.Ok(value.n)
+    return perennial.Ok(value.n)
 
 
 UTC = ZoneInfo('UTC')
 
-ARGS_SCHEDULE = horsies.Schedule(
+ARGS_SCHEDULE = perennial.Schedule(
     'live_args', sum_task, Nums(values=(1, 2, 3)),
-    pattern=horsies.SchedulePattern.interval(timedelta(seconds=2)), timezone=UTC, catch_up=1,
+    pattern=perennial.SchedulePattern.interval(timedelta(seconds=2)), timezone=UTC, catch_up=1,
 )
-PAUSED_SCHEDULE = horsies.Schedule(
+PAUSED_SCHEDULE = perennial.Schedule(
     'live_paused', ok_task, Num(n=3),
-    pattern=horsies.SchedulePattern.interval(timedelta(seconds=2)), timezone=UTC, catch_up=1,
+    pattern=perennial.SchedulePattern.interval(timedelta(seconds=2)), timezone=UTC, catch_up=1,
 )
-SLOW_SCHEDULE = horsies.Schedule(
+SLOW_SCHEDULE = perennial.Schedule(
     'live_slow', slow_target, Num(n=1),
-    pattern=horsies.SchedulePattern.interval(timedelta(hours=1)), timezone=UTC, catch_up=1,
+    pattern=perennial.SchedulePattern.interval(timedelta(hours=1)), timezone=UTC, catch_up=1,
 )
-CRON_SCHEDULE = horsies.Schedule(
+CRON_SCHEDULE = perennial.Schedule(
     'live_cron', ok_task, Num(n=2),
-    pattern=horsies.SchedulePattern.cron('* * * * *'), timezone=UTC, catch_up=1,
+    pattern=perennial.SchedulePattern.cron('* * * * *'), timezone=UTC, catch_up=1,
 )
 
-LIVE_DEFS = horsies.Definitions(
+LIVE_DEFS = perennial.Definitions(
     tasks=(
         *FLOW_TASKS, shared_root, shared_branch, shared_collect, isolated_root, isolated_branch, isolated_collect,
         slow_target,
     ),
     workflows=(fan_out_shared, fan_out_isolated),
-    schedules=horsies.ScheduleSet('test', (ARGS_SCHEDULE, PAUSED_SCHEDULE, SLOW_SCHEDULE, CRON_SCHEDULE)),
+    schedules=perennial.ScheduleSet('test', (ARGS_SCHEDULE, PAUSED_SCHEDULE, SLOW_SCHEDULE, CRON_SCHEDULE)),
 )
 
 # A schedule whose target task no definition registers: `create` refuses the definitions.
-UNREGISTERED_TARGET_DEFS = horsies.Definitions(
+UNREGISTERED_TARGET_DEFS = perennial.Definitions(
     tasks=(sum_task,),
-    schedules=horsies.ScheduleSet('test', (
-        horsies.Schedule(
+    schedules=perennial.ScheduleSet('test', (
+        perennial.Schedule(
             'live_unregistered', ok_task, Num(n=1),
-            pattern=horsies.SchedulePattern.interval(timedelta(seconds=2)), timezone=UTC, catch_up=1,
+            pattern=perennial.SchedulePattern.interval(timedelta(seconds=2)), timezone=UTC, catch_up=1,
         ),
     )),
 )
@@ -224,27 +224,27 @@ UNREGISTERED_TARGET_DEFS = horsies.Definitions(
 def _build(
     name: str,
     *,
-    definitions: horsies.Definitions = LIVE_DEFS,
+    definitions: perennial.Definitions = LIVE_DEFS,
     isolated: int = 1,
     shared_async: int = 1,
     with_scheduler: bool = False,
-) -> horsies.AsyncHorsies:
-    worker = horsies.Worker(
+) -> perennial.AsyncPerennial:
+    worker = perennial.Worker(
         name,
-        shared_async=horsies.SharedAsyncProcesses(count=shared_async, seats_per_process=4, max_drain_time=timedelta(seconds=5))
+        shared_async=perennial.SharedAsyncProcesses(count=shared_async, seats_per_process=4, max_drain_time=timedelta(seconds=5))
         if shared_async
         else None,
-        isolated=horsies.IsolatedProcesses(count=isolated),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
+        isolated=perennial.IsolatedProcesses(count=isolated),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=2),
         shutdown_wait_limit=timedelta(seconds=10),
     )
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         definitions,
-        database=horsies.Database(url=environment.app_database_url()),
+        database=perennial.Database(url=environment.app_database_url()),
         worker=worker,
-        scheduler=horsies.Scheduler(check_interval=timedelta(seconds=1)) if with_scheduler else None,
+        scheduler=perennial.Scheduler(check_interval=timedelta(seconds=1)) if with_scheduler else None,
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 

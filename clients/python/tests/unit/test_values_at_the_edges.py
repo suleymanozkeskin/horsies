@@ -18,11 +18,11 @@ import pydantic
 import pytest
 from pydantic.alias_generators import to_camel
 
-import horsies
+import perennial
 
-import horsies.sets
-from horsies.core.codec import check_wire_type, decode_bytes, encode_value
-from horsies.core.codec_failures import DatetimeOutsideUtcYears
+import perennial.sets
+from perennial.core.codec import check_wire_type, decode_bytes, encode_value
+from perennial.core.codec_failures import DatetimeOutsideUtcYears
 from tests.wire_answer_calls import CoreStandIn, outcome_of, surface_over
 from tests.wire_answer_samples import WireReplyBytes
 
@@ -30,8 +30,8 @@ _PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
 _ENCODE_A_SET = """
 from dataclasses import dataclass
-from horsies import Err
-from horsies.core.codec import encode_value
+from perennial import Err
+from perennial.core.codec import encode_value
 
 @dataclass(frozen=True)
 class Tagged:
@@ -45,30 +45,30 @@ print(encoded.value.decode())
 """
 
 
-@horsies.task(
+@perennial.task(
     'edge_rate',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=10),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(1),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
 )
-async def _rate(attempt: horsies.AsyncAttempt, value: float) -> horsies.TaskResult[int]:
+async def _rate(attempt: perennial.AsyncAttempt, value: float) -> perennial.TaskResult[int]:
     _ = (attempt, value)
-    return horsies.Ok(1)
+    return perennial.Ok(1)
 
 
-@horsies.task(
+@perennial.task(
     'edge_due',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=10),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(1),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
 )
-async def _due(attempt: horsies.AsyncAttempt, value: datetime) -> horsies.TaskResult[int]:
+async def _due(attempt: perennial.AsyncAttempt, value: datetime) -> perennial.TaskResult[int]:
     _ = (attempt, value)
-    return horsies.Ok(1)
+    return perennial.Ok(1)
 
 
 @dataclass(frozen=True)
@@ -104,7 +104,7 @@ def test_a_set_has_the_same_wire_text_in_every_process() -> None:
 )
 def test_a_datetime_outside_the_years_of_utc_is_refused_with_no_write(instant: datetime) -> None:
     encoded = encode_value(instant)
-    assert isinstance(encoded, horsies.Err)
+    assert isinstance(encoded, perennial.Err)
     assert isinstance(encoded.error, DatetimeOutsideUtcYears)
     _assert_input_refused(outcome_of(_unreached_app().send(_due, instant)))
 
@@ -113,14 +113,14 @@ def test_an_integer_above_the_range_of_a_float_is_refused_with_no_write() -> Non
     _assert_input_refused(outcome_of(_unreached_app().send(_rate, 10**400)))
 
 
-def _unreached_app() -> horsies.AsyncHorsies:
+def _unreached_app() -> perennial.AsyncPerennial:
     """An app whose core answers nothing that a call can read: a call that reaches it raises a defect."""
     return surface_over(CoreStandIn(True, WireReplyBytes(b'', b''))).app
 
 
-def _assert_input_refused[R](outcome: horsies.sets.SendOutcome[R]) -> None:
+def _assert_input_refused[R](outcome: perennial.sets.SendOutcome[R]) -> None:
     match outcome:
-        case horsies.NotSent(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.INPUT_REFUSED, field='input')):
+        case perennial.NotSent(reason=perennial.InvalidCall(code=perennial.InvalidCallCode.INPUT_REFUSED, field='input')):
             return
         case _:
             pytest.fail(f'the send answered {outcome!r}')
@@ -137,7 +137,7 @@ def _assert_input_refused[R](outcome: horsies.sets.SendOutcome[R]) -> None:
 )
 def test_a_stored_value_that_its_type_cannot_hold_does_not_decode(stored: bytes, value_type: type[object]) -> None:
     decoded = decode_bytes(stored, value_type)
-    assert isinstance(decoded, horsies.Err), decoded
+    assert isinstance(decoded, perennial.Err), decoded
 
 
 # --- pydantic models ------------------------------------------------------------------------------------------------
@@ -199,7 +199,7 @@ class _Box(pydantic.BaseModel, Generic[_Item]):
 
 class _RunOfModel(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
-    run: horsies.TaskRunId
+    run: perennial.TaskRunId
 
 
 class _Currency(enum.StrEnum):
@@ -253,8 +253,8 @@ class _Growing[Value]:
 
 
 _SECOND = timedelta(seconds=1)
-_PARSED_RUN = horsies.TaskRunId.parse('tr_AQEBkvawAABwAIAAAAAAAAChlCcyPA')
-assert isinstance(_PARSED_RUN, horsies.Ok)
+_PARSED_RUN = perennial.TaskRunId.parse('tr_AQEBkvawAABwAIAAAAAAAAChLWLsQw')
+assert isinstance(_PARSED_RUN, perennial.Ok)
 _RUN_ID = _PARSED_RUN.value
 _PAUSE = _Pause(wait=_SECOND, token=b'\x00\x01\xff')
 
@@ -288,9 +288,9 @@ _PAUSE = _Pause(wait=_SECOND, token=b'\x00\x01\xff')
 def test_a_pydantic_model_that_check_accepts_reads_back_as_the_same_value(value: object, value_type: type[object]) -> None:
     assert check_wire_type(value_type, subject='input') == []
     encoded = encode_value(value)
-    assert isinstance(encoded, horsies.Ok), encoded
+    assert isinstance(encoded, perennial.Ok), encoded
     decoded = decode_bytes(encoded.value, value_type)
-    assert decoded == horsies.Ok(value)
+    assert decoded == perennial.Ok(value)
 
 
 class _RenamedPause(pydantic.BaseModel):
@@ -304,13 +304,13 @@ class _RenamedPause(pydantic.BaseModel):
 def test_a_model_field_that_reads_an_older_stored_form_through_an_alias_gets_the_value_of_the_wire_form() -> None:
     stored = b'{"pause":1000000,"limits":{"grace":2000000,"other":1},"steps":[1,3000000]}'
     decoded = decode_bytes(stored, _RenamedPause)
-    assert isinstance(decoded, horsies.Ok), decoded
+    assert isinstance(decoded, perennial.Ok), decoded
     # SAFETY: the decoder gives an instance of the type that it was asked for.
     read = decoded.value
     assert isinstance(read, _RenamedPause)
     assert (read.wait, read.grace, read.last) == (_SECOND, 2 * _SECOND, 3 * _SECOND)
     shorter = decode_bytes(b'{"pause":1000000,"limits":{},"steps":[]}', _RenamedPause)
-    assert isinstance(shorter, horsies.Ok), shorter
+    assert isinstance(shorter, perennial.Ok), shorter
 
 
 @pytest.mark.parametrize(
@@ -326,9 +326,9 @@ def test_a_model_field_that_reads_an_older_stored_form_through_an_alias_gets_the
 # SAFETY: `union` is a type expression, and Python 3.13 has no type for those. `value` is a number of one of its members.
 def test_a_number_in_a_union_reads_back_as_the_member_that_wrote_it(value: object, union: object) -> None:
     encoded = encode_value(value)
-    assert isinstance(encoded, horsies.Ok), encoded
+    assert isinstance(encoded, perennial.Ok), encoded
     decoded = decode_bytes(encoded.value, union)
-    assert isinstance(decoded, horsies.Ok), decoded
+    assert isinstance(decoded, perennial.Ok), decoded
     assert (type(decoded.value), decoded.value) == (type(value), value)
 
 
@@ -348,10 +348,10 @@ class _Mode(enum.Enum):
 # SAFETY: `declared` is a `Literal` type expression, and Python 3.13 has no type for those. `value` is one that it names.
 def test_a_literal_reads_back_as_the_value_that_its_type_names(value: object, declared: object) -> None:
     encoded = encode_value(value)
-    assert isinstance(encoded, horsies.Ok), encoded
+    assert isinstance(encoded, perennial.Ok), encoded
     decoded = decode_bytes(encoded.value, declared)
-    assert decoded == horsies.Ok(value)
-    assert isinstance(decode_bytes(b'"other"', declared), horsies.Err)
+    assert decoded == perennial.Ok(value)
+    assert isinstance(decode_bytes(b'"other"', declared), perennial.Err)
 
 
 # --- types that hold themselves ---------------------------------------------------------------------------------------
@@ -369,8 +369,8 @@ def test_a_literal_reads_back_as_the_value_that_its_type_names(value: object, de
 def test_a_value_of_a_type_that_names_itself_reads_back_as_the_same_value(value: object, value_type: object) -> None:
     assert check_wire_type(value_type, subject='input') == []
     encoded = encode_value(value)
-    assert isinstance(encoded, horsies.Ok), encoded
-    assert decode_bytes(encoded.value, value_type) == horsies.Ok(value)
+    assert isinstance(encoded, perennial.Ok), encoded
+    assert decode_bytes(encoded.value, value_type) == perennial.Ok(value)
 
 
 def test_a_type_that_grows_in_each_step_is_one_problem_that_says_so() -> None:

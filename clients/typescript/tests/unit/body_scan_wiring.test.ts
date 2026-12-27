@@ -1,19 +1,19 @@
 // The wiring of the body scan into the serializer: a parser given to `serializeDefinitions` scans the durable
 // bodies and graph builders and writes the findings as host problems; no parser, no scan.
-// Needs the addon for the text-form parses: set HORSIES_NATIVE_ADDON_PATH.
+// Needs the addon for the text-form parses: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
-import type { ParseProgram } from "../../horsies/src/check/body_scan.ts";
-import { check } from "../../horsies/src/engine/app.ts";
-import { Definitions, defineDurableFunction, implement, Patch } from "../../horsies/src/engine/definitions.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
-import type { WorkflowImplementation } from "../../horsies/src/index.ts";
+import { parseWithAcorn } from "../../perennial/src/check/acorn_parser.ts";
+import type { ParseProgram } from "../../perennial/src/check/body_scan.ts";
+import { check } from "../../perennial/src/engine/app.ts";
+import { Definitions, defineDurableFunction, implement, Patch } from "../../perennial/src/engine/definitions.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
+import type { WorkflowImplementation } from "../../perennial/src/index.ts";
 
 const parseProgram: ParseProgram = parseWithAcorn;
 

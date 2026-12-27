@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Duration, Horsies } from "../../horsies/src/index.ts";
-import type { AnyWorkflowRunRef } from "../../horsies/src/api/types.ts";
+import { Duration, Perennial } from "../../perennial/src/index.ts";
+import type { AnyWorkflowRunRef } from "../../perennial/src/api/types.ts";
 import { DEFINITIONS, DURABLE_FUNCTIONS, GRAPH, NEIGHBOUR } from "../support/blocked_loops.ts";
 import { endedWithin, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -29,7 +29,7 @@ interface Ends {
 }
 
 /** Starts the workflow `name`, and gives its run and the kind of its end. */
-async function startedWorkflow(app: Horsies, name: string, marker: string): Promise<{ readonly run: AnyWorkflowRunRef; readonly end: () => Promise<string> }> {
+async function startedWorkflow(app: Perennial, name: string, marker: string): Promise<{ readonly run: AnyWorkflowRunRef; readonly end: () => Promise<string> }> {
   const durable = DURABLE_FUNCTIONS.find((definition) => definition.name === name);
 
   if (durable === undefined) {
@@ -48,7 +48,7 @@ async function startedWorkflow(app: Horsies, name: string, marker: string): Prom
 }
 
 /** The end of the first wake-up of `run`. */
-async function firstWakeUpEnd(app: Horsies, run: AnyWorkflowRunRef): Promise<string> {
+async function firstWakeUpEnd(app: Perennial, run: AnyWorkflowRunRef): Promise<string> {
   const found = await app.history(run, { pageSize: 100 });
 
   assert.ok(found.kind === "FOUND", JSON.stringify(found));
@@ -58,7 +58,7 @@ async function firstWakeUpEnd(app: Horsies, run: AnyWorkflowRunRef): Promise<str
   return ends.toSorted((one, other) => one.generation - other.generation)[0]?.endedHow ?? "NO_WAKE_UP_ENDED";
 }
 
-async function endsBeside(app: Horsies, name: string, directory: string): Promise<Ends> {
+async function endsBeside(app: Perennial, name: string, directory: string): Promise<Ends> {
   const neighbourFile = path.join(directory, "neighbour");
   const beside = await app.send(NEIGHBOUR, neighbourFile);
 
@@ -80,12 +80,12 @@ async function endsBeside(app: Horsies, name: string, directory: string): Promis
 
 /** The ends in a worker of its own, so the workflows can run at once. */
 async function endsInAWorker(name: string, runtimePath: string): Promise<Ends> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-blocked-loop-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-blocked-loop-"));
 
   try {
     return await withTempDatabase(name, async (databaseUrl) => {
       const worker = spawnWorker([WORKER_SCRIPT], databaseUrl, {}, runtimePath);
-      const created = Horsies.create(DEFINITIONS, { database: { url: databaseUrl } });
+      const created = Perennial.create(DEFINITIONS, { database: { url: databaseUrl } });
 
       assert.ok(created.kind === "OK", JSON.stringify(created));
 

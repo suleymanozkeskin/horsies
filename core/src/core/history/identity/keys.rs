@@ -6,23 +6,23 @@ use uuid::Uuid;
 
 use crate::core::value_codec::digest_plain_bytes;
 
-/// Domain tag for task run idempotency keys (`horsies_idempotency_keys`, subject kind 1).
-pub const DOMAIN_TASK_IDEMPOTENCY_KEY: &[u8] = b"horsies:0.9:idem:task";
+/// Domain tag for task run idempotency keys (`perennial_idempotency_keys`, subject kind 1).
+pub const DOMAIN_TASK_IDEMPOTENCY_KEY: &[u8] = b"perennial:0.9:idem:task";
 
-/// Domain tag for workflow run idempotency keys (`horsies_idempotency_keys`, subject kind 2).
-pub const DOMAIN_WORKFLOW_IDEMPOTENCY_KEY: &[u8] = b"horsies:0.9:idem:workflow";
+/// Domain tag for workflow run idempotency keys (`perennial_idempotency_keys`, subject kind 2).
+pub const DOMAIN_WORKFLOW_IDEMPOTENCY_KEY: &[u8] = b"perennial:0.9:idem:workflow";
 
 /// Domain tag for whole-limit run-limit keys (`run_limit_scope = 1`).
-pub const DOMAIN_WHOLE_LIMIT_KEY: &[u8] = b"horsies:0.9:limit:whole";
+pub const DOMAIN_WHOLE_LIMIT_KEY: &[u8] = b"perennial:0.9:limit:whole";
 
 /// Domain tag for input-field run-limit keys (`run_limit_scope = 2`).
-pub const DOMAIN_INPUT_FIELD_LIMIT_KEY: &[u8] = b"horsies:0.9:limit:input_field";
+pub const DOMAIN_INPUT_FIELD_LIMIT_KEY: &[u8] = b"perennial:0.9:limit:input_field";
 
 /// Domain tag for creating-run run-limit keys (`run_limit_scope = 3`).
-pub const DOMAIN_CREATING_RUN_LIMIT_KEY: &[u8] = b"horsies:0.9:limit:creating_run";
+pub const DOMAIN_CREATING_RUN_LIMIT_KEY: &[u8] = b"perennial:0.9:limit:creating_run";
 
 /// Domain tag for the fixed creating-run limit key used when no run created the limited run.
-pub const DOMAIN_NO_CREATING_RUN_LIMIT_KEY: &[u8] = b"horsies:0.9:limit:no_creating_run";
+pub const DOMAIN_NO_CREATING_RUN_LIMIT_KEY: &[u8] = b"perennial:0.9:limit:no_creating_run";
 
 /// Compute the 128-bit domain-separated idempotency key digest for a task send
 /// or rerun strictly over plain UTF-8 key text before any [`crate::ValueCodec`]
@@ -89,7 +89,7 @@ pub const IDEMPOTENCY_SCOPE_VERSION: i16 = 1;
 /// The longest reservation window of a rerun's key (`RerunEnqueuePolicy`).
 /// A send's key takes a [`super::key_horizon::KeyHorizon`] instead.
 pub const IDEMPOTENCY_WINDOW_MAX_DAYS: i64 = 30;
-const SCOPE_DOMAIN_V1: &[u8] = b"horsies.enqueue-key.v1";
+const SCOPE_DOMAIN_V1: &[u8] = b"perennial.enqueue-key.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IdempotencyKeyError {
@@ -273,15 +273,15 @@ mod tests {
     fn key_digests_of_fixed_keys_match_the_stated_framing() {
         assert_eq!(
             task_key_digest("billing.charge", "inv-42"),
-            Uuid::parse_str("4b334e94-ffd1-6220-e2f3-192f0c8dd2a1").unwrap()
+            Uuid::parse_str("241fcc44-6ada-4e63-c9be-d7eefc7d12cd").unwrap()
         );
         assert_eq!(
             workflow_key_digest("billing.charge", "inv-42"),
-            Uuid::parse_str("c0165051-3a08-5894-be5d-f0dd941d65c4").unwrap()
+            Uuid::parse_str("750bdcf6-61ad-4e66-ee21-31f7a6a5dcae").unwrap()
         );
         assert_eq!(
             task_key_digest("ab", "c"),
-            Uuid::parse_str("e6531008-9d09-4b10-a5a5-96e051e07b89").unwrap()
+            Uuid::parse_str("fd2f29e2-c751-80de-a48c-5d0dae44aa30").unwrap()
         );
     }
 }

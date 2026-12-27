@@ -14,7 +14,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -62,7 +62,7 @@ CLAIM_DEADLINE: Final = timedelta(seconds=6)
 the deadline passes while the thread body stands at its gate."""
 
 SHARED_CHILD_DEATH_CODES: Final = frozenset({
-    horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, horsies.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
+    perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
 })
 """How a body that a killed shared child held may end: alone in the child it crashed its child process; with other
 occupants it was lost with the shared child."""
@@ -78,12 +78,12 @@ def expected_recorded(claim_id: str) -> Recorded:
 
 
 async def claim_at_its_gates(
-    scenario: Scenario, app: horsies.AsyncHorsies, worker_pid: int, claim_id: str, *, hold_record: bool = False,
+    scenario: Scenario, app: perennial.AsyncPerennial, worker_pid: int, claim_id: str, *, hold_record: bool = False,
     **options: Any,
 ) -> tuple[
-    horsies.DurableRunRef[Claim, claims.Recorded, None],
-    horsies.TaskRunRef[claims.ScanIn, claims.Scanned, None],
-    horsies.TaskRunRef[claims.ScoreIn, claims.Scored, None],
+    perennial.DurableRunRef[Claim, claims.Recorded, None],
+    perennial.TaskRunRef[claims.ScanIn, claims.Scanned, None],
+    perennial.TaskRunRef[claims.ScoreIn, claims.Scored, None],
 ]:
     """Start `intake` for `claim_id`; wait until the isolated scan and the thread score stand at their gates. Gives the
     run and the two task runs of its steps."""
@@ -121,8 +121,8 @@ async def test_mix_01_intake_waiting_on_isolated_and_thread_steps_survives_a_wor
         end = await app.wait(root, max_wait=RECOVERY_BOUND)
 
         # guarantee: X1
-        assert end == horsies.Completed(expected_recorded(claim_id)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(expected_recorded(claim_id)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, {'scan': {claim_id}, 'score': {claim_id}, 'record': {claim_id}})
         inv.check_body_starts(
             scenario.url, {('scan', claim_id): 2, ('score', claim_id): 2, ('record', claim_id): 1}
@@ -157,8 +157,8 @@ async def test_mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan
         end = await app.wait(root, max_wait=STEP_BOUND)
 
         # guarantee: X7
-        assert end == horsies.Completed(expected_recorded(claim_id)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(expected_recorded(claim_id)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, {'scan': {claim_id}, 'score': {claim_id}, 'record': {claim_id}})
         inv.check_body_starts(
             scenario.url, {('scan', claim_id): 2, ('score', claim_id): 1, ('record', claim_id): 1}
@@ -169,9 +169,9 @@ async def test_mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan
         assert len(scan_attempts) == 2, scan_attempts
         lost = scan_attempts[0]
         # guarantee: R31p
-        assert isinstance(lost, horsies.AttemptEnded) and isinstance(lost.end, horsies.AttemptEndedByHorsies), lost
+        assert isinstance(lost, perennial.AttemptEnded) and isinstance(lost.end, perennial.AttemptEndedByEngine), lost
         # guarantee: D60p
-        assert lost.end.code is horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, lost
+        assert lost.end.code is perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, lost
         # guarantee: R14
         assert lost.worker == worker_id, f'the loss is on {lost.worker}, the worker is {worker_id}'
         # guarantee: RR4
@@ -183,7 +183,7 @@ async def test_mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan
 
 
 async def stop_run_while_thread_body_runs(
-    scenario: Scenario, app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, key: str, *, by_cancel: bool,
+    scenario: Scenario, app: perennial.AsyncPerennial, root: perennial.AnyWorkflowRunRef, key: str, *, by_cancel: bool,
     finished: tuple[tuple[str, str], ...], thread_gate: str, thread_effect: str,
 ) -> tuple[datetime, inv.WorkflowWaitOutcome]:
     """The common path of the cancel event and the deadline event: each `(gate, effect)` of `finished` opens and its
@@ -195,13 +195,13 @@ async def stop_run_while_thread_body_runs(
         await wait_effect(scenario.url, effect, key)
     if by_cancel:
         cancelled = await app.cancel(
-            root, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='operator stops the run'
+            root, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='operator stops the run'
         )
-        assert isinstance(cancelled, horsies.Applied), cancelled
-        cause = horsies.StateChangeCause.ENDING_BY_OPERATOR_CANCEL
+        assert isinstance(cancelled, perennial.Applied), cancelled
+        cause = perennial.StateChangeCause.ENDING_BY_OPERATOR_CANCEL
     else:
-        cause = horsies.StateChangeCause.ENDING_BY_DEADLINE
-    ending_at = await wait_state_change(app, root, horsies.WorkflowRunStateCode.ENDING, cause)
+        cause = perennial.StateChangeCause.ENDING_BY_DEADLINE
+    ending_at = await wait_state_change(app, root, perennial.WorkflowRunStateCode.ENDING, cause)
     await wait_not_ended(app, root)
     assert thread_effect not in {e.effect for e in ledger.effects(scenario.url)}, (
         'the thread body ended before its gate opened'
@@ -211,7 +211,7 @@ async def stop_run_while_thread_body_runs(
 
 
 async def check_thread_step_ended_between(
-    app: horsies.AsyncHorsies, scenario: Scenario, root: horsies.AnyWorkflowRunRef, thread_run: horsies.AnyTaskRunRef, effect: str, key: str, ending_at: datetime
+    app: perennial.AsyncPerennial, scenario: Scenario, root: perennial.AnyWorkflowRunRef, thread_run: perennial.AnyTaskRunRef, effect: str, key: str, ending_at: datetime
 ) -> None:
     """history_matches_effects: the thread body applied its effect `effect` of `key` after the run began to end; its
     attempt ended after that and before the run's end event; the step ended cancelled."""
@@ -225,9 +225,9 @@ async def check_thread_step_ended_between(
         f'order broken: ending {ending_at}, effect {applied_at}, attempt end {attempt_ended_at}, run end {ended_at}'
     )
     outcome = await app.wait(thread_run, max_wait=timedelta(0))
-    assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.Cancelled), outcome
+    assert isinstance(outcome, perennial.NotCompleted) and isinstance(outcome.reason, perennial.Cancelled), outcome
     # guarantee: R32p
-    assert outcome.reason.code is horsies.CancelCause.CANCELLED_BY_WORKFLOW_ENDING, outcome
+    assert outcome.reason.code is perennial.CancelCause.CANCELLED_BY_WORKFLOW_ENDING, outcome
 
 
 @pytest.mark.e2e
@@ -248,11 +248,11 @@ async def test_mix_01_a_cancel_while_the_thread_step_runs_ends_the_run_after_the
 
         def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
-                isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
-                and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
+                isinstance(waited, perennial.NotCompleted) and isinstance(waited.reason, perennial.Cancelled)
+                and waited.reason.code is perennial.CancelCause.CANCELLED_BY_OPERATOR
             )
 
-        await inv.check_end_reads(app, root, horsies.RunEndKind.CANCELLED, cancelled_by_operator, subject=str(root.id))
+        await inv.check_end_reads(app, root, perennial.RunEndKind.CANCELLED, cancelled_by_operator, subject=str(root.id))
         assert cancelled_by_operator(end), end
         await check_thread_step_ended_between(app, scenario, root, score_run, 'score', claim_id, ending_at)
         inv.check_effects_once(scenario.url, {'scan': {claim_id}, 'score': {claim_id}})
@@ -280,11 +280,11 @@ async def test_mix_01_a_deadline_while_the_thread_step_runs_ends_the_run_after_t
 
         def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
-                isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.DeadlinePassed)
-                and waited.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
+                isinstance(waited, perennial.NotCompleted) and isinstance(waited.reason, perennial.DeadlinePassed)
+                and waited.reason.code is perennial.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
             )
 
-        await inv.check_end_reads(app, root, horsies.RunEndKind.DEADLINE_PASSED, deadline_passed, subject=str(root.id))
+        await inv.check_end_reads(app, root, perennial.RunEndKind.DEADLINE_PASSED, deadline_passed, subject=str(root.id))
         assert deadline_passed(end), end
         await check_thread_step_ended_between(app, scenario, root, score_run, 'score', claim_id, ending_at)
         inv.check_effects_once(scenario.url, {'scan': {claim_id}, 'score': {claim_id}})
@@ -296,14 +296,14 @@ async def test_mix_01_a_deadline_while_the_thread_step_runs_ends_the_run_after_t
 class BlockedLoopRun:
     """What the blocked-loop event of MIX-01 left behind, read after every run ended."""
 
-    culprit_first_attempt: horsies.AttemptEnded
-    neighbour_first_attempt: horsies.AttemptEnded
-    wake_up_losses: list[horsies.WakeUpEndCode]
+    culprit_first_attempt: perennial.AttemptEnded
+    neighbour_first_attempt: perennial.AttemptEnded
+    wake_up_losses: list[perennial.WakeUpEndCode]
 
 
 async def run_blocked_loop_event(scenario: Scenario, claim_id: str) -> BlockedLoopRun:
     """The blocked-loop event: the step `record` of intake holds its seat in the shared child at a gate (a neighbour
-    that cannot leave); the culprit then blocks that child's loop. Checks everything that holds whether or not horsies
+    that cannot leave); the culprit then blocks that child's loop. Checks everything that holds whether or not Perennial
     names the culprit, and gives the rest."""
     prog = claims.program()
     worker = scenario.workers.start(CLAIMS_LOCATOR, name='w1')
@@ -321,16 +321,16 @@ async def run_blocked_loop_event(scenario: Scenario, claim_id: str) -> BlockedLo
         end = await app.wait(root, max_wait=LOOP_BLOCK_BOUND)
         culprit_end = await app.wait(culprit, max_wait=LOOP_BLOCK_BOUND)
 
-        assert end == horsies.Completed(expected_recorded(claim_id)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
-        assert culprit_end == horsies.Completed(claims.Blocked(claim_id=claim_id)), culprit_end
+        assert end == perennial.Completed(expected_recorded(claim_id)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
+        assert culprit_end == perennial.Completed(claims.Blocked(claim_id=claim_id)), culprit_end
         culprit_attempts = await inv.attempts(app, culprit)
         record_attempts = await inv.attempts(app, record_run)
         for name, attempts in (('culprit', culprit_attempts), ('record', record_attempts)):
             assert len(attempts) == 2, f'{name}: {attempts}'
-            assert isinstance(attempts[0], horsies.AttemptEnded), attempts[0]
-            assert isinstance(attempts[1], horsies.AttemptEnded), attempts[1]
-            assert isinstance(attempts[1].end, horsies.AttemptCompleted), attempts[1]
+            assert isinstance(attempts[0], perennial.AttemptEnded), attempts[0]
+            assert isinstance(attempts[1], perennial.AttemptEnded), attempts[1]
+            assert isinstance(attempts[1].end, perennial.AttemptCompleted), attempts[1]
         inv.check_effects_once(
             scenario.url,
             {'scan': {claim_id}, 'score': {claim_id}, 'record': {claim_id}, 'block': {claim_id}},
@@ -344,7 +344,7 @@ async def run_blocked_loop_event(scenario: Scenario, claim_id: str) -> BlockedLo
         for name, run in (('scan', scan_run), ('score', score_run)):
             assert len(await inv.attempts(app, run)) == 1, f'{name} of another mode lost an attempt'
         await inv.check_no_stuck_run(app)
-        assert isinstance(culprit_attempts[0], horsies.AttemptEnded) and isinstance(record_attempts[0], horsies.AttemptEnded)
+        assert isinstance(culprit_attempts[0], perennial.AttemptEnded) and isinstance(record_attempts[0], perennial.AttemptEnded)
         return BlockedLoopRun(
             culprit_first_attempt=culprit_attempts[0], neighbour_first_attempt=record_attempts[0],
             wake_up_losses=lost_wake_up_codes(await inv.history(app, root)),
@@ -356,14 +356,14 @@ async def run_blocked_loop_event(scenario: Scenario, claim_id: str) -> BlockedLo
 async def test_mix_01_a_blocked_shared_loop_costs_only_its_own_child_and_intake_completes(scenario: Scenario) -> None:
     found = await run_blocked_loop_event(scenario, 'claim-b')
     culprit_end = found.culprit_first_attempt.end
-    assert isinstance(culprit_end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
-    assert culprit_end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, culprit_end
+    assert isinstance(culprit_end, perennial.AttemptEndedByEngine), found.culprit_first_attempt
+    assert culprit_end.code is perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, culprit_end
     neighbour_end = found.neighbour_first_attempt.end
-    assert isinstance(neighbour_end, horsies.AttemptEndedByHorsies), found.neighbour_first_attempt
-    assert neighbour_end.code is horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, neighbour_end
+    assert isinstance(neighbour_end, perennial.AttemptEndedByEngine), found.neighbour_first_attempt
+    assert neighbour_end.code is perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, neighbour_end
     # Whether the wake-up of intake was handed to that child before the worker saw the block depends on timing: if it
     # was, it was lost as a neighbour, once, and the run went on.
-    assert set(found.wake_up_losses) <= {horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP}, found.wake_up_losses
+    assert set(found.wake_up_losses) <= {perennial.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP}, found.wake_up_losses
     assert len(found.wake_up_losses) <= 1, found.wake_up_losses
 
 
@@ -372,11 +372,11 @@ async def test_mix_01_a_blocked_shared_loop_costs_only_its_own_child_and_intake_
 async def test_mix_01_a_blocked_shared_loop_names_the_culprit_and_the_neighbour(scenario: Scenario) -> None:
     found = await run_blocked_loop_event(scenario, 'claim-n')
     culprit_end = found.culprit_first_attempt.end
-    assert isinstance(culprit_end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
-    assert culprit_end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
+    assert isinstance(culprit_end, perennial.AttemptEndedByEngine), found.culprit_first_attempt
+    assert culprit_end.code is perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
     neighbour_end = found.neighbour_first_attempt.end
-    assert isinstance(neighbour_end, horsies.AttemptEndedByHorsies), found.neighbour_first_attempt
-    assert neighbour_end.code is horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, found.neighbour_first_attempt
+    assert isinstance(neighbour_end, perennial.AttemptEndedByEngine), found.neighbour_first_attempt
+    assert neighbour_end.code is perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, found.neighbour_first_attempt
 
 
 # --- MIX-02: the nightly ledger graph across the three seat kinds
@@ -397,7 +397,7 @@ def all_books_effects(period: str) -> dict[str, set[str]]:
     return {name: {period} for name in (*BOOKS_NODES, 'reconcile')}
 
 
-async def books_node_runs(app: horsies.AsyncHorsies, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def books_node_runs(app: perennial.AsyncPerennial, root: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run of each of the three nodes that start together, once each has made its run."""
     prog = books.program()
     tasks = {'extract': prog.extract_ledger, 'transform': prog.transform_entries, 'load': prog.load_warehouse}
@@ -412,8 +412,8 @@ async def books_node_runs(app: horsies.AsyncHorsies, root: Any) -> dict[str, Any
 
 # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 async def books_at_their_gates(
-    scenario: Scenario, app: horsies.AsyncHorsies, period: str, *, block_seconds: float = 0.0, **options: Any
-) -> tuple[horsies.AnyWorkflowRunRef, dict[str, Any]]:
+    scenario: Scenario, app: perennial.AsyncPerennial, period: str, *, block_seconds: float = 0.0, **options: Any
+) -> tuple[perennial.AnyWorkflowRunRef, dict[str, Any]]:
     """Start `close_books`; wait until its three nodes made their runs and their bodies started. Gives the run and the
     node runs."""
     prog = books.program()
@@ -426,10 +426,10 @@ async def books_at_their_gates(
     return root, runs
 
 
-async def check_unstarted_reconcile(app: horsies.AsyncHorsies, scenario: Scenario, root: horsies.AnyWorkflowRunRef, period: str) -> None:
+async def check_unstarted_reconcile(app: perennial.AsyncPerennial, scenario: Scenario, root: perennial.AnyWorkflowRunRef, period: str) -> None:
     """The node `reconcile` of a run that ended before its three nodes: SKIPPED, no run, no body start."""
     skipped = [s for s in await inv.steps(app, root) if getattr(s, 'node', None) == 'reconcile']
-    assert len(skipped) == 1 and isinstance(skipped[0], horsies.StepSkipped), skipped
+    assert len(skipped) == 1 and isinstance(skipped[0], perennial.StepSkipped), skipped
     assert all(s.key != period for s in ledger.body_starts(scenario.url, 'reconcile')), 'reconcile ran'
 
 
@@ -450,8 +450,8 @@ async def test_mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a
         end = await app.wait(root, max_wait=RECOVERY_BOUND)
 
         # guarantee: X1
-        assert end == horsies.Completed(expected_closed(period)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(expected_closed(period)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, all_books_effects(period))
         inv.check_body_starts(
             scenario.url, {(node, period): 2 for node in BOOKS_NODES} | {('reconcile', period): 1}
@@ -484,8 +484,8 @@ async def test_mix_02_the_kill_of_the_shared_async_child_costs_only_its_node(sce
         end = await app.wait(root, max_wait=STEP_BOUND)
 
         # guarantee: G4
-        assert end == horsies.Completed(expected_closed(period)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(expected_closed(period)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, all_books_effects(period))
         inv.check_body_starts(
             scenario.url,
@@ -497,7 +497,7 @@ async def test_mix_02_the_kill_of_the_shared_async_child_costs_only_its_node(sce
         assert len(attempts) == 2, attempts
         lost = attempts[0]
         # guarantee: C16
-        assert isinstance(lost, horsies.AttemptEnded) and isinstance(lost.end, horsies.AttemptEndedByHorsies), lost
+        assert isinstance(lost, perennial.AttemptEnded) and isinstance(lost.end, perennial.AttemptEndedByEngine), lost
         # guarantee: R14
         assert lost.end.code in SHARED_CHILD_DEATH_CODES, lost
         # guarantee: RR4
@@ -527,11 +527,11 @@ async def test_mix_02_a_cancel_while_the_thread_node_runs_ends_the_graph_after_t
 
         def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
-                isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
-                and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
+                isinstance(waited, perennial.NotCompleted) and isinstance(waited.reason, perennial.Cancelled)
+                and waited.reason.code is perennial.CancelCause.CANCELLED_BY_OPERATOR
             )
 
-        await inv.check_end_reads(app, root, horsies.RunEndKind.CANCELLED, cancelled_by_operator, subject=str(root.id))
+        await inv.check_end_reads(app, root, perennial.RunEndKind.CANCELLED, cancelled_by_operator, subject=str(root.id))
         assert cancelled_by_operator(end), end
         await check_thread_step_ended_between(app, scenario, root, runs['load'], 'load', period, ending_at)
         await check_unstarted_reconcile(app, scenario, root, period)
@@ -559,11 +559,11 @@ async def test_mix_02_a_deadline_while_the_thread_node_runs_ends_the_graph_after
 
         def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
-                isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.DeadlinePassed)
-                and waited.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
+                isinstance(waited, perennial.NotCompleted) and isinstance(waited.reason, perennial.DeadlinePassed)
+                and waited.reason.code is perennial.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
             )
 
-        await inv.check_end_reads(app, root, horsies.RunEndKind.DEADLINE_PASSED, deadline_passed, subject=str(root.id))
+        await inv.check_end_reads(app, root, perennial.RunEndKind.DEADLINE_PASSED, deadline_passed, subject=str(root.id))
         assert deadline_passed(end), end
         await check_thread_step_ended_between(app, scenario, root, runs['load'], 'load', period, ending_at)
         await check_unstarted_reconcile(app, scenario, root, period)
@@ -576,12 +576,12 @@ async def test_mix_02_a_deadline_while_the_thread_node_runs_ends_the_graph_after
 class BlockedBooksRun:
     """What the blocked-loop event of MIX-02 left behind, read after the run ended."""
 
-    culprit_first_attempt: horsies.AttemptEnded
+    culprit_first_attempt: perennial.AttemptEnded
 
 
 async def run_blocked_books_event(scenario: Scenario, period: str) -> BlockedBooksRun:
     """The blocked-loop event: the first attempt of `transform` blocks the shared loop while `extract` and `load` wait
-    at their gates and the graph's wake-ups wait. Checks what holds whether or not horsies names the culprit."""
+    at their gates and the graph's wake-ups wait. Checks what holds whether or not Perennial names the culprit."""
     prog = books.program()
     worker = scenario.workers.start(BOOKS_LOCATOR, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
@@ -596,8 +596,8 @@ async def run_blocked_books_event(scenario: Scenario, period: str) -> BlockedBoo
             ledger.open_gate(scenario.url, gate)
         end = await app.wait(root, max_wait=LOOP_BLOCK_BOUND)
 
-        assert end == horsies.Completed(expected_closed(period)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(expected_closed(period)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, all_books_effects(period))
         inv.check_body_starts(
             scenario.url,
@@ -606,14 +606,14 @@ async def run_blocked_books_event(scenario: Scenario, period: str) -> BlockedBoo
         inv.check_tokens_grow(scenario.url, 'transform')
         attempts = await inv.attempts(app, runs['transform'])
         assert len(attempts) == 2, attempts
-        assert isinstance(attempts[0], horsies.AttemptEnded) and isinstance(attempts[1], horsies.AttemptEnded)
-        assert isinstance(attempts[1].end, horsies.AttemptCompleted), attempts[1]
+        assert isinstance(attempts[0], perennial.AttemptEnded) and isinstance(attempts[1], perennial.AttemptEnded)
+        assert isinstance(attempts[1].end, perennial.AttemptCompleted), attempts[1]
         for node in ('extract', 'load'):
             assert len(await inv.attempts(app, runs[node])) == 1, f'{node} of another mode lost an attempt'
         transform_starts = [s for s in ledger.body_starts(scenario.url, 'transform') if s.key == period]
         assert len(transform_starts) == 2, transform_starts
         await wait_child_modes(
-            app, worker.pid, {transform_starts[-1].pid}, horsies.ExecutionKind.ISOLATED,
+            app, worker.pid, {transform_starts[-1].pid}, perennial.ExecutionKind.ISOLATED,
             what='MIX-02: the transform retry runs on an isolated seat',
         )
         assert lost_wake_up_codes(await inv.history(app, root)) == [], 'a wake-up of the graph was lost'
@@ -626,8 +626,8 @@ async def run_blocked_books_event(scenario: Scenario, period: str) -> BlockedBoo
 async def test_mix_02_a_blocked_shared_loop_costs_only_the_node_that_blocks_it(scenario: Scenario) -> None:
     found = await run_blocked_books_event(scenario, '2026-08')
     end = found.culprit_first_attempt.end
-    assert isinstance(end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
-    assert end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
+    assert isinstance(end, perennial.AttemptEndedByEngine), found.culprit_first_attempt
+    assert end.code is perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
 
 
 @pytest.mark.e2e
@@ -635,8 +635,8 @@ async def test_mix_02_a_blocked_shared_loop_costs_only_the_node_that_blocks_it(s
 async def test_mix_02_a_blocked_shared_loop_names_the_node_that_blocked_it(scenario: Scenario) -> None:
     found = await run_blocked_books_event(scenario, '2026-07')
     end = found.culprit_first_attempt.end
-    assert isinstance(end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
-    assert end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
+    assert isinstance(end, perennial.AttemptEndedByEngine), found.culprit_first_attempt
+    assert end.code is perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
 
 
 # --- MIX-03: a dispatch across the three seat kinds under stops
@@ -661,15 +661,15 @@ def expected_stops_effects(dispatch_id: str) -> dict[str, set[str]]:
 
 
 async def dispatch_at_the_quote(
-    scenario: Scenario, app: horsies.AsyncHorsies, dispatch_id: str, *, hold_seal: bool = False, **options: Any
-) -> tuple[horsies.AnyWorkflowRunRef, horsies.AnyDurableRunRef]:
+    scenario: Scenario, app: perennial.AsyncPerennial, dispatch_id: str, *, hold_seal: bool = False, **options: Any
+) -> tuple[perennial.AnyWorkflowRunRef, perennial.AnyDurableRunRef]:
     """Start `dispatch`; wait until `fulfil` runs its inline step (its thread wake-up stands at the quote gate). Gives
     the graph run and the durable run."""
     prog = stops.program()
     root = await start_run(app, prog.dispatch, stops.Dispatch(dispatch_id=dispatch_id, items=DISPATCH_ITEMS, hold_seal=hold_seal), **options
     )
 
-    async def read() -> horsies.WorkflowRunId | None:
+    async def read() -> perennial.WorkflowRunId | None:
         return await inv.step_run_id(app, root, 'order', prog.fulfil)
 
     order = prog.fulfil.ref(await wait_until(read, bound=STEP_BOUND, what='the run of node order'))
@@ -677,37 +677,37 @@ async def dispatch_at_the_quote(
     return root, order
 
 
-async def wait_for_approval(app: horsies.AsyncHorsies, order: horsies.AnyDurableRunRef) -> None:
+async def wait_for_approval(app: perennial.AsyncPerennial, order: perennial.AnyDurableRunRef) -> None:
     """Wait until `fulfil` waits for its approval (its WAIT_FOR_FIRST step is open)."""
 
     async def read() -> bool | None:
         for step in await inv.steps(app, order):
-            if isinstance(step, horsies.StepOpen) and step.kind is horsies.StepKind.WAIT_FOR_FIRST:
+            if isinstance(step, perennial.StepOpen) and step.kind is perennial.StepKind.WAIT_FOR_FIRST:
                 return True
         return None
 
     await wait_until(read, bound=STEP_BOUND, what='fulfil waiting for its approval')
 
 
-async def approve(app: horsies.AsyncHorsies, order: horsies.AnyDurableRunRef, dispatch_id: str) -> None:
+async def approve(app: perennial.AsyncPerennial, order: perennial.AnyDurableRunRef, dispatch_id: str) -> None:
     sent = await app.signal(order, stops.Approved(approver=stops.APPROVER), match_key=dispatch_id)
-    assert isinstance(sent, horsies.Signaled), f'signal to {dispatch_id}: {sent}'
+    assert isinstance(sent, perennial.Signaled), f'signal to {dispatch_id}: {sent}'
 
 
 async def pack_runs(
-    app: horsies.AsyncHorsies, order: horsies.AnyDurableRunRef
-) -> tuple[horsies.AnyGraphRunRef, dict[str, horsies.TaskRunRef[stops.PackItemIn, stops.PackedItem, None]]]:
+    app: perennial.AsyncPerennial, order: perennial.AnyDurableRunRef
+) -> tuple[perennial.AnyGraphRunRef, dict[str, perennial.TaskRunRef[stops.PackItemIn, stops.PackedItem, None]]]:
     """The child graph of `fulfil` (step 2) and the task run of each pack node, once they exist."""
     prog = stops.program()
 
-    async def read_graph() -> horsies.WorkflowRunId | None:
+    async def read_graph() -> perennial.WorkflowRunId | None:
         return await inv.step_run_id(app, order, 2, prog.pack_order)
 
     graph = prog.pack_order.ref(await wait_until(read_graph, bound=STEP_BOUND, what='the child graph pack_order'))
-    runs: dict[str, horsies.TaskRunRef[stops.PackItemIn, stops.PackedItem, None]] = {}
+    runs: dict[str, perennial.TaskRunRef[stops.PackItemIn, stops.PackedItem, None]] = {}
     for item in DISPATCH_ITEMS:
 
-        async def read_pack(item: str = item) -> horsies.TaskRunId | None:
+        async def read_pack(item: str = item) -> perennial.TaskRunId | None:
             return await inv.step_run_id(app, graph, f'pack_{item}', prog.pack_item)
 
         runs[item] = prog.pack_item.ref(await wait_until(read_pack, bound=STEP_BOUND, what=f'node pack_{item}'))
@@ -715,21 +715,21 @@ async def pack_runs(
 
 
 async def check_completed_dispatch(
-    app: horsies.AsyncHorsies, scenario: Scenario, root: horsies.AnyWorkflowRunRef, order: horsies.AnyDurableRunRef, dispatch_id: str, end: object  # SAFETY: the outcome of app.wait for the root graph run, of a workflow run outcome kind
-) -> horsies.AnyGraphRunRef:
+    app: perennial.AsyncPerennial, scenario: Scenario, root: perennial.AnyWorkflowRunRef, order: perennial.AnyDurableRunRef, dispatch_id: str, end: object  # SAFETY: the outcome of app.wait for the root graph run, of a workflow run outcome kind
+) -> perennial.AnyGraphRunRef:
     """outcome_everywhere, signals_once and lineage for a dispatch that completed. Gives the child graph run."""
     prog = stops.program()
-    assert end == horsies.Completed(expected_report(dispatch_id)), end
-    await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
-    shipment = horsies.Completed(stops.Shipment(order_id=dispatch_id, approver=stops.APPROVER))
-    await inv.check_workflow_end(app, order, horsies.RunEndKind.COMPLETED, shipment)
+    assert end == perennial.Completed(expected_report(dispatch_id)), end
+    await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
+    shipment = perennial.Completed(stops.Shipment(order_id=dispatch_id, approver=stops.APPROVER))
+    await inv.check_workflow_end(app, order, perennial.RunEndKind.COMPLETED, shipment)
     node = await app.step(root, 'order', prog.fulfil)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: `root` is the dispatch graph run and `order` is its child step of `fulfil`; the overload returns the graph node state, which carries facts and an outcome
-    assert isinstance(node, horsies.Found) and node.value.outcome == shipment, node
+    assert isinstance(node, perennial.Found) and node.value.outcome == shipment, node
     graph, _runs = await pack_runs(app, order)
-    packed = horsies.Completed(stops.Packed(order_id=dispatch_id, items=DISPATCH_ITEMS))
-    await inv.check_workflow_end(app, graph, horsies.RunEndKind.COMPLETED, packed)
-    await inv.check_signals_once(app, order, [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
-    await inv.check_origin(app, order, horsies.SentByRun(run_id=root.id, step=node.value.facts.number))
+    packed = perennial.Completed(stops.Packed(order_id=dispatch_id, items=DISPATCH_ITEMS))
+    await inv.check_workflow_end(app, graph, perennial.RunEndKind.COMPLETED, packed)
+    await inv.check_signals_once(app, order, [(perennial.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
+    await inv.check_origin(app, order, perennial.SentByRun(run_id=root.id, step=node.value.facts.number))
     await inv.check_no_stuck_run(app)
     return graph
 
@@ -775,9 +775,9 @@ async def test_mix_03_the_kill_of_an_isolated_pack_child_leaves_the_thread_durab
         assert len(attempts) == 2, attempts
         lost = attempts[0]
         # guarantee: W3
-        assert isinstance(lost, horsies.AttemptEnded) and isinstance(lost.end, horsies.AttemptEndedByHorsies), lost
+        assert isinstance(lost, perennial.AttemptEnded) and isinstance(lost.end, perennial.AttemptEndedByEngine), lost
         # guarantee: R32p
-        assert lost.end.code is horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, lost
+        assert lost.end.code is perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, lost
         # guarantee: C16
         assert lost.worker == worker_id
         # guarantee: D60p
@@ -791,7 +791,7 @@ def cascade_cancel_accepted(url: str, workflow_run_id: uuid.UUID) -> bool:
     """Whether the cancel command of a parent's ending cascade is in the run's inbox now."""
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            'SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox '
+            'SELECT EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_inbox '
             'WHERE workflow_run_id = %s AND kind = 4 AND command = 3)',
             (workflow_run_id,),
         ).fetchone()
@@ -800,7 +800,7 @@ def cascade_cancel_accepted(url: str, workflow_run_id: uuid.UUID) -> bool:
 
 
 async def stop_dispatch_while_thread_wake_up_runs(
-    scenario: Scenario, app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, order: horsies.AnyDurableRunRef, dispatch_id: str, *, by_cancel: bool
+    scenario: Scenario, app: perennial.AsyncPerennial, root: perennial.AnyWorkflowRunRef, order: perennial.AnyDurableRunRef, dispatch_id: str, *, by_cancel: bool
 ) -> tuple[datetime, inv.WorkflowWaitOutcome, inv.WorkflowWaitOutcome]:
     """The cancel event and the deadline event: the root is stopped while the thread wake-up of `fulfil` runs its
     inline step. The root is then ending; neither run has ended (the wake-up is not interrupted); the root's ending
@@ -808,13 +808,13 @@ async def stop_dispatch_while_thread_wake_up_runs(
     state change of the root and the end that the root and `fulfil` read."""
     if by_cancel:
         cancelled = await app.cancel(
-            root, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='operator stops the dispatch'
+            root, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='operator stops the dispatch'
         )
-        assert isinstance(cancelled, horsies.Applied), cancelled
-        root_cause = horsies.StateChangeCause.ENDING_BY_OPERATOR_CANCEL
+        assert isinstance(cancelled, perennial.Applied), cancelled
+        root_cause = perennial.StateChangeCause.ENDING_BY_OPERATOR_CANCEL
     else:
-        root_cause = horsies.StateChangeCause.ENDING_BY_DEADLINE
-    root_ending_at = await wait_state_change(app, root, horsies.WorkflowRunStateCode.ENDING, root_cause)
+        root_cause = perennial.StateChangeCause.ENDING_BY_DEADLINE
+    root_ending_at = await wait_state_change(app, root, perennial.WorkflowRunStateCode.ENDING, root_cause)
     await wait_not_ended(app, root)
     await wait_not_ended(app, order)
     assert 'quote' not in {e.effect for e in ledger.effects(scenario.url)}, 'the inline step ended before its gate opened'
@@ -835,8 +835,8 @@ async def stop_dispatch_while_thread_wake_up_runs(
 
 
 async def check_stopped_dispatch(
-    app: horsies.AsyncHorsies, scenario: Scenario, root: horsies.AnyWorkflowRunRef, order: horsies.AnyDurableRunRef, dispatch_id: str,
-    root_end_kind: horsies.RunEndKind, root_matches: Callable[[object], bool], root_ending_at: datetime, root_end: inv.WorkflowWaitOutcome, order_end: inv.WorkflowWaitOutcome,
+    app: perennial.AsyncPerennial, scenario: Scenario, root: perennial.AnyWorkflowRunRef, order: perennial.AnyDurableRunRef, dispatch_id: str,
+    root_end_kind: perennial.RunEndKind, root_matches: Callable[[object], bool], root_ending_at: datetime, root_end: inv.WorkflowWaitOutcome, order_end: inv.WorkflowWaitOutcome,
 ) -> None:
     """The checks that the cancel event and the deadline event share: the inline step ran once and was not
     interrupted (its wake-up ended after it); `fulfil` went on no further than its next recorded call (no child, no signal wait,
@@ -844,34 +844,34 @@ async def check_stopped_dispatch(
 
     def cancelled_by_parent(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
         return (
-            isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
-            and waited.reason.code is horsies.CancelCause.CANCELLED_BY_PARENT
+            isinstance(waited, perennial.NotCompleted) and isinstance(waited.reason, perennial.Cancelled)
+            and waited.reason.code is perennial.CancelCause.CANCELLED_BY_PARENT
         )
 
     assert root_matches(root_end), root_end
     assert cancelled_by_parent(order_end), order_end
     await inv.check_end_reads(app, root, root_end_kind, root_matches, subject=str(root.id))
-    await inv.check_end_reads(app, order, horsies.RunEndKind.CANCELLED, cancelled_by_parent, subject=str(order.id))
+    await inv.check_end_reads(app, order, perennial.RunEndKind.CANCELLED, cancelled_by_parent, subject=str(order.id))
     order_events = await inv.history(app, order)
     quote_applied_at = effect_time(scenario.url, 'quote', dispatch_id)
-    wake_ups = inv.events_of(order_events, horsies.WakeUpEndedEvent)
+    wake_ups = inv.events_of(order_events, perennial.WakeUpEndedEvent)
     assert wake_ups, 'fulfil has no ended wake-up'
     assert wake_ups[0].ended_at >= quote_applied_at, (
         f'the first wake-up of fulfil ended at {wake_ups[0].ended_at}, before its inline step applied its effect '
         f'at {quote_applied_at}: the thread wake-up was interrupted'
     )
-    assert wake_ups[-1].ended_how is horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED, wake_ups[-1]
+    assert wake_ups[-1].ended_how is perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED, wake_ups[-1]
     assert wake_ups[-1].ended_at >= quote_applied_at, (
         f'the last wake-up of fulfil ended at {wake_ups[-1].ended_at}, before its inline step effect at {quote_applied_at}'
     )
     assert root_ending_at <= quote_applied_at <= end_event_time(order_events), (root_ending_at, quote_applied_at)
     steps = await inv.steps(app, order)
-    assert {s.kind for s in steps} == {horsies.StepKind.INLINE_TASK}, (
+    assert {s.kind for s in steps} == {perennial.StepKind.INLINE_TASK}, (
         f'fulfil recorded a call after the stop was accepted (a cancel or a deadline takes effect at its next recorded '
         f'call): {steps}'
     )
     inline_step = steps[0]
-    assert isinstance(inline_step, horsies.StepEnded), inline_step
+    assert isinstance(inline_step, perennial.StepEnded), inline_step
     assert wake_ups[-1].ended_at >= inline_step.recorded_at, (
         f'the last wake-up of fulfil ended at {wake_ups[-1].ended_at}, before its inline step ended at {inline_step.recorded_at}'
     )
@@ -904,17 +904,17 @@ async def run_stopped_dispatch(
 
         def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
-                isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled)
-                and waited.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
+                isinstance(waited, perennial.NotCompleted) and isinstance(waited.reason, perennial.Cancelled)
+                and waited.reason.code is perennial.CancelCause.CANCELLED_BY_OPERATOR
             )
 
         def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
             return (
-                isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.DeadlinePassed)
-                and waited.reason.code is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
+                isinstance(waited, perennial.NotCompleted) and isinstance(waited.reason, perennial.DeadlinePassed)
+                and waited.reason.code is perennial.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
             )
 
-        end_kind = horsies.RunEndKind.CANCELLED if by_cancel else horsies.RunEndKind.DEADLINE_PASSED
+        end_kind = perennial.RunEndKind.CANCELLED if by_cancel else perennial.RunEndKind.DEADLINE_PASSED
         await check_stopped_dispatch(
             app, scenario, root, order, dispatch_id, end_kind, cancelled_by_operator if by_cancel else deadline_passed,
             root_ending_at, root_end, order_end,
@@ -939,7 +939,7 @@ async def test_mix_03_a_deadline_of_the_root_waits_for_the_inline_step_of_the_th
 async def test_mix_03_a_run_ending_by_its_deadline_has_no_idle_wake_ups(scenario: Scenario) -> None:
     events = await run_stopped_dispatch(scenario, 'd-idle', by_cancel=False)
     idle = [
-        e for e in inv.events_of(events, horsies.WakeUpEndedEvent)
+        e for e in inv.events_of(events, perennial.WakeUpEndedEvent)
         if e.steps_recorded == 0 and e.ended_how in WAITING_WAKE_UP_ENDS
     ]
     assert idle == [], f'{len(idle)} wake-ups of the root recorded nothing and suspended'
@@ -949,15 +949,15 @@ async def test_mix_03_a_run_ending_by_its_deadline_has_no_idle_wake_ups(scenario
 class BlockedDispatchRun:
     """What the blocked-loop event of MIX-03 left behind, read after the run ended."""
 
-    culprit_first_attempt: horsies.AttemptEnded
-    neighbour_first_attempt: horsies.AttemptEnded
-    pack_order_wake_up_losses: list[horsies.WakeUpEndCode]
+    culprit_first_attempt: perennial.AttemptEnded
+    neighbour_first_attempt: perennial.AttemptEnded
+    pack_order_wake_up_losses: list[perennial.WakeUpEndCode]
 
 
 async def run_blocked_dispatch_event(scenario: Scenario, dispatch_id: str) -> BlockedDispatchRun:
     """The blocked-loop event: the step `seal` of the child graph holds its seat in the shared child at a gate; the
     culprit then blocks that child's loop, the loop of the wake-up seat of `pack_order`, while `fulfil` waits on that
-    graph. Checks what holds whether or not horsies names the culprit."""
+    graph. Checks what holds whether or not Perennial names the culprit."""
     prog = stops.program()
     worker = scenario.workers.start(STOPS_LOCATOR, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
@@ -978,7 +978,7 @@ async def run_blocked_dispatch_event(scenario: Scenario, dispatch_id: str) -> Bl
         culprit_end = await app.wait(culprit, max_wait=LOOP_BLOCK_BOUND)
 
         graph = await check_completed_dispatch(app, scenario, root, order, dispatch_id, end)
-        assert culprit_end == horsies.Completed(stops.Blocked(order_id=dispatch_id)), culprit_end
+        assert culprit_end == perennial.Completed(stops.Blocked(order_id=dispatch_id)), culprit_end
         _graph, runs = await pack_runs(app, order)
         seal_run = prog.seal_box.ref(await wait_until(
             lambda: inv.step_run_id(app, graph, 'seal', prog.seal_box), bound=STEP_BOUND, what='node seal'
@@ -1000,10 +1000,10 @@ async def run_blocked_dispatch_event(scenario: Scenario, dispatch_id: str) -> Bl
         seal_attempts = await inv.attempts(app, seal_run)
         for name, attempts in (('culprit', culprit_attempts), ('seal', seal_attempts)):
             assert len(attempts) == 2, f'{name}: {attempts}'
-            assert isinstance(attempts[0], horsies.AttemptEnded), attempts[0]
-            assert isinstance(attempts[1], horsies.AttemptEnded), attempts[1]
-            assert isinstance(attempts[1].end, horsies.AttemptCompleted), attempts[1]
-        assert isinstance(culprit_attempts[0], horsies.AttemptEnded) and isinstance(seal_attempts[0], horsies.AttemptEnded)
+            assert isinstance(attempts[0], perennial.AttemptEnded), attempts[0]
+            assert isinstance(attempts[1], perennial.AttemptEnded), attempts[1]
+            assert isinstance(attempts[1].end, perennial.AttemptCompleted), attempts[1]
+        assert isinstance(culprit_attempts[0], perennial.AttemptEnded) and isinstance(seal_attempts[0], perennial.AttemptEnded)
         return BlockedDispatchRun(
             culprit_first_attempt=culprit_attempts[0], neighbour_first_attempt=seal_attempts[0],
             pack_order_wake_up_losses=lost_wake_up_codes(await inv.history(app, graph)),
@@ -1017,14 +1017,14 @@ async def test_mix_03_a_blocked_shared_loop_costs_only_its_own_child_and_the_thr
 ) -> None:
     found = await run_blocked_dispatch_event(scenario, 'd-block')
     culprit_end = found.culprit_first_attempt.end
-    assert isinstance(culprit_end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
-    assert culprit_end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, culprit_end
+    assert isinstance(culprit_end, perennial.AttemptEndedByEngine), found.culprit_first_attempt
+    assert culprit_end.code is perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, culprit_end
     neighbour_end = found.neighbour_first_attempt.end
-    assert isinstance(neighbour_end, horsies.AttemptEndedByHorsies), found.neighbour_first_attempt
-    assert neighbour_end.code is horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, neighbour_end
+    assert isinstance(neighbour_end, perennial.AttemptEndedByEngine), found.neighbour_first_attempt
+    assert neighbour_end.code is perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, neighbour_end
     # Whether the wake-up of pack_order was in that child when the worker saw the block depends on timing: if it was,
     # it was lost as a neighbour, once, and the child graph went on.
-    assert set(found.pack_order_wake_up_losses) <= {horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP}, found.pack_order_wake_up_losses
+    assert set(found.pack_order_wake_up_losses) <= {perennial.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP}, found.pack_order_wake_up_losses
     assert len(found.pack_order_wake_up_losses) <= 1, found.pack_order_wake_up_losses
 
 
@@ -1033,8 +1033,8 @@ async def test_mix_03_a_blocked_shared_loop_costs_only_its_own_child_and_the_thr
 async def test_mix_03_a_blocked_shared_loop_names_the_culprit_and_the_neighbour(scenario: Scenario) -> None:
     found = await run_blocked_dispatch_event(scenario, 'd-name')
     culprit_end = found.culprit_first_attempt.end
-    assert isinstance(culprit_end, horsies.AttemptEndedByHorsies), found.culprit_first_attempt
-    assert culprit_end.code is horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
+    assert isinstance(culprit_end, perennial.AttemptEndedByEngine), found.culprit_first_attempt
+    assert culprit_end.code is perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, found.culprit_first_attempt
     neighbour_end = found.neighbour_first_attempt.end
-    assert isinstance(neighbour_end, horsies.AttemptEndedByHorsies), found.neighbour_first_attempt
-    assert neighbour_end.code is horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, found.neighbour_first_attempt
+    assert isinstance(neighbour_end, perennial.AttemptEndedByEngine), found.neighbour_first_attempt
+    assert neighbour_end.code is perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, found.neighbour_first_attempt

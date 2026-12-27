@@ -1,7 +1,7 @@
 # Settings for every Rust crate below this folder, also for the crates that are a workspace of their own (the examples, the
 # test crates of the client, the programs of the specification): they do not read the profiles of the root Cargo.toml.
 #
-# One value for all crates, with no exception for dependencies: horsies-core is a member of the root workspace and a
+# One value for all crates, with no exception for dependencies: perennial-core is a member of the root workspace and a
 # dependency of the others, and a setting that differs between the two would build it twice in a shared target folder.
 
 [profile.dev]

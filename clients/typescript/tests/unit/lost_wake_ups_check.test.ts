@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
-import { WorkflowRunId, WorkerId } from "../../horsies/src/index.ts";
+import { getAddon, unwrapSync } from "../../perennial/src/engine/bridge.ts";
+import { WorkflowRunId, WorkerId } from "../../perennial/src/index.ts";
 import { checkLostWakeUpsInRecords, type HistoryEntry } from "../e2e/scenarios/invariants.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 function makeIds(): {
   readonly runId: WorkflowRunId;

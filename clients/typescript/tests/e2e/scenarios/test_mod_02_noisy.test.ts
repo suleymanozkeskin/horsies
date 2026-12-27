@@ -4,12 +4,12 @@
 // The test runs its worker on Node: Node's Promise hooks mark the run at each continuation, so the
 // host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
-// (horsies/src/engine/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
+// (perennial/src/engine/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -41,9 +41,9 @@ const ENDINGS_THAT_ARE_NOT_LOSSES: ReadonlySet<H.WakeUpEndCode> = new Set([
 
 function endCode(attempt: H.AttemptEnded): H.BuiltInCode | H.DeadlineCause {
   // guarantee: X5
-  assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
+  assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(attempt));
 
-  if (attempt.end.kind !== "ATTEMPT_ENDED_BY_HORSIES") {
+  if (attempt.end.kind !== "ATTEMPT_ENDED_BY_ENGINE") {
     throw new Error(JSON.stringify(attempt));
   }
 
@@ -274,7 +274,7 @@ test("mod_02_a_draining_thread_child_takes_no_new_task_and_its_neighbours_end_at
         clock.startedAt.toDate().getTime() >= beganAt.toDate().getTime() + harness.durationMs(THREAD_CULPRIT_TIMEOUT),
         JSON.stringify([clock, culpritFirst]),
       );
-      assert.ok(stepFirst.end.kind === "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(stepFirst));
+      assert.ok(stepFirst.end.kind === "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(stepFirst));
       const drainedFor = stepFirst.end.endedAt.toDate().getTime() - clock.startedAt.toDate().getTime();
       const bound = harness.durationMs(drain.maxDrainTime);
       const beat = harness.durationMs(BEAT_INTERVAL);

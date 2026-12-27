@@ -15,7 +15,7 @@ tags: [testing, test runtime, clock, crash, recovery]
 | Member | Does |
 |--------|------|
 | `TestRuntime.create(definitions, url=, wake_up_crash_limit=3, give_up_after=)` | Makes a fresh schema in the test database at `url` and registers the definitions. `wake_up_crash_limit` is 1 to 1,000. `give_up_after` is how long the calls of the app repeat a lost or failed database call: 0 or more, 5 s by default. Zero is one try. |
-| `runtime.app` | The `AsyncHorsies` app. Send, start, signal, wait and read through it. |
+| `runtime.app` | The `AsyncPerennial` app. Send, start, signal, wait and read through it. |
 | `runtime.run_until_idle(max_items=)` | Runs every item that is due (an attempt, a wake-up, a timer, a schedule fire) until none is due, and gives the number of steps. `max_items` is 1 to 1,000,000. `Err(ItemLimitReached)` when the limit passes first. |
 | `runtime.run_next()` | Runs one due item. `Ok(False)` means that nothing was due. |
 | `runtime.clock.advance(by)` | Moves the database clock by `by` (above zero) and gives the new time. Due timers fire at the next step. |
@@ -27,7 +27,7 @@ tags: [testing, test runtime, clock, crash, recovery]
 | `runtime.with_body(task, stand_in)` | Replaces the body of a task (or of a database step task) in this runtime. |
 | `async with runtime:` | Drops the test schema and closes the connections at the end of the block. `runtime.close()` does the same. |
 
-A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, the end of the runtime raises a `HorsiesDefect` that names the fault. Such a test would pass and prove nothing. A test that failed before the armed work keeps its own exception, and the fault is one line on stderr.
+A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, the end of the runtime raises a `PerennialDefect` that names the fault. Such a test would pass and prove nothing. A test that failed before the armed work keeps its own exception, and the fault is one line on stderr.
 
 `create` refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a test database that another live runtime holds (`TEST_DATABASE_IN_USE`).
 
@@ -45,8 +45,8 @@ The task `issue_invoice` retries once after its child process crashed. A policy 
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, BuiltInCode, Definitions, Execution, Ok, PROCESS_LOSS_CODES, Retry, TaskResult
+import perennial
+from perennial import AsyncAttempt, BuiltInCode, Definitions, Execution, Ok, PROCESS_LOSS_CODES, Retry, TaskResult
 
 
 @dataclass(frozen=True)
@@ -54,7 +54,7 @@ class Invoice:
     number: str
 
 
-@horsies.task(
+@perennial.task(
     "issue_invoice",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -74,7 +74,7 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     Completed,
     CrashPoint,
     Err,
@@ -86,7 +86,7 @@ from horsies import (
 
 from tasks import DEFINITIONS, Invoice, issue_invoice
 
-TEST_DATABASE_URL = os.environ["HORSIES_TEST_DATABASE_URL"]
+TEST_DATABASE_URL = os.environ["PERENNIAL_TEST_DATABASE_URL"]
 
 
 async def test_send_runs_to_completion() -> None:
@@ -175,7 +175,7 @@ asyncio.run(main())
 Run it with the URL of a test database that holds no production schema:
 
 ```bash
-export HORSIES_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies_test
+export PERENNIAL_TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial_test
 python run_tests.py
 ```
 
@@ -187,10 +187,10 @@ The same functions run under `pytest` with an async plugin. Each test creates it
 
 ## What the Test Runtime Does Not Do
 
-- It starts no child process. The body of a task runs in the test process with the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. A worker kills the child process of a body that does not stop. The runtime gives the attempt the same end, and a thread that the body holds runs on in the test process. `CrashPoint.CHILD_PROCESS_DIES_IN_BODY` lets the body run to its end, then ends the attempt as if its child process had died. The effects of the body stay, and a retry makes them again. `CrashPoint.CHILD_PROCESS_DIES_IN_WAKE_UP` lets the child process of a wake-up die before the wake-up commits its end. The wake-up runs again, and the run is quarantined at the wake-up crash limit of the runtime. A test that needs a real crash of a child process runs a worker (see [Running a Worker](/horsies/quick-start/running-a-worker/)).
+- It starts no child process. The body of a task runs in the test process with the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. A worker kills the child process of a body that does not stop. The runtime gives the attempt the same end, and a thread that the body holds runs on in the test process. `CrashPoint.CHILD_PROCESS_DIES_IN_BODY` lets the body run to its end, then ends the attempt as if its child process had died. The effects of the body stay, and a retry makes them again. `CrashPoint.CHILD_PROCESS_DIES_IN_WAKE_UP` lets the child process of a wake-up die before the wake-up commits its end. The wake-up runs again, and the run is quarantined at the wake-up crash limit of the runtime. A test that needs a real crash of a child process runs a worker (see [Running a Worker](/perennial/quick-start/running-a-worker/)).
 - It needs PostgreSQL. There is no in-memory mode.
 
 ## Next Steps
 
-- [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/)
-- [Retry Policy](/horsies/tasks/retry-policy/)
+- [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/)
+- [Retry Policy](/perennial/tasks/retry-policy/)

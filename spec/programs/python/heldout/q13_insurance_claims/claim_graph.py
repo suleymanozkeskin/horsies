@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AllOf,
     AsyncAttempt,
     Cancelled,
@@ -25,7 +25,7 @@ from horsies import (
     BuiltInFailure,
     TaskResult,
 )
-from horsies.sets import NodeOutcome
+from perennial.sets import NodeOutcome
 
 from .clients import (
     ApprovalLedgerUnavailable,
@@ -51,20 +51,20 @@ CLAIMS_QUEUE = Queue("insurance_claims", priority=40)
 CLAIMS_CANCEL_GRACE = timedelta(seconds=20)
 
 
-class PolicyInactiveError(horsies.Error, code="POLICY_INACTIVE"):
+class PolicyInactiveError(perennial.Error, code="POLICY_INACTIVE"):
     policy_number: str
     reason: str
 
 
-class EstimateServiceDownError(horsies.Error, code="ESTIMATE_SERVICE_DOWN"):
+class EstimateServiceDownError(perennial.Error, code="ESTIMATE_SERVICE_DOWN"):
     detail: str
 
 
-class FraudServiceDownError(horsies.Error, code="FRAUD_SERVICE_DOWN"):
+class FraudServiceDownError(perennial.Error, code="FRAUD_SERVICE_DOWN"):
     detail: str
 
 
-class ApprovalLedgerDownError(horsies.Error, code="APPROVAL_LEDGER_DOWN"):
+class ApprovalLedgerDownError(perennial.Error, code="APPROVAL_LEDGER_DOWN"):
     detail: str
 
 
@@ -101,7 +101,7 @@ LEDGER_RETRY = Retry.exponential(
 )
 
 
-@horsies.task(
+@perennial.task(
     "check_policy",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -131,7 +131,7 @@ async def check_policy(
             return Err(PolicyInactiveError(policy_number=claim.policy_number, reason=reason))
 
 
-@horsies.task(
+@perennial.task(
     "estimate_damage",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=45),
@@ -155,7 +155,7 @@ async def estimate_damage(
             return Err(EstimateServiceDownError(detail=detail))
 
 
-@horsies.task(
+@perennial.task(
     "check_fraud",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -178,7 +178,7 @@ async def check_fraud(
             return Err(FraudServiceDownError(detail=detail))
 
 
-@horsies.task(
+@perennial.task(
     "approve_claim",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -253,7 +253,7 @@ SAMPLE_CLAIM = ClaimInput(
 )
 
 
-@horsies.graph(
+@perennial.graph(
     "process_insurance_claim",
     version=1,
     execution=Execution.SHARED,

@@ -2,29 +2,29 @@
 //!
 //! Executes in a single synchronous `READ COMMITTED` transaction obeying the
 //! locked advisory and row lock hierarchy:
-//! 1. Read database clock (`horsies_now()`) and `horsies_cluster_settings`.
+//! 1. Read database clock (`perennial_now()`) and `perennial_cluster_settings`.
 //! 2. Validate sizes, clock skew (for [`StartMode::Fresh`]), timings, and
 //!    workflow-family retention classes (`family = 2`).
-//! 3. Load `horsies_workflows`, `horsies_workflow_versions`,
-//!    `horsies_run_limits`, and declared wake-up `horsies_claim_routes`
+//! 3. Load `perennial_workflows`, `perennial_workflow_versions`,
+//!    `perennial_run_limits`, and declared wake-up `perennial_claim_routes`
 //!    (`kind = 2`, `execution_mode = wv.execution_mode`).
 //! 4. Acquire advisory locks in strict namespace and ascending key order:
-//!    - `LOCK_NS_ROOT_START_ID` (`1213354826`), ascending `horsies_workflow_run_lock_key(id)`
-//!    - `LOCK_NS_ID_RANGE` (`1213354825`) via `horsies_id_range_admit(integer[])`
-//!    - `LOCK_NS_LIMIT_KEY` (`1213354828`), ascending `horsies_run_limit_lock_key(limit_id, key_digest)`
+//!    - `LOCK_NS_ROOT_START_ID` (`1213354826`), ascending `perennial_workflow_run_lock_key(id)`
+//!    - `LOCK_NS_ID_RANGE` (`1213354825`) via `perennial_id_range_admit(integer[])`
+//!    - `LOCK_NS_LIMIT_KEY` (`1213354828`), ascending `perennial_run_limit_lock_key(limit_id, key_digest)`
 //!      for immediate limited items (delayed limited items take no limit key lock
 //!      and enter state 7).
-//! 5. Upsert `horsies_route_priorities` in ascending `(route_id, priority)`
-//!    order BEFORE locking any `horsies_idempotency_keys` row.
-//! 6. Claim or resolve `horsies_idempotency_keys` (`subject_kind = 2`) in
+//! 5. Upsert `perennial_route_priorities` in ascending `(route_id, priority)`
+//!    order BEFORE locking any `perennial_idempotency_keys` row.
+//! 6. Claim or resolve `perennial_idempotency_keys` (`subject_kind = 2`) in
 //!    ascending `key_digest` order (`KeyConflict` rolls back the entire batch
 //!    and waits for synchronous replication).
 //! 7. Drain due state-7 entries for each touched limit key, then arrive
-//!    non-replayed immediate limited items via `horsies_run_limit_arrive_locked`
+//!    non-replayed immediate limited items via `perennial_run_limit_arrive_locked`
 //!    (`subject_kind = 2`; `REFUSED` rolls back the entire batch).
-//! 8. Batch-insert `horsies_workflow_runs`, their `horsies_wake_up_queue`
+//! 8. Batch-insert `perennial_workflow_runs`, their `perennial_wake_up_queue`
 //!    entries in ascending `workflow_run_id` order, and the packed feed event
-//!    kind 4 of `horsies_feed_pending`, in ONE statement (`build_stage = 2`
+//!    kind 4 of `perennial_feed_pending`, in ONE statement (`build_stage = 2`
 //!    deferred for graphs; `segment = 1, segment_first_seq = 0` for durable
 //!    functions).
 //! 9. Owe one route notice per distinct route with a state-1 entry, commit
@@ -56,11 +56,11 @@ use crate::workflow_engine::start::{
 static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "wf_start_read_clock_and_settings",
     "SELECT \
-         horsies.horsies_now() AS db_now, \
-         horsies.horsies_clock_timestamp() AS called_at, \
+         perennial.perennial_now() AS db_now, \
+         perennial.perennial_clock_timestamp() AS called_at, \
          cs.stored_value_limit \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_cluster_settings cs ON true",
+     LEFT JOIN perennial.perennial_cluster_settings cs ON true",
     &[],
 );
 
@@ -74,7 +74,7 @@ static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
                 CASE WHEN c.kind = 2 THEN ",
         sql_missing_class_partitions!("$2", "c.retention_class_id"),
         " ELSE 0 END AS missing_partitions \
-         FROM horsies.horsies_retention_classes c \
+         FROM perennial.perennial_retention_classes c \
          WHERE c.retention_class_id = ANY($1::smallint[])",
     ),
     &[ParameterType::Int2Array, ParameterType::TextArray],
@@ -120,10 +120,10 @@ macro_rules! workflow_version_select {
                  r.route_id, \
                  wv.run_deadline_kind, \
                  (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
-             FROM horsies.horsies_workflows w \
-             JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
-             LEFT JOIN horsies.horsies_run_limits l ON l.run_limit_id = wv.run_limit_id \
-             LEFT JOIN horsies.horsies_claim_routes r \
+             FROM perennial.perennial_workflows w \
+             JOIN perennial.perennial_workflow_versions wv ON wv.workflow_id = w.workflow_id \
+             LEFT JOIN perennial.perennial_run_limits l ON l.run_limit_id = wv.run_limit_id \
+             LEFT JOIN perennial.perennial_claim_routes r \
                ON r.kind = 2 \
               AND r.workflow_version_id = wv.workflow_version_id \
               AND r.execution_mode = wv.execution_mode \
@@ -150,7 +150,7 @@ static LOAD_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
 static ACQUIRE_ROOT_START_ID_LOCKS: TypedStatement = TypedStatement::new(
     "wf_start_acquire_root_start_id_locks",
     "WITH sorted AS MATERIALIZED ( \
-         SELECT DISTINCT horsies.horsies_workflow_run_lock_key(u.id) AS k \
+         SELECT DISTINCT perennial.perennial_workflow_run_lock_key(u.id) AS k \
          FROM unnest($2::uuid[]) AS u(id) \
          ORDER BY k \
      ) \
@@ -160,14 +160,14 @@ static ACQUIRE_ROOT_START_ID_LOCKS: TypedStatement = TypedStatement::new(
 
 static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
     "wf_start_admit_id_ranges",
-    "SELECT horsies.horsies_id_range_admit($1::integer[]) AS not_open",
+    "SELECT perennial.perennial_id_range_admit($1::integer[]) AS not_open",
     &[ParameterType::Int4Array],
 );
 
 static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
     "wf_start_acquire_limit_key_locks",
     "WITH sorted AS MATERIALIZED ( \
-         SELECT DISTINCT horsies.horsies_run_limit_lock_key(u.limit_id, u.key_digest) AS k \
+         SELECT DISTINCT perennial.perennial_run_limit_lock_key(u.limit_id, u.key_digest) AS k \
          FROM unnest($2::integer[], $3::uuid[]) AS u(limit_id, key_digest) \
          ORDER BY k \
      ) \
@@ -181,7 +181,7 @@ static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
 
 static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     "wf_start_upsert_route_priorities",
-    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+    "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
      SELECT DISTINCT p.route_id, p.priority \
      FROM unnest($1::integer[], $2::smallint[]) AS p(route_id, priority) \
      ORDER BY 1, 2 \
@@ -195,7 +195,7 @@ static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
 /// move or delete it before [`LOCK_CONFLICTING_KEYS`] reads it.
 static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
     "wf_start_insert_idempotency_keys",
-    "INSERT INTO horsies.horsies_idempotency_keys AS k ( \
+    "INSERT INTO perennial.perennial_idempotency_keys AS k ( \
          key_digest, subject_id, request_digest, expires_at, keep, \
          subject_kind, state, end_kind \
      ) \
@@ -233,8 +233,8 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
               THEN expires_at \
               ELSE NULL \
          END AS expires_at, \
-         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies.horsies_clock_timestamp() < expires_at)) AS still_active \
-     FROM horsies.horsies_idempotency_keys \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND perennial.perennial_clock_timestamp() < expires_at)) AS still_active \
+     FROM perennial.perennial_idempotency_keys \
      WHERE key_digest = ANY($1::uuid[]) \
      ORDER BY key_digest \
      FOR UPDATE",
@@ -245,7 +245,7 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
 /// lookup and not a join condition, so no plan compares each key with each row.
 static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     "wf_start_move_expired_keys",
-    "UPDATE horsies.horsies_idempotency_keys AS k \
+    "UPDATE perennial.perennial_idempotency_keys AS k \
      SET subject_id = u.subject_id, \
          request_digest = u.request_digest, \
          expires_at = NULL, \
@@ -265,13 +265,13 @@ static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
 
 static READ_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
     "wf_start_read_run_limit_max_open",
-    "SELECT max_open FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+    "SELECT max_open FROM perennial.perennial_run_limits WHERE run_limit_id = $1",
     &[ParameterType::Int4],
 );
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "wf_start_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
@@ -282,7 +282,7 @@ pub enum StartMode {
     /// clock, from the start of the transaction to the call.
     Fresh,
     /// `app.repeat` recovery after `OutcomeUnknown`: skips clock-skew check
-    /// while keeping full `horsies_id_range_admit` admission safety.
+    /// while keeping full `perennial_id_range_admit` admission safety.
     Repeat,
 }
 
@@ -541,7 +541,7 @@ pub struct StartWorkflowBatchAnswer {
 pub enum StartWorkflowError {
     #[error(transparent)]
     Validation(#[from] WorkflowStartValidationError),
-    #[error("cluster settings are not registered in horsies_cluster_settings")]
+    #[error("cluster settings are not registered in perennial_cluster_settings")]
     ClusterSettingsNotRegistered,
     #[error(
         "item {item_index} stored input of {actual_bytes} bytes exceeds registered limit of \
@@ -939,7 +939,7 @@ mod linear_batch_tests {
     async fn the_key_statements_of_a_batch_of_starts_are_linear() {
         assert_linear_in_the_batch(
             "",
-            &["horsies_idempotency_keys"],
+            &["perennial_idempotency_keys"],
             &[
                 BatchStatement {
                     name: INSERT_IDEMPOTENCY_KEYS.name(),

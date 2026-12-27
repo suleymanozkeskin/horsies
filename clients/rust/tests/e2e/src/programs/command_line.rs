@@ -1,11 +1,11 @@
-//! Scenario CLI-01: the program that the binary `e2e-cli` gives to `horsies::cli::create_and_run`.
+//! Scenario CLI-01: the program that the binary `e2e-cli` gives to `perennial::cli::create_and_run`.
 //!
 //! The variable [`WORKER_VARIABLE`] selects the worker ([`WorkerChoice`]). A worker starts each child process as the
 //! same binary with the same variables, so a child builds the same definitions as its worker.
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Config, Database, Definitions, Execution, NoError, Task, TaskSpec,
 };
 
@@ -31,7 +31,7 @@ const TASK_TIMEOUT: Duration = Duration::from_secs(30);
 /// of a shared child process.
 pub struct Ping;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Ping {
     const NAME: &'static str = "cli_e2e_ping";
     type Input = ();
@@ -50,7 +50,7 @@ impl Task for Ping {
 /// The task [`Ping`] on an isolated child process of its own.
 pub struct IsolatedPing;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for IsolatedPing {
     const NAME: &'static str = "cli_e2e_isolated_ping";
     type Input = ();
@@ -69,7 +69,7 @@ impl Task for IsolatedPing {
 /// A second task with the name of [`Ping`]: definitions that hold both have a problem.
 pub struct PingAgain;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for PingAgain {
     const NAME: &'static str = "cli_e2e_ping";
     type Input = String;

@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, AnyOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall,
-    GraphEnd, GraphSpec, HorsiesError, IsolatedProcesses, NoError, QuorumOf, Retry,
+    GraphEnd, GraphSpec, IsolatedProcesses, NoError, PerennialError, QuorumOf, Retry,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StartBy, StopRequestAnswer,
     Task, TaskSpec, Worker, WorkflowPolicy,
 };
@@ -28,7 +28,7 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(4);
 pub const RETRY_START_BY: Duration = Duration::from_secs(2);
 pub const ISOLATED_PROCESSES: u32 = 4;
 pub const SEATS_PER_SHARED_PROCESS: u32 = 6;
-pub const FIRST_QUEUE: horsies::Queue = horsies::Queue::new("grf02_first", 1);
+pub const FIRST_QUEUE: perennial::Queue = perennial::Queue::new("grf02_first", 1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphIn {
@@ -46,9 +46,9 @@ pub struct NodeOut {
     pub node: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum Late {
-    #[horsies(code = "GRF02_LATE")]
+    #[perennial(code = "GRF02_LATE")]
     Late { node: String },
 }
 
@@ -94,7 +94,7 @@ macro_rules! async_program {
 
             pub struct BoomNode;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for BoomNode {
                 const NAME: &'static str = "grf02_boom";
                 type Input = NodeIn;
@@ -117,7 +117,7 @@ macro_rules! async_program {
 
             pub struct SlowNode;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for SlowNode {
                 const NAME: &'static str = "grf02_slow";
                 type Input = NodeIn;
@@ -152,7 +152,7 @@ macro_rules! async_program {
 
             pub struct BlockerNode;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for BlockerNode {
                 const NAME: &'static str = "grf02_blocker";
                 type Input = NodeIn;
@@ -177,7 +177,7 @@ macro_rules! async_program {
 
             pub struct LateNode;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for LateNode {
                 const NAME: &'static str = "grf02_late";
                 type Input = NodeIn;
@@ -201,7 +201,7 @@ macro_rules! async_program {
 
             pub struct FlakyNode;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for FlakyNode {
                 const NAME: &'static str = "grf02_flaky";
                 type Input = NodeIn;
@@ -224,7 +224,7 @@ macro_rules! async_program {
 
             pub struct QuorumGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for QuorumGraph {
                 const NAME: &'static str = "grf02_quorum_graph";
                 const VERSION: u16 = 1;
@@ -259,7 +259,7 @@ macro_rules! async_program {
 
             pub struct AnyGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for AnyGraph {
                 const NAME: &'static str = "grf02_any_graph";
                 const VERSION: u16 = 1;
@@ -291,7 +291,7 @@ macro_rules! async_program {
 
             pub struct EndAnyGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for EndAnyGraph {
                 const NAME: &'static str = "grf02_end_any_graph";
                 const VERSION: u16 = 1;
@@ -323,7 +323,7 @@ macro_rules! async_program {
 
             pub struct EndQuorumGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for EndQuorumGraph {
                 const NAME: &'static str = "grf02_end_quorum_graph";
                 const VERSION: u16 = 1;
@@ -356,7 +356,7 @@ macro_rules! async_program {
 
             pub struct LateGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for LateGraph {
                 const NAME: &'static str = "grf02_late_graph";
                 const VERSION: u16 = 1;
@@ -389,7 +389,7 @@ macro_rules! async_program {
 
             pub struct RetryGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for RetryGraph {
                 const NAME: &'static str = "grf02_retry_graph";
                 const VERSION: u16 = 1;
@@ -423,7 +423,7 @@ macro_rules! async_program {
 
             pub struct FanGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for FanGraph {
                 const NAME: &'static str = "grf02_fan_graph";
                 const VERSION: u16 = 1;
@@ -489,36 +489,38 @@ macro_rules! async_program {
             }
 
             pub fn ok_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, NoError>> {
                 OkNode::definition()
             }
 
             pub fn boom_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, NoError>> {
                 BoomNode::definition()
             }
 
             pub fn slow_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, NoError>> {
                 SlowNode::definition()
             }
 
             pub fn blocker_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, NoError>> {
                 BlockerNode::definition()
             }
 
             pub fn late_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, NoError>> {
                 LateNode::definition()
             }
 
-            pub fn flaky_ref(id: horsies::TaskRunId) -> horsies::TaskRunRef<NodeIn, NodeOut, Late> {
+            pub fn flaky_ref(
+                id: perennial::TaskRunId,
+            ) -> perennial::TaskRunRef<NodeIn, NodeOut, Late> {
                 FlakyNode::ref_of(id)
             }
 
             pub fn flaky_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, Late>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, Late>> {
                 FlakyNode::definition()
             }
         }
@@ -588,33 +590,38 @@ pub fn graph_call(mode: Mode, graph: GraphChoice, input: GraphIn) -> GraphCall<G
     }
 }
 
-pub type GraphRunRef = horsies::GraphRunRef<GraphIn, NodeOut>;
+pub type GraphRunRef = perennial::GraphRunRef<GraphIn, NodeOut>;
 
-pub fn ok_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+pub fn ok_definition() -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, NoError>>
+{
     isolated::ok_definition()
 }
 
-pub fn boom_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+pub fn boom_definition() -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, NoError>>
+{
     isolated::boom_definition()
 }
 
-pub fn slow_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+pub fn slow_definition() -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, NoError>>
+{
     isolated::slow_definition()
 }
 
-pub fn blocker_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>>
-{
+pub fn blocker_definition()
+-> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, NoError>> {
     isolated::blocker_definition()
 }
 
-pub fn late_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, NoError>> {
+pub fn late_definition() -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, NoError>>
+{
     isolated::late_definition()
 }
 
-pub fn flaky_ref(id: horsies::TaskRunId) -> horsies::TaskRunRef<NodeIn, NodeOut, Late> {
+pub fn flaky_ref(id: perennial::TaskRunId) -> perennial::TaskRunRef<NodeIn, NodeOut, Late> {
     isolated::flaky_ref(id)
 }
 
-pub fn flaky_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<NodeIn, NodeOut, Late>> {
+pub fn flaky_definition() -> perennial::DefinitionRef<perennial::TaskRunRef<NodeIn, NodeOut, Late>>
+{
     isolated::flaky_definition()
 }

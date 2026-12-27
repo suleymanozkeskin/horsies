@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, TestRuntime } from "../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, TestRuntime } from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const greet = defineTask({ name: "bare_greet", input: h.string(), output: h.string(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10) });
@@ -23,7 +23,7 @@ test("an app built from a bare definition sends the task", async () => {
     const worker = await TestRuntime.create(Definitions({ tasks: [implement(greet, async (_attempt, input) => ok(input))] }), { url });
 
     assert.equal(worker.kind, "OK", JSON.stringify(worker));
-    const created = Horsies.create(Definitions({ tasks: [greet] }), { database: { url } });
+    const created = Perennial.create(Definitions({ tasks: [greet] }), { database: { url } });
 
     assert.equal(created.kind, "OK", JSON.stringify(created));
 

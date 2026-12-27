@@ -8,22 +8,22 @@ use uuid::Uuid;
 use crate::core::value_codec::digest_plain_bytes;
 
 /// Domain tag for task send/fire 128-bit request digests.
-pub const DOMAIN_TASK_REQUEST_DIGEST: &[u8] = b"horsies:0.9:task_request";
+pub const DOMAIN_TASK_REQUEST_DIGEST: &[u8] = b"perennial:0.9:task_request";
 
 /// Domain tag for task rerun (`origin = 3`) 128-bit request digests.
-pub const DOMAIN_TASK_RERUN_REQUEST_DIGEST: &[u8] = b"horsies:0.9:task_rerun_request";
+pub const DOMAIN_TASK_RERUN_REQUEST_DIGEST: &[u8] = b"perennial:0.9:task_rerun_request";
 
 /// Domain tag for workflow start/fire/rerun 128-bit request digests.
-pub const DOMAIN_WORKFLOW_REQUEST_DIGEST: &[u8] = b"horsies:0.9:workflow_request";
+pub const DOMAIN_WORKFLOW_REQUEST_DIGEST: &[u8] = b"perennial:0.9:workflow_request";
 
 /// Domain tag for workflow run rerun (`origin = 4`) 128-bit request digests.
-pub const DOMAIN_WORKFLOW_RERUN_REQUEST_DIGEST: &[u8] = b"horsies:0.9:workflow_rerun_request";
+pub const DOMAIN_WORKFLOW_RERUN_REQUEST_DIGEST: &[u8] = b"perennial:0.9:workflow_rerun_request";
 
 /// Domain tag for deterministic synthetic codec roots of stored schedule inputs.
-pub const DOMAIN_SCHEDULE_CODEC_ROOT: &[u8] = b"horsies:0.9:schedule_codec_root";
+pub const DOMAIN_SCHEDULE_CODEC_ROOT: &[u8] = b"perennial:0.9:schedule_codec_root";
 
 /// Domain tag for schedule target + constant plain input 128-bit request digests.
-pub const DOMAIN_SCHEDULE_REQUEST_DIGEST: &[u8] = b"horsies:0.9:schedule_request";
+pub const DOMAIN_SCHEDULE_REQUEST_DIGEST: &[u8] = b"perennial:0.9:schedule_request";
 
 /// Derive the deterministic [`crate::core::value_codec::CodecRoot::Schedule`]
 /// for a schedule's stored constant input (`CodecRole::StoredScheduleInput`).
@@ -466,7 +466,7 @@ mod tests {
                 br#"{"amount":1e-06}"#,
                 &options_fingerprint
             ),
-            Uuid::parse_str("c82c76fb-8dd0-50ab-f4d2-962e5996ee5b").unwrap()
+            Uuid::parse_str("9ba4f71c-a2cd-f606-484f-d44fff90bd33").unwrap()
         );
     }
 }

@@ -25,17 +25,17 @@ const ruleTester = new RuleTester({
 });
 
 const definition = `
-import { defineTask, h, implement, ok, type TaskResult } from "horsies";
+import { defineTask, h, implement, ok, type TaskResult } from "perennial-engine";
 const task = defineTask({ name: "t", input: h.string(), output: h.string(), execution: "SHARED_ASYNC" });
 `;
 
 const durable = `
-import { defineDurableFunction, Duration, h, implement, ok } from "horsies";
+import { defineDurableFunction, Duration, h, implement, ok } from "perennial-engine";
 const flow = defineDurableFunction({ name: "f", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
 `;
 
 const graph = `
-import { AllOf, defineGraph, defineTask, Duration, h, implement } from "horsies";
+import { AllOf, defineGraph, defineTask, Duration, h, implement } from "perennial-engine";
 const task = defineTask({ name: "t", input: h.string(), output: h.string(), execution: "SHARED_ASYNC" });
 const fan = defineGraph({ name: "g", version: 1, input: h.string(), output: h.string(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
 `;
@@ -50,7 +50,7 @@ ruleTester.run("implement-return-type", implementReturnType, {
       code: `${definition}async function run(_a: unknown, input: string): Promise<TaskResult<string>> { return ok(input); }\nexport const body = implement(task, run);`,
     },
     {
-      name: "a function named implement that is not of horsies",
+      name: "a function named implement that is not of Perennial",
       code: `function implement(name: string, body: () => number): number { return name.length + body(); }\nexport const n = implement("x", () => 1);`,
     },
     { name: "a graph body, which is no function", code: `${graph}export const body = implement(fan, { checkInputs: ["a"], build: (g, input) => { const n = g.task("n", task, input); return g.end({ output: n, completesWhen: AllOf([n]) }); } });` },

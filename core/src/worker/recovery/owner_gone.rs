@@ -5,26 +5,26 @@
 //!   monotonic clock (`Instant`), making it completely immune to PostgreSQL
 //!   clock steps. A live worker whose `beat_count` remains unchanged across
 //!   reads spanning at least the death span that this worker registered
-//!   (`horsies_workers.death_span`) is declared dead via a compare-and-swap on
-//!   `horsies_workers`. The settings of the reaping worker play no part: a
+//!   (`perennial_workers.death_span`) is declared dead via a compare-and-swap on
+//!   `perennial_workers`. The settings of the reaping worker play no part: a
 //!   worker with slow beats is healthy beside a reaper with fast ones.
-//!   `UPDATE horsies_workers SET dead_at = greatest(horsies_now(), alive_at)
+//!   `UPDATE perennial_workers SET dead_at = greatest(perennial_now(), alive_at)
 //!    WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2
 //!    RETURNING dead_at`. A stopped worker (`stopped_at` set) is not read and not declared.
-//! - [`reap_unreaped_workers`] reads `horsies_workers_unreaped`
+//! - [`reap_unreaped_workers`] reads `perennial_workers_unreaped`
 //!   (`dead_at IS NOT NULL AND reaped_at IS NULL`) and releases the claimed
-//!   `horsies_attempt_queue` entries at once (atomically returning held queue
+//!   `perennial_attempt_queue` entries at once (atomically returning held queue
 //!   and cluster permits, and owing the notice of each released route). The
 //!   begun work of the dead worker waits for the settle span that this worker
-//!   registered (`horsies_workers.settle_span`), counted by [`DeadWorkerClock`]:
+//!   registered (`perennial_workers.settle_span`), counted by [`DeadWorkerClock`]:
 //!   a worker that still runs has that time to learn of its death and to kill
 //!   its children, so no retry begins beside them. Then the pass delegates the
 //!   begun and stop-requested attempts (`state IN (3, 5)`) to an optional
 //!   [`DeadWorkerEntryReleaser`] hook and releases the wake-ups. (A wake-up that
 //!   was claimed and never began goes back at once, in the claim expiry pass.)
 //!   Once zero entries remain for the dead worker it atomically deletes its
-//!   `horsies_worker_workflow_versions` rows and marks
-//!   `reaped_at = greatest(horsies_now(), dead_at)`. One pass reaps every dead
+//!   `perennial_worker_workflow_versions` rows and marks
+//!   `reaped_at = greatest(perennial_now(), dead_at)`. One pass reaps every dead
 //!   worker, each on its own: a release that fails keeps its entries with the
 //!   dead worker for the next pass and stops no other release.
 
@@ -66,7 +66,7 @@ const MAX_TRACKED_WORKERS: usize = 100_000;
 static READ_LIVE_WORKERS: TypedStatement = TypedStatement::new(
     "read_live_workers",
     "SELECT worker_id, beat_count, extract(epoch FROM death_span)::float8 AS death_span_seconds \
-     FROM horsies.horsies_workers \
+     FROM perennial.perennial_workers \
      WHERE dead_at IS NULL AND stopped_at IS NULL \
      ORDER BY worker_id",
     &[],
@@ -78,13 +78,13 @@ static READ_LIVE_WORKERS: TypedStatement = TypedStatement::new(
 static DECLARE_WORKER_DEAD_CAS: TypedStatement = TypedStatement::new(
     "declare_worker_dead_cas",
     "WITH dead AS ( \
-         UPDATE horsies.horsies_workers \
-         SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+         UPDATE perennial.perennial_workers \
+         SET dead_at = greatest(perennial.perennial_now(), alive_at) \
          WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2 \
          RETURNING worker_id, dead_at \
      ) \
      SELECT dead.dead_at, \
-            horsies.horsies_owe_notice('horsies_worker_' || dead.worker_id, 'declared_dead') \
+            perennial.perennial_owe_notice('perennial_worker_' || dead.worker_id, 'declared_dead') \
      FROM dead",
     &[ParameterType::Int4, ParameterType::Int8],
 );
@@ -92,7 +92,7 @@ static DECLARE_WORKER_DEAD_CAS: TypedStatement = TypedStatement::new(
 static SELECT_UNREAPED_WORKERS: TypedStatement = TypedStatement::new(
     "select_unreaped_workers",
     "SELECT worker_id, extract(epoch FROM settle_span)::float8 AS settle_span_seconds \
-     FROM horsies.horsies_workers \
+     FROM perennial.perennial_workers \
      WHERE dead_at IS NOT NULL AND reaped_at IS NULL AND worker_id > $1 \
      ORDER BY worker_id \
      LIMIT $2",
@@ -105,10 +105,10 @@ static SELECT_UNREAPED_WORKERS: TypedStatement = TypedStatement::new(
 static LOCK_DEAD_WORKER_CLAIMED_ATTEMPTS: TypedStatement = TypedStatement::new(
     "lock_dead_worker_claimed_attempts",
     "SELECT q.task_run_id, q.route_id, q.queue_stripe, q.cluster_stripe \
-     FROM horsies.horsies_attempt_queue q \
+     FROM perennial.perennial_attempt_queue q \
      WHERE q.task_run_id = ANY(ARRAY( \
          SELECT a.task_run_id \
-         FROM horsies.horsies_attempt_queue a \
+         FROM perennial.perennial_attempt_queue a \
          WHERE a.claimed_at IS NOT NULL \
            AND a.lease_until >= '-infinity'::timestamptz \
            AND a.lease_until <= 'infinity'::timestamptz \
@@ -126,7 +126,7 @@ static LOCK_DEAD_WORKER_CLAIMED_ATTEMPTS: TypedStatement = TypedStatement::new(
 
 static RELEASE_DEAD_WORKER_CLAIMED_ATTEMPTS: TypedStatement = TypedStatement::new(
     "release_dead_worker_claimed_attempts",
-    "UPDATE horsies.horsies_attempt_queue \
+    "UPDATE perennial.perennial_attempt_queue \
      SET state = 1, \
          worker_id = NULL, \
          claimed_at = NULL, \
@@ -148,7 +148,7 @@ static SCAN_DEAD_WORKER_BEGUN_ATTEMPTS: TypedStatement = TypedStatement::new(
     "SELECT task_run_id, workflow_run_id, state, attempt, claim_generation, route_id, \
             task_name_id, origin, stop_cause, retention_class_id, queue_stripe, \
             cluster_stripe, run_limit_id, limit_key_digest \
-     FROM horsies.horsies_attempt_queue \
+     FROM perennial.perennial_attempt_queue \
      WHERE claimed_at IS NOT NULL \
        AND lease_until >= '-infinity'::timestamptz \
        AND lease_until <= 'infinity'::timestamptz \
@@ -171,7 +171,7 @@ static READ_BEGUN_ATTEMPTS_OF_RUNS: TypedStatement = TypedStatement::new(
     "SELECT task_run_id, workflow_run_id, state, attempt, claim_generation, route_id, \
             task_name_id, origin, stop_cause, retention_class_id, queue_stripe, \
             cluster_stripe, run_limit_id, limit_key_digest \
-     FROM horsies.horsies_attempt_queue \
+     FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = ANY($2) \
        AND worker_id = $1 \
        AND state IN (3, 5) \
@@ -180,13 +180,13 @@ static READ_BEGUN_ATTEMPTS_OF_RUNS: TypedStatement = TypedStatement::new(
 );
 
 /// Scans up to `$2` claimed (`state = 2`) wake-ups belonging to dead worker
-/// `$1` via `horsies_wake_up_queue_claimed_by_worker` in ascending
+/// `$1` via `perennial_wake_up_queue_claimed_by_worker` in ascending
 /// `workflow_run_id` order, after the workflow run `$3`.
 static SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
     "scan_dead_worker_claimed_wake_ups",
     "SELECT workflow_run_id, retention_class_id, claim_generation, \
             route_id, queue_stripe, cluster_stripe \
-     FROM horsies.horsies_wake_up_queue \
+     FROM perennial.perennial_wake_up_queue \
      WHERE worker_id = $1 AND state = 2 AND workflow_run_id > $3 \
      ORDER BY workflow_run_id \
      LIMIT $2",
@@ -199,7 +199,7 @@ static SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
 
 static REAPER_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     "reaper_release_wake_up",
-    "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, 10::smallint) AS status",
+    "SELECT perennial.perennial_release_wake_up($1, $2, $3, $4, 10::smallint) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -210,7 +210,7 @@ static REAPER_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
 
 static RELEASE_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
     "release_dead_worker_claimed_wake_ups",
-    "UPDATE horsies.horsies_wake_up_queue \
+    "UPDATE perennial.perennial_wake_up_queue \
      SET state = 1, \
          worker_id = NULL, \
          claimed_at = NULL, \
@@ -235,19 +235,19 @@ static RETURN_HELD_PERMITS: TypedStatement = TypedStatement::new(
          FROM ( \
              SELECT p.pool_id, h.queue_stripe AS stripe \
              FROM held h \
-             JOIN horsies.horsies_claim_routes r ON r.route_id = h.route_id \
-             JOIN horsies.horsies_queue_permit_pools p ON p.kind = 1 AND p.queue_id = r.queue_id \
+             JOIN perennial.perennial_claim_routes r ON r.route_id = h.route_id \
+             JOIN perennial.perennial_queue_permit_pools p ON p.kind = 1 AND p.queue_id = r.queue_id \
              WHERE h.queue_stripe IS NOT NULL \
              UNION ALL \
              SELECT p.pool_id, h.cluster_stripe AS stripe \
              FROM held h \
-             JOIN horsies.horsies_queue_permit_pools p ON p.kind = 2 \
+             JOIN perennial.perennial_queue_permit_pools p ON p.kind = 2 \
              WHERE h.cluster_stripe IS NOT NULL \
          ) s \
          GROUP BY s.pool_id, s.stripe \
      ) \
      SELECT coalesce(sum(m.returned), 0)::int8 AS returned, \
-            horsies.horsies_return_permits( \
+            perennial.perennial_return_permits( \
                 array_agg(m.pool_id), array_agg(m.stripe), array_agg(m.returned) \
             ) \
      FROM permits m",
@@ -262,24 +262,24 @@ static RETURN_HELD_PERMITS: TypedStatement = TypedStatement::new(
 /// returned permit is a capacity change.
 static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     "owe_released_route_notices",
-    "SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id, r.route_id::text) \
+    "SELECT perennial.perennial_owe_notice('perennial_route_' || r.route_id, r.route_id::text) \
      FROM (SELECT DISTINCT u.route_id FROM unnest($1::int4[]) AS u(route_id) ORDER BY 1) r",
     &[ParameterType::Int4Array],
 );
 
 static MARK_WORKER_REAPED_IF_EMPTY: TypedStatement = TypedStatement::new(
     "mark_worker_reaped_if_empty",
-    "UPDATE horsies.horsies_workers \
-     SET reaped_at = greatest(horsies.horsies_now(), dead_at) \
+    "UPDATE perennial.perennial_workers \
+     SET reaped_at = greatest(perennial.perennial_now(), dead_at) \
      WHERE worker_id = $1 \
        AND dead_at IS NOT NULL \
        AND reaped_at IS NULL \
        AND NOT EXISTS ( \
-           SELECT 1 FROM horsies.horsies_attempt_queue \
+           SELECT 1 FROM perennial.perennial_attempt_queue \
            WHERE claimed_at IS NOT NULL AND worker_id = $1 \
        ) \
        AND NOT EXISTS ( \
-           SELECT 1 FROM horsies.horsies_wake_up_queue \
+           SELECT 1 FROM perennial.perennial_wake_up_queue \
            WHERE worker_id = $1 \
        ) \
      RETURNING reaped_at",
@@ -288,7 +288,7 @@ static MARK_WORKER_REAPED_IF_EMPTY: TypedStatement = TypedStatement::new(
 
 static DELETE_REAPED_WORKER_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
     "delete_reaped_worker_workflow_versions",
-    "DELETE FROM horsies.horsies_worker_workflow_versions \
+    "DELETE FROM perennial.perennial_worker_workflow_versions \
      WHERE worker_id = $1",
     &[ParameterType::Int4],
 );
@@ -846,7 +846,7 @@ struct Reaper<'a> {
     release_hook: Option<&'a dyn DeadWorkerEntryReleaser>,
 }
 
-/// Reaps every dead worker of `horsies_workers_unreaped`, in ascending worker
+/// Reaps every dead worker of `perennial_workers_unreaped`, in ascending worker
 /// id: its claimed attempts wait again at once; when `settle` says that its
 /// begun work is settled, its begun attempts end through `release_hook` and its
 /// wake-ups wait again; and a worker that holds no entry any more is marked
@@ -1329,7 +1329,7 @@ async fn scan_claimed_wake_ups(
         let workflow_run_id: Uuid = column(row, statement, "workflow_run_id")?;
         let claim_generation: Option<i64> = column(row, statement, "claim_generation")?;
         // A claimed entry holds its generation (CHECK
-        // horsies_wake_up_queue_generation_by_state).
+        // perennial_wake_up_queue_generation_by_state).
         let Some(claim_generation) = claim_generation else {
             return Err(RowDecodeError::Shape {
                 statement: statement.name(),
@@ -1486,8 +1486,8 @@ async fn owe_route_notices_in(
 }
 
 /// Atomically verifies zero attempt/wake-up entries remain for `worker_id`,
-/// marks `reaped_at = greatest(horsies_now(), dead_at)`, and deletes the
-/// worker's rows from `horsies_worker_workflow_versions` inside one
+/// marks `reaped_at = greatest(perennial_now(), dead_at)`, and deletes the
+/// worker's rows from `perennial_worker_workflow_versions` inside one
 /// transaction.
 async fn finalize_reaped_worker_if_empty(
     pool: &CorePool,

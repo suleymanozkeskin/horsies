@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -20,12 +20,12 @@ function keyOf(customer: string): H.Once {
   return H.Once(`cust-${customer}`, { keep: KEEP });
 }
 
-async function consumedCount(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<number> {
+async function consumedCount(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<number> {
   return invariants.eventsOf(await invariants.history(app, run), "SIGNAL_CONSUMED_EVENT").length;
 }
 
 async function waitConsumed(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   count: number,
   options: { readonly what: string },
@@ -41,7 +41,7 @@ function nonzeroCounts(counts: Readonly<Record<string, number>>): Record<string,
 }
 
 async function checkSignalEvents(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   expected: {
     readonly accepted: Readonly<Record<string, number>>;

@@ -1,6 +1,6 @@
 //! The manifest types as static data for clients.
 //!
-//! `#[derive(horsies_core_derive::ManifestSchema)]` on a manifest struct or enum
+//! `#[derive(perennial_core_derive::ManifestSchema)]` on a manifest struct or enum
 //! records its schema from the type itself:
 //! - a struct of named fields is a record;
 //! - an enum with a serde `tag` is one record per variant, with a tag field,
@@ -11,7 +11,7 @@
 //! newtype with a bound implements it by hand next to its parser, so the
 //! bound has one definition. A `Vec` is a list and a `BTreeMap`
 //! with `String` keys a map of its values; their items are not
-//! containers. `horsies-codegen` renders [`PRODUCER_MANIFEST`],
+//! containers. `perennial-codegen` renders [`PRODUCER_MANIFEST`],
 //! [`WORKER_MANIFEST`] and [`SCHEDULER_MANIFEST`]
 //! for each client.
 //!

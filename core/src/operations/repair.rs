@@ -70,7 +70,7 @@ use crate::broker::good_reads::{GoodReads, LastGoodRead};
 use crate::catalog::{CodeEnum, RetryCondition, TransientCode};
 use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
 use crate::client::{Connected, FaultSeam, GiveUpAfter};
-use crate::operations::caller::failure::horsies_database_fault;
+use crate::operations::caller::failure::perennial_database_fault;
 use crate::operations::dispatch::{
     apply_losing_armed_reply, first_copy_of_a_clock_behind, new_build_asked_where_none_follows,
     settle, Applied, Dispatched, TryEnd,
@@ -150,7 +150,7 @@ fn class_of_kind(kind: &RefusalKind) -> FailureClass {
                 false => FailureClass::Final,
             }
         }
-        RetryCondition::AfterDeploymentChange => match horsies_database_fault(kind) {
+        RetryCondition::AfterDeploymentChange => match perennial_database_fault(kind) {
             Some(_fault) => FailureClass::DatabaseRefused,
             None => FailureClass::Final,
         },
@@ -562,7 +562,7 @@ fn record_step(counts: &RepairCounts, event: RepairEvent, subject: &RefusalSubje
         target = ?subject.target,
         cause = event.cause(),
         tries,
-        "horsies call repair step"
+        "Perennial call repair step"
     );
 }
 

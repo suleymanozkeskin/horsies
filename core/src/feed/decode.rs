@@ -259,32 +259,32 @@ pub(crate) enum FactsReadError {
 
 static READ_TASK_NAMES: TypedStatement = TypedStatement::new(
     "feed_decode_read_task_names",
-    "SELECT task_name_id AS id, name FROM horsies.horsies_task_names WHERE task_name_id = ANY($1)",
+    "SELECT task_name_id AS id, name FROM perennial.perennial_task_names WHERE task_name_id = ANY($1)",
     &[ParameterType::Int4Array],
 );
 static READ_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
     "feed_decode_read_workflow_versions",
     "SELECT v.workflow_version_id AS id, w.name, v.version \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_versions v \
+     JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
      WHERE v.workflow_version_id = ANY($1)",
     &[ParameterType::Int4Array],
 );
 static READ_SCHEDULE_NAMES: TypedStatement = TypedStatement::new(
     "feed_decode_read_schedule_names",
-    "SELECT schedule_name_id AS id, name FROM horsies.horsies_schedule_names \
+    "SELECT schedule_name_id AS id, name FROM perennial.perennial_schedule_names \
      WHERE schedule_name_id = ANY($1)",
     &[ParameterType::Int4Array],
 );
 static READ_ERROR_CODES: TypedStatement = TypedStatement::new(
     "feed_decode_read_error_codes",
-    "SELECT error_code_id AS id, code AS name FROM horsies.horsies_error_codes \
+    "SELECT error_code_id AS id, code AS name FROM perennial.perennial_error_codes \
      WHERE error_code_id = ANY($1)",
     &[ParameterType::Int4Array],
 );
 static READ_SIGNAL_NAMES: TypedStatement = TypedStatement::new(
     "feed_decode_read_signal_names",
-    "SELECT signal_name_id AS id, name FROM horsies.horsies_signal_names \
+    "SELECT signal_name_id AS id, name FROM perennial.perennial_signal_names \
      WHERE signal_name_id = ANY($1)",
     &[ParameterType::Int4Array],
 );
@@ -1407,7 +1407,7 @@ fn ended(
 }
 
 /// The cause of a failed run that ended with the error code `text`: a code
-/// that horsies wrote for a task or a run, a cause that the engine gives a
+/// that Perennial wrote for a task or a run, a cause that the engine gives a
 /// failed run, or else a code that the run's own code declared. Pure.
 pub(crate) fn failed_end_cause_of_code(
     text: &str,

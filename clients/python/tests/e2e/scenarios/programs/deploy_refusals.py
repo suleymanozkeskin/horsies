@@ -12,13 +12,13 @@ from datetime import timedelta
 from typing import Any, Final, Never
 from zoneinfo import ZoneInfo
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, mixed_worker, worker_app
 
 UTC: Final = ZoneInfo('UTC')
-QUEUE: Final = horsies.Queue('ref01_queue', priority=5)
-ABSENT_QUEUE: Final = horsies.Queue('ref01_absent_queue', priority=5)
-LIMIT: Final = horsies.RunLimit('ref01_limit', initial_max_open=2, when_full=horsies.WhenFull.REFUSE)
+QUEUE: Final = perennial.Queue('ref01_queue', priority=5)
+ABSENT_QUEUE: Final = perennial.Queue('ref01_absent_queue', priority=5)
+LIMIT: Final = perennial.RunLimit('ref01_limit', initial_max_open=2, when_full=perennial.WhenFull.REFUSE)
 ABSENT_LIMIT: Final = 'ref01_absent_limit'
 ABSENT_SCHEDULE: Final = 'ref01_absent_schedule'
 ABSENT_TASK_NAME: Final = 'ref01_absent_task'
@@ -26,9 +26,9 @@ KNOWN_WORKFLOW_NAME: Final = 'ref01_known_flow'
 ABSENT_WORKFLOW_NAME: Final = 'ref01_absent_flow'
 WORKFLOW_DEADLINE: Final = timedelta(minutes=5)
 CONFLICT_DEADLINE: Final = timedelta(minutes=7)
-REGISTERED_RETENTION: Final = horsies.Retention.days(7)
-ABSENT_RETENTION: Final = horsies.Retention.days(9)
-PATTERN: Final = horsies.SchedulePattern.interval(timedelta(seconds=60))
+REGISTERED_RETENTION: Final = perennial.Retention.days(7)
+ABSENT_RETENTION: Final = perennial.Retention.days(9)
+PATTERN: Final = perennial.SchedulePattern.interval(timedelta(seconds=60))
 
 
 @dataclass(frozen=True)
@@ -43,22 +43,22 @@ class RefOut:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    known_task: horsies.Task[RefIn, RefOut, Never]
-    absent_task: horsies.Task[RefIn, RefOut, Never]
-    known_flow: horsies.DurableFunction[RefIn, RefOut, Any]
-    absent_flow: horsies.DurableFunction[RefIn, RefOut, Any]
+    definitions: perennial.Definitions
+    known_task: perennial.Task[RefIn, RefOut, Never]
+    absent_task: perennial.Task[RefIn, RefOut, Never]
+    known_flow: perennial.DurableFunction[RefIn, RefOut, Any]
+    absent_flow: perennial.DurableFunction[RefIn, RefOut, Any]
 
 
-def _task(name: str) -> horsies.Task[RefIn, RefOut, Never]:
-    async def body(attempt: horsies.AsyncAttempt, value: RefIn) -> horsies.TaskResult[RefOut]:
+def _task(name: str) -> perennial.Task[RefIn, RefOut, Never]:
+    async def body(attempt: perennial.AsyncAttempt, value: RefIn) -> perennial.TaskResult[RefOut]:
         _ = attempt
-        return horsies.Ok(RefOut(label=value.label))
+        return perennial.Ok(RefOut(label=value.label))
 
-    body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': RefIn, 'return': horsies.TaskResult[RefOut]}
-    return horsies.task(
+    body.__annotations__ = {'attempt': perennial.AsyncAttempt, 'value': RefIn, 'return': perennial.TaskResult[RefOut]}
+    return perennial.task(
         name,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=BODY_TIMEOUT,
         queue=QUEUE,
         retention=REGISTERED_RETENTION,
@@ -66,20 +66,20 @@ def _task(name: str) -> horsies.Task[RefIn, RefOut, Never]:
     )(body)
 
 
-def _flow(name: str, deadline: timedelta) -> horsies.DurableFunction[RefIn, RefOut, Any]:
-    async def body(ctx: horsies.AsyncWorkflowContext, value: RefIn) -> horsies.WorkflowResult[RefOut]:
+def _flow(name: str, deadline: timedelta) -> perennial.DurableFunction[RefIn, RefOut, Any]:
+    async def body(ctx: perennial.AsyncWorkflowContext, value: RefIn) -> perennial.WorkflowResult[RefOut]:
         _ = ctx
-        return horsies.Ok(RefOut(label=value.label))
+        return perennial.Ok(RefOut(label=value.label))
 
     body.__annotations__ = {
-        'ctx': horsies.AsyncWorkflowContext,
+        'ctx': perennial.AsyncWorkflowContext,
         'value': RefIn,
-        'return': horsies.WorkflowResult[RefOut],
+        'return': perennial.WorkflowResult[RefOut],
     }
-    return horsies.durable_function(
+    return perennial.durable_function(
         name,
         version=1,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         deadline=deadline,
         retention=REGISTERED_RETENTION,
     )(body)
@@ -90,7 +90,7 @@ def program() -> Program:
     absent_task = _task(ABSENT_TASK_NAME)
     known_flow = _flow(KNOWN_WORKFLOW_NAME, WORKFLOW_DEADLINE)
     absent_flow = _flow(ABSENT_WORKFLOW_NAME, WORKFLOW_DEADLINE)
-    definitions = horsies.Definitions(tasks=(known_task, absent_task), workflows=(known_flow, absent_flow))
+    definitions = perennial.Definitions(tasks=(known_task, absent_task), workflows=(known_flow, absent_flow))
     return Program(
         definitions=definitions,
         known_task=known_task,
@@ -100,21 +100,21 @@ def program() -> Program:
     )
 
 
-def _app(definitions: horsies.Definitions) -> horsies.AsyncHorsies:
+def _app(definitions: perennial.Definitions) -> perennial.AsyncPerennial:
     return worker_app(definitions, mixed_worker('ref01-worker', isolated=1, shared_seats=2))
 
 
-def _subset_app() -> horsies.AsyncHorsies:
+def _subset_app() -> perennial.AsyncPerennial:
     prog = program()
-    return _app(horsies.Definitions(tasks=(prog.known_task,), workflows=(prog.known_flow,)))
+    return _app(perennial.Definitions(tasks=(prog.known_task,), workflows=(prog.known_flow,)))
 
 
-def _conflict_app() -> horsies.AsyncHorsies:
+def _conflict_app() -> perennial.AsyncPerennial:
     conflict = _flow(KNOWN_WORKFLOW_NAME, CONFLICT_DEADLINE)
-    return _app(horsies.Definitions(workflows=(conflict,)))
+    return _app(perennial.Definitions(workflows=(conflict,)))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_subset':
             return _subset_app()

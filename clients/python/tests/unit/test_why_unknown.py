@@ -6,9 +6,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-import horsies
-from horsies._catalog.wire_common import WireDecodeError
-from horsies.core.refusals import decode_why_unknown
+import perennial
+from perennial._catalog.wire_common import WireDecodeError
+from perennial.core.refusals import decode_why_unknown
 
 _AT = datetime(2026, 12, 25, 3, 30, tzinfo=UTC)
 
@@ -16,14 +16,14 @@ _AT = datetime(2026, 12, 25, 3, 30, tzinfo=UTC)
 @pytest.mark.parametrize(
     ('record', 'expected'),
     [
-        ({'kind': 'REPLY_LOST'}, horsies.ReplyLost()),
+        ({'kind': 'REPLY_LOST'}, perennial.ReplyLost()),
         (
             {
                 'kind': 'REPEAT_REFUSED_FIRST_MAY_ARRIVE',
                 'refusal': 'TASK_NOT_REGISTERED',
                 'final_from': int(_AT.timestamp()) * 1_000_000,
             },
-            horsies.RepeatRefusedFirstMayArrive(refusal=horsies.DeployCode.TASK_NOT_REGISTERED, final_from=_AT),
+            perennial.RepeatRefusedFirstMayArrive(refusal=perennial.DeployCode.TASK_NOT_REGISTERED, final_from=_AT),
         ),
         (
             {
@@ -31,8 +31,8 @@ _AT = datetime(2026, 12, 25, 3, 30, tzinfo=UTC)
                 'refusal': 'OPTIONS_OF_DEFINITION_DIFFER',
                 'final_from': int(_AT.timestamp()) * 1_000_000,
             },
-            horsies.RepeatRefusedFirstMayArrive(
-                refusal=horsies.DeployCode.OPTIONS_OF_DEFINITION_DIFFER,
+            perennial.RepeatRefusedFirstMayArrive(
+                refusal=perennial.DeployCode.OPTIONS_OF_DEFINITION_DIFFER,
                 final_from=_AT,
             ),
         ),
@@ -42,19 +42,19 @@ _AT = datetime(2026, 12, 25, 3, 30, tzinfo=UTC)
                 'refusal': 'KEY_CONFLICT',
                 'final_from': int(_AT.timestamp()) * 1_000_000,
             },
-            horsies.RepeatRefusedFirstMayArrive(refusal='KEY_CONFLICT', final_from=_AT),
+            perennial.RepeatRefusedFirstMayArrive(refusal='KEY_CONFLICT', final_from=_AT),
         ),
         (
             {'kind': 'REPEAT_REFUSED_FIRST_STILL_RUNS', 'refusal': 'RUN_LIMIT_FULL'},
-            horsies.RepeatRefusedFirstStillRuns(refusal=horsies.ReasonCode.RUN_LIMIT_FULL),
+            perennial.RepeatRefusedFirstStillRuns(refusal=perennial.ReasonCode.RUN_LIMIT_FULL),
         ),
         (
             {'kind': 'REPEAT_REFUSED_FIRST_STILL_RUNS', 'refusal': 'KEY_CONFLICT'},
-            horsies.RepeatRefusedFirstStillRuns(refusal='KEY_CONFLICT'),
+            perennial.RepeatRefusedFirstStillRuns(refusal='KEY_CONFLICT'),
         ),
     ],
 )
-def test_each_reason_of_an_unknown_outcome_is_read(record: dict[str, str | int], expected: horsies.WhyUnknown) -> None:
+def test_each_reason_of_an_unknown_outcome_is_read(record: dict[str, str | int], expected: perennial.WhyUnknown) -> None:
     assert decode_why_unknown(record) == expected
 
 

@@ -12,10 +12,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     CheckProblemCode, CheckSeverity, Client, ConfigProblem, EncodedError, EncodedValue,
-    EventAtPosition, FeedEvent, FeedPosition, FeedReadOutcome, GraphRunRef, HorsiesError,
-    LiveCheckAnswer, Reason, ReasonCode, RunId, TaskRunEvent, TaskRunId, TaskRunRef, WaitError,
+    EventAtPosition, FeedEvent, FeedPosition, FeedReadOutcome, GraphRunRef, LiveCheckAnswer,
+    PerennialError, Reason, ReasonCode, RunId, TaskRunEvent, TaskRunId, TaskRunRef, WaitError,
     WorkflowRef, WorkflowRunEvent, WorkflowRunId, WorkflowRunState,
 };
 use serde::Serialize;
@@ -30,7 +30,7 @@ pub use crate::liveness::STEP_BOUND;
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The quarantine that holds `run`, or `None` while the run is not quarantined.
-pub async fn quarantine_of<W: WorkflowRef>(app: &Client, run: &W) -> Option<horsies::Quarantine> {
+pub async fn quarantine_of<W: WorkflowRef>(app: &Client, run: &W) -> Option<perennial::Quarantine> {
     let state = match app.state(run).await {
         Ok(state) => state,
         Err(reason) => panic!("state of {}: {reason}", run.id()),
@@ -49,7 +49,7 @@ pub async fn wait_quarantined<W: WorkflowRef>(
     app: &Client,
     run: &W,
     what: &str,
-) -> horsies::Quarantine {
+) -> perennial::Quarantine {
     wait_until(async || quarantine_of(app, run).await, STEP_BOUND, what).await
 }
 
@@ -57,7 +57,7 @@ pub async fn wait_quarantined<W: WorkflowRef>(
 pub async fn wait_suspended_in<W: WorkflowRef>(
     app: &Client,
     run: &W,
-    kind: horsies::StepKind,
+    kind: perennial::StepKind,
     what: &str,
 ) {
     wait_until(
@@ -77,7 +77,7 @@ pub async fn wait_suspended_in<W: WorkflowRef>(
 pub async fn events_between_quarantine_and_unblock<W: WorkflowRef>(
     app: &Client,
     run: &W,
-    quarantine: &horsies::QuarantineId,
+    quarantine: &perennial::QuarantineId,
 ) -> Vec<WorkflowRunEvent> {
     let events: Vec<WorkflowRunEvent> = invariants::history(app, run)
         .await
@@ -96,7 +96,7 @@ pub async fn events_between_quarantine_and_unblock<W: WorkflowRef>(
         if matches!(
             event,
             WorkflowRunEvent::StateChanged {
-                cause: horsies::StateChangeCause::UnblockedByOperator,
+                cause: perennial::StateChangeCause::UnblockedByOperator,
                 ..
             }
         ) {
@@ -156,14 +156,14 @@ where
 
 /// outcome_everywhere, last surface: an app made after the end reads the same outcome of every run.
 pub async fn check_fresh_app_reads<W>(
-    definitions: horsies::Definitions,
+    definitions: perennial::Definitions,
     url: &str,
     outcomes: &[(W, String)],
 ) where
-    W: horsies::RunRef,
+    W: perennial::RunRef,
     W::Output: Serialize,
     W::StateCode: Debug,
-    W::Error: HorsiesError,
+    W::Error: PerennialError,
     W::EndReason: Reason,
 {
     let fresh = match crate::harness::producer(definitions, url) {
@@ -200,7 +200,7 @@ fn uuid7_born_at(born: DateTime<Utc>) -> uuid::Uuid {
 /// A graph run ref of an id that no run has: born two days ago, so its id range is closed.
 pub fn unknown_workflow_run_ref() -> GraphRunRef<EncodedValue, EncodedValue> {
     let born = Utc::now() - chrono::Duration::days(2);
-    let text = horsies_core::text_forms::WorkflowRunIdText(uuid7_born_at(born))
+    let text = perennial_core::text_forms::WorkflowRunIdText(uuid7_born_at(born))
         .to_text()
         .expect("a workflow run id has a text form");
     let id = text
@@ -213,7 +213,7 @@ pub fn unknown_workflow_run_ref() -> GraphRunRef<EncodedValue, EncodedValue> {
 pub fn unknown_task_run_ref(
     born: DateTime<Utc>,
 ) -> TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
-    let text = horsies_core::text_forms::TaskRunIdText(uuid7_born_at(born))
+    let text = perennial_core::text_forms::TaskRunIdText(uuid7_born_at(born))
         .to_text()
         .expect("a task run id has a text form");
     let id = text
@@ -233,7 +233,7 @@ pub fn assert_read_run_not_found<E: Reason, T>(result: Result<T, E>, name: &str)
             );
             assert_eq!(
                 reason.retry(),
-                horsies::RetryCondition::Never,
+                perennial::RetryCondition::Never,
                 "{name}: the retry condition"
             );
         }
@@ -241,7 +241,7 @@ pub fn assert_read_run_not_found<E: Reason, T>(result: Result<T, E>, name: &str)
 }
 
 pub fn assert_wait_run_not_found<E, N, S, T>(
-    result: Result<horsies::WaitAnswer<T, S>, WaitError<E, N>>,
+    result: Result<perennial::WaitAnswer<T, S>, WaitError<E, N>>,
     name: &str,
 ) where
     E: Debug,
@@ -257,7 +257,7 @@ pub fn assert_wait_run_not_found<E, N, S, T>(
             );
             assert_eq!(
                 reason.retry(),
-                horsies::RetryCondition::Never,
+                perennial::RetryCondition::Never,
                 "{name}: the retry condition"
             );
         }
@@ -311,10 +311,10 @@ pub async fn watch_feed(app: &Client, name: &str) -> FeedPosition {
     let lag = Duration::from_secs(10 * 60);
     match app
         .feed()
-        .register(name, horsies::FeedStart::Now, lag)
+        .register(name, perennial::FeedStart::Now, lag)
         .await
     {
-        horsies::FeedRegisterOutcome::ReaderRegistered { position } => position,
+        perennial::FeedRegisterOutcome::ReaderRegistered { position } => position,
         other => panic!("register reader {name}: {other:?}"),
     }
 }

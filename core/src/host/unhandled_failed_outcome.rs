@@ -119,7 +119,7 @@ enum ReturnedCause {
     NotGiven,
     /// UTF-8 text of strict JSON, at most [`STORED_VALUE_MAXIMUM`] bytes.
     Given(Vec<u8>),
-    /// Above [`STORED_VALUE_MAXIMUM`] bytes: horsies does not store it.
+    /// Above [`STORED_VALUE_MAXIMUM`] bytes: Perennial does not store it.
     AboveStoredMaximum,
 }
 

@@ -102,11 +102,11 @@ async fn the_state_of_a_queue_counts_the_attempts_that_wait_and_the_attempts_a_w
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .execute(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1",
             &[&first, &fx.ids.worker_id],
         )

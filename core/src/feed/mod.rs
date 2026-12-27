@@ -2,7 +2,7 @@
 //! event decoder, the readers and the lag facts.
 //!
 //! - [`packed`]: the bytes of one event and of one group.
-//! - [`sequencer`]: moves pending groups into `horsies_feed_events` with dense
+//! - [`sequencer`]: moves pending groups into `perennial_feed_events` with dense
 //!   positions.
 //! - [`reader`]: register, unregister, read and current position.
 //! - [`event`] and [`decode`]: the typed event family and the decoder of a

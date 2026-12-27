@@ -104,7 +104,7 @@ async fn versions_of(h: &GraphTestHarness, run: Uuid) -> (i32, Option<i32>) {
 async fn events_of(h: &GraphTestHarness, run: Uuid, kind: WorkflowEventKind) -> Vec<Vec<u8>> {
     h.db.client()
         .query(
-            "SELECT coalesce(data, '\\x'::bytea) FROM horsies.horsies_workflow_run_events \
+            "SELECT coalesce(data, '\\x'::bytea) FROM perennial.perennial_workflow_run_events \
              WHERE workflow_run_id = $1 AND kind = $2 ORDER BY seq",
             &[&run, &kind.to_db_code()],
         )
@@ -128,7 +128,7 @@ fn moved(h: &GraphTestHarness, from: i16, to: i16) -> Vec<u8> {
 async fn journal_of(h: &GraphTestHarness, run: Uuid) -> Vec<DurableStepKind> {
     h.db.client()
         .query(
-            "SELECT kind FROM horsies.horsies_workflow_run_steps \
+            "SELECT kind FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
@@ -446,7 +446,7 @@ async fn a_move_that_a_buffered_signal_refuses_records_no_refused_new_segment() 
     let signal_name_id: i32 =
         h.db.client()
             .query_one(
-                "SELECT signal_name_id FROM horsies.horsies_signal_names WHERE name = $1",
+                "SELECT signal_name_id FROM perennial.perennial_signal_names WHERE name = $1",
                 &[&SIGNAL],
             )
             .await
@@ -501,7 +501,7 @@ async fn new_work_at_a_step_number_with_no_record_before_recorded_steps_refuses_
             h.db.client()
                 .execute(
                     &format!(
-                        "DELETE FROM horsies.horsies_workflow_run_{table} \
+                        "DELETE FROM perennial.perennial_workflow_run_{table} \
                          WHERE workflow_run_id = $1 AND step_seq = 2"
                     ),
                     &[&run],

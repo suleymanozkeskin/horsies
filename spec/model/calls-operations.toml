@@ -1,4 +1,4 @@
-# horsies API v10: schedules, queues, run limits, the event feed and operations (capability rows SCH-*, QUE-*,
+# Perennial API v10: schedules, queues, run limits, the event feed and operations (capability rows SCH-*, QUE-*,
 # LIM-*, FED-*, OPS-*). The feed writes (feed.register, feed.unregister, feed.acknowledge_and_read) retry with SAME_CALL_AGAIN;
 # schedules, queues, limits and ops commands act on the state that they find: a lost reply reports SAME_CALL_READS_THE_STATE.
 # app.repeat takes none of their Maybe outcomes; `called_again` states what the same call again answers.
@@ -336,7 +336,7 @@ name = "on_notice"
 family = "value"
 blocking = true
 inputs = [{ name = "handler", type = "a function of FeedEvent" }]
-returns = "nothing; setup misuse or a 33rd handler is a HorsiesDefect"
+returns = "nothing; setup misuse or a 33rd handler is a PerennialDefect"
 
 [[call]]
 id = "ops.web_ui"

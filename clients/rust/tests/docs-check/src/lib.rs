@@ -1,9 +1,9 @@
 //! The `rust` code blocks of the docs site (`website/src/content/docs/rust/`),
-//! of the Rust skill files (`clients/rust/horsies/.agents/skills/horsies/`) and
-//! of the crate README (`clients/rust/horsies/README.md`), built as modules of
+//! of the Rust skill files (`clients/rust/perennial/.agents/skills/perennial/`) and
+//! of the crate README (`clients/rust/perennial/README.md`), built as modules of
 //! this crate (Python's twin: `clients/python/tests/docs_examples/extract.py`).
 //!
-//! Run: `cargo check -p horsies-docs-check --all-targets`. A block that the
+//! Run: `cargo check -p perennial-docs-check --all-targets`. A block that the
 //! client's API does not build fails the check, with the page and the line.
 //!
 //! # The rules of a block

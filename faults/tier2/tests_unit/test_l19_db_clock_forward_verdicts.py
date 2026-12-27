@@ -18,7 +18,7 @@ from typing import Final
 
 import psycopg
 import pytest
-import horsies
+import perennial
 
 from faults.tier1.app.config import ProfileTiming
 from faults.tier2.app.l19_scheduler_instance import build_l19_definitions
@@ -563,10 +563,10 @@ def test_faketime_entrypoint_execs_postgres_with_libfaketime_shared_memory_off(t
     assert args_out.read_text(encoding='utf-8').splitlines() == ['postgres', '-c', 'max_connections=200']
 
 
-def test_l19_scheduler_app_and_test_module_validate_against_real_horsies() -> None:
+def test_l19_scheduler_app_and_test_module_validate_against_real_perennial() -> None:
     defs = build_l19_definitions()
-    checked = horsies.check(defs)
-    assert isinstance(checked, horsies.Ok), checked
+    checked = perennial.check(defs)
+    assert isinstance(checked, perennial.Ok), checked
     sched_app = build_l19_scheduler_app()
     assert sched_app is not None
     assert defs._schedules is not None  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test reads the declared schedules; the API has no public reader for them

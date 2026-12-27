@@ -37,7 +37,7 @@ async fn worker_id_of(database: &TestDatabase) -> i32 {
     database
         .client()
         .query_one(
-            "SELECT worker_id FROM horsies.horsies_workers ORDER BY worker_id DESC LIMIT 1",
+            "SELECT worker_id FROM perennial.perennial_workers ORDER BY worker_id DESC LIMIT 1",
             &[],
         )
         .await
@@ -100,7 +100,7 @@ async fn remote_drain_triggers_graceful_stop() {
     let row = database
         .client()
         .query_one(
-            "SELECT drain_requested_at IS NOT NULL, dead_at IS NULL FROM horsies.horsies_workers \
+            "SELECT drain_requested_at IS NOT NULL, dead_at IS NULL FROM perennial.perennial_workers \
              WHERE worker_id = $1",
             &[&request.worker_id],
         )

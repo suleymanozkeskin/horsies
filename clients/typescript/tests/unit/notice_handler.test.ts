@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { runNoticeHandler } from "../../horsies/src/engine/subsurfaces.ts";
-import type { FeedEvent } from "../../horsies/src/index.ts";
+import { runNoticeHandler } from "../../perennial/src/engine/subsurfaces.ts";
+import type { FeedEvent } from "../../perennial/src/index.ts";
 
 /** The wire text of a task run that the app sent. */
 const SENT_EVENT = JSON.stringify([

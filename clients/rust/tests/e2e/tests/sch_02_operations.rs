@@ -5,23 +5,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use chrono_tz::UTC;
-use horsies::{
+use perennial::{
     AnyRunRef, CommandOutcome, PageRequest, RunFilter, RunId, Schedule, ScheduleChangeOutcome,
     ScheduleCreateOutcome, ScheduleFireOutcome, SchedulePattern, ScheduleStateCode, WaitAnswer,
     sets::ScheduleReadReason,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::invariants;
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::sched_ops::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::invariants;
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::sched_ops::{
     self as program, AUDIT_CHANGED_EVERY, AUDIT_FIRST_EVERY, Label, NIGHTLY_CATCH_UP, NIGHTLY_EVERY,
 };
-use horsies_e2e::sch_helpers::{
+use perennial_e2e::sch_helpers::{
     canonical_key, check_catch_up, database_time, datetime_key, fires_of, pass_database_time,
     wait_fires, without_micros,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const FIRES_SEEN: usize = 5;
@@ -50,8 +50,8 @@ fn audit_schedule(mode: Mode, label: &str, every: Duration) -> Schedule {
     )
 }
 
-fn base_allowed() -> [horsies::FireRefusalCode; 1] {
-    [horsies::FireRefusalCode::IdRangeClosed]
+fn base_allowed() -> [perennial::FireRefusalCode; 1] {
+    [perennial::FireRefusalCode::IdRangeClosed]
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -346,9 +346,9 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
                 .ops()
                 .list_runs(
                     RunFilter::open_task_runs().states(&[
-                        horsies::TaskRunOpenCode::Claimed,
-                        horsies::TaskRunOpenCode::Running,
-                        horsies::TaskRunOpenCode::Cancelling,
+                        perennial::TaskRunOpenCode::Claimed,
+                        perennial::TaskRunOpenCode::Running,
+                        perennial::TaskRunOpenCode::Cancelling,
                     ]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
@@ -358,7 +358,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
                 .ops()
                 .list_runs(
                     RunFilter::open_workflow_runs()
-                        .states(&[horsies::OpenWorkflowRunState::Active]),
+                        .states(&[perennial::OpenWorkflowRunState::Active]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
                 .await
@@ -366,7 +366,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
             let waiting = app
                 .ops()
                 .list_runs(
-                    RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Waiting]),
+                    RunFilter::open_task_runs().states(&[perennial::TaskRunOpenCode::Waiting]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
                 .await

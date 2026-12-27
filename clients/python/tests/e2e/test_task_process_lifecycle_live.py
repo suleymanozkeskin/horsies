@@ -15,7 +15,7 @@ from typing import Any
 import psutil
 import pytest
 
-import horsies
+import perennial
 from tests.e2e import task_behaviour_apps as apps
 from tests.e2e.test_python_fixes_live import _wait_for_id_ranges_ahead
 from tests.e2e.test_six_programs_live_worker import (
@@ -33,18 +33,18 @@ def _descendants(worker: subprocess.Popen[str]) -> list[psutil.Process]:
     return psutil.Process(worker.pid).children(recursive=True)
 
 
-async def _state_code(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> horsies.TaskRunState:
+async def _state_code(app: perennial.AsyncPerennial, run: perennial.AnyTaskRunRef) -> perennial.TaskRunState:
     found = await app.state(run)
     # guarantee: L10
-    assert isinstance(found, horsies.Found), found
+    assert isinstance(found, perennial.Found), found
     return found.value.state
 
 
-async def _until_running(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, *, seconds: float = 15) -> None:
+async def _until_running(app: perennial.AsyncPerennial, run: perennial.AnyTaskRunRef, *, seconds: float = 15) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         state = await _state_code(app, run)
-        if isinstance(state, horsies.TaskRunOpen) and state.code is horsies.TaskRunStateCode.RUNNING:
+        if isinstance(state, perennial.TaskRunOpen) and state.code is perennial.TaskRunStateCode.RUNNING:
             return
         await asyncio.sleep(0.05)
     raise AssertionError('the task did not reach RUNNING')
@@ -130,7 +130,7 @@ async def test_a_task_that_holds_the_gil_past_the_claim_lease_is_not_failed_as_s
             run = await _sent(app, apps.hold_gil_seconds, apps.Hold(seconds=8, path=''))  # 8 s > 3 s lease
             out = await _end(app, run, seconds=40)
             attempts = await _attempt_count(app, run)
-    assert isinstance(out, horsies.Completed), out
+    assert isinstance(out, perennial.Completed), out
     assert attempts == 1
 
 
@@ -146,7 +146,7 @@ async def test_sigterm_to_every_process_of_the_worker_still_lets_the_running_tas
             for process in tree:
                 process.send_signal(signal.SIGTERM)
             out = await _end(app, run, seconds=30)
-    assert isinstance(out, horsies.Completed), out
+    assert isinstance(out, perennial.Completed), out
 
 
 @pytest.mark.e2e
@@ -167,8 +167,8 @@ async def test_a_task_still_running_at_the_drain_deadline_fails_as_a_crash_that_
             waited = time.monotonic() - stopped_at
             worker.wait(timeout=20)
     assert _failure_code(out) in {
-        horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
-        horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+        perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
+        perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
     }, out
     assert waited <= 8.0, f'the crash was recorded {waited:.1f}s after the stop'
 
@@ -190,21 +190,21 @@ async def test_a_worker_without_a_claim_ahead_never_holds_more_claimed_tasks_tha
                 still_open: list[Any] = []
                 for run in pending:
                     state = await _state_code(app, run)
-                    if isinstance(state, horsies.TaskRunOpen):
+                    if isinstance(state, perennial.TaskRunOpen):
                         still_open.append(run)
-                        claimed += 1 if state.code is horsies.TaskRunStateCode.CLAIMED else 0
+                        claimed += 1 if state.code is perennial.TaskRunStateCode.CLAIMED else 0
                 most_claimed_not_running = max(most_claimed_not_running, claimed)
                 pending = still_open
                 await asyncio.sleep(0.02)
             outs = [await _end(app, run, seconds=5) for run in runs]
     assert pending == [], 'not every task ended'
-    assert all(isinstance(out, horsies.Completed) for out in outs), outs
+    assert all(isinstance(out, perennial.Completed) for out in outs), outs
     assert most_claimed_not_running <= 1, most_claimed_not_running
 
 
 async def _until_concurrent(
-    app: horsies.AsyncHorsies,
-    runs: Sequence[horsies.AnyTaskRunRef],
+    app: perennial.AsyncPerennial,
+    runs: Sequence[perennial.AnyTaskRunRef],
     *,
     at_least: int,
     seconds: float = 40,
@@ -216,7 +216,7 @@ async def _until_concurrent(
         running = 0
         for run in runs:
             state = await _state_code(app, run)
-            if isinstance(state, horsies.TaskRunOpen) and state.code is horsies.TaskRunStateCode.RUNNING:
+            if isinstance(state, perennial.TaskRunOpen) and state.code is perennial.TaskRunStateCode.RUNNING:
                 running += 1
         best = max(best, running)
         if running >= at_least:
@@ -236,8 +236,8 @@ async def test_two_worker_processes_run_tasks_at_the_same_time_and_every_task_su
                 runs = [await _sent(app, apps.short_isolated, 1.5) for _ in range(6)]
                 await _until_concurrent(app, runs, at_least=2, seconds=40)
                 outs = [await _end(app, run, seconds=40) for run in runs]
-    assert all(isinstance(out, horsies.Completed) for out in outs), outs
-    pids = {out.value for out in outs if isinstance(out, horsies.Completed)}
+    assert all(isinstance(out, perennial.Completed) for out in outs), outs
+    pids = {out.value for out in outs if isinstance(out, perennial.Completed)}
     assert len(pids) >= 2, f'every task ran in one child process: {pids}'
 
 
@@ -255,7 +255,7 @@ async def test_a_lower_priority_queue_runs_while_the_high_queue_is_at_its_cap_an
             normal_out = await _end(app, normal, seconds=20)
             last_high_state = await _state_code(app, high[-1])
             high_outs = [await _end(app, run, seconds=60) for run in high]
-    assert isinstance(normal_out, horsies.Completed), normal_out
-    assert isinstance(last_high_state, horsies.TaskRunOpen), 'the normal task ran only after the high queue drained'
-    assert all(isinstance(out, horsies.Completed) for out in high_outs), high_outs
+    assert isinstance(normal_out, perennial.Completed), normal_out
+    assert isinstance(last_high_state, perennial.TaskRunOpen), 'the normal task ran only after the high queue drained'
+    assert all(isinstance(out, perennial.Completed) for out in high_outs), high_outs
 

@@ -276,7 +276,7 @@ impl RunWorld {
     /// Moves the test clock back to the clock of the server. No open run may be
     /// left: its times would lie in the future again.
     pub(super) async fn reset_the_clock(&self) {
-        self.execute("UPDATE horsies.horsies_test_clock SET offset_by = interval '0'")
+        self.execute("UPDATE perennial.perennial_test_clock SET offset_by = interval '0'")
             .await;
     }
 
@@ -447,8 +447,8 @@ impl RunWorld {
             .db
             .client()
             .query_one(
-                "SELECT v.version FROM horsies.horsies_workflow_runs r \
-                 JOIN horsies.horsies_workflow_versions v \
+                "SELECT v.version FROM perennial.perennial_workflow_runs r \
+                 JOIN perennial.perennial_workflow_versions v \
                    ON v.workflow_version_id = r.workflow_version_id WHERE r.id = $1",
                 &[&run],
             )
@@ -464,7 +464,7 @@ impl RunWorld {
             .db
             .client()
             .query_one(
-                "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await

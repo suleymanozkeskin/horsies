@@ -1,5 +1,5 @@
 {
-  "name": "horsies-tests",
+  "name": "perennial-tests",
   "private": true,
   "type": "module",
   "devDependencies": {
@@ -17,8 +17,8 @@
     "typescript": "7.0.2"
   },
   "imports": {
-    "#horsies": {
-      "horsies-package": "./e2e/entry/package.ts",
+    "#perennial": {
+      "perennial-package": "./e2e/entry/package.ts",
       "default": "./e2e/entry/source.ts"
     }
   }

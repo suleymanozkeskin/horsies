@@ -1,6 +1,6 @@
-"""Public redesigned Horsies read and wait helpers for the fault harness.
+"""Public redesigned Perennial read and wait helpers for the fault harness.
 
-All task, workflow, attempt, worker and run-list reads use the redesigned ``AsyncHorsies`` public API. The small
+All task, workflow, attempt, worker and run-list reads use the redesigned ``AsyncPerennial`` public API. The small
 view dataclasses below keep the field names that the verdict functions and the fault row helpers read.
 """
 
@@ -18,9 +18,9 @@ from uuid import UUID
 
 import psycopg
 
-import horsies
-from horsies import (
-    AsyncHorsies,
+import perennial
+from perennial import (
+    AsyncPerennial,
     Found,
     NotRead,
     PageCursor,
@@ -184,10 +184,10 @@ def _is_absent(reason: object) -> bool:
     return isinstance(
         reason,
         (
-            horsies.RunNotFound,
-            horsies.RunDroppedByRetention,
-            horsies.RunDroppedOutsideRetention,
-            horsies.RunNotFoundMayStillCommit,
+            perennial.RunNotFound,
+            perennial.RunDroppedByRetention,
+            perennial.RunDroppedOutsideRetention,
+            perennial.RunNotFoundMayStillCommit,
         ),
     )
 
@@ -196,28 +196,28 @@ def _read_error(subject: str, result: NotRead[Any]) -> MonitoringReadError:
     reason = result.reason
     kind = (
         MonitoringReadErrorKind.DATABASE_OPERATION_FAILED
-        if isinstance(reason, horsies.TransientError)
+        if isinstance(reason, perennial.TransientError)
         else MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION
     )
     return MonitoringReadError(kind, f'{subject}: {reason!r}')
 
 
 def worker_db_id_of(value: object) -> int:
-    """The database integer ``horsies_workers.worker_id`` of a public WorkerId or its text."""
-    if isinstance(value, horsies.WorkerId):
+    """The database integer ``perennial_workers.worker_id`` of a public WorkerId or its text."""
+    if isinstance(value, perennial.WorkerId):
         return int(value._value)  # pyright: ignore[reportPrivateUsage]
     text = str(value)
     if text.isdigit():
         return int(text)
-    parsed = horsies.WorkerId.parse(text)
-    if isinstance(parsed, horsies.Ok):
+    parsed = perennial.WorkerId.parse(text)
+    if isinstance(parsed, perennial.Ok):
         return int(parsed.value._value)  # pyright: ignore[reportPrivateUsage]
     raise ValueError(f'{value!r} is neither a database worker id nor a public WorkerId text')
 
 
 def db_uuid_of(value: object) -> str:
     """The database UUID text of a public run id, run ref, or old UUID text."""
-    if isinstance(value, (TaskRunRef, horsies.DurableRunRef, horsies.GraphRunRef)):
+    if isinstance(value, (TaskRunRef, perennial.DurableRunRef, perennial.GraphRunRef)):
         return str(value.id._uuid)  # pyright: ignore[reportPrivateUsage]
     if isinstance(value, (TaskRunId, WorkflowRunId)):
         return str(value._uuid)  # pyright: ignore[reportPrivateUsage]
@@ -227,10 +227,10 @@ def db_uuid_of(value: object) -> str:
     except ValueError:
         pass
     task_parsed = TaskRunId.parse(text)
-    if isinstance(task_parsed, horsies.Ok):
+    if isinstance(task_parsed, perennial.Ok):
         return str(task_parsed.value._uuid)  # pyright: ignore[reportPrivateUsage]
     workflow_parsed = WorkflowRunId.parse(text)
-    if isinstance(workflow_parsed, horsies.Ok):
+    if isinstance(workflow_parsed, perennial.Ok):
         return str(workflow_parsed.value._uuid)  # pyright: ignore[reportPrivateUsage]
     raise MonitoringReadError(
         MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
@@ -240,7 +240,7 @@ def db_uuid_of(value: object) -> str:
 
 def _task_id_from_text(text: str) -> TaskRunId | None:
     parsed = TaskRunId.parse(text)
-    if isinstance(parsed, horsies.Ok):
+    if isinstance(parsed, perennial.Ok):
         return parsed.value
     try:
         return TaskRunId._from_uuid(UUID(text))  # pyright: ignore[reportPrivateUsage]
@@ -250,7 +250,7 @@ def _task_id_from_text(text: str) -> TaskRunId | None:
 
 def _workflow_id_from_text(text: str) -> WorkflowRunId | None:
     parsed = WorkflowRunId.parse(text)
-    if isinstance(parsed, horsies.Ok):
+    if isinstance(parsed, perennial.Ok):
         return parsed.value
     try:
         return WorkflowRunId._from_uuid(UUID(text))  # pyright: ignore[reportPrivateUsage]
@@ -287,10 +287,10 @@ def _workflow_run_id(workflow_id: object) -> WorkflowRunId:
 
 
 async def _workflow_ref(
-    app: AsyncHorsies, workflow_id: object
-) -> horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any] | None:
+    app: AsyncPerennial, workflow_id: object
+) -> perennial.DurableRunRef[Any, Any, Any] | perennial.GraphRunRef[Any, Any] | None:
     """The ref of the run in the form that the run has (a graph or a durable function), or None when there is no run."""
-    if isinstance(workflow_id, (horsies.DurableRunRef, horsies.GraphRunRef)):
+    if isinstance(workflow_id, (perennial.DurableRunRef, perennial.GraphRunRef)):
         return workflow_id
     found = await app.workflow_run(_workflow_run_id(workflow_id))
     if isinstance(found, Found):
@@ -302,38 +302,38 @@ async def _workflow_ref(
 
 def _task_status_text(status: object) -> str:
     match status:
-        case horsies.TaskRunOpen(code=code):
+        case perennial.TaskRunOpen(code=code):
             match code:
-                case horsies.TaskRunStateCode.WAITING | horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN:
+                case perennial.TaskRunStateCode.WAITING | perennial.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN:
                     return 'PENDING'
-                case horsies.TaskRunStateCode.CLAIMED:
+                case perennial.TaskRunStateCode.CLAIMED:
                     return 'CLAIMED'
-                case horsies.TaskRunStateCode.RUNNING | horsies.TaskRunStateCode.CANCELLING:
+                case perennial.TaskRunStateCode.RUNNING | perennial.TaskRunStateCode.CANCELLING:
                     return 'RUNNING'
-        case horsies.RunEnded(end=end):
+        case perennial.RunEnded(end=end):
             match end:
-                case horsies.RunEndKind.DEADLINE_PASSED:
+                case perennial.RunEndKind.DEADLINE_PASSED:
                     return 'EXPIRED'
                 case _:
                     return end.value
-    raise HorsiesReadDefect(f'unknown task run state {status!r}')
+    raise PerennialReadDefect(f'unknown task run state {status!r}')
 
 
 def _workflow_status_text(status: object) -> str:
     match status:
-        case horsies.RunEnded(end=end):
-            return 'EXPIRED' if end is horsies.RunEndKind.DEADLINE_PASSED else end.value
+        case perennial.RunEnded(end=end):
+            return 'EXPIRED' if end is perennial.RunEndKind.DEADLINE_PASSED else end.value
         case (
-            horsies.WorkflowRunOpen()
-            | horsies.WorkflowRunPaused()
-            | horsies.WorkflowRunQuarantined()
-            | horsies.WorkflowRunQuarantinedWhilePaused()
+            perennial.WorkflowRunOpen()
+            | perennial.WorkflowRunPaused()
+            | perennial.WorkflowRunQuarantined()
+            | perennial.WorkflowRunQuarantinedWhilePaused()
         ):
             return 'ACTIVE'
-    raise HorsiesReadDefect(f'unknown workflow run state {status!r}')
+    raise PerennialReadDefect(f'unknown workflow run state {status!r}')
 
 
-class HorsiesReadDefect(RuntimeError):
+class PerennialReadDefect(RuntimeError):
     """A public read returned a state that this harness build does not know."""
 
 
@@ -347,11 +347,11 @@ def _attempt_time(fact: object, *names: str) -> datetime | None:
 
 def _attempt_error_code(fact: object) -> str | None:
     end = getattr(fact, 'end', None)
-    if isinstance(end, horsies.AttemptEndedByHorsies):
+    if isinstance(end, perennial.AttemptEndedByEngine):
         return end.code.value
-    if isinstance(end, horsies.AttemptFailed):
+    if isinstance(end, perennial.AttemptFailed):
         return str(end.error.code)
-    if isinstance(end, horsies.AttemptCancelled):
+    if isinstance(end, perennial.AttemptCancelled):
         return end.cause.value
     return None
 
@@ -359,25 +359,25 @@ def _attempt_error_code(fact: object) -> str | None:
 def _attempt_outcome(fact: object) -> str | None:
     end = getattr(fact, 'end', None)
     if end is None:
-        if isinstance(fact, horsies.AttemptReleasedAtDrain):
+        if isinstance(fact, perennial.AttemptReleasedAtDrain):
             return 'RELEASED_AT_DRAIN'
         return 'RUNNING' if getattr(fact, 'began_at', None) is not None else 'CLAIMED'
-    if isinstance(end, horsies.AttemptCompleted):
+    if isinstance(end, perennial.AttemptCompleted):
         return 'COMPLETED'
-    if isinstance(end, horsies.AttemptFailed):
+    if isinstance(end, perennial.AttemptFailed):
         return 'FAILED'
-    if isinstance(end, horsies.AttemptCancelled):
+    if isinstance(end, perennial.AttemptCancelled):
         return 'CANCELLED'
-    if isinstance(end, horsies.AttemptEndedByHorsies):
-        return 'TIMED_OUT' if end.code is horsies.BuiltInCode.TASK_TIMEOUT else 'WORKER_FAILURE'
+    if isinstance(end, perennial.AttemptEndedByEngine):
+        return 'TIMED_OUT' if end.code is perennial.BuiltInCode.TASK_TIMEOUT else 'WORKER_FAILURE'
     return None
 
 
 def _attempt_recorded_by(fact: object) -> object:
     end = getattr(fact, 'end', None)
-    if isinstance(end, horsies.AttemptEndedByHorsies) and end.ended_by is horsies.EndedBy.RECOVERY:
+    if isinstance(end, perennial.AttemptEndedByEngine) and end.ended_by is perennial.EndedBy.RECOVERY:
         return AttemptRecordedByRecoveryInfo()
-    if isinstance(end, horsies.AttemptCancelled):
+    if isinstance(end, perennial.AttemptCancelled):
         return AttemptRecordedByCancelInfo()
     return AttemptRecordedByWorkerInfo()
 
@@ -400,9 +400,9 @@ def _attempt_phases(fact: object) -> AttemptPhasesCapturedInfo:
 def _attempt_info(fact: object) -> AttemptInfo:
     number = getattr(fact, 'number', None)
     if not isinstance(number, int):
-        raise HorsiesReadDefect(f'attempt fact has no integer attempt number: {fact!r}')
+        raise PerennialReadDefect(f'attempt fact has no integer attempt number: {fact!r}')
     worker = getattr(fact, 'worker', None)
-    worker_text = worker.to_text() if isinstance(worker, horsies.WorkerId) else None
+    worker_text = worker.to_text() if isinstance(worker, perennial.WorkerId) else None
     end = getattr(fact, 'end', None)
     finished = _attempt_time(end, 'ended_at') if end is not None else None
     if finished is None:
@@ -425,8 +425,8 @@ def _attempt_info(fact: object) -> AttemptInfo:
 
 def _detail_from_facts(
     ref: TaskRunRef[Any, Any, Any],
-    state: horsies.TaskRunFacts,
-    attempts: tuple[horsies.AttemptFacts, ...],
+    state: perennial.TaskRunFacts,
+    attempts: tuple[perennial.AttemptFacts, ...],
 ) -> TaskDetail:
     status = _task_status_text(state.state)
     attempt_infos = tuple(_attempt_info(fact) for fact in attempts)
@@ -454,7 +454,7 @@ def _detail_from_facts(
     workflow_id: str | None = None
     workflow_node_index: int | None = None
     origin = state.origin
-    if isinstance(origin, horsies.SentByRun) and isinstance(origin.run_id, WorkflowRunId):
+    if isinstance(origin, perennial.SentByRun) and isinstance(origin.run_id, WorkflowRunId):
         workflow_id = db_uuid_of(origin.run_id)
         if isinstance(origin.step, int) and origin.step >= 1:
             workflow_node_index = origin.step - 1
@@ -486,29 +486,29 @@ def task_terminal_epoch(detail: TaskDetail) -> float | None:
     return max(attempt_ends).timestamp() if attempt_ends else None
 
 
-async def read_task_detail(app: AsyncHorsies, task_id: object) -> TaskDetail | None:
+async def read_task_detail(app: AsyncPerennial, task_id: object) -> TaskDetail | None:
     """Read task state and attempts from the redesigned public API."""
     ref = _task_ref(task_id)
     state_result = await app.state(ref)
     if isinstance(state_result, Found):
-        state = cast('horsies.TaskRunFacts', state_result.value)
+        state = cast('perennial.TaskRunFacts', state_result.value)
     elif isinstance(state_result, NotRead):
         if _is_absent(state_result.reason):
             return None
         raise _read_error(f'state({ref.id})', state_result)
     else:
-        raise HorsiesReadDefect(f'unexpected task state outcome {state_result!r}')
+        raise PerennialReadDefect(f'unexpected task state outcome {state_result!r}')
     attempts_result = await app.attempts(ref)
     if not isinstance(attempts_result, Found):
         if isinstance(attempts_result, NotRead):
             if _is_absent(attempts_result.reason):
                 return None
             raise _read_error(f'attempts({ref.id})', attempts_result)
-        raise HorsiesReadDefect(f'unexpected attempts outcome {attempts_result!r}')
+        raise PerennialReadDefect(f'unexpected attempts outcome {attempts_result!r}')
     return _detail_from_facts(ref, state, attempts_result.value)
 
 
-async def require_task_detail(app: AsyncHorsies, task_id: object) -> TaskDetail:
+async def require_task_detail(app: AsyncPerennial, task_id: object) -> TaskDetail:
     """Read a task detail, failing closed if absent."""
     detail = await read_task_detail(app, task_id)
     if detail is None:
@@ -516,7 +516,7 @@ async def require_task_detail(app: AsyncHorsies, task_id: object) -> TaskDetail:
     return detail
 
 
-async def _wait_for_terminal_ref(app: AsyncHorsies, ref: TaskRunRef[Any, Any, Any], *, timeout_s: float) -> Any:
+async def _wait_for_terminal_ref(app: AsyncPerennial, ref: TaskRunRef[Any, Any, Any], *, timeout_s: float) -> Any:
     deadline = time.monotonic() + timeout_s
     last_error: object = None
     while True:
@@ -529,11 +529,11 @@ async def _wait_for_terminal_ref(app: AsyncHorsies, ref: TaskRunRef[Any, Any, An
             )
         slice_s = max(MIN_WAIT_SLICE_MS / 1_000.0, min(remaining_s, 1.0))
         read = await app.wait(ref, max_wait=timedelta(seconds=slice_s))
-        if isinstance(read, (horsies.Completed, horsies.NotCompleted)):
+        if isinstance(read, (perennial.Completed, perennial.NotCompleted)):
             return read
         if isinstance(read, NotRead):
             last_error = read.reason
-            if isinstance(read.reason, horsies.TransientError):
+            if isinstance(read.reason, perennial.TransientError):
                 await asyncio.sleep(min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())))
                 continue
             detail = await read_task_detail(app, ref)
@@ -548,7 +548,7 @@ async def _wait_for_terminal_ref(app: AsyncHorsies, ref: TaskRunRef[Any, Any, An
         await asyncio.sleep(min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())))
 
 
-async def wait_task_detail(app: AsyncHorsies, task_id: object, *, timeout_s: float) -> TaskDetail:
+async def wait_task_detail(app: AsyncPerennial, task_id: object, *, timeout_s: float) -> TaskDetail:
     """Wait until a task run is terminal, then return its public detail."""
     ref = _task_ref(task_id)
     await _wait_for_terminal_ref(app, ref, timeout_s=timeout_s)
@@ -556,7 +556,7 @@ async def wait_task_detail(app: AsyncHorsies, task_id: object, *, timeout_s: flo
 
 
 async def wait_task_handle_detail(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     handle: TaskRunRef[Any, Any, Any] | object,
     *,
     timeout_s: float,
@@ -567,7 +567,7 @@ async def wait_task_handle_detail(
     return read, await require_task_detail(app, cast('TaskRunRef[Any, Any, Any]', ref))
 
 
-async def wait_tasks_detail(app: AsyncHorsies, task_ids: Sequence[object], *, timeout_s: float) -> list[TaskDetail]:
+async def wait_tasks_detail(app: AsyncPerennial, task_ids: Sequence[object], *, timeout_s: float) -> list[TaskDetail]:
     """Wait concurrently for every task in ``task_ids`` and return their details."""
     if not task_ids:
         return []
@@ -576,28 +576,28 @@ async def wait_tasks_detail(app: AsyncHorsies, task_ids: Sequence[object], *, ti
 
 def _node_status_of(step: object) -> str:
     match step:
-        case horsies.StepOpen(state=state):
+        case perennial.StepOpen(state=state):
             match state:
-                case horsies.StepStateCode.PENDING:
+                case perennial.StepStateCode.PENDING:
                     return 'PENDING'
-                case horsies.StepStateCode.READY:
+                case perennial.StepStateCode.READY:
                     return 'ENQUEUED'
-                case horsies.StepStateCode.STARTED:
+                case perennial.StepStateCode.STARTED:
                     return 'RUNNING'
                 case _:
                     return state.value
-        case horsies.StepEnded(end=end):
-            return 'EXPIRED' if end is horsies.RunEndKind.DEADLINE_PASSED else end.value
-        case horsies.StepSkipped():
+        case perennial.StepEnded(end=end):
+            return 'EXPIRED' if end is perennial.RunEndKind.DEADLINE_PASSED else end.value
+        case perennial.StepSkipped():
             return 'SKIPPED'
-        case horsies.StepKeptRunning():
+        case perennial.StepKeptRunning():
             return 'KEPT_RUNNING'
-    raise HorsiesReadDefect(f'unknown step fact {step!r}')
+    raise PerennialReadDefect(f'unknown step fact {step!r}')
 
 
 def _node_run_id_of(step: object) -> str | None:
     run = getattr(step, 'run', None)
-    if isinstance(run, horsies.StepHasRun):
+    if isinstance(run, perennial.StepHasRun):
         return db_uuid_of(run.run_id)
     return None
 
@@ -611,7 +611,7 @@ def _workflow_node_ended_at_map(workflow_run_id: object) -> dict[int, datetime]:
             cur.execute(
                 """
                 SELECT step_seq, ended_at
-                FROM horsies.horsies_workflow_run_steps
+                FROM perennial.perennial_workflow_run_steps
                 WHERE workflow_run_id = %s::uuid AND ended_at IS NOT NULL
                 """,
                 (db_uuid_of(workflow_run_id),),
@@ -620,8 +620,8 @@ def _workflow_node_ended_at_map(workflow_run_id: object) -> dict[int, datetime]:
 
 
 async def _read_workflow_nodes(
-    app: AsyncHorsies,
-    ref: horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any],
+    app: AsyncPerennial,
+    ref: perennial.DurableRunRef[Any, Any, Any] | perennial.GraphRunRef[Any, Any],
 ) -> tuple[WorkflowNodeRow, ...]:
     nodes: list[WorkflowNodeRow] = []
     ended_at_by_seq = await asyncio.to_thread(_workflow_node_ended_at_map, ref)
@@ -634,7 +634,7 @@ async def _read_workflow_nodes(
                 if isinstance(node, str):
                     number = getattr(step, 'number', 0)
                     completed_at = None
-                    if isinstance(step, horsies.StepEnded) and step.end is horsies.RunEndKind.COMPLETED:
+                    if isinstance(step, perennial.StepEnded) and step.end is perennial.RunEndKind.COMPLETED:
                         if isinstance(number, int):
                             completed_at = ended_at_by_seq.get(number)
                         if completed_at is None:
@@ -652,25 +652,25 @@ async def _read_workflow_nodes(
             if after is None:
                 return tuple(nodes)
         elif isinstance(found, NotRead):
-            if isinstance(found.reason, horsies.GraphNotBuiltYet):
+            if isinstance(found.reason, perennial.GraphNotBuiltYet):
                 return ()
             raise _read_error(f'steps({ref.id})', found)
         else:
-            raise HorsiesReadDefect(f'unexpected steps outcome {found!r}')
+            raise PerennialReadDefect(f'unexpected steps outcome {found!r}')
     raise RuntimeError(f'steps({ref.id}) returned more than 10,000 pages')
 
 
 def _workflow_detail_of(
     ref: object,
-    state: horsies.WorkflowRunFacts,
+    state: perennial.WorkflowRunFacts,
     nodes: tuple[WorkflowNodeRow, ...] = (),
 ) -> WorkflowRunDetail:
     workflow_id = db_uuid_of(ref)
     quarantine_reason = None
     match state.state:
         case (
-            horsies.WorkflowRunQuarantined(quarantine=quarantine)
-            | horsies.WorkflowRunQuarantinedWhilePaused(quarantine=quarantine)
+            perennial.WorkflowRunQuarantined(quarantine=quarantine)
+            | perennial.WorkflowRunQuarantinedWhilePaused(quarantine=quarantine)
         ):
             quarantine_reason = quarantine.reason.value
     return WorkflowRunDetail(
@@ -685,7 +685,7 @@ def _workflow_detail_of(
     )
 
 
-async def read_workflow_detail(app: AsyncHorsies, workflow_id: object) -> WorkflowRunDetail | None:
+async def read_workflow_detail(app: AsyncPerennial, workflow_id: object) -> WorkflowRunDetail | None:
     """Read workflow-run state and graph steps through the redesigned public API."""
     ref = await _workflow_ref(app, workflow_id)
     if ref is None:
@@ -693,23 +693,23 @@ async def read_workflow_detail(app: AsyncHorsies, workflow_id: object) -> Workfl
     result = await app.state(ref)
     if isinstance(result, Found):
         nodes = await _read_workflow_nodes(app, ref)
-        return _workflow_detail_of(ref, cast('horsies.WorkflowRunFacts', result.value), nodes)
+        return _workflow_detail_of(ref, cast('perennial.WorkflowRunFacts', result.value), nodes)
     if isinstance(result, NotRead):
         if _is_absent(result.reason):
             return None
         raise _read_error(f'state({workflow_id})', result)
-    raise HorsiesReadDefect(f'unexpected workflow state outcome {result!r}')
+    raise PerennialReadDefect(f'unexpected workflow state outcome {result!r}')
 
 
 async def wait_workflow_handle_detail(
-    app: AsyncHorsies,
-    handle: horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any] | object,
+    app: AsyncPerennial,
+    handle: perennial.DurableRunRef[Any, Any, Any] | perennial.GraphRunRef[Any, Any] | object,
     *,
     timeout_s: float,
 ) -> tuple[Any, WorkflowRunDetail]:
     """Wait until a workflow run is terminal and return its public outcome and detail."""
     handle = cast(
-        'horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any]',
+        'perennial.DurableRunRef[Any, Any, Any] | perennial.GraphRunRef[Any, Any]',
         getattr(handle, 'ref', handle),
     )
     deadline = time.monotonic() + timeout_s
@@ -725,14 +725,14 @@ async def wait_workflow_handle_detail(
             )
         slice_s = max(MIN_WAIT_SLICE_MS / 1_000.0, min(remaining_s, 1.0))
         read = await app.wait(handle, max_wait=timedelta(seconds=slice_s))
-        if isinstance(read, (horsies.Completed, horsies.NotCompleted)):
+        if isinstance(read, (perennial.Completed, perennial.NotCompleted)):
             detail = await read_workflow_detail(app, handle)
             if detail is None:
                 raise RuntimeError(f'Workflow {handle.id} missing from state after terminal wait')
             return read, detail
         if isinstance(read, NotRead):
             last_error = read.reason
-            if isinstance(read.reason, horsies.TransientError):
+            if isinstance(read.reason, perennial.TransientError):
                 await asyncio.sleep(min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())))
                 continue
             detail = await read_workflow_detail(app, handle)
@@ -748,7 +748,7 @@ async def wait_workflow_handle_detail(
 
 
 async def wait_worker_state_published(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     *,
     hostname: str,
     since_utc: datetime,
@@ -763,7 +763,7 @@ async def wait_worker_state_published(
             matching = [
                 worker
                 for worker in result.value.workers
-                if isinstance(worker, horsies.WorkerFacts)
+                if isinstance(worker, perennial.WorkerFacts)
                 and worker.hostname == hostname
                 and worker.snapshot_at >= since_utc
             ]
@@ -779,28 +779,28 @@ async def wait_worker_state_published(
     )
 
 
-async def list_task_summaries_by_name(app: AsyncHorsies, *, task_name: str) -> list[TaskSummary]:
+async def list_task_summaries_by_name(app: AsyncPerennial, *, task_name: str) -> list[TaskSummary]:
     """Return every open and ended task run for ``task_name`` through ``ops.list_runs``, each run once.
 
     The open runs are read first: a run that ends between the two lists is in both, and its ended row counts."""
     collected: dict[str, TaskSummary] = {}
     for run_filter in (
-        horsies.RunFilter.open_task_runs(task=task_name),
-        horsies.RunFilter.ended_task_runs(task=task_name),
+        perennial.RunFilter.open_task_runs(task=task_name),
+        perennial.RunFilter.ended_task_runs(task=task_name),
     ):
         for summary in await _task_summaries_of(app, run_filter, task_name=task_name):
             collected[summary.task_id] = summary
     return list(collected.values())
 
 
-async def _task_summaries_of(app: AsyncHorsies, run_filter: horsies.RunFilter, *, task_name: str) -> list[TaskSummary]:
+async def _task_summaries_of(app: AsyncPerennial, run_filter: perennial.RunFilter, *, task_name: str) -> list[TaskSummary]:
     collected: list[TaskSummary] = []
     after: PageCursor | None = None
     for _ in range(10_000):
         found = await app.ops.list_runs(run_filter, page_size=TASK_LIST_PAGE_LIMIT, after=after)
         if isinstance(found, Found):
             for item in found.value.items:
-                if isinstance(item, horsies.TaskRunSummary):
+                if isinstance(item, perennial.TaskRunSummary):
                     collected.append(
                         TaskSummary(
                             task_id=db_uuid_of(item.run_id),
@@ -814,7 +814,7 @@ async def _task_summaries_of(app: AsyncHorsies, run_filter: horsies.RunFilter, *
         elif isinstance(found, NotRead):
             raise _read_error(f'list_runs({task_name!r})', found)
         else:
-            raise HorsiesReadDefect(f'unexpected list_runs outcome {found!r}')
+            raise PerennialReadDefect(f'unexpected list_runs outcome {found!r}')
     raise RuntimeError(f'list_runs({task_name!r}) returned more than 10,000 pages')
 
 
@@ -827,13 +827,13 @@ def _list_task_ids_by_name_sql(task_name: str) -> list[str]:
             cur.execute(
                 """
                 SELECT t.id::text AS task_run_id
-                FROM horsies.horsies_task_runs t
-                JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id
+                FROM perennial.perennial_task_runs t
+                JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id
                 WHERE n.name = %s
                 UNION
                 SELECT e.task_run_id::text AS task_run_id
-                FROM horsies.horsies_task_run_ends e
-                JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id
+                FROM perennial.perennial_task_run_ends e
+                JOIN perennial.perennial_task_names n ON n.task_name_id = e.task_name_id
                 WHERE n.name = %s
                 ORDER BY task_run_id
                 """,
@@ -842,7 +842,7 @@ def _list_task_ids_by_name_sql(task_name: str) -> list[str]:
             return [str(row[0]) for row in cur.fetchall()]
 
 
-async def list_task_ids_by_name(app: AsyncHorsies, *, task_name: str) -> list[str]:
+async def list_task_ids_by_name(app: AsyncPerennial, *, task_name: str) -> list[str]:
     """Return every live or archived task id for ``task_name``.
 
     The ids come from ``ops.list_runs`` and from the task-run fact tables, so a run that one of the
@@ -853,7 +853,7 @@ async def list_task_ids_by_name(app: AsyncHorsies, *, task_name: str) -> list[st
     return sorted({row.task_id for row in open_summaries} | set(archived_ids))
 
 
-async def read_task_summary(app: AsyncHorsies, *, task_id: object, task_name: str) -> TaskSummary | None:
+async def read_task_summary(app: AsyncPerennial, *, task_id: object, task_name: str) -> TaskSummary | None:
     """Read one task summary by id and name through ``ops.list_runs``."""
     wanted = db_uuid_of(task_id)
     for row in await list_task_summaries_by_name(app, task_name=task_name):
@@ -862,13 +862,13 @@ async def read_task_summary(app: AsyncHorsies, *, task_id: object, task_name: st
     return None
 
 
-async def count_live_tasks(app: AsyncHorsies) -> int:
+async def count_live_tasks(app: AsyncPerennial) -> int:
     """Count live task runs through ``ops.list_runs``."""
     count = 0
     after: PageCursor | None = None
     for _ in range(10_000):
         found = await app.ops.list_runs(
-            horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})),
+            perennial.RunFilter.open_task_runs(states=frozenset({perennial.TaskRunStateCode.CLAIMED, perennial.TaskRunStateCode.RUNNING, perennial.TaskRunStateCode.CANCELLING})),
             page_size=TASK_LIST_PAGE_LIMIT,
             after=after,
         )
@@ -880,5 +880,5 @@ async def count_live_tasks(app: AsyncHorsies) -> int:
         elif isinstance(found, NotRead):
             raise _read_error('list_runs(live)', found)
         else:
-            raise HorsiesReadDefect(f'unexpected list_runs outcome {found!r}')
+            raise PerennialReadDefect(f'unexpected list_runs outcome {found!r}')
     raise RuntimeError('list_runs(live) returned more than 10,000 pages')

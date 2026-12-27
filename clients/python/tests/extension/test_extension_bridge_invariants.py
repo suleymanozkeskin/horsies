@@ -16,47 +16,47 @@ from typing import Literal, Never
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
-import horsies._core as _core
+import perennial.sets
+import perennial._core as _core
 from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
 
-Q_EXT = horsies.Queue('ext_q', priority=1)
-Q_WF = horsies.Queue('ext_wf', priority=2)
+Q_EXT = perennial.Queue('ext_q', priority=1)
+Q_WF = perennial.Queue('ext_wf', priority=2)
 
 
-@horsies.task(
+@perennial.task(
     'ext_echo',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=Q_EXT,
     cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=10),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def _ext_echo(attempt: horsies.AsyncAttempt, text: str) -> horsies.TaskResult[str]:
+async def _ext_echo(attempt: perennial.AsyncAttempt, text: str) -> perennial.TaskResult[str]:
     _ = attempt
-    return horsies.Ok(f'ext:{text}')
+    return perennial.Ok(f'ext:{text}')
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'ext_flow',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=Q_WF,
     deadline=timedelta(minutes=5),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
 )
-async def _ext_flow(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+async def _ext_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
     res = await ctx.run_step(_ext_echo, str(x))
-    assert isinstance(res, horsies.Completed)
-    return horsies.Ok(x + 1)
+    assert isinstance(res, perennial.Completed)
+    return perennial.Ok(x + 1)
 
 
-_EXT_DEFS = horsies.Definitions(tasks=(_ext_echo,), workflows=(_ext_flow,))
+_EXT_DEFS = perennial.Definitions(tasks=(_ext_echo,), workflows=(_ext_flow,))
 
 
 def _subprocess_env() -> dict[str, str]:
@@ -92,12 +92,12 @@ def _run_py(
 
 
 def test_import_starts_no_runtime_and_no_thread() -> None:
-    """Importing `horsies` starts no Tokio runtime and spawns zero OS threads."""
+    """Importing `perennial` starts no Tokio runtime and spawns zero OS threads."""
     script = """
 import psutil
 before = psutil.Process().num_threads()
-import horsies
-import horsies._core as core
+import perennial
+import perennial._core as core
 after = psutil.Process().num_threads()
 assert core.core_state() == 'not_started', f'unexpected core_state={core.core_state()}'
 assert after == before, f'import spawned threads: before={before} after={after}'
@@ -109,35 +109,35 @@ print('IMPORT_OK')
 
 
 def test_handle_create_starts_no_runtime_and_no_thread() -> None:
-    """Creating an `AsyncHorsies` handle leaves core `not_started` and adds zero OS threads."""
+    """Creating an `AsyncPerennial` handle leaves core `not_started` and adds zero OS threads."""
     script = """
 from datetime import timedelta
 import psutil
-import horsies
-import horsies._core as core
+import perennial
+import perennial._core as core
 
 
-q = horsies.Queue('q', priority=1)
+q = perennial.Queue('q', priority=1)
 
-@horsies.task(
+@perennial.task(
     't',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=q,
     cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=5),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(1),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
 )
-async def t(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int]:
-    return horsies.Ok(x)
+async def t(attempt: perennial.AsyncAttempt, x: int) -> perennial.TaskResult[int]:
+    return perennial.Ok(x)
 
 before = psutil.Process().num_threads()
-res = horsies.AsyncHorsies.create(
-    horsies.Definitions(tasks=(t,)),
-    database=horsies.Database(url='postgresql://postgres@127.0.0.1:55433/postgres'),
+res = perennial.AsyncPerennial.create(
+    perennial.Definitions(tasks=(t,)),
+    database=perennial.Database(url='postgresql://postgres@127.0.0.1:55433/postgres'),
 )
 after = psutil.Process().num_threads()
-assert isinstance(res, horsies.Ok), res
+assert isinstance(res, perennial.Ok), res
 assert core.core_state() == 'not_started', f'unexpected core_state={core.core_state()}'
 assert after == before, f'create spawned threads: before={before} after={after}'
 print('HANDLE_CREATE_OK')
@@ -150,14 +150,14 @@ print('HANDLE_CREATE_OK')
 def test_invalid_config_create_refuses_without_starting_core() -> None:
     """A refused configuration returns `InvalidConfig` and leaves core `not_started`."""
     script = """
-import horsies
-import horsies._core as core
+import perennial
+import perennial._core as core
 
-res = horsies.AsyncHorsies.create(
-    horsies.Definitions(),
-    database=horsies.Database(url='not-a-postgres-url'),
+res = perennial.AsyncPerennial.create(
+    perennial.Definitions(),
+    database=perennial.Database(url='not-a-postgres-url'),
 )
-assert isinstance(res, horsies.Err) and isinstance(res.error, horsies.InvalidConfig), res
+assert isinstance(res, perennial.Err) and isinstance(res.error, perennial.InvalidConfig), res
 assert core.core_state() == 'not_started', f'unexpected core_state={core.core_state()}'
 print('INVALID_CFG_OK')
 """
@@ -174,11 +174,11 @@ print('INVALID_CFG_OK')
 @pytest.mark.asyncio
 async def test_cancel_reaches_awaited_call_in_flight(db_url: str) -> None:
     """Cancelling an awaited `app.wait` interrupts the call promptly without hanging or breaking the client."""
-    rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
-    assert isinstance(rt_res, horsies.Ok), rt_res
+    rt_res = await perennial.TestRuntime.create(_EXT_DEFS, url=db_url)
+    assert isinstance(rt_res, perennial.Ok), rt_res
     async with rt_res.value as rt:
         sent = await rt.app.send(_ext_echo, 'never-run-yet')
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         t0 = time.monotonic()
         waiter = asyncio.create_task(rt.app.wait(sent.run, max_wait=timedelta(seconds=30)))
         await asyncio.sleep(0.08)
@@ -188,20 +188,20 @@ async def test_cancel_reaches_awaited_call_in_flight(db_url: str) -> None:
         elapsed = time.monotonic() - t0
         assert elapsed < 2.0, f'cancelled wait took too long: {elapsed:.2f}s'
         now = await rt.app.ops.database_time()
-        assert isinstance(now, horsies.Found)
+        assert isinstance(now, perennial.Found)
 
 
 @pytest.mark.asyncio
 async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) -> None:
     """A cancelled workflow read drops cleanly while a write started before cancel keeps the database consistent."""
-    rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
-    assert isinstance(rt_res, horsies.Ok), rt_res
+    rt_res = await perennial.TestRuntime.create(_EXT_DEFS, url=db_url)
+    assert isinstance(rt_res, perennial.Ok), rt_res
     async with rt_res.value as rt:
         # 1. Cancelled long workflow wait_change read drops cleanly.
         started = await rt.app.start(_ext_flow, 3)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         seen = await rt.app.wait_change(started.run, max_wait=timedelta(seconds=5))
-        assert isinstance(seen, horsies.Seen), seen
+        assert isinstance(seen, perennial.Seen), seen
         read_task = asyncio.create_task(
             rt.app.wait_change(started.run, after=seen.token, max_wait=timedelta(seconds=30))
         )
@@ -211,7 +211,7 @@ async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) ->
             await read_task
 
         # 2. Keyed write cancelled immediately after scheduling runs to its end on the runtime.
-        key = horsies.Once('cancel-write-key', keep=timedelta(minutes=5))
+        key = perennial.Once('cancel-write-key', keep=timedelta(minutes=5))
         write_task = asyncio.create_task(rt.app.send_keyed(_ext_echo, 'cancel-write', key=key))
         await asyncio.sleep(0)
         write_task.cancel()
@@ -222,9 +222,9 @@ async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) ->
             pass
         await asyncio.sleep(0.15)
         after_send = await rt.app.send_keyed(_ext_echo, 'cancel-write', key=key)
-        assert isinstance(after_send, (horsies.Sent, horsies.AlreadySent)), after_send
+        assert isinstance(after_send, (perennial.Sent, perennial.AlreadySent)), after_send
         st = await rt.app.state(after_send.run)
-        assert isinstance(st, horsies.Found)
+        assert isinstance(st, perennial.Found)
 
 
 # ---------------------------------------------------------------------------
@@ -234,17 +234,17 @@ async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) ->
 
 @pytest.mark.asyncio
 async def test_blocking_call_releases_gil(db_url: str) -> None:
-    """A blocking `Horsies.wait` releases the GIL so sibling Python threads run freely."""
-    rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
-    assert isinstance(rt_res, horsies.Ok), rt_res
+    """A blocking `Perennial.wait` releases the GIL so sibling Python threads run freely."""
+    rt_res = await perennial.TestRuntime.create(_EXT_DEFS, url=db_url)
+    assert isinstance(rt_res, perennial.Ok), rt_res
     async with rt_res.value as rt:
         sent = await rt.app.send(_ext_echo, 'gil-wait')
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         run_ref = sent.run
 
         def _run_blocking_wait_with_ticker() -> int:
-            created = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-            assert isinstance(created, horsies.Ok), created
+            created = perennial.Perennial.create(_EXT_DEFS, database=perennial.Database(url=db_url))
+            assert isinstance(created, perennial.Ok), created
             ticks = 0
             stop = threading.Event()
 
@@ -259,7 +259,7 @@ async def test_blocking_call_releases_gil(db_url: str) -> None:
                 t.start()
                 try:
                     res = sync_app.wait(run_ref, max_wait=timedelta(milliseconds=450))
-                    assert isinstance(res, horsies.StillOpen), res
+                    assert isinstance(res, perennial.StillOpen), res
                 finally:
                     stop.set()
                     t.join(timeout=5)
@@ -272,34 +272,34 @@ async def test_blocking_call_releases_gil(db_url: str) -> None:
 @pytest.mark.asyncio
 async def test_raising_signal_handler_ends_blocking_task_wait_within_one_slice(db_url: str) -> None:
     """A raising signal handler (Ctrl-C / SIGALRM) ends a blocking task wait within one signal slice."""
-    rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
-    assert isinstance(rt_res, horsies.Ok), rt_res
+    rt_res = await perennial.TestRuntime.create(_EXT_DEFS, url=db_url)
+    assert isinstance(rt_res, perennial.Ok), rt_res
     async with rt_res.value as rt:
         s = await rt.app.send(_ext_echo, 'sig-task')
-        assert isinstance(s, horsies.Sent), s
+        assert isinstance(s, perennial.Sent), s
         run_id_text = s.run.id.to_text()
 
         script = f"""
 import signal
 import time
 from datetime import timedelta
-import horsies
+import perennial
 from tests.extension.test_extension_bridge_invariants import _EXT_DEFS, _ext_echo, _ext_flow
 
 def _on_alarm(signum, frame):
     raise KeyboardInterrupt('signal slice interrupt')
 
 signal.signal(signal.SIGALRM, _on_alarm)
-created = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url={db_url!r}))
-assert isinstance(created, horsies.Ok), created
+created = perennial.Perennial.create(_EXT_DEFS, database=perennial.Database(url={db_url!r}))
+assert isinstance(created, perennial.Ok), created
 with created.value as sync_app:
     now_res = sync_app.ops.database_time()
-    assert isinstance(now_res, horsies.Found), now_res
+    assert isinstance(now_res, perennial.Found), now_res
     t0 = time.monotonic()
     signal.setitimer(signal.ITIMER_REAL, 0.15)
     try:
-        tid = horsies.TaskRunId.parse({run_id_text!r})
-        assert isinstance(tid, horsies.Ok)
+        tid = perennial.TaskRunId.parse({run_id_text!r})
+        assert isinstance(tid, perennial.Ok)
         sync_app.wait(_ext_echo.ref(tid.value), max_wait=timedelta(seconds=30))
         raise AssertionError('blocking wait returned without KeyboardInterrupt')
     except KeyboardInterrupt:
@@ -316,15 +316,15 @@ with created.value as sync_app:
 
 @pytest.mark.asyncio
 async def test_blocking_call_on_running_event_loop_is_refused(db_url: str) -> None:
-    """Calling a blocking `Horsies` operation on a thread running an asyncio event loop raises `HorsiesDefect`."""
-    rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
-    assert isinstance(rt_res, horsies.Ok), rt_res
+    """Calling a blocking `Perennial` operation on a thread running an asyncio event loop raises `PerennialDefect`."""
+    rt_res = await perennial.TestRuntime.create(_EXT_DEFS, url=db_url)
+    assert isinstance(rt_res, perennial.Ok), rt_res
     async with rt_res.value:
-        created = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-        assert isinstance(created, horsies.Ok), created
+        created = perennial.Perennial.create(_EXT_DEFS, database=perennial.Database(url=db_url))
+        assert isinstance(created, perennial.Ok), created
         sync_app = created.value
         try:
-            with pytest.raises(horsies.HorsiesDefect, match='event loop'):
+            with pytest.raises(perennial.PerennialDefect, match='event loop'):
                 _ = sync_app.ops.database_time()
         finally:
             await asyncio.to_thread(sync_app.__exit__, None, None, None)
@@ -344,32 +344,32 @@ async def test_blocking_form_matches_async_form_outcome(
     db_url: str,
     case_name: Literal['workflow_ops', 'absent_workflow', 'ops_health'],
 ) -> None:
-    """Every blocking `Horsies` form matches its `AsyncHorsies` counterpart across success, absent, and health."""
-    rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
-    assert isinstance(rt_res, horsies.Ok), rt_res
+    """Every blocking `Perennial` form matches its `AsyncPerennial` counterpart across success, absent, and health."""
+    rt_res = await perennial.TestRuntime.create(_EXT_DEFS, url=db_url)
+    assert isinstance(rt_res, perennial.Ok), rt_res
     async with rt_res.value as rt:
         started = await rt.app.start(_ext_flow, 10)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         idle = await rt.run_until_idle(max_items=100)
-        assert isinstance(idle, horsies.Ok), idle
+        assert isinstance(idle, perennial.Ok), idle
         wf_ref = started.run
 
         match case_name:
             case 'workflow_ops':
-                ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-                assert isinstance(ac, horsies.Ok)
+                ac = perennial.AsyncPerennial.create(_EXT_DEFS, database=perennial.Database(url=db_url))
+                assert isinstance(ac, perennial.Ok)
                 async with ac.value as app:
                     a_state = await app.state(wf_ref)
                     a_in = await app.input(wf_ref)
                     a_wait = await app.wait(wf_ref, max_wait=timedelta(seconds=5))
 
                 def _sync_wf() -> tuple[
-                    horsies.sets.StateReadOutcome[horsies.WorkflowRunFacts],
-                    horsies.sets.InputReadOutcome[int],
-                    horsies.sets.DurableWaitOutcome[int, Never],
+                    perennial.sets.StateReadOutcome[perennial.WorkflowRunFacts],
+                    perennial.sets.InputReadOutcome[int],
+                    perennial.sets.DurableWaitOutcome[int, Never],
                 ]:
-                    sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-                    assert isinstance(sc, horsies.Ok)
+                    sc = perennial.Perennial.create(_EXT_DEFS, database=perennial.Database(url=db_url))
+                    assert isinstance(sc, perennial.Ok)
                     with sc.value as sync_app:
                         return (
                             sync_app.state(wf_ref),
@@ -378,50 +378,50 @@ async def test_blocking_form_matches_async_form_outcome(
                         )
 
                 b_state, b_in, b_wait = await asyncio.to_thread(_sync_wf)
-                assert isinstance(a_state, horsies.Found) and isinstance(b_state, horsies.Found)
-                assert isinstance(a_state.value.state, horsies.RunEnded) and isinstance(b_state.value.state, horsies.RunEnded)
+                assert isinstance(a_state, perennial.Found) and isinstance(b_state, perennial.Found)
+                assert isinstance(a_state.value.state, perennial.RunEnded) and isinstance(b_state.value.state, perennial.RunEnded)
                 assert a_state.value.state == b_state.value.state
-                assert a_in == b_in == horsies.Found(10)
-                assert a_wait == b_wait == horsies.Completed(11)
+                assert a_in == b_in == perennial.Found(10)
+                assert a_wait == b_wait == perennial.Completed(11)
 
             case 'absent_workflow':
-                missing_ref = _ext_flow.ref(horsies.WorkflowRunId(uuid.UUID('0195b77c-8a7a-7d00-9f1a-ffffffffffff')))
-                ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-                assert isinstance(ac, horsies.Ok)
+                missing_ref = _ext_flow.ref(perennial.WorkflowRunId(uuid.UUID('0195b77c-8a7a-7d00-9f1a-ffffffffffff')))
+                ac = perennial.AsyncPerennial.create(_EXT_DEFS, database=perennial.Database(url=db_url))
+                assert isinstance(ac, perennial.Ok)
                 async with ac.value as app:
                     a_st = await app.state(missing_ref)
                     a_in = await app.input(missing_ref)
 
                 def _sync_absent() -> tuple[
-                    horsies.sets.StateReadOutcome[horsies.WorkflowRunFacts],
-                    horsies.sets.InputReadOutcome[int],
+                    perennial.sets.StateReadOutcome[perennial.WorkflowRunFacts],
+                    perennial.sets.InputReadOutcome[int],
                 ]:
-                    sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-                    assert isinstance(sc, horsies.Ok)
+                    sc = perennial.Perennial.create(_EXT_DEFS, database=perennial.Database(url=db_url))
+                    assert isinstance(sc, perennial.Ok)
                     with sc.value as sync_app:
                         return (sync_app.state(missing_ref), sync_app.input(missing_ref))
 
                 b_st, b_in = await asyncio.to_thread(_sync_absent)
                 for absent in (a_st, b_st, a_in, b_in):
-                    assert isinstance(absent, horsies.NotRead), absent
-                    assert isinstance(absent.reason, horsies.RunNotFound), absent
+                    assert isinstance(absent, perennial.NotRead), absent
+                    assert isinstance(absent.reason, perennial.RunNotFound), absent
 
             case 'ops_health':
-                ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-                assert isinstance(ac, horsies.Ok)
+                ac = perennial.AsyncPerennial.create(_EXT_DEFS, database=perennial.Database(url=db_url))
+                assert isinstance(ac, perennial.Ok)
                 async with ac.value as app:
                     a_h = await app.ops.health()
                     a_t = await app.ops.database_time()
 
-                def _sync_health() -> tuple[horsies.sets.HealthOutcome, horsies.sets.DatabaseTimeOutcome]:
-                    sc = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
-                    assert isinstance(sc, horsies.Ok)
+                def _sync_health() -> tuple[perennial.sets.HealthOutcome, perennial.sets.DatabaseTimeOutcome]:
+                    sc = perennial.Perennial.create(_EXT_DEFS, database=perennial.Database(url=db_url))
+                    assert isinstance(sc, perennial.Ok)
                     with sc.value as sync_app:
                         return (sync_app.ops.health(), sync_app.ops.database_time())
 
                 b_h, b_t = await asyncio.to_thread(_sync_health)
-                assert isinstance(a_h, horsies.Found) and isinstance(b_h, horsies.Found)
-                assert isinstance(a_t, horsies.Found) and isinstance(b_t, horsies.Found)
+                assert isinstance(a_h, perennial.Found) and isinstance(b_h, perennial.Found)
+                assert isinstance(a_t, perennial.Found) and isinstance(b_t, perennial.Found)
 
 
 # ---------------------------------------------------------------------------
@@ -432,13 +432,13 @@ async def test_blocking_form_matches_async_form_outcome(
 @pytest.mark.asyncio
 async def test_fork_before_core_start_gives_working_child(db_url: str) -> None:
     """Forking before core starts gives a clean child that starts core and runs real database calls."""
-    rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
-    assert isinstance(rt_res, horsies.Ok), rt_res
+    rt_res = await perennial.TestRuntime.create(_EXT_DEFS, url=db_url)
+    assert isinstance(rt_res, perennial.Ok), rt_res
     async with rt_res.value:
         script = f"""
 import os
-import horsies
-import horsies._core as core
+import perennial
+import perennial._core as core
 from tests.extension.test_extension_bridge_invariants import _EXT_DEFS
 
 assert core.core_state() == 'not_started'
@@ -446,11 +446,11 @@ pid = os.fork()
 if pid == 0:
     try:
         assert core.core_state() == 'not_started'
-        c = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url={db_url!r}))
-        assert isinstance(c, horsies.Ok), c
+        c = perennial.Perennial.create(_EXT_DEFS, database=perennial.Database(url={db_url!r}))
+        assert isinstance(c, perennial.Ok), c
         with c.value as app:
             res = app.ops.database_time()
-            assert isinstance(res, horsies.Found), res
+            assert isinstance(res, perennial.Found), res
             assert core.core_state() == 'running'
         os._exit(0)
     except BaseException as exc:
@@ -472,13 +472,13 @@ def test_fork_start_pool_worker_refuses_core_calls(db_url: str) -> None:
     """A `multiprocessing` fork-pool worker spawned after core starts raises `ForkedAfterCoreStart` on core calls."""
     script = f"""
 import multiprocessing
-import horsies
-import horsies._core as core
+import perennial
+import perennial._core as core
 from tests.extension.test_extension_bridge_invariants import _EXT_DEFS
 
 def _worker_probe(url: str) -> str:
-    c = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=url))
-    assert isinstance(c, horsies.Ok), c
+    c = perennial.Perennial.create(_EXT_DEFS, database=perennial.Database(url=url))
+    assert isinstance(c, perennial.Ok), c
     try:
         c.value.ops.database_time()
         return 'NO_ERROR'
@@ -486,8 +486,8 @@ def _worker_probe(url: str) -> str:
         return 'FORKED_REFUSED'
 
 if __name__ == '__main__':
-    c = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url={db_url!r}))
-    assert isinstance(c, horsies.Ok), c
+    c = perennial.Perennial.create(_EXT_DEFS, database=perennial.Database(url={db_url!r}))
+    assert isinstance(c, perennial.Ok), c
     with c.value as app:
         _ = app.ops.database_time()
         assert core.core_state() == 'running'
@@ -518,38 +518,38 @@ class _KeepsRecords(logging.Handler):
         self.records.append(record)
 
 
-def _records_of_a_call_on_a_closed_port(horsies_logger: logging.Logger, level: int) -> list[logging.LogRecord]:
-    """The records that reach `horsies_logger` at `level` while a call meets a closed port."""
+def _records_of_a_call_on_a_closed_port(perennial_logger: logging.Logger, level: int) -> list[logging.LogRecord]:
+    """The records that reach `perennial_logger` at `level` while a call meets a closed port."""
     keeper = _KeepsRecords()
-    horsies_logger.addHandler(keeper)
+    perennial_logger.addHandler(keeper)
     try:
-        horsies_logger.setLevel(level)
+        perennial_logger.setLevel(level)
         _core.refresh_log_levels()
-        closed_port = horsies.Database(url='postgresql://postgres@127.0.0.1:1/horsies_log_probe')
-        created = horsies.Horsies.create(_EXT_DEFS, database=closed_port, give_up_after=CLOSED_PORT_GIVE_UP)
-        assert isinstance(created, horsies.Ok), created
+        closed_port = perennial.Database(url='postgresql://postgres@127.0.0.1:1/perennial_log_probe')
+        created = perennial.Perennial.create(_EXT_DEFS, database=closed_port, give_up_after=CLOSED_PORT_GIVE_UP)
+        assert isinstance(created, perennial.Ok), created
         with created.value as app:
             answer = app.ops.database_time()
-        assert isinstance(answer, horsies.NotRead), answer
+        assert isinstance(answer, perennial.NotRead), answer
         return keeper.records
     finally:
-        horsies_logger.removeHandler(keeper)
+        perennial_logger.removeHandler(keeper)
 
 
 def test_core_log_records_reach_python_logging_after_refresh() -> None:
-    """Core log records reach Python `logging` under `horsies.*`, and level changes take effect after `refresh_log_levels`."""
-    horsies_logger = logging.getLogger('horsies')
-    old_level = horsies_logger.level
+    """Core log records reach Python `logging` under `perennial.*`, and level changes take effect after `refresh_log_levels`."""
+    perennial_logger = logging.getLogger('perennial')
+    old_level = perennial_logger.level
     try:
-        at_critical = _records_of_a_call_on_a_closed_port(horsies_logger, logging.CRITICAL)
-        at_debug = _records_of_a_call_on_a_closed_port(horsies_logger, logging.DEBUG)
+        at_critical = _records_of_a_call_on_a_closed_port(perennial_logger, logging.CRITICAL)
+        at_debug = _records_of_a_call_on_a_closed_port(perennial_logger, logging.DEBUG)
     finally:
-        horsies_logger.setLevel(old_level)
+        perennial_logger.setLevel(old_level)
         _core.refresh_log_levels()
     assert at_critical == []
     assert at_debug, 'the same call logs nothing at DEBUG'
     for record in at_debug:
-        assert record.name.startswith('horsies')
+        assert record.name.startswith('perennial')
         assert record.created > 0.0
 
 
@@ -558,7 +558,7 @@ def test_panic_rule_configuration_and_lock(db_url: str, mode: str) -> None:
     """`set_panic_rule` sets once before core start and raises `PanicRuleFixed` on any later change."""
     if mode == 'set_once_before_start':
         script = """
-import horsies._core as core
+import perennial._core as core
 
 assert core.core_state() == 'not_started'
 assert core.panic_rule() == 'STOP_CORE'
@@ -573,13 +573,13 @@ print('PANIC_RULE_OK')
 """
     else:
         script = f"""
-import horsies
-import horsies._core as core
+import perennial
+import perennial._core as core
 from tests.extension.test_extension_bridge_invariants import _EXT_DEFS
 
 assert core.core_state() == 'not_started'
-c = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url={db_url!r}))
-assert isinstance(c, horsies.Ok), c
+c = perennial.Perennial.create(_EXT_DEFS, database=perennial.Database(url={db_url!r}))
+assert isinstance(c, perennial.Ok), c
 with c.value as app:
     _ = app.ops.database_time()
     assert core.core_state() == 'running'
@@ -597,12 +597,12 @@ print('PANIC_RULE_OK')
 
 
 def test_a_core_code_sent_as_a_host_problem_is_a_defect_of_the_package() -> None:
-    """A host problem whose code only the core finds raises `HorsiesDefect`, not a plain `ValueError`."""
-    from horsies.core.compile import compile_check_inputs
+    """A host problem whose code only the core finds raises `PerennialDefect`, not a plain `ValueError`."""
+    from perennial.core.compile import compile_check_inputs
 
-    inputs = compile_check_inputs(horsies.Definitions())
+    inputs = compile_check_inputs(perennial.Definitions())
     inputs['host_problems'] = [{'code': 'NAME_INVALID', 'subject': {'kind': 'PROGRAM'}, 'detail': 'd'}]
-    with pytest.raises(horsies.HorsiesDefect) as raised:
+    with pytest.raises(perennial.PerennialDefect) as raised:
         _core.check_definitions(inputs)
     assert 'host_problems[0].code' in str(raised.value)
     assert 'NAME_INVALID' in str(raised.value)

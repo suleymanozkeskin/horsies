@@ -1,14 +1,14 @@
-// The marks of the host-loop watch (`horsies/src/engine/loop_marks.ts`): the call of a body holds its occupant, a task run
+// The marks of the host-loop watch (`perennial/src/engine/loop_marks.ts`): the call of a body holds its occupant, a task run
 // or a wake-up, for its synchronous part, the culprit method marks the occupant at each continuation of the Promises that
 // its code made, and a refused mark is a defect of the package.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { HorsiesDefect } from "../../horsies/src/defect.ts";
-import type { NativeLoopOccupant } from "../../horsies/src/engine/bridge.ts";
-import { loopMarksOn, runtimeCulpritMethod } from "../../horsies/src/engine/loop_marks.ts";
-import type { CulpritMethod, LoopMarkNative, PromiseHookCallbacks } from "../../horsies/src/engine/loop_marks.ts";
+import { PerennialDefect } from "../../perennial/src/defect.ts";
+import type { NativeLoopOccupant } from "../../perennial/src/engine/bridge.ts";
+import { loopMarksOn, runtimeCulpritMethod } from "../../perennial/src/engine/loop_marks.ts";
+import type { CulpritMethod, LoopMarkNative, PromiseHookCallbacks } from "../../perennial/src/engine/loop_marks.ts";
 
 const RUN: NativeLoopOccupant = { kind: "taskRun", taskRunId: "0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b" };
 const WAKE_UP: NativeLoopOccupant = { kind: "wakeUp", workflowRunId: "0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6c" };
@@ -106,8 +106,8 @@ describe("the occupant of a body call", () => {
     const refused = () => ({ kind: "thrown", thrown: { code: "CLIENT_DEFECT", subject: "loop_hold", rule: "before the serve" } }) as const;
     const loop = loopMarksOn({ loopHold: refused, loopHoldWakeUp: refused, loopRelease: () => ({ kind: "value", value: undefined }) }, { kind: "NONE" });
 
-    assert.throws(() => loop.heldCall(RUN, true, () => undefined), HorsiesDefect);
-    assert.throws(() => loop.heldCall(WAKE_UP, true, () => undefined), HorsiesDefect);
+    assert.throws(() => loop.heldCall(RUN, true, () => undefined), PerennialDefect);
+    assert.throws(() => loop.heldCall(WAKE_UP, true, () => undefined), PerennialDefect);
   });
 });
 

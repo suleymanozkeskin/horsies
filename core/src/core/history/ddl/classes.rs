@@ -11,7 +11,7 @@ pub fn resolve_retention_class_key(requested: Option<&str>) -> &str {
     requested.unwrap_or(FOREVER_CLASS_KEY)
 }
 
-/// The text `name`, which horsies built or defines for `what`, as an SQL
+/// The text `name`, which Perennial built or defines for `what`, as an SQL
 /// identifier. Pure.
 ///
 /// Errors: `name` is no identifier that PostgreSQL holds whole.
@@ -158,7 +158,7 @@ mod tests {
                 assert_eq!(
                     plan.attach.sql(),
                     format!(
-                        "ALTER TABLE horsies.{0} ATTACH PARTITION horsies.{0}_c{class_id} \
+                        "ALTER TABLE perennial.{0} ATTACH PARTITION perennial.{0}_c{class_id} \
                          FOR VALUES IN ({class_id})",
                         spec.table_name
                     )
@@ -168,7 +168,7 @@ mod tests {
                 }
             }
         }
-        assert!(class_partition_name("horsies_task_runs", 0).is_err());
-        assert!(class_partition_name("horsies_task_runs", -1).is_err());
+        assert!(class_partition_name("perennial_task_runs", 0).is_err());
+        assert!(class_partition_name("perennial_task_runs", -1).is_err());
     }
 }

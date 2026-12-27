@@ -2,7 +2,7 @@
 
 Launches 8 four-node diamond workflows (A -> B, A -> C, B+C -> D), waits until
 phase-1/phase-2 work is provably in flight (observed via public
-``horsies.monitoring.get_workflow_run`` plus ``horsies_run_phase2_pending``),
+``perennial.monitoring.get_workflow_run`` plus ``perennial_run_phase2_pending``),
 then restarts the ``postgres`` container mid-flight.
 Records ``NOT_EXERCISED`` if the mid-flight trigger is never reached (no DB
 restart was executed), and explicitly checks whether ``worker`` or ``reaper``

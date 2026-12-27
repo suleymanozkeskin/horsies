@@ -1,6 +1,6 @@
-// Scenario OBS-02: deploy checks. `ops.checkLive` and `horsies check --live` with open runs that a deploy would break,
+// Scenario OBS-02: deploy checks. `ops.checkLive` and `perennial check --live` with open runs that a deploy would break,
 // a database URL that the configuration refuses, a port with no server, and work that no live worker serves.
-// The `horsies check --live` command follows the table and the line form of the Python command (regression test:
+// The `perennial check --live` command follows the table and the line form of the Python command (regression test:
 // test_ts_bug_check_cli_contract.test.ts).
 
 import assert from "node:assert/strict";
@@ -8,8 +8,8 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
-import type * as horsiesSets from "../../../horsies/src/sets.ts";
+import * as H from "../../../perennial/src/index.ts";
+import type * as perennialSets from "../../../perennial/src/sets.ts";
 import { BIN_PATH, TS_ROOT } from "../../support/cli_worker.ts";
 
 import * as helpers from "./helpers.ts";
@@ -32,7 +32,7 @@ import {
 const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
 const CLI_BOUND_MS = 60_000;
 
-/** The longest run of one `horsies check --live` process: the import of the app, one connect and the reads of the live
+/** The longest run of one `perennial check --live` process: the import of the app, one connect and the reads of the live
  * phases (one connect attempt waits at most 10 s). */
 const END_BOUND = H.Duration.seconds(60);
 const EXIT_OK = 0;
@@ -41,8 +41,8 @@ const EXIT_IMPORT_ERROR = 6;
 const EXIT_FINDINGS = 7;
 const EXIT_PROBLEMS = 8;
 
-/** The exit codes of `horsies check`: none, a transient fault, an app module that raised, findings only, and a problem. */
-const UNREACHABLE_URL = "postgresql://postgres:unused@127.0.0.1:1/horsies";
+/** The exit codes of `perennial check`: none, a transient fault, an app module that raised, findings only, and a problem. */
+const UNREACHABLE_URL = "postgresql://postgres:unused@127.0.0.1:1/perennial";
 
 /** A URL whose port has no server (port 1); it holds a password, so the connect reads no password source. */
 const P1 = "P1";
@@ -58,13 +58,13 @@ function runCheck(url: string, build: number): CommandResult {
   const environment: Record<string, string> = {};
 
   for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && key !== "HORSIES_FORCE_COLOR" && key !== "FORCE_COLOR") {
+    if (value !== undefined && key !== "PERENNIAL_FORCE_COLOR" && key !== "FORCE_COLOR") {
       environment[key] = value;
     }
   }
 
   environment["NO_COLOR"] = "1";
-  environment["HORSIES_SCENARIO_APP"] = "deploy_check:shared_async";
+  environment["PERENNIAL_SCENARIO_APP"] = "deploy_check:shared_async";
   environment[URL_VARIABLE] = url;
   environment[BUILD_VARIABLE] = String(build);
 
@@ -84,7 +84,7 @@ function runCheck(url: string, build: number): CommandResult {
 
 type Problem = readonly [H.CheckProblemCode, H.ConfigProblem["severity"], string, string];
 
-function serverProblems(checked: horsiesSets.LiveCheckOutcome): Problem[] {
+function serverProblems(checked: perennialSets.LiveCheckOutcome): Problem[] {
   if (checked.kind === "LIVE_CHECK_PASSED") {
     return [];
   }
@@ -101,7 +101,7 @@ function serverProblems(checked: horsiesSets.LiveCheckOutcome): Problem[] {
     .map((problem) => [problem.code, problem.severity, problem.subject.text, problem.detail] as const);
 }
 
-function programProblems(checked: horsiesSets.LiveCheckOutcome): H.ConfigProblem[] {
+function programProblems(checked: perennialSets.LiveCheckOutcome): H.ConfigProblem[] {
   if (checked.kind === "LIVE_CHECK_PASSED") {
     return [];
   }
@@ -116,7 +116,7 @@ function programProblems(checked: horsiesSets.LiveCheckOutcome): H.ConfigProblem
   return [...checked.problems, ...checked.findings].filter((problem) => problem.subject.text !== "server");
 }
 
-function routeProblems(checked: horsiesSets.LiveCheckOutcome): Map<string, H.ConfigProblem> {
+function routeProblems(checked: perennialSets.LiveCheckOutcome): Map<string, H.ConfigProblem> {
   const found = new Map<string, H.ConfigProblem>();
 
   for (const problem of programProblems(checked)) {

@@ -47,7 +47,7 @@ The codes of \`CheckProblemCode\` (9 codes):
 `;
 
 function run(mode, page, types = TYPES) {
-  const folder = mkdtempSync(join(tmpdir(), "horsies-errors-page-"));
+  const folder = mkdtempSync(join(tmpdir(), "perennial-errors-page-"));
   const typesPath = join(folder, "types.ts");
   const pagePath = join(folder, "errors.md");
 

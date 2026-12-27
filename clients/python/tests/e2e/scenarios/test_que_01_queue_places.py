@@ -8,7 +8,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -36,27 +36,27 @@ PAUSE_HELD_FOR: Final = timedelta(seconds=2)
 """How long a signalled run must stay open on its paused queue. A wake-up that no pause holds has ended 0.03 to 0.05 s after
 the signal (Python client, 16 cores, three test processes at once)."""
 
-RUNNING: Final = horsies.TaskRunStateCode.RUNNING
-CLAIMED: Final = horsies.TaskRunStateCode.CLAIMED
-WAITING: Final = horsies.TaskRunStateCode.WAITING
-CANCELLING: Final = horsies.TaskRunStateCode.CANCELLING
+RUNNING: Final = perennial.TaskRunStateCode.RUNNING
+CLAIMED: Final = perennial.TaskRunStateCode.CLAIMED
+WAITING: Final = perennial.TaskRunStateCode.WAITING
+CANCELLING: Final = perennial.TaskRunStateCode.CANCELLING
 
 
-async def open_code(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> horsies.TaskRunStateCode:
+async def open_code(app: perennial.AsyncPerennial, run: perennial.AnyTaskRunRef) -> perennial.TaskRunStateCode:
     """The state of a task run that has not ended."""
     found = await app.state(run)
-    assert isinstance(found, horsies.Found), found
+    assert isinstance(found, perennial.Found), found
     status = found.value.state
-    assert isinstance(status, horsies.TaskRunOpen), f'{run.id} ended: {status}'
+    assert isinstance(status, perennial.TaskRunOpen), f'{run.id} ended: {status}'
     return status.code
 
 
-async def let_a_claim_pass_over_the_capped_queue(app: horsies.AsyncHorsies, prog: Program) -> None:
+async def let_a_claim_pass_over_the_capped_queue(app: perennial.AsyncPerennial, prog: Program) -> None:
     """Send a run to the queue that is claimed after the capped one, and wait for its end: then a claim that began after this
     send has passed over the runs that wait on the capped queue."""
     control = await send_task(app, prog.after_capped, PlaceIn(key='control'))
     end = await app.wait(control, max_wait=STEP_BOUND)
-    assert end == horsies.Completed(Placed(key='control')), end
+    assert end == perennial.Completed(Placed(key='control')), end
 
 
 @pytest.mark.e2e
@@ -67,12 +67,12 @@ async def test_que_01_a_run_claimed_ahead_of_a_busy_seat_keeps_a_place_of_its_qu
     keys = ('a', 'b', 'c')
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, first.pid)
-        items = [horsies.SendItem(PlaceIn(key=key)) for key in keys]
+        items = [perennial.SendItem(PlaceIn(key=key)) for key in keys]
         batch = await when_range_open(lambda: app.send_batch(prog.hold_place, items))
-        assert isinstance(batch, horsies.BatchSent), batch
+        assert isinstance(batch, perennial.BatchSent), batch
         runs = {key: answer.run for key, answer in zip(keys, batch.answers, strict=True)}
 
-        async def one_begun_and_one_claimed() -> dict[str, horsies.TaskRunStateCode] | None:
+        async def one_begun_and_one_claimed() -> dict[str, perennial.TaskRunStateCode] | None:
             codes = {key: await open_code(app, run) for key, run in runs.items()}
             return codes if set(codes.values()) >= {RUNNING, CLAIMED} else None
 
@@ -80,7 +80,7 @@ async def test_que_01_a_run_claimed_ahead_of_a_busy_seat_keeps_a_place_of_its_qu
         assert sorted(before.values(), key=str) == [CLAIMED, RUNNING, WAITING], before
         (claimed,) = [runs[key] for key, code in before.items() if code is CLAIMED]
         (attempt,) = await inv.attempts(app, claimed)
-        assert isinstance(attempt, horsies.AttemptOpen) and attempt.began_at is None, attempt
+        assert isinstance(attempt, perennial.AttemptOpen) and attempt.began_at is None, attempt
 
         # One run holds a seat and one is only claimed. The second worker has free seats: the cap of two leaves no place.
         second = scenario.workers.start(f'{LOCATOR}:app_free_task_seats', name='w2')
@@ -96,7 +96,7 @@ async def test_que_01_a_run_claimed_ahead_of_a_busy_seat_keeps_a_place_of_its_qu
         for key in keys:
             ledger.open_gate(scenario.url, hold_gate(key))
         for key, run in runs.items():
-            assert await app.wait(run, max_wait=STEP_BOUND) == horsies.Completed(Placed(key=key)), key
+            assert await app.wait(run, max_wait=STEP_BOUND) == perennial.Completed(Placed(key=key)), key
         inv.check_effects_once(scenario.url, {'hold_place': set(keys), 'after_capped': {'control'}})
 
 
@@ -112,8 +112,8 @@ async def test_que_01_a_stopping_run_keeps_its_place_of_the_queue_until_it_ends(
         for key in ('stopping', 'running'):
             await wait_body_starts(scenario.url, 'hold_place', key, 1)
         waiting = await send_task(app, prog.hold_place, PlaceIn(key='waiting'))
-        cancelled = await app.cancel(stopping, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='scenario')
-        assert isinstance(cancelled, horsies.Applied), cancelled
+        cancelled = await app.cancel(stopping, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='scenario')
+        assert isinstance(cancelled, perennial.Applied), cancelled
         await let_a_claim_pass_over_the_capped_queue(app, prog)
         codes = [await open_code(app, run) for run in (stopping, running, waiting)]
         assert codes[:2] == [CANCELLING, RUNNING], codes
@@ -123,10 +123,10 @@ async def test_que_01_a_stopping_run_keeps_its_place_of_the_queue_until_it_ends(
         ledger.open_gate(scenario.url, hold_gate('stopping'))
         await wait_body_starts(scenario.url, 'hold_place', 'waiting', 1)
         (stopped,) = await attempts_of_run(app, stopping)
-        assert isinstance(stopped.end, horsies.AttemptCancelled), stopped
+        assert isinstance(stopped.end, perennial.AttemptCancelled), stopped
         for key, run in (('running', running), ('waiting', waiting)):
             ledger.open_gate(scenario.url, hold_gate(key))
-            assert await app.wait(run, max_wait=STEP_BOUND) == horsies.Completed(Placed(key=key)), key
+            assert await app.wait(run, max_wait=STEP_BOUND) == perennial.Completed(Placed(key=key)), key
         (admitted,) = await attempts_of_run(app, waiting)
         # guarantee: C5
         assert admitted.claimed_at >= stopped.end.ended_at, f'claimed before the end of the stopping run: {admitted}, {stopped}'
@@ -158,15 +158,15 @@ async def test_que_01_an_open_wake_up_keeps_a_place_of_its_queue(scenario: Scena
         ledger.open_gate(scenario.url, STAY_AWAKE_GATE)
         for key in awake_step_keys('awake'):
             await wait_body_starts(scenario.url, 'hold_place', key, 1)
-        suspended = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
-        assert [wake_up.ended_how for wake_up in suspended] == [horsies.WakeUpEndCode.SUSPENDED], suspended
+        suspended = inv.events_of(await inv.history(app, run), perennial.WakeUpEndedEvent)
+        assert [wake_up.ended_how for wake_up in suspended] == [perennial.WakeUpEndCode.SUSPENDED], suspended
         second_start = ledger.body_starts(scenario.url, 'hold_place')[1]
         assert second_start.started_at >= suspended[0].ended_at, f'{second_start}, {suspended}'
         for key in awake_step_keys('awake'):
             ledger.open_gate(scenario.url, hold_gate(key))
         end = await app.wait(run, max_wait=STEP_BOUND)
-        assert end == horsies.Completed(Placed(key='awake')), f'{end}: {await describe_run(app, run)}'
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(Placed(key='awake')), f'{end}: {await describe_run(app, run)}'
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         await inv.check_no_stuck_run(app)
 
 
@@ -183,24 +183,24 @@ async def test_que_01_a_wake_up_waits_on_the_queue_that_its_function_declares(sc
             free = await start_run(app, waiters[served], PlaceIn(key=served))
 
             async def both_suspended(
-                pair: tuple[horsies.AnyWorkflowRunRef, horsies.AnyWorkflowRunRef] = (held, free),
+                pair: tuple[perennial.AnyWorkflowRunRef, perennial.AnyWorkflowRunRef] = (held, free),
             ) -> bool | None:
                 return True if all([await last_wake_up_suspended(app, run) for run in pair]) else None
 
             await wait_until(both_suspended, bound=STEP_BOUND, what='both runs suspended in their wait')
             pause = await app.queues.pause(paused, reason='scenario')
-            assert isinstance(pause, horsies.Applied), pause
+            assert isinstance(pause, perennial.Applied), pause
             for run in (held, free):
                 signaled = await app.signal(run, Go(note='go'))
-                assert isinstance(signaled, horsies.Signaled), signaled
+                assert isinstance(signaled, perennial.Signaled), signaled
             free_end = await app.wait(free, max_wait=STEP_BOUND)
-            assert free_end == horsies.Completed(Placed(key=served)), f'{free_end}: {await describe_run(app, free)}'
+            assert free_end == perennial.Completed(Placed(key=served)), f'{free_end}: {await describe_run(app, free)}'
             await pass_database_time(app, PAUSE_HELD_FOR, f'{paused} paused')
-            wake_ups = inv.events_of(await inv.history(app, held), horsies.WakeUpEndedEvent)
+            wake_ups = inv.events_of(await inv.history(app, held), perennial.WakeUpEndedEvent)
             # guarantee: D62p
             assert len(wake_ups) == 1, f'a wake-up of the run on the paused queue {paused} ran: {wake_ups}'
             resume = await app.queues.resume(paused, reason='scenario')
-            assert isinstance(resume, horsies.Applied), resume
+            assert isinstance(resume, perennial.Applied), resume
             held_end = await app.wait(held, max_wait=STEP_BOUND)
-            assert held_end == horsies.Completed(Placed(key=paused)), f'{held_end}: {await describe_run(app, held)}'
+            assert held_end == perennial.Completed(Placed(key=paused)), f'{held_end}: {await describe_run(app, held)}'
         await inv.check_no_stuck_run(app)

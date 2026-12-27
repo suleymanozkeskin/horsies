@@ -3,7 +3,7 @@
 //! The end statement of a task run that a workflow step owns (origin 4) does
 //! not store the result, the error message or the error data in the end row of
 //! the task run. It stores them once, in the outcome row of the step
-//! (`horsies_workflow_run_step_outcomes`), in the same transaction. A read of
+//! (`perennial_workflow_run_step_outcomes`), in the same transaction. A read of
 //! the end of such a run takes the three values from that row.
 //!
 //! A cancelled end (outcome 3) writes no outcome row and has no value.
@@ -132,7 +132,7 @@ pub(super) fn values_source_of(
 pub(super) fn build_step_outcome_sql(outcomes_leaf: &str) -> String {
     format!(
         "SELECT o.outcome_kind, o.envelope \
-         FROM horsies.{outcomes_leaf} o \
+         FROM perennial.{outcomes_leaf} o \
          WHERE o.workflow_run_id = $1 AND o.step_seq = $2 AND o.retention_class_id = $3"
     )
 }
@@ -164,7 +164,7 @@ pub(super) async fn read_step_outcome_in(
     deadline: WorkDeadline,
 ) -> Result<StepOutcomeRow, BrokerError> {
     let leaf = retention_leaf_name(
-        "horsies_workflow_run_step_outcomes",
+        "perennial_workflow_run_step_outcomes",
         owner.workflow_run_id,
         class_id,
         meta,
@@ -203,7 +203,7 @@ pub(super) async fn read_step_outcome_on(
     deadline: WorkDeadline,
 ) -> Result<StepOutcomeRow, BrokerError> {
     let leaf = retention_leaf_name(
-        "horsies_workflow_run_step_outcomes",
+        "perennial_workflow_run_step_outcomes",
         owner.workflow_run_id,
         class_id,
         meta,

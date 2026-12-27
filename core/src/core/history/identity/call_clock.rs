@@ -21,9 +21,9 @@ use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 /// the start of the transaction is not the time of the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CallClock {
-    /// `horsies_now()`, the start of the transaction.
+    /// `perennial_now()`, the start of the transaction.
     pub(crate) transaction_start: DateTime<Utc>,
-    /// `horsies_clock_timestamp()`, the time of the call.
+    /// `perennial_clock_timestamp()`, the time of the call.
     pub(crate) called_at: DateTime<Utc>,
 }
 

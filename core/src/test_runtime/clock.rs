@@ -1,10 +1,10 @@
 //! The database clock of a test runtime.
 //!
-//! Every statement of the engine reads time through `horsies_now()` and
-//! `horsies_clock_timestamp()`. A test database replaces both with the
+//! Every statement of the engine reads time through `perennial_now()` and
+//! `perennial_clock_timestamp()`. A test database replaces both with the
 //! server clock plus a forward offset ([`INSTALL_TEST_CLOCK_SQL`]); the
 //! offset moves only through [`TestClock::advance`]. The comment of the
-//! schema `horsies` ([`TEST_SCHEMA_MARKER`]) marks a test schema: a `horsies`
+//! schema `perennial` ([`TEST_SCHEMA_MARKER`]) marks a test schema: a `perennial`
 //! schema with relations and without that comment is a production schema.
 //! The runtime sets the comment in one statement batch with the creation of
 //! the schema, before the install, so no crash leaves an installed schema
@@ -29,28 +29,28 @@ use crate::broker::core_rows::{column, one_row};
 use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
 use crate::HistoryError;
 
-/// The comment that marks the schema `horsies` as the schema of a test
+/// The comment that marks the schema `perennial` as the schema of a test
 /// runtime.
-pub(crate) const TEST_SCHEMA_MARKER: &str = "horsies test runtime schema";
+pub(crate) const TEST_SCHEMA_MARKER: &str = "Perennial test runtime schema";
 
-/// Replaces `horsies_now()` and `horsies_clock_timestamp()` with the server
-/// clock plus a forward offset, which `horsies_test_clock_advance(interval)`
+/// Replaces `perennial_now()` and `perennial_clock_timestamp()` with the server
+/// clock plus a forward offset, which `perennial_test_clock_advance(interval)`
 /// moves. Install it before the first statement that reads the clock.
 pub(crate) const INSTALL_TEST_CLOCK_SQL: &str = "\
-CREATE TABLE horsies.horsies_test_clock ( \
+CREATE TABLE perennial.perennial_test_clock ( \
     only_row boolean NOT NULL, \
     offset_by interval NOT NULL, \
-    CONSTRAINT horsies_test_clock_pkey PRIMARY KEY (only_row), \
-    CONSTRAINT horsies_test_clock_one_row CHECK (only_row), \
-    CONSTRAINT horsies_test_clock_forward CHECK (offset_by >= interval '0') \
+    CONSTRAINT perennial_test_clock_pkey PRIMARY KEY (only_row), \
+    CONSTRAINT perennial_test_clock_one_row CHECK (only_row), \
+    CONSTRAINT perennial_test_clock_forward CHECK (offset_by >= interval '0') \
 ); \
-INSERT INTO horsies.horsies_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
-CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE \
-    AS 'SELECT now() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
-CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
-    AS 'SELECT clock_timestamp() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
-CREATE FUNCTION horsies.horsies_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
-    UPDATE horsies.horsies_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by \
+INSERT INTO perennial.perennial_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
+CREATE OR REPLACE FUNCTION perennial.perennial_now() RETURNS timestamptz LANGUAGE sql STABLE PARALLEL SAFE \
+    AS 'SELECT now() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
+CREATE OR REPLACE FUNCTION perennial.perennial_clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE \
+    AS 'SELECT clock_timestamp() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
+CREATE FUNCTION perennial.perennial_test_clock_advance(p_by interval) RETURNS timestamptz LANGUAGE sql AS $$ \
+    UPDATE perennial.perennial_test_clock SET offset_by = offset_by + p_by WHERE only_row RETURNING now() + offset_by \
 $$;";
 
 /// The longest advance of one call: the largest whole number of
@@ -59,12 +59,15 @@ const ADVANCE_MAXIMUM_MICROS: u128 = i64::MAX as u128;
 
 static ADVANCE_CLOCK: TypedStatement = TypedStatement::new(
     "test_clock_advance",
-    "SELECT horsies.horsies_test_clock_advance($1::bigint * interval '1 microsecond') AS now",
+    "SELECT perennial.perennial_test_clock_advance($1::bigint * interval '1 microsecond') AS now",
     &[ParameterType::Int8],
 );
 
-static READ_CLOCK: TypedStatement =
-    TypedStatement::new("test_clock_now", "SELECT horsies.horsies_now() AS now", &[]);
+static READ_CLOCK: TypedStatement = TypedStatement::new(
+    "test_clock_now",
+    "SELECT perennial.perennial_now() AS now",
+    &[],
+);
 
 /// Why a clock call gave no time. The clock did not move.
 #[derive(Debug, thiserror::Error)]

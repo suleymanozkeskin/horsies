@@ -30,7 +30,7 @@ async fn insert_worker_state(
     let empty_i16: Vec<i16> = Vec::new();
     client
         .execute(
-            "INSERT INTO horsies.horsies_worker_states ( \
+            "INSERT INTO perennial.perennial_worker_states ( \
                  worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
                  pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
                  seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
@@ -40,7 +40,7 @@ async fn insert_worker_state(
                  tasks_without_body, hostname, profile_name, app_databases_without_listen, \
                  app_databases_without_listen_since \
              ) VALUES ( \
-                 $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
+                 $1, perennial.perennial_now(), perennial.perennial_now(), NULL, NULL, \
                  9001, NULL, 0, 0, 0, \
                  $2, $3, $4, $5, \
                  0, 0, 1, 1, $6, \
@@ -128,7 +128,7 @@ async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
     // Marking worker 1 dead excludes it from live workers even though its snapshot is fresh.
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) WHERE worker_id = $1",
+            "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) WHERE worker_id = $1",
             &[&fx.ids.worker_id],
         )
         .await
@@ -156,7 +156,7 @@ async fn a_stopped_worker_serves_nothing_although_its_snapshot_is_fresh() {
     assert_eq!(before.live_workers, 1);
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers SET stopped_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1",
             &[&fx.ids.worker_id],
         )
@@ -185,7 +185,7 @@ async fn the_seats_out_of_service_are_of_the_mode_with_no_serving_child() {
     insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 1, 8, 0, 8).await;
     client
         .execute(
-            "UPDATE horsies.horsies_worker_states \
+            "UPDATE perennial.perennial_worker_states \
              SET child_process_count = 2, child_pids = '{41, 42}', child_modes = '{1, 2}', \
                  child_states = '{1, 3}', child_occupants = '{0, 5}', child_stuck = '{0, 0}'",
             &[],
@@ -251,8 +251,8 @@ async fn a_snapshot_older_than_the_live_window_serves_nothing() {
     let gone = WORKER_STATE_LIVE_WINDOW_SECONDS as f64 + 5.0;
     client
         .execute(
-            "UPDATE horsies.horsies_worker_states \
-             SET snapshot_at = horsies.horsies_now() - make_interval(secs => $1::double precision)",
+            "UPDATE perennial.perennial_worker_states \
+             SET snapshot_at = perennial.perennial_now() - make_interval(secs => $1::double precision)",
             &[&gone],
         )
         .await
@@ -276,7 +276,7 @@ async fn a_row_that_is_not_due_and_a_claimed_row_are_not_pending() {
     let default_qid = fx.ids.queues["default"];
     let async_route: i32 = client
         .query_one(
-            "SELECT route_id FROM horsies.horsies_claim_routes \
+            "SELECT route_id FROM perennial.perennial_claim_routes \
              WHERE kind = 1 AND queue_id = $1 AND execution_mode = 2",
             &[&default_qid],
         )
@@ -356,8 +356,8 @@ async fn a_worker_with_a_drain_request_serves_nothing() {
     let before = coverage_of_the_one_stream(&fx).await;
     let requested = client
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET drain_requested_at = horsies.horsies_now(), drain_command_id = gen_random_uuid() \
+            "UPDATE perennial.perennial_workers \
+             SET drain_requested_at = perennial.perennial_now(), drain_command_id = gen_random_uuid() \
              WHERE worker_id = $1",
             &[&fx.ids.worker_id],
         )
@@ -382,18 +382,18 @@ async fn a_worker_with_a_drain_request_serves_nothing() {
 async fn insert_older_snapshots(client: &tokio_postgres::Client, worker_id: i32, count: i64) {
     client
         .execute(
-            "INSERT INTO horsies.horsies_worker_states ( \
+            "INSERT INTO perennial.perennial_worker_states ( \
                  worker_id, snapshot_at, worker_started_at, pid, attempts_running, attempts_claimed, \
                  wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
                  child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, \
                  queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, \
                  child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, app_databases_without_listen, \
                  app_databases_without_listen_since \
-             ) SELECT $1, oldest.snapshot_at - g * interval '1 millisecond', horsies.horsies_now(), 9001, \
+             ) SELECT $1, oldest.snapshot_at - g * interval '1 millisecond', perennial.perennial_now(), 9001, \
                  0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', \
                  'h', '{}', '{}' \
-               FROM (SELECT coalesce(min(s.snapshot_at), horsies.horsies_now()) AS snapshot_at \
-                     FROM horsies.horsies_worker_states s WHERE s.worker_id = $1) AS oldest \
+               FROM (SELECT coalesce(min(s.snapshot_at), perennial.perennial_now()) AS snapshot_at \
+                     FROM perennial.perennial_worker_states s WHERE s.worker_id = $1) AS oldest \
                CROSS JOIN generate_series(1, $2::bigint) AS g",
             &[&worker_id, &count],
         )
@@ -439,14 +439,14 @@ async fn insert_waiting_streams(
 ) {
     client
         .batch_execute(
-            "INSERT INTO horsies.horsies_queues (queue_id, priority, permit_cap_kind, name) \
+            "INSERT INTO perennial.perennial_queues (queue_id, priority, permit_cap_kind, name) \
              SELECT 1000 + g, 50, 1, 'bulk_' || g FROM generate_series(1, 1000) g",
         )
         .await
         .expect("insert queues");
     client
         .execute(
-            "INSERT INTO horsies.horsies_claim_routes (route_id, queue_id, kind, execution_mode) \
+            "INSERT INTO perennial.perennial_claim_routes (route_id, queue_id, kind, execution_mode) \
              SELECT 100000 + g * 3 + m, 1000 + g, 1, m \
              FROM generate_series(1, $1::int) g, generate_series(1, 3) m",
             &[&queues],
@@ -455,7 +455,7 @@ async fn insert_waiting_streams(
         .expect("insert routes");
     client
         .execute(
-            "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+            "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
              SELECT 100000 + g * 3 + m, 50 \
              FROM generate_series(1, $1::int) g, generate_series(1, 3) m",
             &[&queues],
@@ -464,10 +464,10 @@ async fn insert_waiting_streams(
         .expect("insert the priorities of the routes");
     client
         .execute(
-            "INSERT INTO horsies.horsies_attempt_queue ( \
+            "INSERT INTO perennial.perennial_attempt_queue ( \
                  task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
                  origin, suspect_count, retention_class_id \
-             ) SELECT gen_random_uuid(), horsies.horsies_now(), 100000 + g * 3 + m, $2, 50, 1, 1, 0, \
+             ) SELECT gen_random_uuid(), perennial.perennial_now(), 100000 + g * 3 + m, $2, 50, 1, 1, 0, \
                  1, 0, $3 \
                FROM generate_series(1, $1::int) g, generate_series(1, 3) m",
             &[&queues, &task_name_id, &retention_class_id],
@@ -482,7 +482,7 @@ async fn the_stream_bound_refuses_one_stream_past_it() {
     let client = crate::test_support::connect(fx.pool.url()).await;
     let task_name_id: i32 = client
         .query_one(
-            "SELECT task_name_id FROM horsies.horsies_task_names WHERE name = 'plain_task'",
+            "SELECT task_name_id FROM perennial.perennial_task_names WHERE name = 'plain_task'",
             &[],
         )
         .await
@@ -519,14 +519,14 @@ async fn a_stored_class_outside_the_check_refuses_the_read() {
     send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
     crate::test_support::broken_rows::lift_checks(
         &client,
-        "horsies_claim_routes",
-        &["horsies_claim_routes_mode_known"],
+        "perennial_claim_routes",
+        &["perennial_claim_routes_mode_known"],
     )
     .await;
     client
         .batch_execute(
-            "UPDATE horsies.horsies_claim_routes SET execution_mode = 9 WHERE route_id IN \
-                 (SELECT route_id FROM horsies.horsies_attempt_queue)",
+            "UPDATE perennial.perennial_claim_routes SET execution_mode = 9 WHERE route_id IN \
+                 (SELECT route_id FROM perennial.perennial_attempt_queue)",
         )
         .await
         .expect("store a class outside the check");
@@ -553,7 +553,7 @@ async fn the_stream_part_probes_the_pending_class_index() {
     let client = crate::test_support::connect(fx.pool.url()).await;
     let task_name_id: i32 = client
         .query_one(
-            "SELECT task_name_id FROM horsies.horsies_task_names WHERE name = 'plain_task'",
+            "SELECT task_name_id FROM perennial.perennial_task_names WHERE name = 'plain_task'",
             &[],
         )
         .await
@@ -561,20 +561,20 @@ async fn the_stream_part_probes_the_pending_class_index() {
         .get(0);
     client
         .execute(
-            "INSERT INTO horsies.horsies_attempt_queue ( \
+            "INSERT INTO perennial.perennial_attempt_queue ( \
                  task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
                  origin, suspect_count, retention_class_id \
-             ) SELECT gen_random_uuid(), horsies.horsies_now() - g * interval '1 millisecond', \
+             ) SELECT gen_random_uuid(), perennial.perennial_now() - g * interval '1 millisecond', \
                  r.route_id, $1, 1 + (g % 100)::int, 1, 1, 0, 1, 0, $2 \
                FROM generate_series(1, 20000) g \
                JOIN (SELECT route_id, row_number() OVER (ORDER BY route_id) - 1 AS n \
-                     FROM horsies.horsies_claim_routes WHERE kind = 1) r ON r.n = g % 9",
+                     FROM perennial.perennial_claim_routes WHERE kind = 1) r ON r.n = g % 9",
             &[&task_name_id, &fx.period_14d_class],
         )
         .await
         .expect("seed the waiting entries");
     client
-        .batch_execute("ANALYZE horsies.horsies_attempt_queue")
+        .batch_execute("ANALYZE perennial.perennial_attempt_queue")
         .await
         .expect("analyze");
 
@@ -593,11 +593,11 @@ async fn the_stream_part_probes_the_pending_class_index() {
         .join("\n");
 
     assert!(
-        plan_text.contains("horsies_attempt_queue_claim"),
+        plan_text.contains("perennial_attempt_queue_claim"),
         "{plan_text}"
     );
     assert!(
-        !plan_text.contains("Seq Scan on horsies_attempt_queue"),
+        !plan_text.contains("Seq Scan on perennial_attempt_queue"),
         "{plan_text}"
     );
 }

@@ -17,7 +17,7 @@ pub fn generated_files() -> Vec<GeneratedFile> {
 }
 
 const WIRE_COMMON_SECTIONS: &[&str] = &[
-    r#"import { HorsiesDefect } from "../defect.ts";
+    r#"import { PerennialDefect } from "../defect.ts";
 import { CallName, DomainRefusalCode, RetryCondition } from "./catalog.ts";
 import type { RefusalCode } from "./catalog.ts";"#,
     r#"const UTF8_ENCODER: TextEncoder = new TextEncoder();
@@ -50,11 +50,11 @@ export interface WireJsonObject {
   readonly [key: string]: WireJson;
 }"#,
     r#"/**
- * A defect: wire bytes from horsies-core do not match the schema that this build was generated from. The core
+ * A defect: wire bytes from perennial-core do not match the schema that this build was generated from. The core
  * answered a shape that this build does not know (a missing member, an unknown tag or choice). `cause` names the
  * wire field or the fact.
  */
-export class WireDecodeError extends HorsiesDefect {
+export class WireDecodeError extends PerennialDefect {
   constructor(cause: string) {
     super("wire decode", cause);
     this.name = "WireDecodeError";
@@ -62,7 +62,7 @@ export class WireDecodeError extends HorsiesDefect {
 }
 
 /** A defect: a request reached the generated wire encoder in a form that the call must have refused first. */
-export class WireEncodeError extends HorsiesDefect {
+export class WireEncodeError extends PerennialDefect {
   constructor(cause: string) {
     super("wire encode", cause);
     this.name = "WireEncodeError";
@@ -95,14 +95,14 @@ export interface RefusalFacts {
   readonly detail: string;
   readonly payload: WireJsonObject;
 }"#,
-    r#"/** A refusal whose code is in no shared code list. horsies-core writes the name of its kind as the class, and the code
+    r#"/** A refusal whose code is in no shared code list. perennial-core writes the name of its kind as the class, and the code
  * names the same kind. */
 export interface DomainRefusalRecord extends RefusalFacts {
   readonly refusalClass: "Domain";
   readonly code: DomainRefusalCode;
 }"#,
-    r#"/** Decoded wire refusal record produced by horsies-core. The code of a class with a shared code list is text: the
- * client writes the refusals of its own checks in this form too, with codes that horsies-core does not have. */
+    r#"/** Decoded wire refusal record produced by perennial-core. The code of a class with a shared code list is text: the
+ * client writes the refusals of its own checks in this form too, with codes that perennial-core does not have. */
 export type RefusalRecord =
   | (RefusalFacts & { readonly refusalClass: "Transient" | "Deploy"; readonly code: string })
   | (RefusalFacts & { readonly refusalClass: "InvalidCall"; readonly code: string; readonly field: string })

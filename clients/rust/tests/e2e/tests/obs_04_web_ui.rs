@@ -3,25 +3,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     CommandOutcome, PublishedReadAnswer, RunEndKind, RunId, RunningSteps, SignalOutcome,
     StartOutcome, StepFacts, StepKind, StepRun, TaskRunId, WaitAnswer, WaitError, WebUi,
     WebUiRequest, WorkerEntry, WorkflowCommand, WorkflowRef, WorkflowRunId,
     WorkflowRunQuarantinedCode, WorkflowRunState,
 };
-use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
-use horsies_e2e::harness::{
+use perennial_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
+use perennial_e2e::harness::{
     Scenario, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants;
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::price_watch::{
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants;
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::price_watch::{
     self as watch, PERSIST_GATE, QUOTE, QUOTE_COUNT, QuotesDone, WATCH, WatchIn, quote_gate,
 };
-use horsies_e2e::programs::web_ui::{self as obs, Go, WorkOut};
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::programs::web_ui::{self as obs, Go, WorkOut};
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 use serde_json::{Value, json};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
@@ -63,7 +63,7 @@ async fn shown_values(web: &WebUi, path: &str) -> Vec<Value> {
 }
 
 /// The load of the worker process `pid` over the last hour holds its snapshots: each has the seats of its facts.
-async fn assert_worker_load(app: &horsies::Client, web: &WebUi, pid: u32) {
+async fn assert_worker_load(app: &perennial::Client, web: &WebUi, pid: u32) {
     let health = app.ops().health().await.expect("the health report");
     let seats: Vec<u32> = health
         .workers
@@ -119,8 +119,8 @@ fn workflow_id_of_json(text: &str) -> WorkflowRunId {
 fn web_state_name(state: &WorkflowRunState) -> &'static str {
     match state {
         WorkflowRunState::Open(open) => match open.code {
-            horsies::WorkflowRunOpenCode::Active => "ACTIVE",
-            horsies::WorkflowRunOpenCode::Ending => "ENDING",
+            perennial::WorkflowRunOpenCode::Active => "ACTIVE",
+            perennial::WorkflowRunOpenCode::Ending => "ENDING",
         },
         WorkflowRunState::Paused(_) => "PAUSED",
         WorkflowRunState::Quarantined(quarantined) => match quarantined.code {
@@ -150,7 +150,7 @@ fn command_text(command: WorkflowCommand) -> &'static str {
 }
 
 async fn ended_steps_of_kind<W: WorkflowRef>(
-    app: &horsies::Client,
+    app: &perennial::Client,
     run: &W,
     kind: StepKind,
 ) -> usize {
@@ -293,8 +293,8 @@ async fn obs_04_published_values_read_with_no_worker_through_app_sql_and_the_tas
     let workflow_rows = client
         .query(
             "SELECT vn.name, pv.publish_count::bigint, pv.step_seq::bigint \
-             FROM horsies.horsies_workflow_run_published_values pv \
-             JOIN horsies.horsies_value_names vn USING (value_name_id) \
+             FROM perennial.perennial_workflow_run_published_values pv \
+             JOIN perennial.perennial_value_names vn USING (value_name_id) \
              WHERE pv.workflow_run_id = $1",
             &[&run_uuid],
         )
@@ -303,8 +303,8 @@ async fn obs_04_published_values_read_with_no_worker_through_app_sql_and_the_tas
     let task_rows = client
         .query(
             "SELECT vn.name, pv.publish_count::bigint, octet_length(pv.value)::bigint \
-             FROM horsies.horsies_task_run_published_values pv \
-             JOIN horsies.horsies_value_names vn USING (value_name_id) \
+             FROM perennial.perennial_task_run_published_values pv \
+             JOIN perennial.perennial_value_names vn USING (value_name_id) \
              WHERE pv.task_run_id = $1",
             &[&feed_uuid],
         )
@@ -444,7 +444,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
         .await
         .expect("a connection to the scenario database")
         .query_one(
-            "SELECT deadline, due_at FROM horsies.horsies_workflow_runs WHERE id = $1::text::uuid",
+            "SELECT deadline, due_at FROM perennial.perennial_workflow_runs WHERE id = $1::text::uuid",
             &[&workflow_uuid(run.id()).to_string()],
         )
         .await
@@ -464,7 +464,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     // guarantee: E02p
     assert_eq!(
         (deadline - due_at).to_std().ok(),
-        Some(horsies_e2e::programs::common::WORKFLOW_DEADLINE),
+        Some(perennial_e2e::programs::common::WORKFLOW_DEADLINE),
     );
     let active_commands: BTreeSet<String> = active_run["allowed_commands"]
         .as_array()
@@ -596,7 +596,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     let client = ledger::connect(&url).await.expect("connect for due times");
     let due_rows = client
         .query(
-            "SELECT step_seq, due_at FROM horsies.horsies_workflow_run_steps \
+            "SELECT step_seq, due_at FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND step_seq = ANY($2::int[])",
             &[&run_raw, &wait_seqs],
         )
@@ -712,7 +712,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     };
     assert_eq!(
         bad_quarantine.reason,
-        horsies::QuarantineReason::WorkflowCodeRaised
+        perennial::QuarantineReason::WorkflowCodeRaised
     );
     // guarantee: O17
     assert_eq!(

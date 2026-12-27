@@ -1,4 +1,4 @@
-// The rule `only-defects-thrown`: a `throw` of library code throws one class, `HorsiesDefect` (or a class that
+// The rule `only-defects-thrown`: a `throw` of library code throws one class, `PerennialDefect` (or a class that
 // extends it). A function that can fail returns a result; only a defect throws, and a defect crashes loud with a
 // subject and a cause.
 //
@@ -13,7 +13,7 @@ import { AST_NODE_TYPES, ESLintUtils, type TSESLint, type TSESTree } from "@type
 import ts from "typescript";
 
 /** The page that documents the rules of this package. */
-const RULE_DOCS_URL = "https://github.com/suleymanozkeskin/horsies/tree/main/clients/typescript/eslint-plugin#only-defects-thrown";
+const RULE_DOCS_URL = "https://github.com/suleymanozkeskin/perennial/tree/main/clients/typescript/eslint-plugin#only-defects-thrown";
 
 /** The most base classes that the rule follows from one thrown type. A longer chain is not a defect class. */
 const MAX_CLASS_CHAIN_DEPTH = 32;
@@ -155,7 +155,7 @@ export const onlyDefectsThrown: TSESLint.RuleModule<OnlyDefectsThrownMessage, [O
       },
     ],
   },
-  defaultOptions: [{ defectClass: "HorsiesDefect", boundaries: [] }],
+  defaultOptions: [{ defectClass: "PerennialDefect", boundaries: [] }],
   create(context, [options]) {
     const services = ESLintUtils.getParserServices(context);
     const checker = services.program.getTypeChecker();

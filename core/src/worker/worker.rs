@@ -976,7 +976,7 @@ impl WorkerCoordinator {
     }
 
     /// Logs and counts one claim that the worker dropped at its begin: the
-    /// log line and the `reason` label of `horsies.task.claims.released`
+    /// log line and the `reason` label of `perennial.task.claims.released`
     /// carry the same name. Effects: one log line and one count; no
     /// database write (the end statement wrote nothing).
     fn note_dropped_claim(&self, claim: &DroppedClaim) {
@@ -1069,7 +1069,7 @@ impl WorkerCoordinator {
     /// occupants of both kinds ([`classify_child_exit_with_wake_ups`]: a
     /// shared child holds task attempts and wake-ups at once), records the
     /// one child process incident when 2 or more shared suspects of either
-    /// kind died unexplained (`horsies_child_process_incidents`), notes each
+    /// kind died unexplained (`perennial_child_process_incidents`), notes each
     /// wake-up verdict in the wake-up probation tracker, and writes each
     /// end: an attempt's through the held end path, with the retry that its
     /// stored retry policy admits for its code (its seat end, stored on its
@@ -1331,7 +1331,7 @@ impl WorkerCoordinator {
     /// start of each claim step. With no claim due it sends no statement.
     ///
     /// Each try waits at most 1 s for the lock of its entry (the lock bound of
-    /// `horsies_give_back_unbegun_wake_up`) and takes no lock of the run. The
+    /// `perennial_give_back_unbegun_wake_up`) and takes no lock of the run. The
     /// call sends no more try once `stop` is cancelled, or after a try that
     /// failed. A try that waited in the server until its bound took that time
     /// from the claims of this step, and the session that holds one entry can
@@ -1472,7 +1472,7 @@ impl WorkerCoordinator {
         write_own_stop(&self.main_pool, self.log, self.worker_id).await
     }
 
-    /// The id of this worker in `horsies_workers`.
+    /// The id of this worker in `perennial_workers`.
     pub fn worker_id(&self) -> i32 {
         self.worker_id
     }
@@ -1485,7 +1485,7 @@ impl WorkerCoordinator {
             .tasks_without_body_snapshot()
     }
 
-    /// Writes one snapshot of this worker to `horsies_worker_states`.
+    /// Writes one snapshot of this worker to `perennial_worker_states`.
     ///
     /// Errors: [`WorkerStateError`] when the snapshot fails validation or
     /// the statement fails. Nothing is written then.
@@ -1583,7 +1583,7 @@ impl WorkerCoordinator {
             .unwrap_or_else(PoisonError::into_inner) = memory;
     }
 
-    /// One bounded pass of `walk` over the held commands of the horsies
+    /// One bounded pass of `walk` over the held commands of the Perennial
     /// database (at most [`RELAY_BATCH`] tries): the pass that a relay notice, a
     /// reconnect of the listener or the safety pass of the relay loop runs.
     /// The pass reads `stop` before each command and ends when it is cancelled.
@@ -1608,9 +1608,9 @@ impl WorkerCoordinator {
             most_tries: RELAY_BATCH,
         };
         let report = relay_held_commands(&self.main_pool, inputs, limits, walk).await?;
-        log_relay_failures(RelaySource::HorsiesDatabase, &report);
+        log_relay_failures(RelaySource::PerennialDatabase, &report);
         self.held_ends.telemetry().relay_pass(
-            crate::telemetry::labels::RelaySource::HorsiesDatabase,
+            crate::telemetry::labels::RelaySource::PerennialDatabase,
             &report,
         );
         Ok(report)
@@ -1645,7 +1645,7 @@ impl WorkerCoordinator {
         stop: &CancellationToken,
     ) -> Result<(), AppOutboxListenStopped> {
         let inputs = RelayLoopInputs {
-            horsies_pool: Arc::clone(&self.main_pool),
+            perennial_pool: Arc::clone(&self.main_pool),
             log: self.log,
             notice_pump: Arc::clone(&self.notice_pump),
             codec: self.codec.clone(),
@@ -1961,7 +1961,7 @@ mod tests {
         let fx = TaskSendFixture::new().await;
         for (i, code) in BuiltInCode::ALL.iter().enumerate() {
             sql::query(
-                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+                "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
                  VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
             )
             .bind(7000 + i as i32)
@@ -1971,7 +1971,7 @@ mod tests {
             .unwrap();
         }
         sql::query(
-            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+            "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
              VALUES (7999, 'TASK_CANCELLED') ON CONFLICT (code) DO NOTHING",
         )
         .execute(&fx.pool)
@@ -1985,7 +1985,7 @@ mod tests {
 
         // Register a published value name for plain_task.
         let value_name_id: i32 = sql::query_scalar(
-            "INSERT INTO horsies.horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
+            "INSERT INTO perennial.perennial_value_names (value_name_id, owner_kind, task_name_id, name) \
              VALUES (7701, 1, $1, 'status') RETURNING value_name_id",
         )
         .bind(plain_task_id)
@@ -2302,7 +2302,7 @@ mod tests {
         for id in [ids[1], ids[2]] {
             let (route_id, suspect_count, attempt): (i32, i16, i16) = sql::query_as(
                 "SELECT route_id, suspect_count, attempt \
-                 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             )
             .bind(id)
             .fetch_one(&fx.pool)
@@ -2315,7 +2315,7 @@ mod tests {
         }
 
         let end0_outcome: i16 = sql::query_scalar(
-            "SELECT outcome FROM horsies.horsies_task_run_ends \
+            "SELECT outcome FROM perennial.perennial_task_run_ends \
              WHERE task_run_id = $1 AND retention_class_id = $2",
         )
         .bind(ids[0])
@@ -2427,7 +2427,7 @@ mod tests {
         let shared_route: i32 = db
             .client()
             .query_one(
-                "SELECT route_id FROM horsies.horsies_claim_routes \
+                "SELECT route_id FROM perennial.perennial_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 2",
                 &[&vid],
             )
@@ -2437,7 +2437,7 @@ mod tests {
         let isolated_route: i32 = db
             .client()
             .query_one(
-                "SELECT route_id FROM horsies.horsies_claim_routes \
+                "SELECT route_id FROM perennial.perennial_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 1",
                 &[&vid],
             )
@@ -2599,7 +2599,7 @@ mod tests {
             let route_now: i32 = db
                 .client()
                 .query_one(
-                    "SELECT route_id FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                    "SELECT route_id FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                     &[&id],
                 )
                 .await
@@ -2609,7 +2609,7 @@ mod tests {
             let suspect_now: i16 = db
                 .client()
                 .query_one(
-                    "SELECT wake_up_suspect_count FROM horsies.horsies_workflow_runs \
+                    "SELECT wake_up_suspect_count FROM perennial.perennial_workflow_runs \
                      WHERE id = $1 AND retention_class_id = $2",
                     &[&id, &rc_id],
                 )
@@ -2674,7 +2674,7 @@ mod tests {
         let records = || async {
             db.client()
                 .query(
-                    "SELECT ended_how FROM horsies.horsies_workflow_run_wake_ups \
+                    "SELECT ended_how FROM perennial.perennial_workflow_run_wake_ups \
                      WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
                     &[&run],
                 )
@@ -2701,7 +2701,7 @@ mod tests {
         let permits_held: i64 = db
             .client()
             .query_one(
-                "SELECT sum(capacity - free) FROM horsies.horsies_queue_permit_stripes",
+                "SELECT sum(capacity - free) FROM perennial.perennial_queue_permit_stripes",
                 &[],
             )
             .await
@@ -2735,7 +2735,7 @@ mod tests {
         let claimed_by: Option<i64> = db
             .client()
             .query_one(
-                "SELECT claim_generation FROM horsies.horsies_wake_up_queue \
+                "SELECT claim_generation FROM perennial.perennial_wake_up_queue \
                  WHERE workflow_run_id = $1",
                 &[&run],
             )
@@ -2750,7 +2750,7 @@ mod tests {
     fn unreached_coordinator(self_stop_after: Duration) -> WorkerCoordinator {
         let pool = || {
             Arc::new(session_core_pool_for_test_url(
-                "postgresql://horsies@127.0.0.1:1/horsies",
+                "postgresql://perennial@127.0.0.1:1/perennial",
                 1,
             ))
         };
@@ -2760,7 +2760,7 @@ mod tests {
             StatementLog::Off,
             None,
             crate::broker::pools::open_pools_for_test_url(
-                "postgresql://horsies@127.0.0.1:1/horsies",
+                "postgresql://perennial@127.0.0.1:1/perennial",
             ),
             AppOutboxRelays::none(),
             WorkerCoordinatorConfig {
@@ -2838,7 +2838,7 @@ mod tests {
         let queue_id = fx.ids.queues["default"];
         let shared_task_id = fx.ids.task_names["shared_task"];
         let isolated_route_id: i32 = sql::query_scalar(
-            "SELECT route_id FROM horsies.horsies_claim_routes \
+            "SELECT route_id FROM perennial.perennial_claim_routes \
              WHERE queue_id = $1 AND execution_mode = 1",
         )
         .bind(queue_id)
@@ -2846,7 +2846,7 @@ mod tests {
         .await
         .expect("isolated route");
         let shared_route_id: i32 = sql::query_scalar(
-            "SELECT route_id FROM horsies.horsies_claim_routes \
+            "SELECT route_id FROM perennial.perennial_claim_routes \
              WHERE queue_id = $1 AND execution_mode = 2",
         )
         .bind(queue_id)
@@ -3004,7 +3004,7 @@ mod tests {
     async fn seed_builtin_error_codes(fx: &TaskSendFixture, base_id: i32) {
         for (i, code) in BuiltInCode::ALL.iter().enumerate() {
             sql::query(
-                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+                "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
                  VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
             )
             .bind(base_id + i as i32)
@@ -3070,8 +3070,8 @@ mod tests {
             let (outcome, ended_how, code, message): (i16, Option<i16>, String, Option<String>) =
                 sql::query_as(
                     "SELECT e.outcome, e.ended_how, c.code, e.error_message \
-                     FROM horsies.horsies_task_run_ends e \
-                     JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                     FROM perennial.perennial_task_run_ends e \
+                     JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
                      WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
                 )
                 .bind(task_id)
@@ -3099,7 +3099,7 @@ mod tests {
 
     async fn queued_route_and_attempt(fx: &TaskSendFixture, task_id: Uuid) -> (i32, i16) {
         sql::query_as(
-            "SELECT route_id, attempt FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT route_id, attempt FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(task_id)
         .fetch_one(&fx.pool)
@@ -3166,8 +3166,8 @@ mod tests {
         );
         let (outcome, code): (i16, String) = sql::query_as(
             "SELECT e.outcome, c.code \
-             FROM horsies.horsies_task_run_ends e \
-             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             FROM perennial.perennial_task_run_ends e \
+             JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         )
         .bind(timeout_only_neighbour)
@@ -3186,8 +3186,8 @@ mod tests {
         );
         let sup_code: String = sql::query_scalar(
             "SELECT c.code \
-             FROM horsies.horsies_task_run_superseded_attempts s \
-             JOIN horsies.horsies_error_codes c ON c.error_code_id = s.error_code_id \
+             FROM perennial.perennial_task_run_superseded_attempts s \
+             JOIN perennial.perennial_error_codes c ON c.error_code_id = s.error_code_id \
              WHERE s.task_run_id = $1 AND s.retention_class_id = $2",
         )
         .bind(neighbour_retry_id)

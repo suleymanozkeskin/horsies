@@ -8,7 +8,7 @@
 //! the attempts before the claimed one. No send of the same read gives a broken
 //! record, so a run that is only released would come back for ever.
 //!
-//! The count is `horsies_attempt_queue.failed_begins`. It counts these begins
+//! The count is `perennial_attempt_queue.failed_begins`. It counts these begins
 //! only: `claims` also counts the claims that a worker gave back for another
 //! cause.
 
@@ -46,7 +46,7 @@ const DATA_CORRUPTED: &str = "XX001";
 
 static COUNT_FAILED_BEGIN: TypedStatement = TypedStatement::new(
     "claims_count_failed_begin",
-    "SELECT horsies.horsies_count_failed_begin( \
+    "SELECT perennial.perennial_count_failed_begin( \
          p_task_run_id => $1, \
          p_worker_id => $2, \
          p_generation => $3, \
@@ -146,7 +146,7 @@ impl FailedRead {
 const DATA_EXCEPTION_CLASS: &str = "22";
 /// SQLSTATE `not_null_violation`.
 const NOT_NULL_VIOLATION: &str = "23502";
-/// SQLSTATE `check_violation`: also a rule of a row (`horsies_*_row_rules`).
+/// SQLSTATE `check_violation`: also a rule of a row (`perennial_*_row_rules`).
 const CHECK_VIOLATION: &str = "23514";
 
 /// The refusal of a begin of one task run alone, with a code that a value of its own row
@@ -259,7 +259,7 @@ pub(crate) enum FailedBeginOutcome {
 
 /// Counts the failed begin of the attempt `claimed`, which the worker
 /// `worker_id` claimed and which `cause` keeps from its begin, with
-/// `horsies_count_failed_begin`: the attempt waits again, not due before
+/// `perennial_count_failed_begin`: the attempt waits again, not due before
 /// `delay`, or the run ends failed with `cause` when the count reaches its
 /// `max_attempts` (1 when that value cannot be read either).
 ///
@@ -319,7 +319,7 @@ pub(crate) async fn count_failed_begin(
     Ok(outcome)
 }
 
-/// The outcome that the answer `answer` of `horsies_count_failed_begin` names.
+/// The outcome that the answer `answer` of `perennial_count_failed_begin` names.
 /// Pure.
 fn failed_begin_outcome_of(answer: &str) -> Result<FailedBeginOutcome, RowDecodeError> {
     match answer {
@@ -331,7 +331,7 @@ fn failed_begin_outcome_of(answer: &str) -> Result<FailedBeginOutcome, RowDecode
         "SOURCE_STATE_CONFLICT" => Ok(FailedBeginOutcome::SourceStateConflict),
         other => Err(RowDecodeError::Shape {
             statement: COUNT_FAILED_BEGIN.name(),
-            reason: format!("unexpected horsies_count_failed_begin outcome {other:?}"),
+            reason: format!("unexpected perennial_count_failed_begin outcome {other:?}"),
         }),
     }
 }
@@ -345,8 +345,8 @@ mod tests {
     fn a_broken_record_is_told_from_a_failure_that_is_not_one_of_the_record() {
         let run = "task run 7";
         for broken in [
-            ContractBreach::row_missing(run, "horsies_task_runs_c1"),
-            ContractBreach::partition_missing(run, "horsies_workflow_runs_c1"),
+            ContractBreach::row_missing(run, "perennial_task_runs_c1"),
+            ContractBreach::partition_missing(run, "perennial_workflow_runs_c1"),
             ContractBreach::fact_missing(run, "schedule name"),
             ContractBreach::outside_its_set(run, "origin", 12),
             ContractBreach::does_not_decode(run, "a wrong length"),

@@ -115,7 +115,7 @@ mod span_sink_tests {
 #[cfg(feature = "metrics-endpoint")]
 async fn wake_ups_counted_under(port: u16, seat_end: SeatEndCode) -> u64 {
     let (_head, text) = super::metrics_scrape::get(port, "/metrics").await;
-    let metric = "horsies_workflow_wake_ups_total{";
+    let metric = "perennial_workflow_wake_ups_total{";
     let label = format!("seat_end=\"{}\"", seat_end.as_str());
     text.lines()
         .filter(|line| line.starts_with(metric) && line.contains(&label))

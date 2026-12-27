@@ -29,28 +29,28 @@ static REPORT_STATISTICS: TypedStatement = TypedStatement::new(
 fn more_routes_sql() -> String {
     format!(
         "SET session_replication_role = replica; \
-         DELETE FROM horsies.horsies_queue_permit_stripes; \
-         DELETE FROM horsies.horsies_queue_permit_pools; \
-         INSERT INTO horsies.horsies_claim_routes (route_id, queue_id, kind, execution_mode) \
+         DELETE FROM perennial.perennial_queue_permit_stripes; \
+         DELETE FROM perennial.perennial_queue_permit_pools; \
+         INSERT INTO perennial.perennial_claim_routes (route_id, queue_id, kind, execution_mode) \
          SELECT 9000 + g, 1000 + g, 1, 1 FROM generate_series(1, {MORE_ROUTES}) g; \
-         INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+         INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
          SELECT 9000 + g, 50 FROM generate_series(1, {MORE_ROUTES}) g; \
-         ALTER TABLE horsies.horsies_attempt_queue SET (autovacuum_enabled = off); \
-         ANALYZE horsies.horsies_attempt_queue; \
-         ANALYZE horsies.horsies_route_priorities; \
-         ANALYZE horsies.horsies_claim_routes;"
+         ALTER TABLE perennial.perennial_attempt_queue SET (autovacuum_enabled = off); \
+         ANALYZE perennial.perennial_attempt_queue; \
+         ANALYZE perennial.perennial_route_priorities; \
+         ANALYZE perennial.perennial_claim_routes;"
     )
 }
 
 /// The due attempts of the grown queue, one minute due, spread over the routes.
 fn due_attempts_sql() -> String {
     format!(
-        "INSERT INTO horsies.horsies_attempt_queue \
+        "INSERT INTO perennial.perennial_attempt_queue \
              (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
               origin, suspect_count, retention_class_id) \
          SELECT gen_random_uuid(), now() - interval '1 minute', 9001 + g % {MORE_ROUTES}, \
                 q.task_name_id, 50, 1, 1, 0, 1, 0, q.retention_class_id \
-         FROM (SELECT * FROM horsies.horsies_attempt_queue LIMIT 1) q, \
+         FROM (SELECT * FROM perennial.perennial_attempt_queue LIMIT 1) q, \
               generate_series(1, {DUE_ATTEMPTS}) g"
     )
 }
@@ -75,7 +75,7 @@ async fn rows_of_whole_table_reads(client: &tokio_postgres::Client) -> i64 {
     client
         .query_one(
             "SELECT seq_tup_read FROM pg_stat_user_tables \
-             WHERE schemaname = 'horsies' AND relname = 'horsies_attempt_queue'",
+             WHERE schemaname = 'perennial' AND relname = 'perennial_attempt_queue'",
             &[],
         )
         .await

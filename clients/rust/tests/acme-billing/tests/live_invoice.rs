@@ -9,7 +9,7 @@ use billing::api::{approve_invoice, create_invoice, invoice_status};
 use billing::shared::{FinanceApproval, InvoiceEmailInput, InvoiceInput};
 use billing::tasks::payments::SendInvoiceEmail;
 use billing::workflows::invoice_lifecycle::InvoiceLifecycle;
-use horsies::{
+use perennial::{
     Client, DurableFunction, SendOutcome, StartOutcome, Task,
     sets::{SendReason, SendTransient, StartReason, StartTransient},
 };
@@ -29,7 +29,7 @@ fn high_value_invoice(invoice_id: &str) -> InvoiceInput {
 
 /// The longest wait until a new worker has opened the id range of today.
 const ID_RANGE_WAIT: Duration = Duration::from_secs(10);
-/// The longest wait until horsies has applied the held start of a run.
+/// The longest wait until Perennial has applied the held start of a run.
 const HELD_START_WAIT: Duration = Duration::from_secs(10);
 /// The check interval of the recovery turn of a worker (the core's default `check_interval_micros`,
 /// `core/src/core/config/recovery.rs`): its first full recovery turn, which relays every queued held command, comes one
@@ -84,7 +84,7 @@ async fn wait_for_id_ranges(app: &Client) -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_invoice_is_created_approved_and_read_on_the_live_billing_worker() -> TestResult {
     std::panic::set_hook(Box::new(|info| {
-        match info.payload().downcast_ref::<horsies::HorsiesDefect>() {
+        match info.payload().downcast_ref::<perennial::PerennialDefect>() {
             Some(defect) => eprintln!("defect of {}: {}", defect.subject, defect.cause),
             None => eprintln!("{info}"),
         }
@@ -147,7 +147,10 @@ async fn until_owed_notices_sent(connection: &tokio_postgres::Client) -> TestRes
     let deadline = Instant::now() + OWED_NOTICES_WAIT;
     loop {
         let owed: i64 = connection
-            .query_one("SELECT count(*) FROM horsies.horsies_notice_outbox", &[])
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_notice_outbox",
+                &[],
+            )
             .await?
             .get(0);
         if owed == 0 {

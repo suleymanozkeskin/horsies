@@ -29,7 +29,7 @@ use crate::host::body_end::{
 };
 use crate::host::call_name::ContextCallName;
 use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
-use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
+use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 use crate::worker::executor::child_host::WakeUpBodyScope;
 use crate::workflow_engine::durable::{
     CallInput, DurableBodyError, DurableBodyResult, DurableContext, DurableSuspendReason,
@@ -47,8 +47,8 @@ pub struct CallWhileAnotherRuns;
 impl CallWhileAnotherRuns {
     /// The defect that the body meets: the run quarantines with
     /// `WORKFLOW_CODE_RAISED` and this text.
-    pub fn defect(self) -> HorsiesDefect {
-        HorsiesDefect {
+    pub fn defect(self) -> PerennialDefect {
+        PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::DurableContext),
             cause: DefectCause::DurableContextCallWhileAnotherRuns,
         }

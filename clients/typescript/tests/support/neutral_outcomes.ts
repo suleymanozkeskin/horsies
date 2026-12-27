@@ -6,8 +6,8 @@
 //   set becomes the list of its members in the order of their JSON texts. A member with no value is left out.
 // - A duration becomes whole microseconds. A time becomes whole milliseconds since the epoch. Bytes become base64 text.
 
-import type { HeldCall } from "../../horsies/src/index.ts";
-import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
+import type { HeldCall } from "../../perennial/src/index.ts";
+import { isInstant } from "../../perennial/src/engine/value_kinds.ts";
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [member: string]: Json };
 

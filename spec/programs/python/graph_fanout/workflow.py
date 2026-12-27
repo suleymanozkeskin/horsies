@@ -2,15 +2,15 @@
 
 from datetime import timedelta
 
-import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd, Retention, outcomes_of
+import perennial
+from perennial import AllOf, Execution, GraphBuilder, GraphEnd, Retention, outcomes_of
 
 from .domain import BatchInput, BatchSummary, ProcessFileInput
 from .shared import WORKFLOWS, SummarizeInput
 from .tasks import process_file, summarize
 
 
-@horsies.graph(
+@perennial.graph(
     "process_batch",
     version=1,
     execution=Execution.SHARED,

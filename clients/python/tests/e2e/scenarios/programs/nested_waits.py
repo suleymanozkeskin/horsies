@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import GATED_BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -63,10 +63,10 @@ class CrewsDone:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    work: horsies.Task[Shift, Worked, Any]
-    gather_crew: horsies.DurableFunction[Crew, CrewDone, Any]
-    gather_crews: horsies.DurableFunction[Crews, CrewsDone, Any]
+    definitions: perennial.Definitions
+    work: perennial.Task[Shift, Worked, Any]
+    gather_crew: perennial.DurableFunction[Crew, CrewDone, Any]
+    gather_crews: perennial.DurableFunction[Crews, CrewsDone, Any]
 
 
 def crew_gate(crew: str) -> str:
@@ -81,48 +81,48 @@ def shift_key(crew: str, number: int) -> str:
 def program() -> Program:
     execution = Mode.SHARED_ASYNC.execution
 
-    @horsies.task('cmp02_work', execution=execution, timeout=GATED_BODY_TIMEOUT)
-    async def work(attempt: horsies.AsyncAttempt, value: Shift) -> horsies.TaskResult[Worked]:
+    @perennial.task('cmp02_work', execution=execution, timeout=GATED_BODY_TIMEOUT)
+    async def work(attempt: perennial.AsyncAttempt, value: Shift) -> perennial.TaskResult[Worked]:
         key = shift_key(value.crew, value.number)
         await ledger.record_start_async('work', key, facts_of(attempt))
         closed = await ledger.wait_gate_async(crew_gate(value.crew))
         if closed is not None:
             raise RuntimeError(f'work {key}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('work', key, facts_of(attempt))
-        return horsies.Ok(Worked(crew=value.crew, number=value.number))
+        return perennial.Ok(Worked(crew=value.crew, number=value.number))
 
-    @horsies.durable_function('cmp02_gather_crew', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def gather_crew(ctx: horsies.AsyncWorkflowContext, value: Crew) -> horsies.WorkflowResult[CrewDone]:
+    @perennial.durable_function('cmp02_gather_crew', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def gather_crew(ctx: perennial.AsyncWorkflowContext, value: Crew) -> perennial.WorkflowResult[CrewDone]:
         shifts = [await ctx.start_step(work, Shift(crew=value.name, number=number)) for number in range(WORKERS_PER_CREW)]
         workers: list[int] = []
         for outcome in await ctx.wait_all_list(shifts):
             match outcome:
-                case horsies.Completed(worked):
+                case perennial.Completed(worked):
                     workers.append(worked.number)
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-        return horsies.Ok(CrewDone(name=value.name, workers=tuple(workers)))
+        return perennial.Ok(CrewDone(name=value.name, workers=tuple(workers)))
 
-    @horsies.durable_function('cmp02_gather_crews', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def gather_crews(ctx: horsies.AsyncWorkflowContext, value: Crews) -> horsies.WorkflowResult[CrewsDone]:
+    @perennial.durable_function('cmp02_gather_crews', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def gather_crews(ctx: perennial.AsyncWorkflowContext, value: Crews) -> perennial.WorkflowResult[CrewsDone]:
         children = [
-            await ctx.start_child(gather_crew, Crew(name=name), when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+            await ctx.start_child(gather_crew, Crew(name=name), when_parent_ends=perennial.ChildAtParentEnd.CANCEL)
             for name in value.names
         ]
         crews: list[CrewDone] = []
         for outcome in await ctx.wait_all_list(children):
             match outcome:
-                case horsies.Completed(crew):
+                case perennial.Completed(crew):
                     crews.append(crew)
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-        return horsies.Ok(CrewsDone(crews=tuple(crews)))
+        return perennial.Ok(CrewsDone(crews=tuple(crews)))
 
-    definitions = horsies.Definitions(tasks=(work,), workflows=(gather_crew, gather_crews))
+    definitions = perennial.Definitions(tasks=(work,), workflows=(gather_crew, gather_crews))
     return Program(definitions=definitions, work=work, gather_crew=gather_crew, gather_crews=gather_crews)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == f'app_{Mode.SHARED_ASYNC.value}':
         worker = mixed_worker('cmp02-nested-waits', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
         return worker_app(program().definitions, worker)

@@ -107,7 +107,7 @@ impl MeteredWorker {
             .client()
             .query(
                 "SELECT ended_how, steps_recorded::bigint \
-                 FROM horsies.horsies_workflow_run_wake_ups ORDER BY wake_up_generation",
+                 FROM perennial.perennial_workflow_run_wake_ups ORDER BY wake_up_generation",
                 &[],
             )
             .await
@@ -126,12 +126,12 @@ impl MeteredWorker {
     async fn steps_in_the_metric(&self, wake_ups: usize, expected: i64) -> i64 {
         let wake_ups = i64::try_from(wake_ups).expect("a few wake-ups");
         until("every wake-up in the metrics", END_WAIT, || async {
-            counter_total(self.port, "horsies_workflow_wake_ups_total").await == wake_ups
+            counter_total(self.port, "perennial_workflow_wake_ups_total").await == wake_ups
         })
         .await;
         let give_up_at = tokio::time::Instant::now() + END_WAIT;
         loop {
-            let counted = counter_total(self.port, "horsies_workflow_steps_recorded_total").await;
+            let counted = counter_total(self.port, "perennial_workflow_steps_recorded_total").await;
             if counted == expected || tokio::time::Instant::now() >= give_up_at {
                 return counted;
             }

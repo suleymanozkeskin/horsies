@@ -1,7 +1,7 @@
 // Caller entry point for graph_fanout: start process_batch, wait up to 60 s, print summary or failure.
 
-import { Definitions, Duration, Horsies, type Database, type EndJoinNotMet, type Reason, type Worker } from "horsies";
-import type { WorkflowRunEndReason } from "horsies/sets";
+import { Definitions, Duration, Perennial, type Database, type EndJoinNotMet, type Reason, type Worker } from "perennial-engine";
+import type { WorkflowRunEndReason } from "perennial-engine/sets";
 
 import { exitProcess, printLine, readSetting } from "./clients";
 import type { BatchInput } from "./domain";
@@ -25,8 +25,8 @@ export const WORKER: Worker = {
   workflows: { wakeUpCrashLimit: 3 },
 };
 
-export function buildApp(): Horsies {
-  const created = Horsies.create(DEFINITIONS, { database: DATABASE, worker: WORKER });
+export function buildApp(): Perennial {
+  const created = Perennial.create(DEFINITIONS, { database: DATABASE, worker: WORKER });
   if (created.kind !== "OK") {
     return exitProcess(`invalid config: ${JSON.stringify(created.error.problems)}`);
   }
@@ -60,7 +60,7 @@ function endMessage(reason: WorkflowRunEndReason | EndJoinNotMet): string {
   }
 }
 
-async function runBatch(app: Horsies, input: BatchInput): Promise<ExitOutcome> {
+async function runBatch(app: Perennial, input: BatchInput): Promise<ExitOutcome> {
   // The start has no key, so a lost reply is repaired by `app.repeat`, once.
   const first = await app.start(processBatch, input);
   const started = first.kind === "MAYBE_STARTED" ? await app.repeat(first) : first;

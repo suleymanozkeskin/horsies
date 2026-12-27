@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry,
+use perennial::{
+    Attempt, AttemptStop, Execution, PROCESS_LOSS_CODES, PerennialError, Queue, Retention, Retry,
     Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -20,27 +20,27 @@ pub const CHECKOUT_TASKS_QUEUE: Queue = Queue::new("shop.checkout.tasks", 15);
 /// The cancel grace of every checkout task.
 const CHECKOUT_TASK_CANCEL_GRACE: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum StockError {
-    #[horsies(code = "OUT_OF_STOCK")]
+    #[perennial(code = "OUT_OF_STOCK")]
     OutOfStock { sku: String },
-    #[horsies(code = "INVENTORY_UNAVAILABLE")]
+    #[perennial(code = "INVENTORY_UNAVAILABLE")]
     InventoryUnavailable { message: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum PaymentRequestError {
-    #[horsies(code = "PROVIDER_UNAVAILABLE")]
+    #[perennial(code = "PROVIDER_UNAVAILABLE")]
     ProviderUnavailable { message: String },
-    #[horsies(code = "INVALID_CUSTOMER")]
+    #[perennial(code = "INVALID_CUSTOMER")]
     InvalidCustomer { customer_id: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum ShippingError {
-    #[horsies(code = "CARRIER_UNAVAILABLE")]
+    #[perennial(code = "CARRIER_UNAVAILABLE")]
     CarrierUnavailable { message: String },
-    #[horsies(code = "INVALID_ADDRESS")]
+    #[perennial(code = "INVALID_ADDRESS")]
     InvalidAddress { detail: String },
 }
 
@@ -75,7 +75,7 @@ fn shipping_error(err: ShippingClientError) -> ShippingError {
 
 pub struct ReserveStock;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReserveStock {
     const NAME: &'static str = "shop.reserve_stock";
     type Input = ReserveStockInput;
@@ -108,7 +108,7 @@ impl Task for ReserveStock {
 
 pub struct RequestPayment;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RequestPayment {
     const NAME: &'static str = "shop.request_payment";
     type Input = RequestPaymentInput;
@@ -146,7 +146,7 @@ impl Task for RequestPayment {
 
 pub struct ReleaseStock;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReleaseStock {
     const NAME: &'static str = "shop.release_stock";
     type Input = ReleaseStockInput;
@@ -183,7 +183,7 @@ impl Task for ReleaseStock {
 
 pub struct ShipOrder;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ShipOrder {
     const NAME: &'static str = "shop.ship_order";
     type Input = ShipOrderInput;

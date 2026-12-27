@@ -1,12 +1,12 @@
 """Black-box client probe for Row L44-socket (silent dead-socket detection).
 
 Runs inside the ``client-direct`` container (direct TCP to ``postgres:5432``)
-with default ``Horsies`` ``PostgresConfig`` socket settings imported from
-``horsies.core.defaults`` and ``horsies.core.models.broker``
+with default ``Perennial`` ``PostgresConfig`` socket settings imported from
+``perennial.core.defaults`` and ``perennial.core.models.broker``
 (``DEFAULT_KEEPALIVE_IDLE_SECONDS``, ``DEFAULT_KEEPALIVE_INTERVAL_SECONDS``,
 ``DEFAULT_KEEPALIVE_PROBES``, and ``DEFAULT_TCP_USER_TIMEOUT_MS``):
 
-1. Opens two single-connection ``Horsies`` clients:
+1. Opens two single-connection ``Perennial`` clients:
    - ``app_idle`` (``application_name=fault_l44_client_idle``) warmed via a
      public ``list_schedules`` call, then held completely idle. Note that
      ``t_idle_last_pkt`` is recorded immediately upon return of the warm call
@@ -46,8 +46,8 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Final
 
-import horsies
-from horsies._catalog.defaults import DATABASE_RECYCLE_AFTER, DATABASE_TCP_USER_TIMEOUT
+import perennial
+from perennial._catalog.defaults import DATABASE_RECYCLE_AFTER, DATABASE_TCP_USER_TIMEOUT
 
 PROC_NET_TCP_PATH: Final = Path('/proc/net/tcp')
 PG_REMOTE_PORT: Final = 5432
@@ -141,8 +141,8 @@ def _with_app_name(base_url: str, app_name: str) -> str:
     return f'{base_no_qs}?{"&".join(pairs)}'
 
 
-def _build_app(url: str, *, acquire_timeout_s: int | None = None) -> horsies.Horsies:
-    database = horsies.Database(
+def _build_app(url: str, *, acquire_timeout_s: int | None = None) -> perennial.Perennial:
+    database = perennial.Database(
         url=url,
         pool_size=1,
         acquire_timeout=timedelta(
@@ -151,13 +151,13 @@ def _build_app(url: str, *, acquire_timeout_s: int | None = None) -> horsies.Hor
         recycle_after=DATABASE_RECYCLE_AFTER,
         tcp_user_timeout=DATABASE_TCP_USER_TIMEOUT,
     )
-    created = horsies.Horsies.create(horsies.Definitions(), database=database)
-    if not isinstance(created, horsies.Ok):
+    created = perennial.Perennial.create(perennial.Definitions(), database=database)
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'{url} app create refused: {created.error}')
     return created.value
 
 
-async def _probe_read(app: horsies.Horsies) -> object:
+async def _probe_read(app: perennial.Perennial) -> object:
     """Run one public read that uses one statement with no client retry loop."""
     return await asyncio.to_thread(app.ops.database_time)
 
@@ -176,7 +176,7 @@ async def _run_probe(
 
     app_idle = _build_app(idle_url)
     idle_warm = await _probe_read(app_idle)
-    if not isinstance(idle_warm, horsies.Found):
+    if not isinstance(idle_warm, perennial.Found):
         raise RuntimeError(f'app_idle warm database_time failed: {idle_warm!r}')
     t_idle_last_pkt = time.monotonic()
     ports_after_idle = read_established_pg_ports()
@@ -190,7 +190,7 @@ async def _run_probe(
 
     app_write = _build_app(write_url, acquire_timeout_s=PROBE_WRITE_POOL_TIMEOUT_S)
     write_warm = await _probe_read(app_write)
-    if not isinstance(write_warm, horsies.Found):
+    if not isinstance(write_warm, perennial.Found):
         raise RuntimeError(f'app_write warm database_time failed: {write_warm!r}')
     ports_after_write = read_established_pg_ports()
     write_ports = ports_after_write - ports_after_idle
@@ -248,7 +248,7 @@ async def _run_probe(
         elapsed = round(time.monotonic() - t_write_start, 2)
         socket_gone = write_local_port not in read_established_pg_ports()
         match res:
-            case horsies.Found():
+            case perennial.Found():
                 return {
                     'active_write_succeeded_after_cut': True,
                     'active_write_failed': False,
@@ -260,10 +260,10 @@ async def _run_probe(
                     'write_timed_out': False,
                     'error': None,
                 }
-            case horsies.NotRead(reason=reason):
+            case perennial.NotRead(reason=reason):
                 cause_class = type(reason).__name__
-                transient = isinstance(reason, horsies.TransientError)
-                retryable = transient and reason.retry is horsies.RetryCondition.LATER
+                transient = isinstance(reason, perennial.TransientError)
+                retryable = transient and reason.retry is perennial.RetryCondition.LATER
                 is_connection = transient and reason.code.value in (
                     'DATABASE_UNREACHABLE',
                     'DATABASE_CONNECTION_LOST',

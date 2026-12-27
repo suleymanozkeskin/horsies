@@ -25,7 +25,7 @@ use crate::refusal::{Refusal, RefusalKind, SubjectTarget};
 pub(crate) enum SchemaState {
     /// The ledger holds the version that this build expects.
     Match,
-    /// The database holds no horsies ledger.
+    /// The database holds no Perennial ledger.
     Absent,
     /// The ledger is not the chain of this build: it holds no version row, a
     /// gap, or a version that this build does not ship.

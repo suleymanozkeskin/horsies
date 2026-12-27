@@ -169,7 +169,7 @@ async fn a_shared_task_that_times_out_twice_ends_at_its_last_try_on_a_worker_of_
         .database
         .client()
         .query_one(
-            "SELECT ended_how FROM horsies.horsies_task_run_superseded_attempts \
+            "SELECT ended_how FROM perennial.perennial_task_run_superseded_attempts \
              WHERE task_run_id = $1 AND attempt = 1",
             &[&run],
         )
@@ -229,7 +229,7 @@ impl ProxiedWorker {
             loop {
                 let row = client
                     .query_opt(
-                        "SELECT worker_id FROM horsies.horsies_workers WHERE dead_at IS NULL",
+                        "SELECT worker_id FROM perennial.perennial_workers WHERE dead_at IS NULL",
                         &[],
                     )
                     .await;
@@ -254,8 +254,8 @@ impl ProxiedWorker {
             .database
             .client()
             .execute(
-                "SELECT pg_notify('horsies_route_' || route_id, workflow_run_id::text) \
-                 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT pg_notify('perennial_route_' || route_id, workflow_run_id::text) \
+                 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -281,9 +281,9 @@ async fn claim_with_a_lost_reply(database: &TestDatabase, run: Uuid, worker_id: 
     let claimed = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue \
-             SET state = 2, worker_id = $2, claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now() + interval '1 hour' \
+            "UPDATE perennial.perennial_wake_up_queue \
+             SET state = 2, worker_id = $2, claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now() + interval '1 hour' \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run, &worker_id],
         )
@@ -296,10 +296,10 @@ async fn claim_with_a_lost_reply(database: &TestDatabase, run: Uuid, worker_id: 
 pub(super) async fn pause_the_default_queue(database: &TestDatabase, paused: bool) {
     let sql = match paused {
         true => {
-            "INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
-             SELECT gen_random_uuid(), now(), queue_id FROM horsies.horsies_queues WHERE name = 'default'"
+            "INSERT INTO perennial.perennial_queue_pauses (command_id, paused_at, queue_id) \
+             SELECT gen_random_uuid(), now(), queue_id FROM perennial.perennial_queues WHERE name = 'default'"
         }
-        false => "DELETE FROM horsies.horsies_queue_pauses",
+        false => "DELETE FROM perennial.perennial_queue_pauses",
     };
     let changed = database
         .client()
@@ -348,7 +348,7 @@ async fn a_claimed_wake_up_that_no_seat_holds_is_released_when_the_listener_reco
             .database
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -484,7 +484,7 @@ pub(super) async fn until_begun(database: &TestDatabase, run: Uuid) {
         database
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 AND state = 3",
+                "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 AND state = 3",
                 &[&run],
             )
             .await
@@ -722,7 +722,7 @@ fn confirmation_worker_with_metrics(
 /// serves it.
 async fn ended_run_wake_ups(port: u16) -> u64 {
     let (_head, text) = get(port, "/metrics").await;
-    let metric = "horsies_workflow_wake_ups_total{";
+    let metric = "perennial_workflow_wake_ups_total{";
     let seat_end = "seat_end=\"WORKFLOW_RUN_ENDED\"} ";
     text.lines()
         .filter(|line| line.starts_with(metric))
@@ -756,8 +756,8 @@ async fn entry_and_records(
     let entry = database
         .client()
         .query_opt(
-            "SELECT q.state, r.execution_mode FROM horsies.horsies_wake_up_queue q \
-             JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
+            "SELECT q.state, r.execution_mode FROM perennial.perennial_wake_up_queue q \
+             JOIN perennial.perennial_claim_routes r ON r.route_id = q.route_id \
              WHERE q.workflow_run_id = $1",
             &[&run],
         )
@@ -847,7 +847,7 @@ async fn run_the_confirmation_counted(
     let client = database.client();
     let held = client
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() + interval '1 hour' \
+            "UPDATE perennial.perennial_wake_up_queue SET due_at = perennial.perennial_now() + interval '1 hour' \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )
@@ -871,7 +871,7 @@ async fn run_the_confirmation_counted(
     }
     let due = client
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_wake_up_queue SET due_at = perennial.perennial_now() \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )
@@ -907,7 +907,7 @@ const DOORBELL_CLAIM_BOUND: Duration = Duration::from_millis(1_500);
 async fn database_now(database: &TestDatabase) -> chrono::DateTime<chrono::Utc> {
     database
         .client()
-        .query_one("SELECT horsies.horsies_now()", &[])
+        .query_one("SELECT perennial.perennial_now()", &[])
         .await
         .expect("read the database clock")
         .get(0)
@@ -971,7 +971,7 @@ async fn entry_of(database: &TestDatabase, run: Uuid) -> Option<(i16, i16, bool)
     database
         .client()
         .query_opt(
-            "SELECT state, attempt, begun_at IS NOT NULL FROM horsies.horsies_attempt_queue \
+            "SELECT state, attempt, begun_at IS NOT NULL FROM perennial.perennial_attempt_queue \
              WHERE task_run_id = $1",
             &[&run],
         )
@@ -1025,7 +1025,7 @@ async fn a_code_16_retry_whose_fresh_child_is_not_ready_is_never_begun_and_runs_
     let due = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_attempt_queue SET due_at = perennial.perennial_now() \
              WHERE task_run_id = $1 AND state = 1",
             &[&lost],
         )
@@ -1075,8 +1075,8 @@ async fn lose_a_run_in_a_reused_child_then_reuse_the_next_child(
     until_count(
         database,
         "the run lost in a reused child waits for its retry",
-        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts s \
-         JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts s \
+         JOIN perennial.perennial_attempt_queue q ON q.task_run_id = s.task_run_id \
          WHERE s.task_run_id = ANY($1) AND s.attempt = 1 AND s.ended_how = 16 \
            AND q.attempt = 2 AND q.state = 1",
         &lost,
@@ -1107,7 +1107,7 @@ async fn run_the_retry_on_a_later_worker(database: &TestDatabase, pool: &CorePoo
     assert_eq!(retried.final_attempt, Some(2), "the retry ran once");
     let lost_again = count_of(
         database,
-        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
+        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts \
          WHERE task_run_id = ANY($1) AND attempt = 2",
         &[lost],
     )
@@ -1168,9 +1168,9 @@ async fn step_attempts(
     let superseded = client
         .query(
             "SELECT s.attempt, s.ended_how, c.code, s.exit_kind, s.exit_value \
-             FROM horsies.horsies_task_run_superseded_attempts s \
-             JOIN horsies.horsies_task_runs r ON r.id = s.task_run_id \
-             LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = s.error_code_id \
+             FROM perennial.perennial_task_run_superseded_attempts s \
+             JOIN perennial.perennial_task_runs r ON r.id = s.task_run_id \
+             LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = s.error_code_id \
              WHERE r.workflow_run_id = $1 ORDER BY s.attempt",
             &[&run],
         )
@@ -1181,8 +1181,8 @@ async fn step_attempts(
         .collect();
     let end = client
         .query_one(
-            "SELECT e.final_attempt, e.outcome, e.ended_how FROM horsies.horsies_task_run_ends e \
-             JOIN horsies.horsies_task_runs r ON r.id = e.task_run_id WHERE r.workflow_run_id = $1",
+            "SELECT e.final_attempt, e.outcome, e.ended_how FROM perennial.perennial_task_run_ends e \
+             JOIN perennial.perennial_task_runs r ON r.id = e.task_run_id WHERE r.workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -1327,18 +1327,18 @@ async fn lost_inline_attempt(
             "WITH a AS ( \
                  SELECT s.ended_how, s.error_code_id, s.exit_kind, s.exit_value, s.worker_id, \
                         s.claim_generation, s.claimed_at, s.began_at \
-                 FROM horsies.horsies_task_run_superseded_attempts s \
-                 JOIN horsies.horsies_task_runs r ON r.id = s.task_run_id \
+                 FROM perennial.perennial_task_run_superseded_attempts s \
+                 JOIN perennial.perennial_task_runs r ON r.id = s.task_run_id \
                  WHERE r.workflow_run_id = $1 AND s.ended_by = 2 \
                  UNION ALL \
                  SELECT e.ended_how, e.error_code_id, e.exit_kind, e.exit_value, e.worker_id, \
                         e.claim_generation, e.claimed_at, e.began_at \
-                 FROM horsies.horsies_task_run_ends e \
-                 JOIN horsies.horsies_task_runs r ON r.id = e.task_run_id \
+                 FROM perennial.perennial_task_run_ends e \
+                 JOIN perennial.perennial_task_runs r ON r.id = e.task_run_id \
                  WHERE r.workflow_run_id = $1 AND e.ended_by = 2) \
              SELECT a.ended_how, c.code, a.exit_kind, a.exit_value, a.worker_id, \
                     a.claim_generation, a.claimed_at <= a.began_at \
-             FROM a LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = a.error_code_id",
+             FROM a LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = a.error_code_id",
             &[&run],
         )
         .await
@@ -1362,7 +1362,7 @@ async fn record_of(database: &TestDatabase, run: Uuid, ended_how: SeatEndCode) -
     let row = database
         .client()
         .query_one(
-            "SELECT worker_id, wake_up_generation FROM horsies.horsies_workflow_run_wake_ups \
+            "SELECT worker_id, wake_up_generation FROM perennial.perennial_workflow_run_wake_ups \
              WHERE workflow_run_id = $1 AND ended_how = $2",
             &[&run, &ended_how.to_db_code()],
         )
@@ -1512,7 +1512,7 @@ async fn a_blamed_crash_writes_a_wake_up_record_with_its_worker_generation_times
         .database
         .client()
         .query_one(
-            "SELECT worker_id FROM horsies.horsies_workers WHERE dead_at IS NULL",
+            "SELECT worker_id FROM perennial.perennial_workers WHERE dead_at IS NULL",
             &[],
         )
         .await
@@ -1552,7 +1552,7 @@ async fn crash_record(
         .client()
         .query_one(
             "SELECT worker_id, wake_up_generation, began_at, ended_at, exit_kind, exit_value \
-             FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1 AND ended_how = $2",
+             FROM perennial.perennial_workflow_run_wake_ups WHERE workflow_run_id = $1 AND ended_how = $2",
             &[&run, &SeatEndCode::CrashedAloneInFreshChildProcess.to_db_code()],
         )
         .await
@@ -1768,7 +1768,7 @@ async fn record_with_seat_end(
         .client()
         .query_one(
             "SELECT wake_up_generation, began_at, ended_at, exit_kind, exit_value \
-             FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1 AND ended_how = $2",
+             FROM perennial.perennial_workflow_run_wake_ups WHERE workflow_run_id = $1 AND ended_how = $2",
             &[&run, &seat_end.to_db_code()],
         )
         .await
@@ -1781,7 +1781,7 @@ pub(super) async fn crash_count_and_placement(database: &TestDatabase, run: Uuid
     let row = database
         .client()
         .query_one(
-            "SELECT wake_up_crash_count, wake_up_placement FROM horsies.horsies_workflow_runs \
+            "SELECT wake_up_crash_count, wake_up_placement FROM perennial.perennial_workflow_runs \
              WHERE id = $1",
             &[&run],
         )
@@ -1969,7 +1969,7 @@ async fn reap_the_lost_worker(database: &TestDatabase, pool: &CorePool, worker_i
     let dead = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1 AND dead_at IS NULL",
             &[&worker_id],
         )
@@ -1994,7 +1994,7 @@ async fn make_the_retry_due(database: &TestDatabase, run: Uuid) {
     let due = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_attempt_queue SET due_at = perennial.perennial_now() \
              WHERE task_run_id = $1 AND state = 1",
             &[&run],
         )
@@ -2009,9 +2009,9 @@ pub(super) async fn attempt_route_of(database: &TestDatabase, run: Uuid) -> Clai
         .client()
         .query_one(
             "SELECT r.route_id, r.queue_id, q.priority, r.execution_mode \
-             FROM horsies.horsies_attempt_queue e \
-             JOIN horsies.horsies_claim_routes r ON r.route_id = e.route_id \
-             JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
+             FROM perennial.perennial_attempt_queue e \
+             JOIN perennial.perennial_claim_routes r ON r.route_id = e.route_id \
+             JOIN perennial.perennial_queues q ON q.queue_id = r.queue_id \
              WHERE e.task_run_id = $1",
             &[&run],
         )
@@ -2076,7 +2076,7 @@ async fn superseded_seat_ends(database: &TestDatabase, run: Uuid) -> Vec<SeatEnd
     database
         .client()
         .query(
-            "SELECT ended_how FROM horsies.horsies_task_run_superseded_attempts \
+            "SELECT ended_how FROM perennial.perennial_task_run_superseded_attempts \
              WHERE task_run_id = $1 ORDER BY attempt",
             &[&run],
         )
@@ -2215,16 +2215,16 @@ async fn seed_a_chain_of_worker_losses(
     let client = database.client();
     let written = client
         .execute(
-            "INSERT INTO horsies.horsies_task_run_superseded_attempts \
+            "INSERT INTO perennial.perennial_task_run_superseded_attempts \
                  (task_run_id, claimed_at, began_at, ended_at, retry_due_at, claim_generation, \
                   worker_id, error_code_id, exit_value, attempt, claims, ended_how, exit_kind, \
                   ended_by, retention_class_id, error_message, error_data) \
              SELECT e.task_run_id, now(), now(), now(), now(), \
-                    nextval('horsies.horsies_claim_generation'), 1, \
-                    coalesce((SELECT min(error_code_id) FROM horsies.horsies_error_codes), 1), \
+                    nextval('perennial.perennial_claim_generation'), 1, \
+                    coalesce((SELECT min(error_code_id) FROM perennial.perennial_error_codes), 1), \
                     NULL, a, 1, CASE WHEN a = 1 THEN 19 ELSE 10 END, NULL, \
                     CASE WHEN a = 1 THEN 1 ELSE 2 END, e.retention_class_id, NULL, NULL \
-             FROM horsies.horsies_attempt_queue e, generate_series(1, $2::int) AS a \
+             FROM perennial.perennial_attempt_queue e, generate_series(1, $2::int) AS a \
              WHERE e.task_run_id = $1 AND e.state = 1",
             &[&run, &i32::from(next - 1)],
         )
@@ -2233,7 +2233,7 @@ async fn seed_a_chain_of_worker_losses(
     assert_eq!(written, u64::try_from(next - 1).expect("a small count"));
     let moved = client
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET attempt = $2 \
+            "UPDATE perennial.perennial_attempt_queue SET attempt = $2 \
              WHERE task_run_id = $1 AND state = 1",
             &[&run, &next],
         )
@@ -2352,9 +2352,9 @@ async fn wake_up_route_of(database: &TestDatabase, run: Uuid) -> WakeUpClaimRout
         .client()
         .query_one(
             "SELECT r.route_id, r.workflow_version_id, r.queue_id, q.priority, r.execution_mode \
-             FROM horsies.horsies_wake_up_queue e \
-             JOIN horsies.horsies_claim_routes r ON r.route_id = e.route_id \
-             JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
+             FROM perennial.perennial_wake_up_queue e \
+             JOIN perennial.perennial_claim_routes r ON r.route_id = e.route_id \
+             JOIN perennial.perennial_queues q ON q.queue_id = r.queue_id \
              WHERE e.workflow_run_id = $1",
             &[&run],
         )
@@ -2476,7 +2476,7 @@ async fn seed_wake_up_losses_over_a_shared_loss(
     let client = database.client();
     let shared_loss = client
         .execute(
-            "UPDATE horsies.horsies_workflow_run_wake_ups SET ended_how = 11 \
+            "UPDATE perennial.perennial_workflow_run_wake_ups SET ended_how = 11 \
              WHERE workflow_run_id = $1 AND ended_how = 16",
             &[&run],
         )
@@ -2485,12 +2485,12 @@ async fn seed_wake_up_losses_over_a_shared_loss(
     assert_eq!(shared_loss, 1);
     let written = client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_wake_ups \
+            "INSERT INTO perennial.perennial_workflow_run_wake_ups \
                  (workflow_run_id, wake_up_generation, began_at, ended_at, worker_id, \
                   steps_recorded, exit_value, ended_how, exit_kind, retention_class_id, span_id) \
-             SELECT r.id, nextval('horsies.horsies_claim_generation'), now(), now(), 1, 0, NULL, \
-                    10, NULL, r.retention_class_id, horsies.horsies_mint_span_id() \
-             FROM horsies.horsies_workflow_runs r, generate_series(1, $2::int) \
+             SELECT r.id, nextval('perennial.perennial_claim_generation'), now(), now(), 1, 0, NULL, \
+                    10, NULL, r.retention_class_id, perennial.perennial_mint_span_id() \
+             FROM perennial.perennial_workflow_runs r, generate_series(1, $2::int) \
              WHERE r.id = $1",
             &[&run, &i32::from(FRESH_RULE_PROBE_DEPTH)],
         )
@@ -2502,8 +2502,8 @@ async fn seed_wake_up_losses_over_a_shared_loss(
     );
     let moved = client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET wake_up_generation = \
-                 (SELECT max(wake_up_generation) FROM horsies.horsies_workflow_run_wake_ups \
+            "UPDATE perennial.perennial_workflow_runs SET wake_up_generation = \
+                 (SELECT max(wake_up_generation) FROM perennial.perennial_workflow_run_wake_ups \
                   WHERE workflow_run_id = $1) \
              WHERE id = $1",
             &[&run],
@@ -2551,7 +2551,7 @@ async fn until_the_wake_up_runs(database: &TestDatabase, run: Uuid) {
         database
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_runs \
+                "SELECT count(*) FROM perennial.perennial_workflow_runs \
                  WHERE id = $1 AND wake_up_state = 2",
                 &[&run],
             )

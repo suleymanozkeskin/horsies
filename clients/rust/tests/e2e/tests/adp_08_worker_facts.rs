@@ -2,15 +2,15 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     ChildProcessFacts, ChildProcessState, Client, DrainClock, ExecutionKind, HealthCheckName,
     HealthCheckStatus, RunRef, SendOutcome, TaskRunOpenCode, TaskRunState, WaitAnswer, WorkerEntry,
     WorkerFacts,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::invariants;
-use horsies_e2e::programs::worker_facts::{self as program, DRAIN_LIMIT, Seconds};
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::invariants;
+use perennial_e2e::programs::worker_facts::{self as program, DRAIN_LIMIT, Seconds};
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const SNAPSHOT_BOUND: Duration = Duration::from_secs(75);
@@ -46,7 +46,7 @@ async fn facts_until(app: &Client, met: impl Fn(&WorkerFacts) -> bool, what: &st
 
 async fn until_open_state<R>(app: &Client, run: &R, code: TaskRunOpenCode)
 where
-    R: RunRef<Facts = horsies::TaskRunFacts>,
+    R: RunRef<Facts = perennial::TaskRunFacts>,
 {
     wait_until(
         async || {
@@ -62,8 +62,10 @@ where
 macro_rules! sent {
     ($app:expr, $task:ty, $millis:expr) => {
         match when_range_open(async || {
-            $app.send(<$task as horsies::Task>::call(Seconds { millis: $millis }))
-                .await
+            $app.send(<$task as perennial::Task>::call(Seconds {
+                millis: $millis,
+            }))
+            .await
         })
         .await
         {
@@ -76,7 +78,7 @@ macro_rules! sent {
 macro_rules! sent_blocking {
     ($app:expr, $task:ty, $millis:expr) => {
         match when_range_open(async || {
-            $app.send(<$task as horsies::BlockingTask>::call(Seconds {
+            $app.send(<$task as perennial::BlockingTask>::call(Seconds {
                 millis: $millis,
             }))
             .await
@@ -244,12 +246,12 @@ async fn adp_08_the_snapshot_shows_each_child_process_with_its_occupants() {
         );
     }
     let web = app.ops().web_ui(false);
-    let answer = web.handle(horsies::WebUiRequest::get("/metrics")).await;
+    let answer = web.handle(perennial::WebUiRequest::get("/metrics")).await;
     let body = String::from_utf8_lossy(&answer.body);
     assert_eq!(answer.status, 200, "{body}");
     let mut in_use: Vec<&str> = body
         .lines()
-        .filter(|line| line.starts_with("horsies_fleet_seats_in_use{"))
+        .filter(|line| line.starts_with("perennial_fleet_seats_in_use{"))
         .collect();
     in_use.sort_unstable();
     // The fleet gauge counts the seats from the occupants of the snapshots: one busy shared async
@@ -258,9 +260,9 @@ async fn adp_08_the_snapshot_shows_each_child_process_with_its_occupants() {
     assert_eq!(
         in_use,
         vec![
-            "horsies_fleet_seats_in_use{execution=\"ISOLATED\"} 0",
-            "horsies_fleet_seats_in_use{execution=\"SHARED_ASYNC\"} 1",
-            "horsies_fleet_seats_in_use{execution=\"SHARED_THREAD\"} 0",
+            "perennial_fleet_seats_in_use{execution=\"ISOLATED\"} 0",
+            "perennial_fleet_seats_in_use{execution=\"SHARED_ASYNC\"} 1",
+            "perennial_fleet_seats_in_use{execution=\"SHARED_THREAD\"} 0",
         ],
         "fleet seats in use"
     );

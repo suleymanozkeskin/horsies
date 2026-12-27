@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BuiltInCode, Execution, HorsiesError,
-    NoError, PROCESS_LOSS_CODES, PublishedValue, Retention, Retry, SendOutcome, Task, TaskSpec,
-    blocking,
+use perennial::{
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BuiltInCode, Execution, NoError,
+    PROCESS_LOSS_CODES, PerennialError, PublishedValue, Retention, Retry, SendOutcome, Task,
+    TaskSpec, blocking,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,17 +15,17 @@ use crate::markers;
 
 pub const PROGRESS_VALUE: PublishedValue<String> = PublishedValue::new("progress");
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum BasicCode {
-    #[horsies(code = "DELIBERATE_ERROR")]
+    #[perennial(code = "DELIBERATE_ERROR")]
     DeliberateError { detail: String },
-    #[horsies(code = "PERMANENT")]
+    #[perennial(code = "PERMANENT")]
     Permanent { detail: String },
-    #[horsies(code = "DOUBLE_EXECUTION")]
+    #[perennial(code = "DOUBLE_EXECUTION")]
     DoubleExecution { token: String },
-    #[horsies(code = "MARKER_FAILED")]
+    #[perennial(code = "MARKER_FAILED")]
     MarkerFailed { detail: String },
-    #[horsies(code = "SEND_FAILED")]
+    #[perennial(code = "SEND_FAILED")]
     SendFailed { detail: String },
 }
 
@@ -69,7 +69,7 @@ pub struct PidInput {
 }
 
 pub struct Healthcheck;
-#[horsies::task]
+#[perennial::task]
 impl Task for Healthcheck {
     const NAME: &'static str = "e2e_healthcheck";
     type Input = ();
@@ -87,7 +87,7 @@ impl Task for Healthcheck {
 }
 
 pub struct Simple;
-#[horsies::task]
+#[perennial::task]
 impl Task for Simple {
     const NAME: &'static str = "e2e_simple";
     type Input = SimpleInput;
@@ -113,7 +113,7 @@ impl Task for Simple {
 }
 
 pub struct Kwargs;
-#[horsies::task]
+#[perennial::task]
 impl Task for Kwargs {
     const NAME: &'static str = "e2e_kwargs";
     type Input = KwargsInput;
@@ -133,7 +133,7 @@ impl Task for Kwargs {
 }
 
 pub struct DeliberateErrorTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for DeliberateErrorTask {
     const NAME: &'static str = "e2e_error";
     type Input = ();
@@ -154,7 +154,7 @@ impl Task for DeliberateErrorTask {
 }
 
 pub struct NoRetryTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for NoRetryTask {
     const NAME: &'static str = "e2e_no_retry";
     type Input = ();
@@ -175,7 +175,7 @@ impl Task for NoRetryTask {
 }
 
 pub struct ComplexResultTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for ComplexResultTask {
     const NAME: &'static str = "e2e_complex_result";
     type Input = ();
@@ -199,7 +199,7 @@ impl Task for ComplexResultTask {
 }
 
 pub struct Slow;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for Slow {
     const NAME: &'static str = "e2e_slow";
     type Input = DurationInput;
@@ -221,7 +221,7 @@ impl BlockingTask for Slow {
 }
 
 pub struct TimeoutSleeper;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for TimeoutSleeper {
     const NAME: &'static str = "e2e_timeout_sleeper";
     type Input = DurationInput;
@@ -243,7 +243,7 @@ impl BlockingTask for TimeoutSleeper {
 }
 
 pub struct AsyncTimeoutSleeper;
-#[horsies::task]
+#[perennial::task]
 impl Task for AsyncTimeoutSleeper {
     const NAME: &'static str = "e2e_async_timeout_sleeper";
     type Input = DurationInput;
@@ -262,7 +262,7 @@ impl Task for AsyncTimeoutSleeper {
 }
 
 pub struct TimeoutRetrySleeper;
-#[horsies::task]
+#[perennial::task]
 impl Task for TimeoutRetrySleeper {
     const NAME: &'static str = "e2e_timeout_retry_sleeper";
     type Input = DurationInput;
@@ -282,7 +282,7 @@ impl Task for TimeoutRetrySleeper {
 }
 
 pub struct Pid;
-#[horsies::task]
+#[perennial::task]
 impl Task for Pid {
     const NAME: &'static str = "e2e_pid";
     type Input = PidInput;
@@ -303,7 +303,7 @@ impl Task for Pid {
 }
 
 pub struct Panics;
-#[horsies::task]
+#[perennial::task]
 impl Task for Panics {
     const NAME: &'static str = "e2e_panic";
     type Input = ();
@@ -321,7 +321,7 @@ impl Task for Panics {
 }
 
 pub struct Abort;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for Abort {
     const NAME: &'static str = "e2e_abort";
     type Input = ();
@@ -339,7 +339,7 @@ impl BlockingTask for Abort {
 }
 
 pub struct CrashMidBody;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for CrashMidBody {
     const NAME: &'static str = "e2e_crash_mid_body";
     type Input = TokenInput;
@@ -387,7 +387,7 @@ const CRASH_AND_LOSS_CODES: &[BuiltInCode] = &[
 /// A blocking task that kills its own child process in every attempt and retries a crash: the body appends one line
 /// to the marker `<token>-body` at each start and aborts.
 pub struct CrashEveryAttempt;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for CrashEveryAttempt {
     const NAME: &'static str = "e2e_crash_every_attempt";
     type Input = TokenInput;
@@ -429,7 +429,7 @@ impl Serialize for UnwritableInput {
 
 /// A task whose input cannot be written: it is never sent, so its body never runs.
 pub struct RefusesItsInput;
-#[horsies::task]
+#[perennial::task]
 impl Task for RefusesItsInput {
     const NAME: &'static str = "e2e_refuses_its_input";
     type Input = UnwritableInput;
@@ -450,7 +450,7 @@ impl Task for RefusesItsInput {
 }
 
 pub struct Idempotent;
-#[horsies::task]
+#[perennial::task]
 impl Task for Idempotent {
     const NAME: &'static str = "e2e_idempotent";
     type Input = TokenInput;
@@ -477,7 +477,7 @@ impl Task for Idempotent {
 }
 
 pub struct SlowIdempotent;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for SlowIdempotent {
     const NAME: &'static str = "e2e_slow_idempotent";
     type Input = SlowTokenInput;
@@ -505,7 +505,7 @@ impl BlockingTask for SlowIdempotent {
 }
 
 pub struct AsyncSends;
-#[horsies::task]
+#[perennial::task]
 impl Task for AsyncSends {
     const NAME: &'static str = "e2e_async_sends";
     type Input = SimpleInput;
@@ -533,7 +533,7 @@ impl Task for AsyncSends {
 }
 
 pub struct Stamp;
-#[horsies::task]
+#[perennial::task]
 impl Task for Stamp {
     const NAME: &'static str = "e2e_stamp";
     type Input = DurationInput;
@@ -556,7 +556,7 @@ impl Task for Stamp {
 /// A slow blocking task whose retry policy lists every process loss: a worker that dies with its child makes the
 /// next attempt run. Each start of the body appends a line to the marker `<token>-started`.
 pub struct SlowRetriedOnLoss;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for SlowRetriedOnLoss {
     const NAME: &'static str = "e2e_slow_retried_on_loss";
     type Input = SlowTokenInput;

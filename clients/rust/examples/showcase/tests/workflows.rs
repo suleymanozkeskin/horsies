@@ -14,7 +14,7 @@ use acme_showcase::workflows::order_fulfillment::{self, OrderFulfillment};
 use acme_showcase::workflows::{ALL_WORKFLOW_NAMES, DURABLE_FUNCTION_NAMES};
 use acme_showcase::{simulate, tuning};
 use chrono::Utc;
-use horsies::{
+use perennial::{
     Graph, Schedule, ScheduleCreateOutcome, SchedulePattern, SendOutcome, Task, WaitAnswer,
 };
 use serial_test::serial;
@@ -95,7 +95,7 @@ async fn run_order(order: Order, url: &str) -> String {
     let showcase = build_app_for_url(url).expect("the showcase app");
     let worker = support::WorkerProcess::start(&showcase).await;
     let handle = match showcase.app.start(OrderFulfillment::call(order)).await {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("expected Started, got {other:?}"),
     };
     let outcome = showcase.app.wait(&handle, support::RESULT_WAIT).await;
@@ -199,7 +199,7 @@ async fn order_fulfillment_insufficient_stock_ends_with_the_notice_before_paymen
 
 #[test]
 fn all_showcase_workflows_validate() {
-    let passed = horsies::check(&definitions()).expect("the definitions check");
+    let passed = perennial::check(&definitions()).expect("the definitions check");
     assert_eq!(
         passed.builders_run,
         u32::try_from(ALL_WORKFLOW_NAMES.len() - DURABLE_FUNCTION_NAMES.len()).unwrap_or(0)
@@ -230,8 +230,8 @@ async fn compressed_schedule_sends_a_due_task() {
     let mut count = 0_i64;
     for _ in 0..50 {
         count = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM horsies.horsies_task_runs r \
-             JOIN horsies.horsies_schedule_names s ON s.schedule_name_id = r.schedule_name_id \
+            "SELECT count(*) FROM perennial.perennial_task_runs r \
+             JOIN perennial.perennial_schedule_names s ON s.schedule_name_id = r.schedule_name_id \
              WHERE s.name = $1",
         )
         .bind(&marker)

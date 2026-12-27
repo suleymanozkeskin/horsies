@@ -1,67 +1,67 @@
 //! Acme domain rows, task payloads, and the error codes of the Acme tasks.
 
 use chrono::{DateTime, Utc};
-use horsies::HorsiesError;
+use perennial::PerennialError;
 use serde::{Deserialize, Serialize};
 
 /// The codes of the Acme tasks' own errors. Each code is the variant name in
 /// UPPER_SNAKE_CASE (`CardDeclined` is `CARD_DECLINED`). Every Acme task
 /// declares `AcmeCode` as its error type, so a node can read the result of any
 /// other Acme node with this code type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum AcmeCode {
-    #[horsies(code = "CARD_DECLINED")]
+    #[perennial(code = "CARD_DECLINED")]
     CardDeclined,
-    #[horsies(code = "PSP_UNAVAILABLE")]
+    #[perennial(code = "PSP_UNAVAILABLE")]
     PspUnavailable,
-    #[horsies(code = "PAYMENT_ALREADY_CAPTURED")]
+    #[perennial(code = "PAYMENT_ALREADY_CAPTURED")]
     PaymentAlreadyCaptured,
-    #[horsies(code = "INSUFFICIENT_STOCK")]
+    #[perennial(code = "INSUFFICIENT_STOCK")]
     InsufficientStock,
-    #[horsies(code = "UNKNOWN_SKU")]
+    #[perennial(code = "UNKNOWN_SKU")]
     UnknownSku,
-    #[horsies(code = "ORDER_NOT_FOUND")]
+    #[perennial(code = "ORDER_NOT_FOUND")]
     OrderNotFound,
-    #[horsies(code = "ORDER_CLOSED")]
+    #[perennial(code = "ORDER_CLOSED")]
     OrderClosed,
-    #[horsies(code = "SHIPMENT_NOT_FOUND")]
+    #[perennial(code = "SHIPMENT_NOT_FOUND")]
     ShipmentNotFound,
-    #[horsies(code = "RETURN_NOT_FOUND")]
+    #[perennial(code = "RETURN_NOT_FOUND")]
     ReturnNotFound,
-    #[horsies(code = "DAMAGED_ITEM")]
+    #[perennial(code = "DAMAGED_ITEM")]
     DamagedItem,
-    #[horsies(code = "NO_WORKFLOW_CONTEXT")]
+    #[perennial(code = "NO_WORKFLOW_CONTEXT")]
     NoWorkflowContext,
-    #[horsies(code = "QUORUM_NOT_MET")]
+    #[perennial(code = "QUORUM_NOT_MET")]
     QuorumNotMet,
-    #[horsies(code = "COURIER_UNAVAILABLE")]
+    #[perennial(code = "COURIER_UNAVAILABLE")]
     CourierUnavailable,
-    #[horsies(code = "SUPPLIER_TIMEOUT")]
+    #[perennial(code = "SUPPLIER_TIMEOUT")]
     SupplierTimeout,
-    #[horsies(code = "DATA_CORRUPTION")]
+    #[perennial(code = "DATA_CORRUPTION")]
     DataCorruption,
-    #[horsies(code = "LOYALTY_ENGINE_BUG")]
+    #[perennial(code = "LOYALTY_ENGINE_BUG")]
     LoyaltyEngineBug,
-    #[horsies(code = "STORE_UNAVAILABLE")]
+    #[perennial(code = "STORE_UNAVAILABLE")]
     StoreUnavailable,
     /// A dependency of the task ended without a completed value.
-    #[horsies(code = "DEPENDENCY_NOT_COMPLETED")]
+    #[perennial(code = "DEPENDENCY_NOT_COMPLETED")]
     DependencyNotCompleted,
     /// The builder of the `restock` workflow refused the spec, so no workflow
     /// was started.
-    #[horsies(code = "RESTOCK_REFUSED")]
+    #[perennial(code = "RESTOCK_REFUSED")]
     RestockRefused,
     /// A person kept the return of a damaged item open.
-    #[horsies(code = "RETURN_KEPT_OPEN")]
+    #[perennial(code = "RETURN_KEPT_OPEN")]
     ReturnKeptOpen,
     /// No person decided on a damaged item in time.
-    #[horsies(code = "RETURN_DECISION_EXPIRED")]
+    #[perennial(code = "RETURN_DECISION_EXPIRED")]
     ReturnDecisionExpired,
     /// A person refused the refund of a disputed order.
-    #[horsies(code = "REFUND_REFUSED")]
+    #[perennial(code = "REFUND_REFUSED")]
     RefundRefused,
     /// No person decided on a disputed order in time.
-    #[horsies(code = "REFUND_DECISION_EXPIRED")]
+    #[perennial(code = "REFUND_DECISION_EXPIRED")]
     RefundDecisionExpired,
 }
 

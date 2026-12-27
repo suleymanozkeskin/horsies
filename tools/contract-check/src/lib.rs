@@ -9,7 +9,7 @@
 //! - `stored_forms.txt`: the version of each form that a build stores in the
 //!   database and another build reads. It is a part of the snapshot.
 //!
-//! The snapshot holds the items of [`ContractItem`]: the `horsies_` functions
+//! The snapshot holds the items of [`ContractItem`]: the `perennial_` functions
 //! (with parameter defaults) and procedures of the schema, the columns, the
 //! attributes of the composite types, the CHECK, UNIQUE, PRIMARY KEY and
 //! FOREIGN KEY constraints, the unique indexes that no constraint owns, the
@@ -18,7 +18,7 @@
 //! catalog.
 //!
 //! [`check_contract`] applies the two rules of the CI job `contract-check`
-//! (the binary `horsies-contract-snapshot`):
+//! (the binary `perennial-contract-snapshot`):
 //!
 //! 1. The committed snapshot is the snapshot of this build.
 //! 2. A patch release has no contract change against the previous release: the
@@ -37,7 +37,7 @@ use std::fmt;
 
 use tokio_postgres::Client;
 
-use horsies_core::db::{
+use perennial_core::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     DEFAULT_SOCKET_SETTINGS,
 };
@@ -140,7 +140,7 @@ const CONSTRAINT_PREFIXES: [(&str, ConstraintKind); 4] = [
     ("FOREIGN KEY", ConstraintKind::ForeignKey),
 ];
 
-/// A `horsies_` function of the schema.
+/// A `perennial_` function of the schema.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FunctionItem {
     pub name: String,
@@ -743,7 +743,7 @@ pub enum NotifyChannel {
     WorkerPrefix(&'static str),
 }
 
-/// One notice channel of the database of horsies, and its payload in words.
+/// One notice channel of the database of Perennial, and its payload in words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotifyDeclaration {
     pub channel: NotifyChannel,
@@ -756,43 +756,43 @@ pub struct NotifyDeclaration {
 /// notice ([`GAP_NOTICE_PROTOCOL`]).
 pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 14] = [
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_app_outbox"),
+        channel: NotifyChannel::Exact("perennial_app_outbox"),
         payload: "app_database_name",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_feed_sequenced"),
+        channel: NotifyChannel::Exact("perennial_feed_sequenced"),
         payload: "last_feed_position",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_permits_cluster"),
+        channel: NotifyChannel::Exact("perennial_permits_cluster"),
         payload: "permit",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::QueuePrefix("horsies_permits_queue_"),
+        channel: NotifyChannel::QueuePrefix("perennial_permits_queue_"),
         payload: "permit",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_queue_pause"),
+        channel: NotifyChannel::Exact("perennial_queue_pause"),
         payload: "queue_id:paused or queue_id:resumed",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_relay"),
+        channel: NotifyChannel::Exact("perennial_relay"),
         payload: "command",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::RoutePrefix("horsies_route_"),
+        channel: NotifyChannel::RoutePrefix("perennial_route_"),
         payload: "held:workflow_run_id, or a doorbell: send, start, queue_resumed, route_id, task_run_id, workflow_run_id",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_task_cancel"),
+        channel: NotifyChannel::Exact("perennial_task_cancel"),
         payload: "task_run_id claim_generation stop_cause",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::Exact("horsies_waiting_runs"),
+        channel: NotifyChannel::Exact("perennial_waiting_runs"),
         payload: "arrival or change",
     },
     NotifyDeclaration {
-        channel: NotifyChannel::WorkerPrefix("horsies_worker_"),
+        channel: NotifyChannel::WorkerPrefix("perennial_worker_"),
         payload: "declared_dead",
     },
     NotifyDeclaration {
@@ -825,7 +825,7 @@ fn notify_item(declaration: &NotifyDeclaration) -> ProtocolItem {
 
 /// The protocol text of the gap notice. Each channel of
 /// [`NOTIFY_DECLARATIONS`] also carries the empty payload: the drain of the
-/// owed notices (`horsies_send_owed_notices`) sends it once
+/// owed notices (`perennial_send_owed_notices`) sends it once
 /// on each channel whose owed notices overflowed the outbox, and every
 /// reader of the channel reads it as a gap of the channel, whatever payload
 /// the channel declares. A core test ties the text to the gap payload of the
@@ -900,7 +900,7 @@ const SCHEMA_OBJECT_COUNT_SQL: &str = "SELECT (
         WHERE n.nspname = current_schema()
     )";
 
-/// The `horsies_` functions and procedures of the current schema, with the
+/// The `perennial_` functions and procedures of the current schema, with the
 /// parameter defaults (`pg_get_function_arguments`). A procedure has no
 /// result type: it is recorded as `PROCEDURE`.
 const FUNCTIONS_SQL: &str = "SELECT p.proname::text,
@@ -909,7 +909,7 @@ const FUNCTIONS_SQL: &str = "SELECT p.proname::text,
     FROM pg_proc AS p
     JOIN pg_namespace AS n ON n.oid = p.pronamespace
     WHERE n.nspname = current_schema()
-      AND starts_with(p.proname::text, 'horsies_')
+      AND starts_with(p.proname::text, 'perennial_')
       AND p.prokind IN ('f', 'p')
     LIMIT $1";
 
@@ -1293,9 +1293,9 @@ pub async fn compute_snapshot(url: &str) -> Result<Snapshot, ComputeSnapshotErro
     let client = open_catalog_client(url).await?;
     require_empty_schema(&client).await?;
     let mut baseline = String::from(
-        "CREATE SCHEMA IF NOT EXISTS horsies;\nSET search_path TO horsies, pg_temp;\n",
+        "CREATE SCHEMA IF NOT EXISTS perennial;\nSET search_path TO perennial, pg_temp;\n",
     );
-    for (_, text) in horsies_core::BASELINE_SQL_FILE_TEXTS {
+    for (_, text) in perennial_core::BASELINE_SQL_FILE_TEXTS {
         baseline.push_str(text);
     }
     client

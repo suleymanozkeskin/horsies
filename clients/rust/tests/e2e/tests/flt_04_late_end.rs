@@ -3,21 +3,21 @@
 
 use std::collections::BTreeMap;
 
-use horsies::{AttemptEnd, AttemptFacts, SendOutcome, WaitAnswer};
-use horsies_e2e::claim_writes::{attempt_claim, find_attempt_claim};
-use horsies_e2e::flt_helpers::wait_body_starts;
-use horsies_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer, when_range_open};
-use horsies_e2e::invariants::{self, body_key, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::queue_claims::{self as program, ClaimIn, Claimed, attempt_gate};
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::worker_outage::{CommitAnswer, WorkerOutage};
+use perennial::{AttemptEnd, AttemptFacts, SendOutcome, WaitAnswer};
+use perennial_e2e::claim_writes::{attempt_claim, find_attempt_claim};
+use perennial_e2e::flt_helpers::wait_body_starts;
+use perennial_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer, when_range_open};
+use perennial_e2e::invariants::{self, body_key, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::queue_claims::{self as program, ClaimIn, Claimed, attempt_gate};
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::worker_outage::{CommitAnswer, WorkerOutage};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CLEAN_EXIT: i32 = 0;
 /// The SQL function that a worker calls for the end of an attempt (`core/src/broker/terminalization.rs`).
-const END_FUNCTION: &str = "horsies_end_task_run_batch";
+const END_FUNCTION: &str = "perennial_end_task_run_batch";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn flt_04_an_end_sent_again_after_a_lost_answer_does_not_touch_the_retry() {

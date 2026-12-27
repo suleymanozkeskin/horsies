@@ -55,7 +55,7 @@ async fn installed_family(family: ClientFamily) -> String {
     );
     let stored: String = database
         .client()
-        .query_one("SELECT family FROM horsies.horsies_client_family", &[])
+        .query_one("SELECT family FROM perennial.perennial_client_family", &[])
         .await
         .expect("read the family")
         .get(0);
@@ -507,7 +507,7 @@ fn definitions_with_a_name_under_two_forms() -> TestRuntimeInputs {
 /// the body check, whose missing body is a defect. No database is opened.
 #[tokio::test]
 async fn create_of_a_name_under_two_forms_answers_the_refusal_of_the_check() {
-    let url = "postgresql://postgres@127.0.0.1:55433/horsies_ccc_never_opened";
+    let url = "postgresql://postgres@127.0.0.1:55433/perennial_ccc_never_opened";
     let checked = checked_inputs_of(
         definitions_with_a_name_under_two_forms(),
         url,

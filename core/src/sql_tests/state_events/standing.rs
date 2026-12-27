@@ -43,7 +43,7 @@ pub(super) enum PausedBy {
     Parent,
 }
 
-/// The state of an open run (`horsies_workflow_runs.state` 1 to 6).
+/// The state of an open run (`perennial_workflow_runs.state` 1 to 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Standing {
     Active,
@@ -54,7 +54,7 @@ pub(super) enum Standing {
     QuarantinedWhileEnding(Ending),
 }
 
-/// The state of an ended run (`horsies_workflow_runs.state` 7 to 10).
+/// The state of an ended run (`perennial_workflow_runs.state` 7 to 10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum End {
     Completed,

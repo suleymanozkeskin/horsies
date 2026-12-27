@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -36,7 +36,7 @@ interface Batch {
 }
 
 async function startBatch(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   url: string,
   label: string,
@@ -80,7 +80,7 @@ async function openPayoutGates(url: string, batch: Batch): Promise<void> {
 }
 
 async function waitState(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   wanted: (state: H.WorkflowRunState) => boolean,
   what: string,
@@ -101,7 +101,7 @@ function payoutStep(batch: Batch): number | string {
   return batch.form === "durable" ? 1 : "payout";
 }
 
-async function payoutStepEnded(app: H.Horsies, prog: Program, batch: Batch, role: string): Promise<boolean> {
+async function payoutStepEnded(app: H.Perennial, prog: Program, batch: Batch, role: string): Promise<boolean> {
   const child = batch.children[role];
 
   assert.ok(child !== undefined, `no ${batch.label}/${role}`);
@@ -112,7 +112,7 @@ async function payoutStepEnded(app: H.Horsies, prog: Program, batch: Batch, role
   return (found as any).value.facts.state === "ENDED";
 }
 
-async function waitPayoutStepsEnded(app: H.Horsies, prog: Program, batch: Batch): Promise<void> {
+async function waitPayoutStepsEnded(app: H.Perennial, prog: Program, batch: Batch): Promise<void> {
   await harness.waitUntil(
     async () => {
       for (const role of ROLES) {
@@ -128,7 +128,7 @@ async function waitPayoutStepsEnded(app: H.Horsies, prog: Program, batch: Batch)
 }
 
 async function pausedBatch(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   url: string,
   label: string,
@@ -185,7 +185,7 @@ async function pausedBatch(
 }
 
 async function cancelledBatch(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   url: string,
   label: string,
@@ -231,7 +231,7 @@ async function cancelledBatch(
   return batch;
 }
 
-async function checkCancelledChildren(app: H.Horsies, prog: Program, batch: Batch): Promise<void> {
+async function checkCancelledChildren(app: H.Perennial, prog: Program, batch: Batch): Promise<void> {
   const definition = prog.childDefinition(batch.form);
 
   for (const role of ["cancel", "waited"] as const) {
@@ -290,7 +290,7 @@ async function checkCancelledChildren(app: H.Horsies, prog: Program, batch: Batc
   assert.ok(!keepCauses.includes("ENDING_BY_PARENT_CANCEL"), `${batch.label} keep: ${JSON.stringify(keepCauses)}`);
 }
 
-async function checkPausedBatch(app: H.Horsies, url: string, batch: Batch): Promise<void> {
+async function checkPausedBatch(app: H.Perennial, url: string, batch: Batch): Promise<void> {
   const end = await helpers.waitForEnd(app, batch.root, { bound: harness.STEP_BOUND });
 
   assert.deepEqual(end, { kind: "COMPLETED", value: { label: batch.label } } satisfies { kind: string; value: Paid });
@@ -336,7 +336,7 @@ async function checkPausedBatch(app: H.Horsies, url: string, batch: Batch): Prom
   }
 }
 
-async function checkLineage(app: H.Horsies, prog: Program, batch: Batch): Promise<void> {
+async function checkLineage(app: H.Perennial, prog: Program, batch: Batch): Promise<void> {
   await invariants.checkOrigin(app, batch.root, { kind: "SENT_BY_CALLER" });
   const definition = prog.childDefinition(batch.form);
 
@@ -355,7 +355,7 @@ async function checkLineage(app: H.Horsies, prog: Program, batch: Batch): Promis
   }
 }
 
-async function checkPayoutStepsMatchEffects(app: H.Horsies, prog: Program, url: string, batch: Batch): Promise<void> {
+async function checkPayoutStepsMatchEffects(app: H.Perennial, prog: Program, url: string, batch: Batch): Promise<void> {
   for (const [role, child] of Object.entries(batch.children)) {
     await invariants.checkCompletedIffEffect(app, url, child, payoutStep(batch), prog.payout, {
       effect: "payout",
@@ -364,7 +364,7 @@ async function checkPayoutStepsMatchEffects(app: H.Horsies, prog: Program, url: 
   }
 }
 
-async function failedBatch(app: H.Horsies, prog: Program, url: string, label: string, form: ChildForm): Promise<Batch> {
+async function failedBatch(app: H.Perennial, prog: Program, url: string, label: string, form: ChildForm): Promise<Batch> {
   const batch = await startBatch(app, prog, url, label, form);
   const failed = await app.fail(batch.root, { runningSteps: "STOP_RUNNING_STEPS", reason: `${label}: fail` });
 
@@ -387,7 +387,7 @@ async function failedBatch(app: H.Horsies, prog: Program, url: string, label: st
   return batch;
 }
 
-async function deadlineBatch(app: H.Horsies, prog: Program, url: string, label: string, form: ChildForm): Promise<Batch> {
+async function deadlineBatch(app: H.Perennial, prog: Program, url: string, label: string, form: ChildForm): Promise<Batch> {
   const batch = await startBatch(app, prog, url, label, form, DEADLINE_OF_THE_DEADLINE_PARENTS);
 
   await helpers.waitForEnd(app, batch.root, { bound: harness.STEP_BOUND });

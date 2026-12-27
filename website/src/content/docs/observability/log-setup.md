@@ -12,7 +12,7 @@ Configure Python `logging` in a module that the worker and its children import. 
 
 ## Write JSON Lines
 
-`logsetup.py` formats each record as one JSON object. It has the keys `ts`, `level`, `logger`, `message` and `process`, and one key for each correlation field of [Logs](/horsies/observability/logs/). A key that a record does not carry is `null`. With `LogFormat.TEXT` (the default) the records of the core reach Python `logging`, and this formatter writes them with the records of your task bodies. With `Telemetry(logs=LogFormat.JSON)` the core writes its own records as JSON lines with the same keys and `exc`, and only the records of your code reach Python `logging` and this formatter.
+`logsetup.py` formats each record as one JSON object. It has the keys `ts`, `level`, `logger`, `message` and `process`, and one key for each correlation field of [Logs](/perennial/observability/logs/). A key that a record does not carry is `null`. With `LogFormat.TEXT` (the default) the records of the core reach Python `logging`, and this formatter writes them with the records of your task bodies. With `Telemetry(logs=LogFormat.JSON)` the core writes its own records as JSON lines with the same keys and `exc`, and only the records of your code reach Python `logging` and this formatter.
 
 `logsetup.py`:
 
@@ -68,8 +68,8 @@ import logging
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, TaskResult
 
 LOG = logging.getLogger("billing")
 
@@ -79,7 +79,7 @@ class Invoice:
     number: int
 
 
-@horsies.task("charge", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("charge", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def charge(attempt: AsyncAttempt, input: Invoice) -> TaskResult[int]:
     LOG.info(
         "charging invoice %s",
@@ -100,7 +100,7 @@ DEFINITIONS = Definitions(tasks=(charge,))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from logsetup import configure_json_logs
 from tasks import DEFINITIONS
@@ -113,12 +113,12 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -133,17 +133,17 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Completed, Database, Err, Ok, Sent
+from perennial import AsyncPerennial, Completed, Database, Err, Ok, Sent
 
 from tasks import DEFINITIONS, Invoice, charge
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.send(charge, Invoice(number=7)):
@@ -164,23 +164,23 @@ asyncio.run(main())
 Run the worker and the producer:
 
 ```bash
-horsies worker app:app
+perennial worker app:app
 python producer.py
 ```
 
 ```text
-sent tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A
+sent tr_AQEBoomLujVwAJySBpDMJO7haVe6yg
 completed with 7
 ```
 
 The worker writes its records to stderr. The start of the worker writes other records before these two lines. The first line is a record of the core. The second is the record of the task body, from the task child. The ids and the times differ in each run:
 
 ```text
-{"ts": "2026-12-18 15:25:56,765", "level": "INFO", "logger": "horsies.worker", "message": "worker child processes ready: 1/1", "process": 54475, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": null, "attempt": null, "worker_id": null, "trace_id": null, "span_id": null}
-{"ts": "2026-12-18 15:26:05,529", "level": "INFO", "logger": "billing", "message": "charging invoice 7", "process": 54567, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": "tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A", "attempt": 1, "worker_id": null, "trace_id": null, "span_id": null}
+{"ts": "2026-12-18 15:25:56,765", "level": "INFO", "logger": "perennial.worker", "message": "worker child processes ready: 1/1", "process": 54475, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": null, "attempt": null, "worker_id": null, "trace_id": null, "span_id": null}
+{"ts": "2026-12-18 15:26:05,529", "level": "INFO", "logger": "billing", "message": "charging invoice 7", "process": 54567, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": "tr_AQEBoomLujVwAJySBpDMJO7haVe6yg", "attempt": 1, "worker_id": null, "trace_id": null, "span_id": null}
 ```
 
 - `process` is the process id. It tells the worker parent from a task child.
 - `attempt.run_id.to_text()` is the text form of the task run id, the same text that `run.id.to_text()` gives to the sender. The core writes `task_run_id` in the same form, so one log query finds the records of the core and of your task body.
-- The `extra` keys `task_run_id` and `attempt` are two of the correlation fields that the core names. See [Logs](/horsies/observability/logs/).
+- The `extra` keys `task_run_id` and `attempt` are two of the correlation fields that the core names. See [Logs](/perennial/observability/logs/).
 - The level of the root logger decides which records of the core appear. `INFO` shows the records of the start of the worker.

@@ -9,7 +9,7 @@ import {
   Queue,
   Retention,
   Retry,
-} from "horsies";
+} from "perennial-engine";
 
 const workQueue = Queue("showcase_work", { priority: 50 });
 const workflowQueue = Queue("showcase_workflows", { priority: 10 });

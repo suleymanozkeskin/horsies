@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Extensions, Request};
 
-pub const INTENT_HEADER: &str = "X-Horsies-Intent";
+pub const INTENT_HEADER: &str = "X-Perennial-Intent";
 pub const INTENT_VALUE: &str = "action";
 pub(crate) const NOT_AUTHORIZED: &str = "Not authorized.";
 

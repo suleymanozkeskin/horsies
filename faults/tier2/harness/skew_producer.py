@@ -14,7 +14,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_echo
@@ -31,30 +31,30 @@ async def _send(req: dict[str, Any]) -> dict[str, Any]:
         payload['seconds'] = float(req.get('hold_seconds', 7.0))
     else:
         task = fault_echo
-    start_by: horsies.StartBy | None = None
+    start_by: perennial.StartBy | None = None
     deadline_after = req.get('deadline_after_seconds')
     absolute_offset = req.get('absolute_deadline_offset_seconds')
     if absolute_offset is not None:
-        start_by = horsies.FirstAttempt(
+        start_by = perennial.FirstAttempt(
             datetime.now(timezone.utc) + timedelta(seconds=float(absolute_offset)),
         )
     elif deadline_after is not None:
-        start_by = horsies.FirstAttempt(timedelta(seconds=float(deadline_after)))
+        start_by = perennial.FirstAttempt(timedelta(seconds=float(deadline_after)))
     key_text = req.get('key')
     try:
         if key_text is None:
             outcome = await app.send(task, payload, start_by=start_by)
         else:
             keep = timedelta(seconds=float(req.get('keep_seconds', 60)))
-            key = horsies.Once(str(key_text), keep=keep)
+            key = perennial.Once(str(key_text), keep=keep)
             outcome = await app.send_keyed(task, payload, key=key, start_by=start_by)
     except Exception as exc:  # noqa: BLE001 - report the error type and text to the test
         return {'kind': 'Raised', 'error': f'{type(exc).__name__}: {exc}'}
 
     result: dict[str, Any] = {'local_epoch': float(time.time())}
     match outcome:
-        case horsies.Sent(run=run) | horsies.AlreadySent(run=run):
-            already = isinstance(outcome, horsies.AlreadySent)
+        case perennial.Sent(run=run) | perennial.AlreadySent(run=run):
+            already = isinstance(outcome, perennial.AlreadySent)
             result.update(kind='Sent', already_sent=already, task_id=db_uuid_of(run))
             if req.get('wait'):
                 try:
@@ -63,21 +63,21 @@ async def _send(req: dict[str, Any]) -> dict[str, Any]:
                     result['detail_status'] = detail.task_row.status
                     result['attempt_count'] = len(detail.attempts)
                     match waited:
-                        case horsies.Completed(value=value):
+                        case perennial.Completed(value=value):
                             result['result'] = value
-                        case horsies.NotCompleted(reason=reason):
+                        case perennial.NotCompleted(reason=reason):
                             result['not_completed'] = type(reason).__name__
                         case _:
                             result['wait_outcome'] = type(waited).__name__
                 except Exception as exc:  # noqa: BLE001 - report wait failures as data
                     result['wait_error'] = f'{type(exc).__name__}: {exc}'
-        case horsies.NotSent(reason=horsies.TransientError(code=code)):
+        case perennial.NotSent(reason=perennial.TransientError(code=code)):
             result.update(kind='NotSent', code=str(code.value), reason='TransientError')
-        case horsies.NotSent(reason=horsies.DeployError(code=code)):
+        case perennial.NotSent(reason=perennial.DeployError(code=code)):
             result.update(kind='NotSent', code=str(code.value), reason='DeployError')
-        case horsies.NotSent(reason=reason):
+        case perennial.NotSent(reason=reason):
             result.update(kind='NotSent', code=str(reason), reason=type(reason).__name__)
-        case horsies.MaybeSent(reason=reason, run=run) | horsies.MaybeKeyedSent(reason=reason, run=run):
+        case perennial.MaybeSent(reason=reason, run=run) | perennial.MaybeKeyedSent(reason=reason, run=run):
             result.update(
                 kind='MaybeSent',
                 task_id=db_uuid_of(run),

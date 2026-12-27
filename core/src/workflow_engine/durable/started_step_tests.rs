@@ -102,7 +102,7 @@ async fn an_ending_drain_that_meets_a_started_child_step_without_its_child_fails
         .db
         .client()
         .execute(
-            "UPDATE horsies.horsies_workflow_run_steps SET child_workflow_run_id = NULL \
+            "UPDATE perennial.perennial_workflow_run_steps SET child_workflow_run_id = NULL \
              WHERE workflow_run_id = $1 AND kind = 4 AND state = 3",
             &[&run],
         )
@@ -134,7 +134,7 @@ async fn an_ending_drain_that_meets_a_started_child_step_without_its_child_fails
 }
 
 /// A durable run's row holds its segment and its first step (CHECK
-/// `horsies_workflow_runs_graph_facts_by_form`); a row without them is a row
+/// `perennial_workflow_runs_graph_facts_by_form`); a row without them is a row
 /// shape error, never segment 1 from step 0, which the read once made up.
 /// The parent reads a child of either form with its child read, which needs
 /// no segment.
@@ -145,8 +145,8 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
     let run_leaf = run_leaf_of(&fx, run).await;
     let lift_the_form_check = crate::test_support::schema_rules::lift_statement(
         fx.db.client(),
-        "horsies_workflow_runs",
-        "horsies_workflow_runs_graph_facts_by_form",
+        "perennial_workflow_runs",
+        "perennial_workflow_runs_graph_facts_by_form",
     )
     .await;
     let deadline = fx.pool.worker_parent_work_deadline();
@@ -198,7 +198,7 @@ async fn a_durable_run_row_without_its_segment_is_a_shape_error_and_a_child_read
 
 /// Writes the defect in `tx`: the CHECK holds the segment of a durable run,
 /// so `tx` lifts it (`lift_the_form_check`, the lift statement of
-/// `horsies_workflow_runs_graph_facts_by_form`) and erases the segment and
+/// `perennial_workflow_runs_graph_facts_by_form`) and erases the segment and
 /// the first step of `run`; the rollback of `tx` restores both. The update
 /// names the partitioned table, which routes it to the leaf of `run`, and
 /// sets no partition key.
@@ -223,7 +223,7 @@ async fn erase_the_segment_in(
         tx,
         StatementLog::Off,
         "test_erase_segment",
-        "UPDATE horsies.horsies_workflow_runs \
+        "UPDATE perennial.perennial_workflow_runs \
          SET segment = NULL, segment_first_seq = NULL WHERE id = $1",
         &[ParameterType::Uuid],
         &[&run],
@@ -239,14 +239,14 @@ async fn run_leaf_of(fx: &DurableFixture, run: uuid::Uuid) -> String {
         .db
         .client()
         .query_one(
-            "SELECT tableoid::regclass::text FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT tableoid::regclass::text FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
         .expect("read the leaf of the run");
     let qualified: String = row.get(0);
     qualified
-        .strip_prefix("horsies.")
+        .strip_prefix("perennial.")
         .unwrap_or(&qualified)
         .to_owned()
 }

@@ -1,4 +1,4 @@
-// What `horsies check` and `horsies worker` write themselves: the stack of the user before the line of a failed import,
+// What `perennial check` and `perennial worker` write themselves: the stack of the user before the line of a failed import,
 // and the line of a stopped worker. No addon and no worker: the modules of the test are imported by the test itself.
 
 import assert from "node:assert/strict";
@@ -8,15 +8,15 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import type { ThrownValue } from "../../horsies/src/engine/detached_failures.ts";
-import { importErrorText, stoppedWorkerLine } from "../../horsies/src/tools/command-texts.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import type { ThrownValue } from "../../perennial/src/engine/detached_failures.ts";
+import { importErrorText, stoppedWorkerLine } from "../../perennial/src/tools/command-texts.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 const COMMAND_URL = "file:///package/tools/bin.js";
 
 /** The lines that a command writes when it imports a module with the source `source`; `FILE` is the path of the module. */
 async function linesForModule(source: string | undefined): Promise<readonly string[]> {
-  const folder = realpathSync(mkdtempSync(path.join(tmpdir(), "horsies-import-error-")));
+  const folder = realpathSync(mkdtempSync(path.join(tmpdir(), "perennial-import-error-")));
   const file = path.join(folder, "settings.ts");
 
   try {

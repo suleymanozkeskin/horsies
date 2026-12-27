@@ -1,5 +1,5 @@
 //! Render `_catalog/wire_test_runtime.py`: wire encoders and decoders for the
-//! seven `TestRuntime` wire operations (`horsies_core::testing::wire`).
+//! seven `TestRuntime` wire operations (`perennial_core::testing::wire`).
 
 #![deny(
     clippy::too_many_lines,
@@ -10,7 +10,7 @@
     clippy::unused_result_ok
 )]
 
-use horsies_core::testing::wire::TestOperation;
+use perennial_core::testing::wire::TestOperation;
 
 use crate::python_text::{string_literal, GENERATED_HEADER};
 
@@ -41,8 +41,8 @@ fn render_header(ops_tuple: &str) -> String {
         "from datetime import datetime, timedelta".to_owned(),
         "from typing import Final".to_owned(),
         String::new(),
-        "from horsies._catalog.catalog import CallName, CrashPoint".to_owned(),
-        "from horsies._catalog.wire_common import (".to_owned(),
+        "from perennial._catalog.catalog import CallName, CrashPoint".to_owned(),
+        "from perennial._catalog.wire_common import (".to_owned(),
         "    WireDecodeError,".to_owned(),
         "    WireDecoder,".to_owned(),
         "    WireEncoder,".to_owned(),

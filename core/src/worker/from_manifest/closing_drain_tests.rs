@@ -128,7 +128,7 @@ async fn has_ended(database: &TestDatabase, run: Uuid) -> bool {
     database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
             &[&run],
         )
         .await
@@ -318,8 +318,8 @@ async fn due_and_unclaimed(database: &TestDatabase, run: Uuid) -> bool {
     database
         .client()
         .query_one(
-            "SELECT claimed_at IS NULL AND due_at <= horsies.horsies_now() \
-             FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT claimed_at IS NULL AND due_at <= perennial.perennial_now() \
+             FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await

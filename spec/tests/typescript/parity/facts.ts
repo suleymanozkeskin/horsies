@@ -2,7 +2,7 @@
 // through the TypeScript compiler: what `tsc` gives as the type of each exported name, never the text of a file.
 //
 // Usage: `bun facts.ts [<entry>]`. `<entry>`: the entry file of the package (a `.d.ts` or `.ts`); default
-// `spec/typescript/horsies.d.ts`. The program is built from that entry with the options of
+// `spec/typescript/perennial.d.ts`. The program is built from that entry with the options of
 // `typescript/tsconfig.base.json`, plus one probe file next to the entry (in memory, never written).
 // Output: one JSON object on stdout (the facts schema of the parity checker). Exit 0: facts printed. Exit 2: the
 // extractor failed (the cause on stderr); no facts are printed.
@@ -29,11 +29,11 @@ import path from "node:path";
 // ── input ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const SPEC_ROOT = path.resolve(new URL("../../../", import.meta.url).pathname);
-const ENTRY = path.resolve(process.argv[2] ?? `${SPEC_ROOT}/typescript/horsies.d.ts`);
+const ENTRY = path.resolve(process.argv[2] ?? `${SPEC_ROOT}/typescript/perennial.d.ts`);
 const BASE_CONFIG = `${SPEC_ROOT}/typescript/tsconfig.base.json`;
-const PROBE = path.join(path.dirname(ENTRY), "__horsies_facts_probe__.ts");
+const PROBE = path.join(path.dirname(ENTRY), "__perennial_facts_probe__.ts");
 const ENTRY_SPECIFIER = `./${path.basename(ENTRY).replace(/\.d\.ts$|\.ts$/, "")}`;
-/** The module of the exact sets stands beside the entry: `sets` beside `horsies` in the spec, and beside `index` in the client. */
+/** The module of the exact sets stands beside the entry: `sets` beside `perennial` in the spec, and beside `index` in the client. */
 const SETS_SPECIFIER = "./sets";
 
 /** The reason classes whose code is one of several catalog members. */
@@ -197,7 +197,7 @@ if (probeErrors.length > 0) {
 
 const SETS = path.join(path.dirname(ENTRY), ENTRY.endsWith(".d.ts") ? "sets.d.ts" : "sets.ts");
 const setsFile = program.getSourceFile(SETS) ?? fail(SETS, "the module of the exact sets is not in the program");
-/** The public names of the package: the ones of the entry and the ones of `horsies/sets`. No name is in both. */
+/** The public names of the package: the ones of the entry and the ones of `perennial-engine/sets`. No name is in both. */
 const exportsByName = new Map<string, ts.Symbol>();
 for (const file of [entryFile, setsFile]) {
   const moduleSymbol = checker.getSymbolAtLocation(file) ?? fail(file.fileName, "the file is not a module");
@@ -658,7 +658,7 @@ function hasOutcomeMark(type: ts.Type): boolean {
     const name = declaration === undefined ? undefined : ts.getNameOfDeclaration(declaration);
     if (name === undefined || !ts.isComputedPropertyName(name)) return false;
     const value = checker.getNonNullableType(checker.getTypeOfSymbol(property));
-    return value.isStringLiteral() && value.value === "horsies.Result";
+    return value.isStringLiteral() && value.value === "perennial.Result";
   });
 }
 const outcomeTypes = new Set<string>();

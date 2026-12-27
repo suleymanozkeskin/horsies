@@ -216,7 +216,7 @@ async fn a_client_on_the_database_clock_mints_its_command_ids_at_the_database_ti
     let (paused, _) = answered(call(&client, "pause_queue", args, &[]).await);
     assert_eq!(paused["effect"], "APPLIED");
     let command_id: Uuid = sql::query_scalar(
-        "SELECT command_id FROM horsies.horsies_operator_commands WHERE kind = 17",
+        "SELECT command_id FROM perennial.perennial_operator_commands WHERE kind = 17",
     )
     .fetch_one(&fixture.fx.pool)
     .await

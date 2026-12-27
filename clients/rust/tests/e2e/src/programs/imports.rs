@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, BoundedWaitAnswer, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequest, Execution, Graph,
     GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop, Signal,
@@ -91,7 +91,7 @@ macro_rules! async_program {
 
             pub struct ChildStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for ChildStep {
                 const NAME: &'static str = "sig05_child_step";
                 type Input = Label;
@@ -144,7 +144,7 @@ macro_rules! async_program {
 
             pub struct ChildGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for ChildGraph {
                 const NAME: &'static str = "sig05_child_graph";
                 const VERSION: u16 = 1;
@@ -169,7 +169,7 @@ macro_rules! async_program {
 
             pub struct ChildDurable;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ChildDurable {
                 const NAME: &'static str = "sig05_child_durable";
                 const VERSION: u16 = 1;
@@ -191,7 +191,7 @@ macro_rules! async_program {
 
             pub struct SignalChild;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for SignalChild {
                 const NAME: &'static str = "sig05_signal_child";
                 const VERSION: u16 = 1;
@@ -220,7 +220,7 @@ macro_rules! async_program {
 
             pub struct SignalParent;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for SignalParent {
                 const NAME: &'static str = "sig05_signal_parent";
                 const VERSION: u16 = 1;
@@ -270,7 +270,7 @@ macro_rules! async_program {
 
             pub struct ImportJob;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ImportJob {
                 const NAME: &'static str = "sig05_import_job";
                 const VERSION: u16 = 1;
@@ -407,9 +407,9 @@ pub fn worker(mode: Mode) -> Worker {
         max_drain_time: MAX_DRAIN_TIME,
     };
     Worker::new(format!("sig05-{}", mode.name()))
-        .isolated(horsies::IsolatedProcesses::new(ISOLATED_PROCESSES))
-        .shared_async(horsies::SharedAsyncProcesses::new(spec()))
-        .shared_thread(horsies::SharedThreadProcesses::new(spec()))
+        .isolated(perennial::IsolatedProcesses::new(ISOLATED_PROCESSES))
+        .shared_async(perennial::SharedAsyncProcesses::new(spec()))
+        .shared_thread(perennial::SharedThreadProcesses::new(spec()))
         .workflows(WorkflowPolicy::new(WAKE_UP_CRASH_LIMIT))
         .claim_lease(CLAIM_LEASE)
         .beat_interval(BEAT_INTERVAL)
@@ -418,7 +418,7 @@ pub fn worker(mode: Mode) -> Worker {
         .shutdown_wait_limit(SHUTDOWN_WAIT_LIMIT)
 }
 
-use horsies::SharedProcessSpec;
+use perennial::SharedProcessSpec;
 
 pub fn import_call(
     mode: Mode,
@@ -435,19 +435,19 @@ pub type ImportRef = DurableRunRef<ImportIn, Imported, NoError>;
 pub type ChildDurableRef = DurableRunRef<Label, Done, NoError>;
 pub type ChildGraphRef = GraphRunRef<Label, Done>;
 
-pub fn import_ref(id: horsies::WorkflowRunId) -> ImportRef {
+pub fn import_ref(id: perennial::WorkflowRunId) -> ImportRef {
     isolated::ImportJob::ref_of(id)
 }
 
-pub fn child_durable_ref(id: horsies::WorkflowRunId) -> ChildDurableRef {
+pub fn child_durable_ref(id: perennial::WorkflowRunId) -> ChildDurableRef {
     isolated::ChildDurable::ref_of(id)
 }
 
-pub fn child_graph_ref(id: horsies::WorkflowRunId) -> ChildGraphRef {
+pub fn child_graph_ref(id: perennial::WorkflowRunId) -> ChildGraphRef {
     isolated::ChildGraph::ref_of(id)
 }
 
-pub fn child_durable_definition() -> horsies::DefinitionRef<ChildDurableRef> {
+pub fn child_durable_definition() -> perennial::DefinitionRef<ChildDurableRef> {
     isolated::ChildDurable::definition()
 }
 
@@ -464,14 +464,14 @@ pub fn signal_parent_call(
 
 pub type SignalChildRef = DurableRunRef<Label, ChildSignalOut, NoError>;
 
-pub fn signal_child_ref(id: horsies::WorkflowRunId) -> SignalChildRef {
+pub fn signal_child_ref(id: perennial::WorkflowRunId) -> SignalChildRef {
     isolated::SignalChild::ref_of(id)
 }
 
-pub fn signal_child_definition() -> horsies::DefinitionRef<SignalChildRef> {
+pub fn signal_child_definition() -> perennial::DefinitionRef<SignalChildRef> {
     isolated::SignalChild::definition()
 }
 
-pub fn child_graph_definition() -> horsies::DefinitionRef<ChildGraphRef> {
+pub fn child_graph_definition() -> perennial::DefinitionRef<ChildGraphRef> {
     isolated::ChildGraph::definition()
 }

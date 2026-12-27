@@ -12,11 +12,11 @@
     clippy::unused_result_ok
 )]
 
-use horsies_core::operations::wire::context::{
+use perennial_core::operations::wire::context::{
     ContextCallSchema, UnansweredReply, CALL_TAG, CONTEXT_CALL_SCHEMAS, NEW_SEGMENT_SCHEMA,
     SEGMENT_STEPS_LEFT_SCHEMA,
 };
-use horsies_core::operations::wire::shape::{WireShape, WireType};
+use perennial_core::operations::wire::shape::{WireShape, WireType};
 
 use crate::python_text::{pascal_case, string_literal, GENERATED_HEADER};
 use crate::wire_shape::{Direction, ShapeEmitter};
@@ -142,7 +142,7 @@ fn render_imports() -> String {
     text.push_str("from datetime import datetime, timedelta\n");
     text.push_str("from typing import Literal, cast\n\n");
     text.push_str(
-        "from horsies._catalog.wire_common import (\n\
+        "from perennial._catalog.wire_common import (\n\
          \x20   WireDecodeError,\n\
          \x20   WireDecoder,\n\
          \x20   WireEncodeError,\n\

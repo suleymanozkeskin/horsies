@@ -1,13 +1,13 @@
 //! Worker liveness: HOT worker beat writes, strictly monotonic beat counter,
 //! lock-free claim gate, drain polling, and seat-occupant lease calculation.
 //!
-//! Each live worker holds one row in `horsies_workers` allocated from
-//! `horsies_worker_id` at registration. Every `beat_interval`, the worker
+//! Each live worker holds one row in `perennial_workers` allocated from
+//! `perennial_worker_id` at registration. Every `beat_interval`, the worker
 //! increments its in-memory `beat_count` before sending a HOT update:
 //!
 //! ```sql
-//! UPDATE horsies_workers
-//! SET beat_count = $2, alive_at = horsies_now()
+//! UPDATE perennial_workers
+//! SET beat_count = $2, alive_at = perennial_now()
 //! WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL
 //! RETURNING drain_requested_at
 //! ```
@@ -68,19 +68,19 @@ pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(100);
 /// its exit `NOT_SEEN` and stopping lease frames (5 s).
 pub const CHILD_KILL_WAIT: Duration = Duration::from_micros(CHILD_KILL_WAIT_MICROS);
 
-/// HOT beat update on `horsies_workers`. Updates only non-indexed columns
+/// HOT beat update on `perennial_workers`. Updates only non-indexed columns
 /// (`beat_count`, `alive_at`) while `dead_at IS NULL AND stopped_at IS NULL` and returns any pending
 /// `drain_requested_at`, and the newest version and the highest
-/// `min_compatible_version` of `horsies_migrations` (two scalar reads of a
+/// `min_compatible_version` of `perennial_migrations` (two scalar reads of a
 /// table of a few rows, in the same round trip).
 static WRITE_WORKER_BEAT: TypedStatement = TypedStatement::new(
     "write_worker_beat",
-    "UPDATE horsies.horsies_workers \
-     SET beat_count = $2, alive_at = horsies.horsies_now() \
+    "UPDATE perennial.perennial_workers \
+     SET beat_count = $2, alive_at = perennial.perennial_now() \
      WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL \
      RETURNING drain_requested_at, \
-         (SELECT max(version) FROM horsies.horsies_migrations) AS newest_version, \
-         (SELECT max(min_compatible_version) FROM horsies.horsies_migrations) AS newest_minimum",
+         (SELECT max(version) FROM perennial.perennial_migrations) AS newest_version, \
+         (SELECT max(min_compatible_version) FROM perennial.perennial_migrations) AS newest_minimum",
     &[ParameterType::Int4, ParameterType::Int8],
 );
 
@@ -351,7 +351,7 @@ pub enum EndPathStopRequest {
 }
 
 /// What a beat read of the schema chain: the newest version and the highest
-/// `min_compatible_version` of `horsies_migrations`.
+/// `min_compatible_version` of `perennial_migrations`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SchemaRead {
     pub newest_version: i64,
@@ -397,7 +397,7 @@ impl std::fmt::Display for SchemaStop {
     }
 }
 
-/// Result of a single worker beat statement against `horsies_workers`.
+/// Result of a single worker beat statement against `perennial_workers`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BeatOutcome {
     /// The worker row is still alive (`dead_at IS NULL`); carries any pending
@@ -432,7 +432,7 @@ impl BeatError {
     }
 }
 
-/// Executes one HOT beat update on `horsies_workers` for `worker_id` with
+/// Executes one HOT beat update on `perennial_workers` for `worker_id` with
 /// strictly monotonic `beat_count`.
 ///
 /// Returns [`BeatOutcome::Alive`] when the worker row is live (`dead_at IS

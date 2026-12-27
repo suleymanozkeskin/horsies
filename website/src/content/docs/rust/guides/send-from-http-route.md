@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
-use horsies::{Client, KeyedSendOutcome, Once, Reason};
+use perennial::{Client, KeyedSendOutcome, Once, Reason};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -63,9 +63,9 @@ pub fn router(app: Arc<Client>) -> Router {
 - `KeyedSendOutcome::MaybeKeyedSent(maybe)` means the reply was lost. Call the same `send_keyed` again with the same call
   and key, or call `app.repeat(maybe)`: both are safe for a send with a key.
 - A request with no key uses `app.send(call)` and gives `SendOutcome`; a lost reply there is repaired with
-  `app.repeat(maybe)`. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/).
+  `app.repeat(maybe)`. See [Sending Tasks](/perennial/rust/tasks/sending-tasks/).
 
 The route holds the async `Client` in its state. Do not call the blocking client on the runtime thread of the service.
-The client settings and the database pool are on [App Config](/horsies/rust/configuration/app-config/); the first graph
-of an axum service is on [Async Frameworks](/horsies/rust/guides/async-frameworks/). The meaning of each refusal code
-is on [Errors Reference](/horsies/tasks/errors/).
+The client settings and the database pool are on [App Config](/perennial/rust/configuration/app-config/); the first graph
+of an axum service is on [Async Frameworks](/perennial/rust/guides/async-frameworks/). The meaning of each refusal code
+is on [Errors Reference](/perennial/tasks/errors/).

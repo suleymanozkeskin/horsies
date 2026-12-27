@@ -4,28 +4,28 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, CommandOutcome, DurableRunRef, GraphRunRef, HeldAnswer, HeldKeyedSend, HeldKeyedStart,
     KeyedSendOutcome, KeyedStartOutcome, NoError, Once, Origin, Reason, ReasonCode, RunEndKind,
     RunEnded, RunRef, RunningSteps, SendHeld, SentOnCommit, SignalDelivery, SignalHeld,
     SignalOutcome, StartHeld, StartOutcome, StartedOnCommit, StepKind, TaskRunOpenCode, TaskRunRef,
     TaskRunState, WaitError, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunState,
 };
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{
     Scenario, WorkerExit, live_worker_id, producer, wait_for_workers, when_range_open,
 };
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{
     self, BodyKey, EffectSet, SignalResolution, body_key, completed_text, effect_set,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::{check_fresh_app_reads, wait_suspended_in};
-use horsies_e2e::programs::intake::{self as program, Done, OrderRef};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::wrk_txn_helpers::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::obs_ver_helpers::{check_fresh_app_reads, wait_suspended_in};
+use perennial_e2e::programs::intake::{self as program, Done, OrderRef};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::wrk_txn_helpers::{
     answer_of, assert_call_not_committed, assert_no_run, wait_for_task_end,
 };
 
@@ -68,7 +68,7 @@ async fn place_order(app: &Client, url: &str, order_id: &str, commit: bool) -> P
         .expect("begin the order transaction");
     let (sent, started, signalled, invoiced, keyed) = {
         let mut tx = app.transaction(&mut pg_tx);
-        let _rows = horsies::CallerConnection::execute(
+        let _rows = perennial::CallerConnection::execute(
             tx.connection(),
             "INSERT INTO e2e_orders (order_id) VALUES ($1)",
             &[order_id],
@@ -466,7 +466,7 @@ fn done(effect: &str, order_id: &str) -> Done {
     }
 }
 
-/// A connection of the application. Its transaction may stay idle while the test calls horsies. (The scenario database
+/// A connection of the application. Its transaction may stay idle while the test calls Perennial. (The scenario database
 /// ends a transaction that is idle for two seconds.)
 async fn application_connection(url: &str) -> tokio_postgres::Client {
     let connection = ledger::connect(url)
@@ -653,7 +653,7 @@ async fn txn_01_a_written_run_is_readable_at_the_commit_and_a_held_start_waits_w
     scenario.finish().expect("the scenario finishes clean");
 }
 
-/// The advisory locks that the backend `pid` holds or waits for in a mode that stops another holder. horsies serializes
+/// The advisory locks that the backend `pid` holds or waits for in a mode that stops another holder. Perennial serializes
 /// the writers of one run, one key of a run limit and one root start id with such locks.
 async fn advisory_locks_not_shared(url: &str, pid: i32) -> Vec<String> {
     let connection = ledger::connect(url)
@@ -678,7 +678,7 @@ async fn lockable_workflow_runs(url: &str) -> usize {
         .await
         .expect("the connection that locks the rows")
         .query(
-            "SELECT 1 FROM horsies.horsies_workflow_runs FOR UPDATE SKIP LOCKED",
+            "SELECT 1 FROM perennial.perennial_workflow_runs FOR UPDATE SKIP LOCKED",
             &[],
         )
         .await
@@ -686,7 +686,7 @@ async fn lockable_workflow_runs(url: &str) -> usize {
         .len()
 }
 
-fn paid(order_id: &str) -> horsies::SignalCall<program::Paid, Infallible> {
+fn paid(order_id: &str) -> perennial::SignalCall<program::Paid, Infallible> {
     program::PAID.with_match_key(program::Paid { amount_cents: 1 }, order_id)
 }
 

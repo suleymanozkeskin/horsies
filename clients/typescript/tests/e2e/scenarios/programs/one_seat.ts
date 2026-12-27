@@ -20,7 +20,7 @@ import {
   type TaskImplementation,
   type WorkflowImplementation,
   type Worker,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {

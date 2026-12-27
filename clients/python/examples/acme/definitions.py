@@ -4,7 +4,7 @@
 The worker, the scenarios and the web UI read the same `DEFINITIONS`. Check it
 with no database, from `clients/python`:
 
-    uv run horsies check examples.acme.definitions:DEFINITIONS
+    uv run perennial check examples.acme.definitions:DEFINITIONS
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from datetime import timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
-from horsies import Definitions, Error, Schedule, SchedulePattern, ScheduleSet, Task, Weekday
+from perennial import Definitions, Error, Schedule, SchedulePattern, ScheduleSet, Task, Weekday
 
 from . import tuning
 from .tasks.analytics import (

@@ -5,7 +5,7 @@
 
 `build_workflows` makes the definitions `gen_durable` (versions 1 and 2) and `gen_graph` for one mode plan. The program is
 data: each run gets the canonical text of its subtree and interprets it. Every call of a palette definition is an explicit
-`match` arm on its name, so the body scan of `horsies check` finds each call; `tasks.<name>` and the workflow names
+`match` arm on its name, so the body scan of `perennial check` finds each call; `tasks.<name>` and the workflow names
 resolve through the closure.
 
 The durable body returns `RunSummary(path, entries)`: one entry per statement that records what the body saw, in the
@@ -19,9 +19,9 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.generated.case import (
     AllOf,
     AnyOf,
@@ -115,25 +115,25 @@ from tests.e2e.generated.interpreter_support import (
 from tests.e2e.generated.tasks import TaskSet
 from tests.e2e.generated.views import view_of_outcome
 
-type StepResult = horsies.sets.StepOutcome[WorkOut, GenError]
-type PendingStep = horsies.Pending[StepResult]
-type TaskRef = horsies.TaskRunRef[WorkIn, WorkOut, GenError]
-type SendResult = horsies.sets.RecordedSendOutcome[TaskRef] | horsies.sets.RecordedKeyedSendOutcome[TaskRef]
+type StepResult = perennial.sets.StepOutcome[WorkOut, GenError]
+type PendingStep = perennial.Pending[StepResult]
+type TaskRef = perennial.TaskRunRef[WorkIn, WorkOut, GenError]
+type SendResult = perennial.sets.RecordedSendOutcome[TaskRef] | perennial.sets.RecordedKeyedSendOutcome[TaskRef]
 type StartResult = (
-    horsies.sets.RecordedStartOutcome[horsies.DurableRunRef[RunIn, RunSummary, GenError]]
-    | horsies.sets.RecordedKeyedStartOutcome[horsies.DurableRunRef[RunIn, RunSummary, GenError]]
-    | horsies.sets.RecordedStartOutcome[horsies.GraphRunRef[RunIn, NodeValue]]
-    | horsies.sets.RecordedKeyedStartOutcome[horsies.GraphRunRef[RunIn, NodeValue]]
+    perennial.sets.RecordedStartOutcome[perennial.DurableRunRef[RunIn, RunSummary, GenError]]
+    | perennial.sets.RecordedKeyedStartOutcome[perennial.DurableRunRef[RunIn, RunSummary, GenError]]
+    | perennial.sets.RecordedStartOutcome[perennial.GraphRunRef[RunIn, NodeValue]]
+    | perennial.sets.RecordedKeyedStartOutcome[perennial.GraphRunRef[RunIn, NodeValue]]
 )
-type ChildResult = horsies.sets.ChildOutcome[RunSummary, GenError] | horsies.sets.GraphChildOutcome[NodeValue]
+type ChildResult = perennial.sets.ChildOutcome[RunSummary, GenError] | perennial.sets.GraphChildOutcome[NodeValue]
 type PendingChild = (
-    horsies.Pending[horsies.sets.ChildOutcome[RunSummary, GenError]]
-    | horsies.Pending[horsies.sets.GraphChildOutcome[NodeValue]]
+    perennial.Pending[perennial.sets.ChildOutcome[RunSummary, GenError]]
+    | perennial.Pending[perennial.sets.GraphChildOutcome[NodeValue]]
 )
-type StatementEnd = horsies.Err[GenError] | StepResult | ChildResult | None
-type DurableEnd = StatementEnd | horsies.Ok[RunSummary] | horsies.NewSegment
+type StatementEnd = perennial.Err[GenError] | StepResult | ChildResult | None
+type DurableEnd = StatementEnd | perennial.Ok[RunSummary] | perennial.NewSegment
 
-QUEUE_NOT_IN_DEFINITIONS = horsies.Queue('gen_queue_not_in_definitions', priority=50)
+QUEUE_NOT_IN_DEFINITIONS = perennial.Queue('gen_queue_not_in_definitions', priority=50)
 """A queue that no task and no workflow of the palette names. Only an invalid graph puts a node on it. A node call sends
 the name alone, so the priority (that of `Queue.DEFAULT`) decides nothing."""
 
@@ -151,14 +151,14 @@ def build_workflows(
     """The durable and graph definitions, calling `tasks`. Each read of a body adds a record to `read_log`, each send that
     made or named a task run adds one to `send_log`, each start of a run adds one to `start_log`. `inline_allowed`: every
     task of the inline arms runs in the seat kind of the wake-up (the check refuses an inline step of any other kind); a
-    plan that does not allow it has no inline arms. `check_inputs`: the inputs that `horsies check` builds the graph from.
+    plan that does not allow it has no inline arms. `check_inputs`: the inputs that `perennial check` builds the graph from.
     `graph_other_targets_without`: palette task names that the graph does not list in `other_targets` (the invalid-program
     mutations use both; a valid palette uses the defaults)."""
 
-    def hooks_of(work: Work) -> tuple[horsies.EndHook, ...]:
-        return (horsies.EndHook.task(tasks.gen_hook_task),) if work.hook else ()
+    def hooks_of(work: Work) -> tuple[perennial.EndHook, ...]:
+        return (perennial.EndHook.task(tasks.gen_hook_task),) if work.hook else ()
 
-    def step_call(ctx: horsies.WorkflowContext, kind: StepKindName, work: Work) -> StepResult:
+    def step_call(ctx: perennial.WorkflowContext, kind: StepKindName, work: Work) -> StepResult:
         step_in = work_input(work, kind)
         match kind:
             case 'queued':
@@ -168,7 +168,7 @@ def build_workflows(
             case 'database':
                 return database_call(ctx, work, step_in)
 
-    def queued_call(ctx: horsies.WorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
+    def queued_call(ctx: perennial.WorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
         match work.palette_task:
             case 'gen_task_none':
                 return ctx.run_step(tasks.gen_task_none, step_in, end_hooks=hooks_of(work))
@@ -187,7 +187,7 @@ def build_workflows(
 
     if inline_allowed:
 
-        def inline_call(ctx: horsies.WorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
+        def inline_call(ctx: perennial.WorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
             match work.palette_task:
                 case 'gen_task_none':
                     return ctx.run_inline_step(tasks.gen_task_none, step_in, end_hooks=hooks_of(work))
@@ -204,10 +204,10 @@ def build_workflows(
 
     else:
 
-        def inline_call(ctx: horsies.WorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
-            raise AssertionError(f'{work.path}: this mode plan allows no inline step (`horsies check` refuses it)')
+        def inline_call(ctx: perennial.WorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
+            raise AssertionError(f'{work.path}: this mode plan allows no inline step (`perennial check` refuses it)')
 
-    def database_call(ctx: horsies.WorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
+    def database_call(ctx: perennial.WorkflowContext, work: Work, step_in: WorkIn) -> StepResult:
         match work.palette_task:
             case 'gen_db_step':
                 return ctx.run_database_step(tasks.gen_db_step, step_in, end_hooks=hooks_of(work))
@@ -216,7 +216,7 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{work.path}: {work.palette_task} is no database step')
 
-    def start_call(ctx: horsies.WorkflowContext, work: Work) -> PendingStep:
+    def start_call(ctx: perennial.WorkflowContext, work: Work) -> PendingStep:
         step_in = work_input(work, 'queued')
         match work.palette_task:
             case 'gen_task_none':
@@ -234,14 +234,14 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{work.path}: {work.palette_task} is no queued task')
 
-    def once_of(key: SendKey) -> horsies.Once:
+    def once_of(key: SendKey) -> perennial.Once:
         match key.keep:
             case 'forever':
-                return horsies.Once.forever(key.text)
+                return perennial.Once.forever(key.text)
             case 'long':
-                return horsies.Once(key.text, keep=units(KEY_KEEP_LONG_UNITS))
+                return perennial.Once(key.text, keep=units(KEY_KEEP_LONG_UNITS))
 
-    def send_plain(ctx: horsies.WorkflowContext, work: Work, step_in: WorkIn) -> SendResult:
+    def send_plain(ctx: perennial.WorkflowContext, work: Work, step_in: WorkIn) -> SendResult:
         match work.palette_task:
             case 'gen_task_none':
                 return ctx.send(tasks.gen_task_none, step_in)
@@ -260,7 +260,7 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{work.path}: {work.palette_task} cannot be sent')
 
-    def send_keyed(ctx: horsies.WorkflowContext, work: Work, step_in: WorkIn, once: horsies.Once) -> SendResult:
+    def send_keyed(ctx: perennial.WorkflowContext, work: Work, step_in: WorkIn, once: perennial.Once) -> SendResult:
         match work.palette_task:
             case 'gen_task_none':
                 return ctx.send_keyed(tasks.gen_task_none, step_in, key=once)
@@ -279,23 +279,23 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{work.path}: {work.palette_task} cannot be sent')
 
-    def send_call(ctx: horsies.WorkflowContext, work: Work, key: SendKey | None, sender: str) -> str:
+    def send_call(ctx: perennial.WorkflowContext, work: Work, key: SendKey | None, sender: str) -> str:
         """The answer word of one send, in the form of the model: `sent`, `replayed`, `key_conflict`, `run_limit_full`. A send
         that made or named a task run adds its ref to the send log."""
         step_in = work_input(work, 'queued')
         outcome = (send_plain(ctx, work, step_in) if key is None else send_keyed(ctx, work, step_in, once_of(key)))
         match outcome:
-            case horsies.Sent(run=run) | horsies.AlreadySent(run=run):
+            case perennial.Sent(run=run) | perennial.AlreadySent(run=run):
                 send_log.append(SendRecord(sender, work.path, work.palette_task, run))
-                return 'replayed' if isinstance(outcome, horsies.AlreadySent) else 'sent'
-            case horsies.KeyConflict():
+                return 'replayed' if isinstance(outcome, perennial.AlreadySent) else 'sent'
+            case perennial.KeyConflict():
                 return 'key_conflict'
-            case horsies.NotSent(reason=horsies.RunLimitFull()):
+            case perennial.NotSent(reason=perennial.RunLimitFull()):
                 return 'run_limit_full'
             case _:
                 return f'unmodelled {outcome!r}'
 
-    def start_root_call(ctx: horsies.WorkflowContext, child: Durable | Graph, key: SendKey | None, sender: str) -> str:
+    def start_root_call(ctx: perennial.WorkflowContext, child: Durable | Graph, key: SendKey | None, sender: str) -> str:
         """The answer word of one `StartRun`: `started`, `replayed`, `key_conflict`. A start that made or named a run adds its
         maker to the start log."""
         step_in = run_input(child)
@@ -313,15 +313,15 @@ def build_workflows(
                     ctx.start(gen_graph, step_in) if key is None else ctx.start_keyed(gen_graph, step_in, key=once_of(key))
                 )
         match outcome:
-            case horsies.Started() | horsies.AlreadyStarted():
+            case perennial.Started() | perennial.AlreadyStarted():
                 start_log.append(StartRecord(sender, child.path))
-                return 'replayed' if isinstance(outcome, horsies.AlreadyStarted) else 'started'
-            case horsies.KeyConflict(run=_):
+                return 'replayed' if isinstance(outcome, perennial.AlreadyStarted) else 'started'
+            case perennial.KeyConflict(run=_):
                 return 'key_conflict'
             case _:
                 return f'unmodelled {outcome!r}'
 
-    def run_child_call(ctx: horsies.WorkflowContext, child: Durable | Graph) -> ChildResult:
+    def run_child_call(ctx: perennial.WorkflowContext, child: Durable | Graph) -> ChildResult:
         match child:
             case Durable(version=1):
                 return ctx.run_child(gen_durable_v1, run_input(child))
@@ -330,8 +330,8 @@ def build_workflows(
             case Graph():
                 return ctx.run_child(gen_graph, run_input(child))
 
-    def start_child_call(ctx: horsies.WorkflowContext, child: Durable | Graph, keep_running: bool) -> PendingChild:
-        at_parent_end = horsies.ChildAtParentEnd.KEEP_RUNNING if keep_running else horsies.ChildAtParentEnd.CANCEL
+    def start_child_call(ctx: perennial.WorkflowContext, child: Durable | Graph, keep_running: bool) -> PendingChild:
+        at_parent_end = perennial.ChildAtParentEnd.KEEP_RUNNING if keep_running else perennial.ChildAtParentEnd.CANCEL
         match child:
             case Durable(version=1):
                 return ctx.start_child(gen_durable_v1, run_input(child), when_parent_ends=at_parent_end)
@@ -342,17 +342,17 @@ def build_workflows(
 
     def after_failure(on_fail: OnFail, outcome: StepResult | ChildResult, path: str, state: RunState) -> StatementEnd:
         """What the body returns after a step or child: `None` to go on, or the end of the body."""
-        if isinstance(outcome, horsies.Completed):
+        if isinstance(outcome, perennial.Completed):
             return None
         match on_fail:
             case OnFailContinue():
                 return None
             case OnFailReturnErr(code=code):
-                return horsies.Err(GenError(error_code=code, path=path, trail=trail_of(state)))
+                return perennial.Err(GenError(error_code=code, path=path, trail=trail_of(state)))
             case OnFailReturnOutcome():
                 return outcome
 
-    def member_of(state: RunState, member: PendingMember | ArrivalMember) -> horsies.WaitMember[object]:
+    def member_of(state: RunState, member: PendingMember | ArrivalMember) -> perennial.WaitMember[object]:
         match member:
             case PendingMember(label=label):
                 return state.handles[label]
@@ -366,11 +366,11 @@ def build_workflows(
                         return GenAsk.arrival() if match_key is None else KeyedGenAsk.arrival(match_key=match_key)
         raise AssertionError(f'unknown wait member {member!r}')
 
-    def wait_first_entry(ctx: horsies.WorkflowContext, state: RunState, stmt: WaitFirst, entry: JsonEntry) -> None:
+    def wait_first_entry(ctx: perennial.WorkflowContext, state: RunState, stmt: WaitFirst, entry: JsonEntry) -> None:
         members = [member_of(state, member) for member in stmt.members]
         found = ctx.wait_first_list(members, until=units(stmt.until))
         entry['s'] = 'wait_first'
-        if isinstance(found, horsies.TimeReached):
+        if isinstance(found, perennial.TimeReached):
             entry['winner'] = 'TIME_REACHED'
             return
         inner = found.answer
@@ -380,11 +380,11 @@ def build_workflows(
             case PendingMember():
                 entry['view'] = view_of_outcome(inner)
             case ArrivalMember(signal=signal):
-                assert isinstance(inner, horsies.SignalReceived), inner
+                assert isinstance(inner, perennial.SignalReceived), inner
                 entry['signal'] = signal
                 entry['payload'] = payload_text(inner.payload)
 
-    def read_call(ctx: horsies.WorkflowContext, kind: ReadKindName) -> str:
+    def read_call(ctx: perennial.WorkflowContext, kind: ReadKindName) -> str:
         """The answer of a context read, as text."""
         match kind:
             case 'now':
@@ -400,7 +400,7 @@ def build_workflows(
             case 'patch_applies':
                 return str(ctx.patch_applies(GEN_PATCH))
 
-    def execute(ctx: horsies.WorkflowContext, state: RunState, index: int, stmt: object, path: str) -> StatementEnd:  # SAFETY: `stmt` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
+    def execute(ctx: perennial.WorkflowContext, state: RunState, index: int, stmt: object, path: str) -> StatementEnd:  # SAFETY: `stmt` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
         """Runs one statement. Gives `None` to go on, or the end of the body."""
         entry: JsonEntry = {'i': index}
         match stmt:
@@ -463,7 +463,7 @@ def build_workflows(
                 state.entries.append(entry)
             case Record(text=text):
                 recorded = ctx.record(lambda: text)
-                assert isinstance(recorded, horsies.Ok), recorded
+                assert isinstance(recorded, perennial.Ok), recorded
                 read_log.append(ReadRecord(path, index, 'record', recorded.value))
                 entry['s'] = 'record'
                 entry['value'] = recorded.value
@@ -472,7 +472,7 @@ def build_workflows(
                 raise AssertionError(f'{path}: unknown statement {stmt!r}')
         return None
 
-    def interpret_durable(ctx: horsies.WorkflowContext, value: RunIn) -> DurableEnd:
+    def interpret_durable(ctx: perennial.WorkflowContext, value: RunIn) -> DurableEnd:
         spec = parse_durable(value.text)
         state = RunState(handles={}, entries=[])
         for index, stmt in enumerate(spec.body):
@@ -481,32 +481,32 @@ def build_workflows(
                 return ended
         match spec.ending:
             case ReturnOk():
-                return horsies.Ok(RunSummary(path=spec.path, entries=tuple(entry_text(e) for e in state.entries)))
+                return perennial.Ok(RunSummary(path=spec.path, entries=tuple(entry_text(e) for e in state.entries)))
             case ReturnErr(code=code):
-                return horsies.Err(GenError(error_code=code, path=spec.path, trail=trail_of(state)))
+                return perennial.Err(GenError(error_code=code, path=spec.path, trail=trail_of(state)))
             case NewSegment(version=version, body=next_body, ending=next_ending):
                 next_spec = Durable(spec.path, version, next_body, next_ending)
                 target = gen_durable_v1 if version == 1 else gen_durable_v2
                 made = ctx.new_segment(target, run_input(next_spec))
                 match made:
-                    case horsies.Ok(segment):
+                    case perennial.Ok(segment):
                         return segment
-                    case horsies.Err() as refused:
+                    case perennial.Err() as refused:
                         raise AssertionError(f'{spec.path}: new_segment refused: {refused}')
             case BodyRaises():
                 raise BodyRaised(f'{spec.path}: the body raises after its last statement')
 
-    def join_of(join: Join, nodes: dict[str, Any]) -> horsies.Join:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def join_of(join: Join, nodes: dict[str, Any]) -> perennial.Join:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         members = [nodes[ref.node].ended() if ref.ended else nodes[ref.node] for ref in join.refs]
         match join:
             case AllOf():
-                return horsies.AllOf(*members)
+                return perennial.AllOf(*members)
             case AnyOf():
-                return horsies.AnyOf(*members)
+                return perennial.AnyOf(*members)
             case QuorumOf(k=k):
-                return horsies.QuorumOf(k, *members)
+                return perennial.QuorumOf(k, *members)
 
-    def waits_for_of(join: Join | None, nodes: dict[str, Any]) -> horsies.Join | None:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def waits_for_of(join: Join | None, nodes: dict[str, Any]) -> perennial.Join | None:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         return None if join is None else join_of(join, nodes)
 
     def task_node_input(node: TaskNode, nodes: dict[str, Any]) -> WorkIn:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
@@ -519,18 +519,18 @@ def build_workflows(
             script=tuple(script_step(entry) for entry in node.work.script),
             step_kind='queued',
             bind=bind,
-            values=horsies.values_of(value_nodes),
-            outcomes=horsies.outcomes_of(outcome_nodes),
+            values=perennial.values_of(value_nodes),
+            outcomes=perennial.outcomes_of(outcome_nodes),
         )
 
-    def queue_of(queue: NodeQueue) -> horsies.Queue | None:
+    def queue_of(queue: NodeQueue) -> perennial.Queue | None:
         match queue:
             case 'of_the_task':
                 return None
             case 'not_in_definitions':
                 return QUEUE_NOT_IN_DEFINITIONS
 
-    def add_task_node(g: horsies.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def add_task_node(g: perennial.GraphBuilder, node: TaskNode, nodes: dict[str, Any]) -> perennial.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         step_in = task_node_input(node, nodes)
         waits_for = waits_for_of(node.waits_for, nodes)
         queue = queue_of(node.queue)
@@ -553,7 +553,7 @@ def build_workflows(
     # With a task left out of `other_targets`, the scan must not see the calls either, else it names each target itself.
     place_task_node = FunctionBehindAnObject(add_task_node) if graph_other_targets_without else add_task_node
 
-    def add_child_node(g: horsies.GraphBuilder, node: ChildNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def add_child_node(g: perennial.GraphBuilder, node: ChildNode, nodes: dict[str, Any]) -> perennial.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.child:
             case Durable(version=1):
@@ -563,7 +563,7 @@ def build_workflows(
             case Graph():
                 return g.child(node.id, gen_graph, run_input(node.child), waits_for=waits_for)
 
-    def add_signal_node(g: horsies.GraphBuilder, node: SignalWaitNode, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def add_signal_node(g: perennial.GraphBuilder, node: SignalWaitNode, nodes: dict[str, Any]) -> perennial.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         waits_for = waits_for_of(node.waits_for, nodes)
         match node.signal:
             case 'GenNote':
@@ -573,7 +573,7 @@ def build_workflows(
             case _:
                 raise AssertionError(f'{node.id}: a graph takes no {node.signal} signal')
 
-    def add_node(g: horsies.GraphBuilder, node: Node, nodes: dict[str, Any]) -> horsies.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
+    def add_node(g: perennial.GraphBuilder, node: Node, nodes: dict[str, Any]) -> perennial.Node:  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         match node:
             case TaskNode():
                 return place_task_node(g, node, nodes)
@@ -586,30 +586,30 @@ def build_workflows(
             case JoinNode(id=node_id, join=join):
                 return g.join(node_id, join_of(join, nodes))
 
-    def build_graph(g: horsies.GraphBuilder, value: RunIn) -> horsies.GraphEnd[NodeValue]:
+    def build_graph(g: perennial.GraphBuilder, value: RunIn) -> perennial.GraphEnd[NodeValue]:
         spec = parse_graph(value.text)
         nodes: dict[str, Any] = {}  # SAFETY: `nodes` maps a node name to the node that the graph builder returned: task, child and signal nodes of different types
         for node in spec.nodes:
             nodes[node.id] = add_node(g, node, nodes)
         return g.end(output=nodes[spec.end.output], completes_when=join_of(spec.end.completes_when, nodes))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'gen_durable', version=1, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk),
         published=(GEN_PUBLISHED,), patches=(GEN_PATCH,),
     )
-    def gen_durable_v1(ctx: horsies.WorkflowContext, value: RunIn) -> horsies.WorkflowResult[RunSummary, GenError]:
+    def gen_durable_v1(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[RunSummary, GenError]:
         # SAFETY: the interpreter returns the scripted body result, including a scripted not-completed outcome that the core accepts on purpose.
-        return cast('horsies.WorkflowResult[RunSummary, GenError]', interpret_durable(ctx, value))
+        return cast('perennial.WorkflowResult[RunSummary, GenError]', interpret_durable(ctx, value))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'gen_durable', version=2, execution=durable.execution, deadline=None, signals=(GenNote, GenTight, GenAsk),
         published=(GEN_PUBLISHED,), patches=(GEN_PATCH,),
     )
-    def gen_durable_v2(ctx: horsies.WorkflowContext, value: RunIn) -> horsies.WorkflowResult[RunSummary, GenError]:
+    def gen_durable_v2(ctx: perennial.WorkflowContext, value: RunIn) -> perennial.WorkflowResult[RunSummary, GenError]:
         # SAFETY: the interpreter returns the scripted body result, including a scripted not-completed outcome that the core accepts on purpose.
-        return cast('horsies.WorkflowResult[RunSummary, GenError]', interpret_durable(ctx, value))
+        return cast('perennial.WorkflowResult[RunSummary, GenError]', interpret_durable(ctx, value))
 
-    @horsies.graph(
+    @perennial.graph(
         'gen_graph', version=1, execution=graph.execution, deadline=None, signals=(GenNote, GenTight),
         check_inputs=check_inputs,
         other_targets=(
@@ -630,7 +630,7 @@ def build_workflows(
             gen_durable_v2,
         ),
     )
-    def gen_graph(g: horsies.GraphBuilder, value: RunIn) -> horsies.GraphEnd[NodeValue]:
+    def gen_graph(g: perennial.GraphBuilder, value: RunIn) -> perennial.GraphEnd[NodeValue]:
         return build_graph(g, value)
 
     targets = (

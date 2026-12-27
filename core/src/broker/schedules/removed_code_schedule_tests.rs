@@ -58,8 +58,8 @@ async fn register(fx: &TaskSendFixture, names: &[&str]) {
 /// state row with no definition.
 async fn remove_definition(fx: &TaskSendFixture) {
     let removed = sql::query(
-        "DELETE FROM horsies.horsies_schedule_definitions d \
-         USING horsies.horsies_schedule_names n \
+        "DELETE FROM perennial.perennial_schedule_definitions d \
+         USING perennial.perennial_schedule_names n \
          WHERE n.schedule_name_id = d.schedule_name_id AND n.name = $1",
     )
     .bind(NAME)
@@ -87,13 +87,14 @@ async fn schedule(fx: &TaskSendFixture) -> ScheduleRecord {
 /// The count of the operator commands that applied, and the stored firing state
 /// of the schedule [`NAME`].
 async fn commands_and_firing_state(fx: &TaskSendFixture) -> (i64, i16) {
-    let commands: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_operator_commands")
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count the operator commands");
+    let commands: i64 =
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_operator_commands")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count the operator commands");
     let firing_state: i16 = sql::query_scalar(
-        "SELECT s.firing_state FROM horsies.horsies_schedule_state s \
-         JOIN horsies.horsies_schedule_names n USING (schedule_name_id) WHERE n.name = $1",
+        "SELECT s.firing_state FROM perennial.perennial_schedule_state s \
+         JOIN perennial.perennial_schedule_names n USING (schedule_name_id) WHERE n.name = $1",
     )
     .bind(NAME)
     .fetch_one(&fx.pool)

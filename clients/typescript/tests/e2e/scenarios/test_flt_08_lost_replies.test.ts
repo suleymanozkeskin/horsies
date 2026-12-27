@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { describe, test } from "node:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
@@ -88,7 +88,7 @@ async function driveUntilEnded(rt: H.TestRuntime, runs: readonly invariants.AnyW
   );
 }
 
-async function listedTaskRuns(app: H.Horsies): Promise<H.TaskRunId[]> {
+async function listedTaskRuns(app: H.Perennial): Promise<H.TaskRunId[]> {
   const found = await app.ops.listRuns(H.RunFilter.openTaskRuns(), { pageSize: LIST_PAGE });
 
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
@@ -110,7 +110,7 @@ async function listedTaskRuns(app: H.Horsies): Promise<H.TaskRunId[]> {
   return ids;
 }
 
-async function listedWorkflowRuns(app: H.Horsies): Promise<H.WorkflowRunId[]> {
+async function listedWorkflowRuns(app: H.Perennial): Promise<H.WorkflowRunId[]> {
   const ids = new Map<string, H.WorkflowRunId>();
 
   for (const filter of [H.RunFilter.openWorkflowRuns(), H.RunFilter.endedWorkflowRuns({ children: "INCLUDED" })]) {

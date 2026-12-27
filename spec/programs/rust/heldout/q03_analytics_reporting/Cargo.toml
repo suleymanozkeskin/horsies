@@ -4,12 +4,12 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
 publish = false
-description = "Held-out program q03 (analytics reporting) on the horsies API v10 Rust crate. Type-checked only."
+description = "Held-out program q03 (analytics reporting) on the Perennial API v10 Rust crate. Type-checked only."
 
 [workspace]
 
 [dependencies]
-horsies = { path = "../../../../rust/horsies", features = ["tokio-postgres"] }
+perennial-engine = { path = "../../../../rust/perennial", features = ["tokio-postgres"] }
 serde = { path = "../../../../rust/stubs/serde", features = ["derive"] }
 chrono = { path = "../../../../rust/stubs/chrono" }
 chrono-tz = { path = "../../../../rust/stubs/chrono-tz" }

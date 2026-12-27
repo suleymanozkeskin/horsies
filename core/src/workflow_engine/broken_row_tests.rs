@@ -77,7 +77,7 @@ async fn break_the_run_limit_of(h: &GraphTestHarness, version: i16) -> i32 {
     let version_id = h.ids.workflow_versions[&(MOVABLE.to_owned(), version)];
     change_one_row(
         h.db.client(),
-        "UPDATE horsies.horsies_workflow_versions SET run_limit_scope = 1 \
+        "UPDATE perennial.perennial_workflow_versions SET run_limit_scope = 1 \
          WHERE workflow_version_id = $1",
         &[&version_id],
     )
@@ -92,15 +92,15 @@ async fn a_version_with_half_a_run_limit_refuses_the_move_to_it_and_each_command
     let client = h.db.client();
     lift_checks(
         client,
-        "horsies_workflow_versions",
-        &["horsies_workflow_versions_run_limit_shape"],
+        "perennial_workflow_versions",
+        &["perennial_workflow_versions_run_limit_shape"],
     )
     .await;
 
     let second = break_the_run_limit_of(&h, 2).await;
     let workflow_id: i32 = client
         .query_one(
-            "SELECT workflow_id FROM horsies.horsies_workflow_versions \
+            "SELECT workflow_id FROM perennial.perennial_workflow_versions \
              WHERE workflow_version_id = $1",
             &[&second],
         )
@@ -134,13 +134,13 @@ async fn a_quarantined_run_with_no_quarantine_facts_refuses_a_command_with_the_r
     let client = h.db.client();
     lift_checks(
         client,
-        "horsies_workflow_runs",
-        &["horsies_workflow_runs_quarantine_by_state"],
+        "perennial_workflow_runs",
+        &["perennial_workflow_runs_quarantine_by_state"],
     )
     .await;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_runs SET state = 3 WHERE id = $1",
+        "UPDATE perennial.perennial_workflow_runs SET state = 3 WHERE id = $1",
         &[&run],
     )
     .await;
@@ -183,13 +183,13 @@ async fn a_repeated_command_with_a_broken_stored_answer_is_refused_with_the_comm
     let client = h.db.client();
     lift_checks(
         client,
-        "horsies_operator_commands",
-        &["horsies_operator_commands_answer_by_kind"],
+        "perennial_operator_commands",
+        &["perennial_operator_commands_answer_by_kind"],
     )
     .await;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_operator_commands SET answer = 99 WHERE command_id = $1",
+        "UPDATE perennial.perennial_operator_commands SET answer = 99 WHERE command_id = $1",
         &[&command.command_id],
     )
     .await;
@@ -216,13 +216,13 @@ async fn break_the_run_deadline_of(h: &GraphTestHarness, workflow: &str) -> Stri
     let client = h.db.client();
     lift_checks(
         client,
-        "horsies_workflow_versions",
-        &["horsies_workflow_versions_run_deadline_shape"],
+        "perennial_workflow_versions",
+        &["perennial_workflow_versions_run_deadline_shape"],
     )
     .await;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_versions SET run_deadline_kind = 9 \
+        "UPDATE perennial.perennial_workflow_versions SET run_deadline_kind = 9 \
          WHERE workflow_version_id = $1",
         &[&version],
     )
@@ -327,14 +327,14 @@ async fn a_published_value_with_no_name_row_stops_the_wake_up_with_the_step() {
     let running = h.claim_and_begin_one_task().await.expect("the step task");
     let done = TaskHandlerOutcome::Completed(b"5".to_vec());
     h.finish_running_attempt(&running, done, None).await;
-    let delete = "DELETE FROM horsies.horsies_value_names WHERE name = $1";
+    let delete = "DELETE FROM perennial.perennial_value_names WHERE name = $1";
     change_one_row(h.db.client(), delete, &[&"total"]).await;
 
     assert_eq!(
         refused_graph_wake_up(&h, "wf.publishes").await,
         format!(
             "the published value \"total\" of step 1 of workflow run {run} has no row in \
-             horsies_value_names"
+             perennial_value_names"
         )
     );
     h.teardown().await;
@@ -357,15 +357,15 @@ async fn a_run_with_a_broken_origin_refuses_the_read_of_its_input_with_the_run()
     let client = h.db.client();
     lift_checks(
         client,
-        "horsies_workflow_runs",
+        "perennial_workflow_runs",
         &[
-            "horsies_workflow_runs_schedule_by_origin",
-            "horsies_workflow_runs_fire_by_origin",
-            "horsies_workflow_runs_origin_shape",
+            "perennial_workflow_runs_schedule_by_origin",
+            "perennial_workflow_runs_fire_by_origin",
+            "perennial_workflow_runs_origin_shape",
         ],
     )
     .await;
-    let set_origin = "UPDATE horsies.horsies_workflow_runs SET origin = $2 WHERE id = $1";
+    let set_origin = "UPDATE perennial.perennial_workflow_runs SET origin = $2 WHERE id = $1";
 
     let fired_by_a_schedule: i16 = 2;
     change_one_row(client, set_origin, &[&run, &fired_by_a_schedule]).await;
@@ -398,7 +398,7 @@ async fn a_task_run_with_a_broken_origin_refuses_the_read_of_its_input_with_the_
     let client = h.db.client();
     let task_run: Uuid = client
         .query_one(
-            "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -406,18 +406,18 @@ async fn a_task_run_with_a_broken_origin_refuses_the_read_of_its_input_with_the_
         .get(0);
     lift_checks(
         client,
-        "horsies_task_runs",
+        "perennial_task_runs",
         &[
-            "horsies_task_runs_origin_known",
-            "horsies_task_runs_step_by_origin",
-            "horsies_task_runs_owner_by_origin",
-            "horsies_task_runs_sent_by_shape",
+            "perennial_task_runs_origin_known",
+            "perennial_task_runs_step_by_origin",
+            "perennial_task_runs_owner_by_origin",
+            "perennial_task_runs_sent_by_shape",
         ],
     )
     .await;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_task_runs SET origin = 99 WHERE id = $1",
+        "UPDATE perennial.perennial_task_runs SET origin = 99 WHERE id = $1",
         &[&task_run],
     )
     .await;

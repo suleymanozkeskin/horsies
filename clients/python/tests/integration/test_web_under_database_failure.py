@@ -16,7 +16,7 @@ from tests.give_up_bounds import CLOSED_PORT_GIVE_UP, LOST_REPLY_GIVE_UP
 from tests.integration.test_web_ui_routes import PAUSE_BODY, Web, open_runtime, web_app
 from tests.json_support import json_object
 
-UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_web_unreachable?sslmode=disable'
+UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/perennial_web_unreachable?sslmode=disable'
 """Nothing listens on port 1."""
 
 COPY_CHUNK_BYTES = 65_536

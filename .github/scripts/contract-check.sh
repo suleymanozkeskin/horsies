@@ -10,7 +10,7 @@
 # A minor release (X.Y.0) may change the contract, so nothing of an earlier release
 # is read for it: that release can hold no snapshot.
 #
-# Environment: HORSIES_CONTRACT_DATABASE_URL, the URL of an empty database.
+# Environment: PERENNIAL_CONTRACT_DATABASE_URL, the URL of an empty database.
 #
 # Every failure of this script fails the job: no step is skipped, and a tag or a
 # file that cannot be read is an error.
@@ -47,5 +47,5 @@ if [ "$#" -eq 2 ]; then
   esac
 fi
 
-cargo run --quiet --locked -p horsies-contract-check --bin horsies-contract-snapshot -- "${arguments[@]}"
+cargo run --quiet --locked -p perennial-contract-check --bin perennial-contract-snapshot -- "${arguments[@]}"
 echo "contract check passed"

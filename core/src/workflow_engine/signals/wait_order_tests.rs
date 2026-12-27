@@ -94,7 +94,7 @@ impl Arrival {
         }
         let code = count(
             h,
-            "SELECT accept_answer::bigint FROM horsies.horsies_workflow_run_signals \
+            "SELECT accept_answer::bigint FROM perennial.perennial_workflow_run_signals \
              WHERE workflow_run_id = $1",
             run,
         )
@@ -293,9 +293,9 @@ async fn a_change_item_that_is_no_answer_leaves_a_later_signal_to_the_open_wait(
         let run = run_in_its_wait(&h, &case).await;
         execute(
             &h,
-            "INSERT INTO horsies.horsies_run_change_notices \
+            "INSERT INTO perennial.perennial_run_change_notices \
                  (target_id, noticed_at, value_name_id, target_kind, fact_kind) \
-             VALUES ($1, horsies.horsies_now(), 0, 2, 2)",
+             VALUES ($1, perennial.perennial_now(), 0, 2, 2)",
             peer,
         )
         .await;
@@ -305,7 +305,7 @@ async fn a_change_item_that_is_no_answer_leaves_a_later_signal_to_the_open_wait(
         assert_the_arrival_answered_the_wait(&h, &case).await;
         let registrations = count(
             &h,
-            "SELECT count(*) FROM horsies.horsies_run_change_waiters WHERE waiter_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_run_change_waiters WHERE waiter_run_id = $1",
             run,
         )
         .await;

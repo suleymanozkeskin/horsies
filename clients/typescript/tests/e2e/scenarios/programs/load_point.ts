@@ -27,10 +27,10 @@ import {
   type Pending,
   type TaskDefinition,
   type WorkflowContext,
-} from "../../../../horsies/src/index.ts";
-import type { StepOutcome } from "../../../../horsies/src/sets.ts";
+} from "../../../../perennial/src/index.ts";
+import type { StepOutcome } from "../../../../perennial/src/sets.ts";
 
-import { WORKFLOW_POLICY_LINGER_SECONDS } from "../../../../horsies/src/_catalog/defaults.ts";
+import { WORKFLOW_POLICY_LINGER_SECONDS } from "../../../../perennial/src/_catalog/defaults.ts";
 
 import * as ledger from "../ledger.ts";
 import {

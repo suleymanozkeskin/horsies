@@ -31,22 +31,22 @@ A `TEXT` line is the time, the level, the logger, the message, and then ` name=v
 A `JSON` line is one JSON object. Its keys are `ts`, `level`, `logger`, `message`, `process`, the correlation keys of [The Fields of a Record](#the-fields-of-a-record), and `exc`. A correlation key that the record does not set is `null`. `exc` is `null` in every core line. A formatter of your own can use the key for the text of an exception.
 
 ```text
-{"ts":"2026-12-18T15:25:56.765123+00:00","level":"INFO","logger":"horsies.worker","message":"serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz","process":54475,"workflow_run_id":null,"step_seq":null,"wake_up_generation":null,"task_run_id":null,"attempt":null,"worker_id":null,"trace_id":null,"span_id":null,"exc":null}
+{"ts":"2026-12-18T15:25:56.765123+00:00","level":"INFO","logger":"perennial.worker","message":"serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz","process":54475,"workflow_run_id":null,"step_seq":null,"wake_up_generation":null,"task_run_id":null,"attempt":null,"worker_id":null,"trace_id":null,"span_id":null,"exc":null}
 ```
 
 The `logger` of a line is one of the names of [The Loggers](#the-loggers).
 
-In Python, `JSON` makes the worker and its child processes write the core records as JSON lines on stderr, as the Rust worker does. Python `logging` then gets no core record, and the effective level of each `horsies.*` Python logger still decides which records are written. The records of your own code stay with your own `logging` setup.
+In Python, `JSON` makes the worker and its child processes write the core records as JSON lines on stderr, as the Rust worker does. Python `logging` then gets no core record, and the effective level of each `perennial.*` Python logger still decides which records are written. The records of your own code stay with your own `logging` setup.
 
-In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is the place where you configure it: handlers, formats and levels. The next section describes that path. See [Log Setup](/horsies/observability/log-setup/) for a JSON format of your own for the records of your task bodies.
+In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is the place where you configure it: handlers, formats and levels. The next section describes that path. See [Log Setup](/perennial/observability/log-setup/) for a JSON format of your own for the records of your task bodies.
 
-In TypeScript, `configureLogging` sets the thresholds and the sink of one process. Call it where your program loads, so that the worker and each child process run it. A threshold that you set stays in a worker and in its children. A key of `levels.loggers` is a logger or a dotted parent such as `horsies.workflow`, and the longest key that applies wins.
+In TypeScript, `configureLogging` sets the thresholds and the sink of one process. Call it where your program loads, so that the worker and each child process run it. A threshold that you set stays in a worker and in its children. A key of `levels.loggers` is a logger or a dotted parent such as `perennial.workflow`, and the longest key that applies wins.
 
 ```typescript
-import { configureLogging } from "horsies";
+import { configureLogging } from "perennial-engine";
 
 configureLogging({
-  levels: { default: "INFO", loggers: { "horsies.sql": "WARNING" } },
+  levels: { default: "INFO", loggers: { "perennial.sql": "WARNING" } },
   sink: {
     kind: "FUNCTION",
     sink: (records) => {
@@ -66,7 +66,7 @@ A sink is a sync function. It gets one batch of records at a time. A batch that 
 
 | Rule | Value |
 |------|-------|
-| Level source | `getEffectiveLevel()` of the Python logger. The forwarder reads it at its start, every 5 seconds, and when `refresh_core_log_levels()` of `horsies.core.logging` runs |
+| Level source | `getEffectiveLevel()` of the Python logger. The forwarder reads it at its start, every 5 seconds, and when `refresh_core_log_levels()` of `perennial.core.logging` runs |
 | Channel full | A DEBUG or INFO record is dropped and counted. A WARNING or ERROR record waits up to 100 ms, then goes to stderr with the drop counts |
 | Waiting for the GIL | A core thread never waits for the GIL to log |
 | End of the process | The last records reach their handlers first: the process waits for the forwarder, at most 2 seconds, when the interpreter exits, when a child process ends and when the worker stops itself |
@@ -75,11 +75,11 @@ A sink is a sync function. It gets one batch of records at a time. A batch that 
 
 ## The Loggers
 
-A record goes to the logger of its component. The loggers are `horsies.app`, `horsies.bridge`, `horsies.broker`, `horsies.cli`, `horsies.codec`, `horsies.core`, `horsies.db`, `horsies.lifecycle`, `horsies.listener`, `horsies.monitoring`, `horsies.scheduler`, `horsies.scheduler.state`, `horsies.sql`, `horsies.web`, `horsies.worker`, `horsies.workflow.engine`, `horsies.workflow.handle` and `horsies.workflow.recovery`. The TypeScript client has one more, `horsies.telemetry`, for a span that it could not make.
+A record goes to the logger of its component. The loggers are `perennial.app`, `perennial.bridge`, `perennial.broker`, `perennial.cli`, `perennial.codec`, `perennial.core`, `perennial.db`, `perennial.lifecycle`, `perennial.listener`, `perennial.monitoring`, `perennial.scheduler`, `perennial.scheduler.state`, `perennial.sql`, `perennial.web`, `perennial.worker`, `perennial.workflow.engine`, `perennial.workflow.handle` and `perennial.workflow.recovery`. The TypeScript client has one more, `perennial.telemetry`, for a span that it could not make.
 
-- In Python, a level set on `horsies` applies to all of them. A level set on one of them applies to its records.
-- `horsies.worker` has the records of the start of a worker: one INFO record for each step, and one WARNING record for an app database that the worker cannot read.
-- `horsies.sql` logs one INFO record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, a process that only sends needs the threshold INFO on the logger (`configureLogging`).
+- In Python, a level set on `perennial` applies to all of them. A level set on one of them applies to its records.
+- `perennial.worker` has the records of the start of a worker: one INFO record for each step, and one WARNING record for an app database that the worker cannot read.
+- `perennial.sql` logs one INFO record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, a process that only sends needs the threshold INFO on the logger (`configureLogging`).
 
 ## The Fields of a Record
 
@@ -113,10 +113,10 @@ The core names these fields to find a record again:
 
 ## A Body That Raises
 
-In Python, a body that raises writes one ERROR record to the logger `horsies.worker`, in the process that ran it. The record names the body and its run, and it holds the traceback. The stored end of the run holds only the type and the text of the exception, so this record is the place that shows the line that failed.
+In Python, a body that raises writes one ERROR record to the logger `perennial.worker`, in the process that ran it. The record names the body and its run, and it holds the traceback. The stored end of the run holds only the type and the text of the exception, so this record is the place that shows the line that failed.
 
 ```text
-the body of the task 'explode' (task run tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A, attempt 1) raised ValueError
+the body of the task 'explode' (task run tr_AQEBoomLujVwAJySBpDMJO7haVe6yg, attempt 1) raised ValueError
 Traceback (most recent call last):
   File "/srv/app/tasks.py", line 35, in explode
     raise ValueError("bad input: " + input)
@@ -131,7 +131,7 @@ ValueError: bad input: x
 In TypeScript, a body that throws writes the same facts to stderr of its process, as text with each format of `telemetry`:
 
 ```text
-horsies: the body of the task "explode" (task run tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A, attempt 1) threw Error: bad input: x
+perennial: the body of the task "explode" (task run tr_AQEBoomLujVwAJySBpDMJO7haVe6yg, attempt 1) threw Error: bad input: x
     at explode (/srv/app/tasks.ts:35:9)
 ```
 
@@ -142,10 +142,10 @@ It shows the stack, the `cause` of the error and the errors of an `AggregateErro
 The Python client adds no run id to the records that your task body writes. A record of the body has the fields that you give in `extra`. `attempt.run_id` is the id of the task run and `attempt.number` is the attempt number:
 
 ```text
-{"ts": "2026-12-18 15:26:05,529", "level": "INFO", "logger": "billing", "message": "charging invoice 7", "process": 54567, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": "tr_AQEBoomLujVwAJySBpDMJO7hmq4M-A", "attempt": 1, "worker_id": null, "trace_id": null, "span_id": null}
+{"ts": "2026-12-18 15:26:05,529", "level": "INFO", "logger": "billing", "message": "charging invoice 7", "process": 54567, "workflow_run_id": null, "step_seq": null, "wake_up_generation": null, "task_run_id": "tr_AQEBoomLujVwAJySBpDMJO7haVe6yg", "attempt": 1, "worker_id": null, "trace_id": null, "span_id": null}
 ```
 
-The program is on [Log Setup](/horsies/observability/log-setup/).
+The program is on [Log Setup](/perennial/observability/log-setup/).
 
 ## Things to Avoid
 

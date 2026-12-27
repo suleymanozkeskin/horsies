@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     Execution, NoError, Retention, RunStop, Task, TaskCall, TaskSpec, Worker, WorkflowContext,
 };
@@ -36,7 +36,7 @@ macro_rules! period_task {
     ($task:ident, $name:literal $(, $retention:expr)?) => {
         pub struct $task;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $task {
             const NAME: &'static str = $name;
             type Input = PeriodIn;
@@ -65,7 +65,7 @@ period_task!(ForeverTask, "ret01p_forever", FOREVER);
 
 pub struct MonthFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for MonthFlow {
     const NAME: &'static str = "ret01p_month_flow";
     const VERSION: u16 = 1;
@@ -97,7 +97,7 @@ pub fn worker() -> Worker {
 }
 
 pub type PeriodCall = TaskCall<PeriodIn, PeriodOut, NoError>;
-pub type PeriodRef = horsies::TaskRunRef<PeriodIn, PeriodOut, NoError>;
+pub type PeriodRef = perennial::TaskRunRef<PeriodIn, PeriodOut, NoError>;
 
 fn input(label: &str) -> PeriodIn {
     PeriodIn {

@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-/// Row from the `horsies_heartbeats` table (`baseline/0001_tables.sql`): one
+/// Row from the `perennial_heartbeats` table (`baseline/0001_tables.sql`): one
 /// field per column, in the table's column order. Every column is NOT NULL.
 ///
 /// Heartbeats are written by workers while tasks are CLAIMED or RUNNING,
@@ -10,7 +10,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct HeartbeatRow {
     pub task_id: Uuid,
-    /// `claimer` or `runner` (CHECK `horsies_heartbeats_role_known`).
+    /// `claimer` or `runner` (CHECK `perennial_heartbeats_role_known`).
     pub role: String,
     pub sent_at: DateTime<Utc>,
     pub sender_id: String,

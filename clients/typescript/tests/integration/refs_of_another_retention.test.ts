@@ -1,6 +1,6 @@
 // The calls of a durable function on a run whose retention is not the retention of its definition: a run whose start or send
 // named another retention, and a child run, which lives in the retention of its root run. On the test runtime. Needs the
-// addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -18,8 +18,8 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import type { DurableRunRef } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { DurableRunRef } from "../../perennial/src/index.ts";
 import { assertDone, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

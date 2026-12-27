@@ -213,17 +213,17 @@ static LOCK_REGISTRY: TypedStatement = TypedStatement::new(
 
 static READ_COUNTER_FOR_REGISTRATION: TypedStatement = TypedStatement::new(
     "feed_register_read_counter",
-    "SELECT next_position, dropped_below FROM horsies.horsies_feed_counter",
+    "SELECT next_position, dropped_below FROM perennial.perennial_feed_counter",
     &[],
 );
 
 static INSERT_READER: TypedStatement = TypedStatement::new(
     "feed_register_insert_reader",
-    "INSERT INTO horsies.horsies_feed_readers (reader_id, position, moved_at, max_lag, name) \
-     SELECT coalesce(max(reader_id), 0) + 1, $2, horsies.horsies_now(), make_interval(hours => ($3 / 3600000000)::int4, \
+    "INSERT INTO perennial.perennial_feed_readers (reader_id, position, moved_at, max_lag, name) \
+     SELECT coalesce(max(reader_id), 0) + 1, $2, perennial.perennial_now(), make_interval(hours => ($3 / 3600000000)::int4, \
      mins => (($3 % 3600000000) / 60000000)::int4, \
      secs => ($3 % 60000000)::float8 / 1000000.0), $1 \
-     FROM horsies.horsies_feed_readers \
+     FROM perennial.perennial_feed_readers \
      ON CONFLICT (name) DO NOTHING \
      RETURNING position",
     &[ParameterType::Text, ParameterType::Int8, ParameterType::Int8],
@@ -231,13 +231,13 @@ static INSERT_READER: TypedStatement = TypedStatement::new(
 
 static READ_STORED_POSITION: TypedStatement = TypedStatement::new(
     "feed_register_read_stored_position",
-    "SELECT position FROM horsies.horsies_feed_readers WHERE name = $1",
+    "SELECT position FROM perennial.perennial_feed_readers WHERE name = $1",
     &[ParameterType::Text],
 );
 
 static DELETE_READER: TypedStatement = TypedStatement::new(
     "feed_unregister_delete_reader",
-    "DELETE FROM horsies.horsies_feed_readers WHERE name = $1 RETURNING reader_id",
+    "DELETE FROM perennial.perennial_feed_readers WHERE name = $1 RETURNING reader_id",
     &[ParameterType::Text],
 );
 
@@ -258,7 +258,7 @@ const COUNTER_NOT_STARTED: CounterFacts = CounterFacts {
 
 static READ_GROUP_EVENT_COUNT: TypedStatement = TypedStatement::new(
     "feed_register_read_group_event_count",
-    "SELECT event_count FROM horsies.horsies_feed_events WHERE position = $1",
+    "SELECT event_count FROM perennial.perennial_feed_events WHERE position = $1",
     &[ParameterType::Int8],
 );
 
@@ -497,7 +497,7 @@ pub(crate) async fn unregister_reader(
 
 static READ_CURRENT_POSITION: TypedStatement = TypedStatement::new(
     "feed_current_position",
-    "SELECT coalesce((SELECT next_position - 1 FROM horsies.horsies_feed_counter), 0) AS position",
+    "SELECT coalesce((SELECT next_position - 1 FROM perennial.perennial_feed_counter), 0) AS position",
     &[],
 );
 
@@ -697,14 +697,14 @@ pub(crate) struct FeedReadRequest<'request> {
 static READ_WINDOW: TypedStatement = TypedStatement::new(
     "feed_read_window",
     "WITH c AS MATERIALIZED ( \
-         SELECT dropped_below, next_position FROM horsies.horsies_feed_counter), \
+         SELECT dropped_below, next_position FROM perennial.perennial_feed_counter), \
      rd AS MATERIALIZED ( \
-         SELECT reader_id FROM horsies.horsies_feed_readers WHERE name = $1), \
+         SELECT reader_id FROM perennial.perennial_feed_readers WHERE name = $1), \
      w AS MATERIALIZED ( \
          SELECT e.position, e.event_count, \
                 sum(e.event_count) OVER (ORDER BY e.position) AS running \
          FROM c CROSS JOIN LATERAL ( \
-             SELECT position, event_count FROM horsies.horsies_feed_events \
+             SELECT position, event_count FROM perennial.perennial_feed_events \
              WHERE position >= $2 AND NOT (c.dropped_below > $2) \
              ORDER BY position LIMIT $3) e) \
      SELECT (SELECT reader_id FROM rd) AS reader_id, c.dropped_below, c.next_position, \
@@ -713,7 +713,7 @@ static READ_WINDOW: TypedStatement = TypedStatement::new(
      LEFT JOIN c ON true \
      LEFT JOIN LATERAL ( \
          SELECT e.position, e.sequenced_at, e.event_count, e.events \
-         FROM w JOIN horsies.horsies_feed_events e ON e.position = w.position \
+         FROM w JOIN perennial.perennial_feed_events e ON e.position = w.position \
          WHERE w.running - w.event_count < $4) g ON true \
      ORDER BY g.position",
     &[
@@ -726,8 +726,8 @@ static READ_WINDOW: TypedStatement = TypedStatement::new(
 
 static SAVE_POSITION: TypedStatement = TypedStatement::new(
     "feed_save_reader_position",
-    "UPDATE horsies.horsies_feed_readers \
-     SET position = $2, moved_at = horsies.horsies_now() \
+    "UPDATE perennial.perennial_feed_readers \
+     SET position = $2, moved_at = perennial.perennial_now() \
      WHERE reader_id = $1 AND position < $2",
     &[ParameterType::Int4, ParameterType::Int8],
 );

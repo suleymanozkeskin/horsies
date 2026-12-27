@@ -20,8 +20,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     Completed,
     Err,
     Execution,
@@ -64,7 +64,7 @@ class RefundChoice(Enum):
     REFUSE = 'refuse'
 
 
-@horsies.signal('refund_decision', buffer_limit=1)
+@perennial.signal('refund_decision', buffer_limit=1)
 @dataclass(frozen=True)
 class RefundDecision(Signal):
     """The decision about one refund. A run takes one."""
@@ -72,7 +72,7 @@ class RefundDecision(Signal):
     choice: RefundChoice
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'fraud_review',
     version=1,
     execution=Execution.SHARED,

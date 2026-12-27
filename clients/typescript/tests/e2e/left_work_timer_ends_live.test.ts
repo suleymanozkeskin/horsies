@@ -10,8 +10,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry, type TaskDefinition } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, type TaskDefinition } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -48,7 +48,7 @@ const MANY_TIMERS = 9_000;
 const TURNS_AFTER_RETURN = [2, 8, 40] as const;
 
 const SCRIPT = [
-  `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+  `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
   `const options = { execution: "SHARED_ASYNC", timeout: Duration.seconds(40), cancelGrace: Duration.seconds(8), retry: Retry.none(), retention: Retention.days(1) };`,
   `const endsTimer = defineTask({ name: "ends_its_timer", input: h.string(), output: h.string(), ...options });`,
   `const marks = defineTask({ name: "marks_its_timer", input: h.string(), output: h.string(), ...options });`,
@@ -102,8 +102,8 @@ const SCRIPT = [
   // The cancel rounds come 1.0, 1.1 and 1.2 s after the return: the loop takes no stop call of a round before the last one.
   `  implement(holds, async () => { await left; await sleep(900); const until = performance.now() + 700; while (performance.now() < until) { /* hold the loop */ } await sleep(3_000); return ok("finished"); }),`,
   `] });`,
-  `const created = Horsies.create(definitions, {`,
-  `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+  `const created = Perennial.create(definitions, {`,
+  `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
   `  worker: { name: "left-timer-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) } },`,
   `});`,
   `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
@@ -112,8 +112,8 @@ const SCRIPT = [
   "",
 ].join("\n");
 
-async function withTimerWorker(runtime: string, runtimePath: string, body: (app: Horsies) => Promise<void>): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-left-timers-"));
+async function withTimerWorker(runtime: string, runtimePath: string, body: (app: Perennial) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-left-timers-"));
 
   try {
     await withTempDatabase(`left_timers_${runtime}`, async (databaseUrl) => {
@@ -123,7 +123,7 @@ async function withTimerWorker(runtime: string, runtimePath: string, body: (app:
 
       const worker = spawnWorker([scriptPath], databaseUrl, {}, runtimePath);
 
-      const created = Horsies.create(
+      const created = Perennial.create(
         Definitions({ tasks: [implement(ENDS_TIMER, async () => ok("")), implement(MARKS, async () => ok("")), implement(MARKED_THAT_RAN, async () => ok("")), implement(ARMS, async () => ok("")), implement(ASKS, async () => ok("")), implement(DETACHED, async () => ok("")), implement(NEIGHBOUR, async () => ok("")), implement(MANY, async () => ok("")), implement(HOLDS, async () => ok(""))] }),
         { database: { url: databaseUrl } },
       );
@@ -145,7 +145,7 @@ async function withTimerWorker(runtime: string, runtimePath: string, body: (app:
 }
 
 /** Runs `task` with the input `way`: the time from the send to the end of the run, in milliseconds. */
-async function timeOfRun(app: Horsies, task: TaskDefinition<string, string, never>, way: string): Promise<number> {
+async function timeOfRun(app: Perennial, task: TaskDefinition<string, string, never>, way: string): Promise<number> {
   const sentAt = Date.now();
   const sent = await app.send(task, way);
 

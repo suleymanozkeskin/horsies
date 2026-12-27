@@ -8,7 +8,7 @@ import os
 import pathlib
 import sys
 
-import horsies
+import perennial
 from tests.e2e.serve_programs import serve_tasks
 
 
@@ -17,10 +17,10 @@ def _names_this_process(stop_file: pathlib.Path) -> bool:
 
 
 async def main(stop_file: pathlib.Path) -> int:
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         serve_tasks.DEFINITIONS, database=serve_tasks.database(), worker=serve_tasks.build_worker()
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     async with created.value as app:
         serving = asyncio.create_task(app.serve())
         while not _names_this_process(stop_file):

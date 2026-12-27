@@ -5,14 +5,14 @@
 use std::path::Path;
 use std::time::Duration;
 
-use horsies_test_support::process::{StopEnd, TestProcess};
-use horsies_test_worker::harness::Suite;
-use horsies_test_worker::instance::{DATABASE_URL_ENV, Instance, Profile};
+use perennial_test_support::process::{StopEnd, TestProcess};
+use perennial_test_worker::harness::Suite;
+use perennial_test_worker::instance::{DATABASE_URL_ENV, Instance, Profile};
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const UNREACHABLE_DATABASE_URL: &str =
-    "postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1";
+    "postgresql://postgres@127.0.0.1:1/perennial_closed?connect_timeout=1";
 const EXIT_WAIT: Duration = Duration::from_secs(60);
 
 #[tokio::test]
@@ -25,7 +25,7 @@ async fn a_worker_that_the_database_refuses_at_start_exits_with_an_error_naming_
     let db = suite.client().await;
     let _updated = db
         .execute(
-            "UPDATE horsies.horsies_client_family SET family = 'PYTHON'",
+            "UPDATE perennial.perennial_client_family SET family = 'PYTHON'",
             &[],
         )
         .await

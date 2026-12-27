@@ -19,7 +19,7 @@ from typing import Any, Final, assert_never
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from faults.tier1.app import instance
 from faults.tier1.app.instance import app, fault_echo
 from faults.tier1.harness.compat_api import Succeeded, is_ok, send_task
@@ -72,7 +72,7 @@ CLIENT_PROXIES: Final[tuple[str, ...]] = (
     'producer-pg',
 )
 DEFAULT_FAKETIME_DIRECT_DB_URL: Final = (
-    'postgresql://horsies:horsies@pg-faketime:5432/horsies_faults'
+    'postgresql://perennial:perennial@pg-faketime:5432/perennial_faults'
     '?application_name=fault_faketime_admin'
 )
 BACKWARD_JUMP_S: Final = 15
@@ -165,7 +165,7 @@ def _claim_generations(db_url: str, task_ids: list[str]) -> tuple[int, ...]:
         with conn.cursor() as cur:
             for task_id in task_ids:
                 cur.execute(
-                    'SELECT claim_generation FROM horsies.horsies_task_run_ends WHERE task_run_id = %s::uuid',
+                    'SELECT claim_generation FROM perennial.perennial_task_run_ends WHERE task_run_id = %s::uuid',
                     (task_id,),
                 )
                 row = cur.fetchone()
@@ -179,7 +179,7 @@ def _open_claim_generation(db_url: str, task_id: str) -> int:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT claim_generation FROM horsies.horsies_attempt_queue WHERE task_run_id = %s::uuid',
+                'SELECT claim_generation FROM perennial.perennial_attempt_queue WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
             row = cur.fetchone()
@@ -195,7 +195,7 @@ def _claimed_at_epochs(db_url: str, task_ids: list[str]) -> list[float]:
             for task_id in task_ids:
                 cur.execute(
                     'SELECT EXTRACT(EPOCH FROM claimed_at)::double precision '
-                    'FROM horsies.horsies_task_run_ends WHERE task_run_id = %s::uuid',
+                    'FROM perennial.perennial_task_run_ends WHERE task_run_id = %s::uuid',
                     (task_id,),
                 )
                 row = cur.fetchone()
@@ -209,7 +209,7 @@ def _no_dead_workers(db_url: str, *, booted_after_epoch: float) -> bool:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT COUNT(*) FROM horsies.horsies_workers '
+                'SELECT COUNT(*) FROM perennial.perennial_workers '
                 'WHERE EXTRACT(EPOCH FROM booted_at) >= %s AND dead_at IS NOT NULL',
                 (booted_after_epoch,),
             )

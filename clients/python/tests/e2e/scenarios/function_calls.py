@@ -1,6 +1,6 @@
-"""How often the sessions of a scenario database called an SQL function of horsies.
+"""How often the sessions of a scenario database called an SQL function of Perennial.
 
-A write that horsies refuses changes no row, so no read of the API shows that a worker sent it. PostgreSQL counts the calls
+A write that Perennial refuses changes no row, so no read of the API shows that a worker sent it. PostgreSQL counts the calls
 of functions (`track_functions`), so a scenario can wait until the write ran before it asserts that nothing changed.
 """
 
@@ -22,7 +22,7 @@ def counted_calls(url: str, function: str) -> int:
     """The counted calls of the function `function`. A session adds its calls at its end, or after some seconds idle."""
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            "SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_user_functions WHERE schemaname = 'horsies' AND funcname = %s",
+            "SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_user_functions WHERE schemaname = 'perennial' AND funcname = %s",
             (function,),
         ).fetchone()
     assert row is not None

@@ -28,7 +28,7 @@ The program has both directions of the composition and a child that ends badly.
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "horsies";
+import { defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "perennial-engine";
 
 export const double = defineTask({
   name: "double",
@@ -57,7 +57,7 @@ import {
   ok,
   Retention,
   type WorkflowResult,
-} from "horsies";
+} from "perennial-engine";
 
 import { double } from "./tasks.ts";
 
@@ -137,7 +137,7 @@ export const reportBody = implement(report, async (ctx, input): Promise<Workflow
 `app.ts`:
 
 ```ts title="app.ts"
-import { Definitions, Duration, Horsies } from "horsies";
+import { Definitions, Duration, Perennial } from "perennial-engine";
 
 import { doubleBody } from "./tasks.ts";
 import { pipelineBody, reportBody, reviewBody } from "./workflows.ts";
@@ -147,7 +147,7 @@ export const definitions = Definitions({
   workflows: [reviewBody, pipelineBody, reportBody],
 });
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "docs-worker",
@@ -163,12 +163,12 @@ export const app = created.value;
 `producer.ts` starts `report` with the values 1, 2 and -3:
 
 ```ts title="producer.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./app.ts";
 import { report } from "./workflows.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
@@ -185,8 +185,8 @@ try {
 ```
 
 ```bash
-horsies check app.ts
-horsies worker app.ts
+perennial check app.ts
+perennial worker app.ts
 bun producer.ts
 ```
 
@@ -213,7 +213,7 @@ The value -3 ends the chain badly. The task `double` gives -6. The child `review
 - A durable-function child gives `COMPLETED`, its declared errors as themselves, or `NOT_COMPLETED`.
 - A graph child gives `COMPLETED` or `NOT_COMPLETED`. The reasons of a graph child include `END_JOIN_NOT_MET`.
 
-A node that reads the value of the child must wait for it, as for a task node (see [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/#values-and-outcomes)).
+A node that reads the value of the child must wait for it, as for a task node (see [Workflow API](/perennial/typescript/concepts/workflows/workflow-api/#values-and-outcomes)).
 
 ## A Child in a Durable Function
 
@@ -251,7 +251,7 @@ A child ends like any workflow run: `COMPLETED`, a declared error, `NOT_COMPLETE
 
 ## Next Steps
 
-- [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/)
-- [Durable Functions](/horsies/typescript/concepts/workflows/durable-functions/)
-- [Signals](/horsies/typescript/concepts/workflows/signals/)
-- [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/)
+- [Workflow API](/perennial/typescript/concepts/workflows/workflow-api/)
+- [Durable Functions](/perennial/typescript/concepts/workflows/durable-functions/)
+- [Signals](/perennial/typescript/concepts/workflows/signals/)
+- [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/)

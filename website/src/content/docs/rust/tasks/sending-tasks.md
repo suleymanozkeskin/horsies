@@ -22,11 +22,11 @@ A task type makes a call with `Task::call(input)` or `BlockingTask::call(input)`
 ```rust
 use std::time::Duration;
 
-use horsies::{Attempt, AttemptStop, Client, NoError, Reason, SendOutcome, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Client, NoError, Reason, SendOutcome, Task, TaskSpec};
 
 pub struct SendReceipt;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SendReceipt {
     const NAME: &'static str = "send_receipt";
     type Input = String;
@@ -34,7 +34,7 @@ impl Task for SendReceipt {
     type Error = NoError;
 
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(horsies::Execution::Shared, Duration::from_secs(30))
+        TaskSpec::new(perennial::Execution::Shared, Duration::from_secs(30))
     }
 
     async fn run(_attempt: Attempt, input: String) -> Result<(), AttemptStop<NoError>> {
@@ -69,9 +69,9 @@ The options are builder calls on the call:
 ```rust
 use std::time::Duration;
 
-use horsies::{Retention, StartBy, TaskCall};
+use perennial::{Retention, StartBy, TaskCall};
 
-pub fn receipt_call(order_id: String) -> TaskCall<String, (), horsies::NoError> {
+pub fn receipt_call(order_id: String) -> TaskCall<String, (), perennial::NoError> {
     SendReceipt::call(order_id)
         .delay(Duration::from_secs(300))
         .start_by(StartBy::FirstAttempt(Duration::from_secs(3_600)))
@@ -89,7 +89,7 @@ While a keyed run is open, and for `keep` after it ends, the same request gives 
 ```rust
 use std::time::Duration;
 
-use horsies::{Client, KeyedSendOutcome, Once};
+use perennial::{Client, KeyedSendOutcome, Once};
 
 pub async fn send_once(app: &Client, order_id: &str) -> String {
     let key = Once::keep(format!("receipt-{order_id}"), Duration::from_secs(24 * 3_600));
@@ -110,7 +110,7 @@ A repeat that the library makes inside one call, after a lost reply, is the same
 `app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`. The outcome is `BatchSent` with one `Sent` per item in input order (`send_batch_keyed`: `KeyedBatchSent` with one `Sent` or `AlreadySent` per item), or one `NotSent` for the whole batch: a batch commits every item or none. These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused` with its `cause`, `BatchItemKeyConflict` with the run `existing` that the key names, or `BatchItemRunLimitFull` with the `limit`.
 
 ```rust
-use horsies::{BatchSendOutcome, Client};
+use perennial::{BatchSendOutcome, Client};
 
 pub async fn send_batch_example(app: &Client, order_ids: Vec<String>) -> String {
     let calls: Vec<_> = order_ids.into_iter().map(SendReceipt::call).collect();
@@ -124,7 +124,7 @@ pub async fn send_batch_example(app: &Client, order_ids: Vec<String>) -> String 
 
 ## Lost Replies
 
-A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`, and with a key `MaybeKeyedSent`, `MaybeKeyedStarted`, `MaybeKeyedSignaled` or `MaybeKeyedRerun`; a command gives `MaybeApplied`. `maybe.reason.retry()` says the repair. A `MaybeApplied` has `SameCallReadsTheState`: the same command again is safe, and its answer says which state it found (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)).
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`, and with a key `MaybeKeyedSent`, `MaybeKeyedStarted`, `MaybeKeyedSignaled` or `MaybeKeyedRerun`; a command gives `MaybeApplied`. `maybe.reason.retry()` says the repair. A `MaybeApplied` has `SameCallReadsTheState`: the same command again is safe, and its answer says which state it found (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)).
 
 | `reason.retry()` | Repair |
 |---|---|
@@ -132,7 +132,7 @@ A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeSta
 | `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 
 ```rust
-use horsies::{Client, SendOutcome};
+use perennial::{Client, SendOutcome};
 
 pub async fn send_and_repair(app: &Client, order_id: String) -> String {
     match app.send(SendReceipt::call(order_id)).await {
@@ -162,4 +162,4 @@ The library does not resend a send on its own after a `MaybeSent`. A retry polic
 
 ## Sending from a Transaction
 
-`app.transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies database. A send or a start with no key is written in that transaction: the run exists if and only if the caller commits. Horsies never commits or rolls back for the caller. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/).
+`app.transaction(&mut connection)` wraps a driver connection that holds an open transaction on the Perennial database. A send or a start with no key is written in that transaction: the run exists if and only if the caller commits. Perennial never commits or rolls back for the caller. See [Send in Your Transaction](/perennial/rust/operations/send-in-your-transaction/).

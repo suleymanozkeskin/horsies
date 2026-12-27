@@ -69,17 +69,17 @@ const CHILD: &str = "wf.child";
 /// The time of a sleep that does not end before the clock moves.
 const AN_HOUR: Duration = Duration::from_secs(3_600);
 
-const SIGNALS: &str = "horsies_workflow_run_signals";
-const STEPS: &str = "horsies_workflow_run_steps";
-const OUTCOMES: &str = "horsies_workflow_run_step_outcomes";
-const PUBLISHED_VALUES: &str = "horsies_workflow_run_published_values";
-const EVENTS: &str = "horsies_workflow_run_events";
-const WAKE_UPS: &str = "horsies_workflow_run_wake_ups";
-const TASK_RUN_ENDS: &str = "horsies_task_run_ends";
+const SIGNALS: &str = "perennial_workflow_run_signals";
+const STEPS: &str = "perennial_workflow_run_steps";
+const OUTCOMES: &str = "perennial_workflow_run_step_outcomes";
+const PUBLISHED_VALUES: &str = "perennial_workflow_run_published_values";
+const EVENTS: &str = "perennial_workflow_run_events";
+const WAKE_UPS: &str = "perennial_workflow_run_wake_ups";
+const TASK_RUN_ENDS: &str = "perennial_task_run_ends";
 /// The first table that a wake-up reads after the row of its run.
-const VERSIONS: &str = "horsies_workflow_versions";
+const VERSIONS: &str = "perennial_workflow_versions";
 /// The table that a wake-up of a run with no graph reads after [`VERSIONS`].
-const INBOX: &str = "horsies_workflow_run_inbox";
+const INBOX: &str = "perennial_workflow_run_inbox";
 
 /// The longest time that a test waits for the wake-up to reach a locked table: far
 /// above the time of the few statements before it.
@@ -329,7 +329,7 @@ async fn wake_up_that_loses_its_run_before_it_reads(
     dropper
         .batch_execute(&format!(
             "BEGIN; SET LOCAL lock_timeout = {}; \
-             LOCK TABLE horsies.{table} IN ACCESS EXCLUSIVE MODE",
+             LOCK TABLE perennial.{table} IN ACCESS EXCLUSIVE MODE",
             LOCK_WAIT_LIMIT.as_millis()
         ))
         .await
@@ -753,7 +753,7 @@ async fn a_cancelled_child_with_no_events_leaf_answers_that_the_run_is_absent() 
         Ok(sleeps(GraphTimerTarget::after_duration(AN_HOUR)))
     });
     let run = built_run(&h).await;
-    let children = "SELECT id FROM horsies.horsies_workflow_runs \
+    let children = "SELECT id FROM perennial.perennial_workflow_runs \
                     WHERE parent_workflow_run_id = $1";
     let child = h.db.client().query_one(children, &[&run]).await;
     let child: Uuid = child.expect("the one child of the run").get(0);
@@ -783,7 +783,7 @@ async fn a_node_that_binds_a_cancel_cause_whose_leaf_is_gone_answers_that_the_ru
     let h = harness_of(binds_the_outcome_of_the_first_task).await;
     let run = built_run(&h).await;
     run_one_task(&h, TaskHandlerOutcome::ok_bytes(b"1".to_vec())).await;
-    let says_cancelled = "UPDATE horsies.horsies_workflow_run_inbox SET outcome_kind = 3 \
+    let says_cancelled = "UPDATE perennial.perennial_workflow_run_inbox SET outcome_kind = 3 \
                           WHERE workflow_run_id = $1 AND kind = 1";
     let changed = h.db.client().execute(says_cancelled, &[&run]).await;
     assert_eq!(changed.expect("change the item of the end"), 1);
@@ -886,7 +886,7 @@ async fn a_repeated_step_end_with_no_events_leaf_answers_that_the_run_is_absent(
     let ended = h.claim_and_begin_one_task().await.expect("one task");
     let output = TaskHandlerOutcome::ok_bytes(b"1".to_vec());
     h.finish_running_attempt(&ended, output, None).await;
-    let step_of_the_end = "SELECT step_seq FROM horsies.horsies_workflow_run_inbox \
+    let step_of_the_end = "SELECT step_seq FROM perennial.perennial_workflow_run_inbox \
                            WHERE workflow_run_id = $1 AND kind = 1";
     let item = h.db.client().query_one(step_of_the_end, &[&run]).await;
     let step_seq: i32 = item.expect("the one item of the end").get(0);
@@ -921,7 +921,7 @@ async fn a_released_child_with_no_events_leaf_answers_that_the_run_is_absent() {
 }
 
 /// One task failed while the other one runs, so the slice moves the run to its ending.
-/// `horsies_enter_workflow_ending` looks for the leaf of the events, and raises an
+/// `perennial_enter_workflow_ending` looks for the leaf of the events, and raises an
 /// exception of its own when it is gone.
 #[tokio::test]
 async fn a_run_that_enters_its_ending_with_no_events_leaf_answers_that_the_run_is_absent() {
@@ -937,7 +937,7 @@ async fn a_run_that_enters_its_ending_with_no_events_leaf_answers_that_the_run_i
     h.teardown().await;
 }
 
-/// The task ended, and with it the run. `horsies_end_workflow_run` raises an exception for
+/// The task ended, and with it the run. `perennial_end_workflow_run` raises an exception for
 /// the missing leaf of the events.
 #[tokio::test]
 async fn the_end_of_a_run_with_no_events_leaf_answers_that_the_run_is_absent() {
@@ -969,7 +969,7 @@ async fn the_end_of_a_run_with_no_wake_ups_leaf_answers_that_the_run_is_absent()
 }
 
 /// The builder of the app fails, which quarantines the run in a transaction of its own.
-/// `horsies_quarantine_workflow_run` raises an exception for the missing leaf of the
+/// `perennial_quarantine_workflow_run` raises an exception for the missing leaf of the
 /// wake-up records.
 #[tokio::test]
 async fn a_quarantine_with_no_wake_ups_leaf_answers_that_the_run_is_absent() {
@@ -1041,7 +1041,7 @@ async fn a_payload_published_with_no_published_values_leaf_answers_that_the_run_
 // ---------------------------------------------------------------------------
 
 /// The run is cancelled while its queued task has not begun. The window of its
-/// `horsies_task_run_ends` leaf is no longer covered by maintenance and the
+/// `perennial_task_run_ends` leaf is no longer covered by maintenance and the
 /// leaf is gone: the drain rolls back and answers that the run is absent
 /// instead of waiting for its inbox with no end.
 #[tokio::test]
@@ -1062,7 +1062,7 @@ async fn a_graph_drain_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_
 }
 
 /// The run is cancelled while its queued task has not begun, and today's
-/// `horsies_task_run_ends` leaf is missing in a window that maintenance covers:
+/// `perennial_task_run_ends` leaf is missing in a window that maintenance covers:
 /// the drain re-arms with a due time instead of answering absent or waiting
 /// forever for its inbox, and ends the run cancelled once maintenance creates
 /// the leaf.

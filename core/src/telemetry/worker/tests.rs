@@ -824,7 +824,7 @@ fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> Reape
     report
 }
 
-/// Each of the 17 steps counts under `horsies.recovery.pass.failures` with
+/// Each of the 17 steps counts under `perennial.recovery.pass.failures` with
 /// the label of its own name, once for each pass in which it failed.
 #[test]
 fn each_failed_step_counts_under_the_label_of_its_name() {
@@ -1135,7 +1135,7 @@ fn a_relay_pass_counts_each_result_that_handled_a_command() {
 
     watched
         .telemetry
-        .relay_pass(RelaySource::HorsiesDatabase, &report);
+        .relay_pass(RelaySource::PerennialDatabase, &report);
     watched
         .telemetry
         .relay_pass(RelaySource::AppDatabase, &RelayPassReport::default());
@@ -1143,8 +1143,8 @@ fn a_relay_pass_counts_each_result_that_handled_a_command() {
     assert_eq!(
         counter_of(&watched, MetricId::RelayCommands),
         vec![
-            (texts(&["horsies_database", "applied"]), 4),
-            (texts(&["horsies_database", "replayed"]), 1),
+            (texts(&["perennial_database", "applied"]), 4),
+            (texts(&["perennial_database", "replayed"]), 1),
         ]
     );
     assert_eq!(
@@ -1185,7 +1185,7 @@ fn a_relayed_command_that_ran_out_of_its_time_counts_as_deferred() {
 
 /// A stopped attempt (outcome `CANCELLED`) has no error code, whatever code
 /// its end carries: a code of the stop (`TASK_CANCELLED`) never becomes a
-/// label value of `horsies.task.attempts`.
+/// label value of `perennial.task.attempts`.
 #[test]
 fn an_attempt_with_the_outcome_cancelled_always_counts_with_the_empty_error_code() {
     let watched = declaring_telemetry();
@@ -1211,7 +1211,7 @@ fn an_attempt_with_the_outcome_cancelled_always_counts_with_the_empty_error_code
     );
 }
 
-/// A retry has a cause: `horsies.task.retries` never holds the empty text.
+/// A retry has a cause: `perennial.task.retries` never holds the empty text.
 /// An end with no code that schedules a retry counts under `undeclared`.
 #[test]
 fn a_retry_never_counts_with_the_empty_error_code() {

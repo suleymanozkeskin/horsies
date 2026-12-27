@@ -5,8 +5,8 @@ setup, cleanup, ``pg_stat_activity`` fault checks, external fenced table
 inspection, and post-test SQL invariant checks are unaffected by proxy faults
 on worker or producer paths.
 
-Task/workflow waiting and attempt/status inspection use public ``Horsies``
-handles and ``horsies.monitoring`` in ``public_api.py`` — this module holds no
+Task/workflow waiting and attempt/status inspection use public ``Perennial``
+handles and ``perennial.monitoring`` in ``public_api.py`` — this module holds no
 custom decoders of internal columns and no wait helpers.
 """
 
@@ -313,48 +313,48 @@ def ensure_external_tables(db_url: str) -> None:
 
 
 def truncate_all(db_url: str) -> None:
-    """Truncate Horsies runtime/history tables and external fault tables between tests."""
+    """Truncate Perennial runtime/history tables and external fault tables between tests."""
     with psycopg.connect(db_url, autocommit=False) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT to_regnamespace('horsies') IS NOT NULL")
+            cur.execute("SELECT to_regnamespace('perennial') IS NOT NULL")
             row = cur.fetchone()
             if row is None or not bool(row[0]):
                 return
             cur.execute(
                 """
                 TRUNCATE
-                    horsies.horsies_attempt_queue,
-                    horsies.horsies_task_runs,
-                    horsies.horsies_task_run_ends,
-                    horsies.horsies_task_run_superseded_attempts,
-                    horsies.horsies_task_run_output,
-                    horsies.horsies_task_run_published_values,
-                    horsies.horsies_attempt_drain_releases,
-                    horsies.horsies_workflow_runs,
-                    horsies.horsies_workflow_run_events,
-                    horsies.horsies_workflow_run_steps,
-                    horsies.horsies_workflow_run_step_outcomes,
-                    horsies.horsies_workflow_run_ready_steps,
-                    horsies.horsies_workflow_run_wake_ups,
-                    horsies.horsies_workflow_run_signals,
-                    horsies.horsies_workflow_run_signal_replies,
-                    horsies.horsies_workflow_run_inbox,
-                    horsies.horsies_workflow_run_open_waits,
-                    horsies.horsies_workflow_run_published_values,
-                    horsies.horsies_workflow_run_quarantines,
-                    horsies.horsies_workflow_run_wait_answers,
-                    horsies.horsies_run_change_notices,
-                    horsies.horsies_run_change_waiters,
-                    horsies.horsies_wake_up_queue,
-                    horsies.horsies_schedule_state,
-                    horsies.horsies_schedule_fire_refusals,
-                    horsies.horsies_workers,
-                    horsies.horsies_worker_states,
-                    horsies.horsies_worker_workflow_versions,
-                    horsies.horsies_idempotency_keys,
-                    horsies.horsies_caller_commands,
-                    horsies.horsies_operator_commands,
-                    horsies.horsies_child_process_incidents,
+                    perennial.perennial_attempt_queue,
+                    perennial.perennial_task_runs,
+                    perennial.perennial_task_run_ends,
+                    perennial.perennial_task_run_superseded_attempts,
+                    perennial.perennial_task_run_output,
+                    perennial.perennial_task_run_published_values,
+                    perennial.perennial_attempt_drain_releases,
+                    perennial.perennial_workflow_runs,
+                    perennial.perennial_workflow_run_events,
+                    perennial.perennial_workflow_run_steps,
+                    perennial.perennial_workflow_run_step_outcomes,
+                    perennial.perennial_workflow_run_ready_steps,
+                    perennial.perennial_workflow_run_wake_ups,
+                    perennial.perennial_workflow_run_signals,
+                    perennial.perennial_workflow_run_signal_replies,
+                    perennial.perennial_workflow_run_inbox,
+                    perennial.perennial_workflow_run_open_waits,
+                    perennial.perennial_workflow_run_published_values,
+                    perennial.perennial_workflow_run_quarantines,
+                    perennial.perennial_workflow_run_wait_answers,
+                    perennial.perennial_run_change_notices,
+                    perennial.perennial_run_change_waiters,
+                    perennial.perennial_wake_up_queue,
+                    perennial.perennial_schedule_state,
+                    perennial.perennial_schedule_fire_refusals,
+                    perennial.perennial_workers,
+                    perennial.perennial_worker_states,
+                    perennial.perennial_worker_workflow_versions,
+                    perennial.perennial_idempotency_keys,
+                    perennial.perennial_caller_commands,
+                    perennial.perennial_operator_commands,
+                    perennial.perennial_child_process_incidents,
                     fault_fenced_state,
                     fault_fenced_committed,
                     fault_fenced_refusals,
@@ -373,11 +373,11 @@ def _db_uuid_text(value: object) -> str:
 
 
 def fetch_live_finalizing_at_set(db_url: str, *, task_id: object) -> bool:
-    """Return whether the task run still has a live entry in ``horsies_attempt_queue``."""
+    """Return whether the task run still has a live entry in ``perennial_attempt_queue``."""
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = %s::uuid)',
+                'SELECT EXISTS (SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = %s::uuid)',
                 (_db_uuid_text(task_id),),
             )
             row = cur.fetchone()
@@ -505,7 +505,7 @@ def fetch_worker_beat_state_on_connection(
                    EXTRACT(EPOCH FROM dead_at)::double precision AS dead_at_epoch,
                    EXTRACT(EPOCH FROM stopped_at)::double precision AS stopped_at_epoch,
                    EXTRACT(EPOCH FROM clock_timestamp())::double precision AS read_at_epoch
-            FROM horsies.horsies_workers
+            FROM perennial.perennial_workers
             WHERE hostname = %s
             ORDER BY booted_at DESC, worker_id DESC
             LIMIT 1
@@ -539,13 +539,13 @@ def fetch_worker_beat_state(db_url: str, *, hostname: str) -> dict[str, Any]:
 
 
 def list_live_worker_liveness_rows(db_url: str) -> list[tuple[str, str]]:
-    """Return ``(worker_id, application_name)`` for every live worker in ``horsies_workers``."""
+    """Return ``(worker_id, application_name)`` for every live worker in ``perennial_workers``."""
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT w.worker_id, COALESCE(a.application_name, w.process_name)
-                FROM horsies.horsies_workers w
+                FROM perennial.perennial_workers w
                 LEFT JOIN pg_stat_activity a ON a.pid = w.pid
                 WHERE w.dead_at IS NULL
                   AND w.stopped_at IS NULL
@@ -592,13 +592,13 @@ def read_attempt_records(db_url: str, task_ids: Sequence[str]) -> list[str]:
     A failed read gives one text that says why: a diagnostic never changes the outcome of a row.
     """
     query = """
-        SELECT 'superseded attempt ' || to_jsonb(a)::text FROM horsies.horsies_task_run_superseded_attempts a
+        SELECT 'superseded attempt ' || to_jsonb(a)::text FROM perennial.perennial_task_run_superseded_attempts a
         WHERE a.task_run_id::text = ANY(%(ids)s)
         UNION ALL
-        SELECT 'open attempt ' || to_jsonb(q)::text FROM horsies.horsies_attempt_queue q
+        SELECT 'open attempt ' || to_jsonb(q)::text FROM perennial.perennial_attempt_queue q
         WHERE q.task_run_id::text = ANY(%(ids)s)
         UNION ALL
-        SELECT 'run end ' || to_jsonb(e)::text FROM horsies.horsies_task_run_ends e
+        SELECT 'run end ' || to_jsonb(e)::text FROM perennial.perennial_task_run_ends e
         WHERE e.task_run_id::text = ANY(%(ids)s)
     """
     try:
@@ -629,10 +629,10 @@ def read_wake_up_entry(db_url: str, workflow_id: str) -> WakeUpEntry | None:
             SELECT q.worker_id,
                    COALESCE(r.wake_up_state = 2 AND r.wake_up_generation = q.claim_generation, false),
                    EXTRACT(EPOCH FROM greatest(q.claimed_at, w.alive_at) + w.claim_lease)::double precision
-            FROM horsies.horsies_wake_up_queue q
-            JOIN horsies.horsies_workflow_runs r
+            FROM perennial.perennial_wake_up_queue q
+            JOIN perennial.perennial_workflow_runs r
               ON r.id = q.workflow_run_id AND r.retention_class_id = q.retention_class_id
-            LEFT JOIN horsies.horsies_workers w ON w.worker_id = q.worker_id
+            LEFT JOIN perennial.perennial_workers w ON w.worker_id = q.worker_id
             WHERE q.workflow_run_id = %s::uuid
             """,
             (_db_uuid_text(workflow_id),),
@@ -650,14 +650,14 @@ def read_worker_dead_at(db_url: str, worker_id: int) -> float | None:
     """When a reaper declared the worker dead (epoch seconds, database clock), or None."""
     with psycopg.connect(db_url, autocommit=True) as conn:
         row = conn.execute(
-            'SELECT EXTRACT(EPOCH FROM dead_at)::double precision FROM horsies.horsies_workers WHERE worker_id = %s',
+            'SELECT EXTRACT(EPOCH FROM dead_at)::double precision FROM perennial.perennial_workers WHERE worker_id = %s',
             (worker_id,),
         ).fetchone()
     return None if row is None or row[0] is None else float(row[0])
 
 
 def fetch_phase2_pending_count(db_url: str, workflow_ids: Sequence[str]) -> int:
-    """Count pending wake-up queue rows for ``workflow_ids`` in ``horsies_wake_up_queue``."""
+    """Count pending wake-up queue rows for ``workflow_ids`` in ``perennial_wake_up_queue``."""
     if not workflow_ids:
         return 0
     with psycopg.connect(db_url, autocommit=True) as conn:
@@ -665,7 +665,7 @@ def fetch_phase2_pending_count(db_url: str, workflow_ids: Sequence[str]) -> int:
             cur.execute(
                 """
                 SELECT COUNT(*)
-                FROM horsies.horsies_wake_up_queue
+                FROM perennial.perennial_wake_up_queue
                 WHERE workflow_run_id = ANY(%s::uuid[])
                 """,
                 ([_db_uuid_text(item) for item in workflow_ids],),

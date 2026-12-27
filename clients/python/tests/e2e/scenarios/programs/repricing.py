@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     GATED_BODY_TIMEOUT,
@@ -49,7 +49,7 @@ WAIT_WINDOW: Final = timedelta(minutes=10)
 ISOLATED_PROCESSES: Final = 4
 SEATS_PER_SHARED_PROCESS: Final = 8
 
-LIMIT: Final = horsies.RunLimit(LIMIT_NAME, initial_max_open=LIMIT_MAX_OPEN, when_full=horsies.WhenFull.WAIT)
+LIMIT: Final = perennial.RunLimit(LIMIT_NAME, initial_max_open=LIMIT_MAX_OPEN, when_full=perennial.WhenFull.WAIT)
 
 
 @dataclass(frozen=True)
@@ -87,81 +87,81 @@ class Repriced:
     stopped: int
 
 
-def _stop_requested(attempt: horsies.Attempt | horsies.AsyncAttempt) -> bool:
-    return isinstance(attempt.stop_request(), horsies.StopRequested)
+def _stop_requested(attempt: perennial.Attempt | perennial.AsyncAttempt) -> bool:
+    return isinstance(attempt.stop_request(), perennial.StopRequested)
 
 
-def _price(facts: ledger.AttemptFacts, value: PriceIn) -> horsies.TaskResult[Price]:
+def _price(facts: ledger.AttemptFacts, value: PriceIn) -> perennial.TaskResult[Price]:
     ledger.record_start('price', str(value.sku), facts)
     if value.gated:
         closed = ledger.wait_gate(PRICE_GATE)
         if closed is not None:
             raise RuntimeError(f'price {value.sku}: the gate {closed.gate} was never opened')
     ledger.apply_effect('price', str(value.sku), facts)
-    return horsies.Ok(Price(sku=value.sku))
+    return perennial.Ok(Price(sku=value.sku))
 
 
 def _probe(
     facts: ledger.AttemptFacts, value: ProbeIn, stop_requested: Callable[[], bool]
-) -> horsies.TaskResult[Probe]:
+) -> perennial.TaskResult[Probe]:
     ledger.record_start('probe', str(value.region), facts)
     if value.hold:
         closed = ledger.wait_gate_or_stop(PROBE_HOLD_GATE, stop_requested)
         match closed:
             case ledger.GateStopped():
-                return horsies.Ok(Probe(region=value.region))
+                return perennial.Ok(Probe(region=value.region))
             case ledger.GateTimedOut():
                 raise RuntimeError(f'probe {value.region}: the gate {closed.gate} was never opened')
             case None:
                 pass
     ledger.apply_effect('probe', str(value.region), facts)
-    return horsies.Ok(Probe(region=value.region))
+    return perennial.Ok(Probe(region=value.region))
 
 
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    reprice: horsies.DurableFunction[RepriceIn, Repriced, Any]
-    price_sku: horsies.Task[PriceIn, Price, Any]
-    probe: horsies.Task[ProbeIn, Probe, Any]
+    definitions: perennial.Definitions
+    reprice: perennial.DurableFunction[RepriceIn, Repriced, Any]
+    price_sku: perennial.Task[PriceIn, Price, Any]
+    probe: perennial.Task[ProbeIn, Probe, Any]
 
 
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
-    price_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    price_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
     per_creating_run = LIMIT.per_creating_run()
 
     if mode.blocking:
 
-        @horsies.task('dur03_price_sku', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=price_retry, run_limit=per_creating_run)
-        def price_sku(attempt: horsies.Attempt, value: PriceIn) -> horsies.TaskResult[Price]:
+        @perennial.task('dur03_price_sku', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=price_retry, run_limit=per_creating_run)
+        def price_sku(attempt: perennial.Attempt, value: PriceIn) -> perennial.TaskResult[Price]:
             return _price(facts_of(attempt), value)
 
-        @horsies.task('dur03_probe', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        def probe(attempt: horsies.Attempt, value: ProbeIn) -> horsies.TaskResult[Probe]:
+        @perennial.task('dur03_probe', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        def probe(attempt: perennial.Attempt, value: ProbeIn) -> perennial.TaskResult[Probe]:
             return _probe(facts_of(attempt), value, lambda: _stop_requested(attempt))
 
     else:
 
-        @horsies.task('dur03_price_sku', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=price_retry, run_limit=per_creating_run)
-        async def price_sku(attempt: horsies.AsyncAttempt, value: PriceIn) -> horsies.TaskResult[Price]:
+        @perennial.task('dur03_price_sku', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=price_retry, run_limit=per_creating_run)
+        async def price_sku(attempt: perennial.AsyncAttempt, value: PriceIn) -> perennial.TaskResult[Price]:
             return await asyncio.to_thread(_price, facts_of(attempt), value)
 
-        @horsies.task('dur03_probe', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        async def probe(attempt: horsies.AsyncAttempt, value: ProbeIn) -> horsies.TaskResult[Probe]:
+        @perennial.task('dur03_probe', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        async def probe(attempt: perennial.AsyncAttempt, value: ProbeIn) -> perennial.TaskResult[Probe]:
             return await asyncio.to_thread(_probe, facts_of(attempt), value, lambda: _stop_requested(attempt))
 
     if mode.blocking:
 
-        @horsies.durable_function('dur03_reprice', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        def reprice(ctx: horsies.WorkflowContext, value: RepriceIn) -> horsies.WorkflowResult[Repriced]:
+        @perennial.durable_function('dur03_reprice', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def reprice(ctx: perennial.WorkflowContext, value: RepriceIn) -> perennial.WorkflowResult[Repriced]:
             priced = [ctx.start_step(price_sku, PriceIn(sku=n, gated=n < value.gated)) for n in range(value.skus)]
             match ctx.wait_all_list(priced):
                 case tuple() as outcomes:
                     for outcome in outcomes:
-                        if not isinstance(outcome, horsies.Completed):
+                        if not isinstance(outcome, perennial.Completed):
                             return outcome
             open_probes = [
                 ctx.start_step(probe, ProbeIn(region=region, hold=region >= PROBES_NEEDED)) for region in range(PROBE_REGIONS)
@@ -169,23 +169,23 @@ def program(mode: Mode) -> Program:
             completed = 0
             while completed < PROBES_NEEDED:
                 answer = ctx.wait_first_list(open_probes, until=WAIT_WINDOW)
-                if isinstance(answer, horsies.TimeReached):
+                if isinstance(answer, perennial.TimeReached):
                     raise AssertionError('no probe ended within the wait window')
-                if isinstance(answer.answer, horsies.Completed):
+                if isinstance(answer.answer, perennial.Completed):
                     completed += 1
                 open_probes.pop(answer.index)
             ctx.stop_steps(*open_probes)
-            return horsies.Ok(Repriced(count=value.skus, probes=completed, stopped=len(open_probes)))
+            return perennial.Ok(Repriced(count=value.skus, probes=completed, stopped=len(open_probes)))
 
     else:
 
-        @horsies.durable_function('dur03_reprice', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        async def reprice(ctx: horsies.AsyncWorkflowContext, value: RepriceIn) -> horsies.WorkflowResult[Repriced]:
+        @perennial.durable_function('dur03_reprice', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        async def reprice(ctx: perennial.AsyncWorkflowContext, value: RepriceIn) -> perennial.WorkflowResult[Repriced]:
             priced = [await ctx.start_step(price_sku, PriceIn(sku=n, gated=n < value.gated)) for n in range(value.skus)]
             match await ctx.wait_all_list(priced):
                 case tuple() as outcomes:
                     for outcome in outcomes:
-                        if not isinstance(outcome, horsies.Completed):
+                        if not isinstance(outcome, perennial.Completed):
                             return outcome
             open_probes = [
                 await ctx.start_step(probe, ProbeIn(region=region, hold=region >= PROBES_NEEDED))
@@ -194,24 +194,24 @@ def program(mode: Mode) -> Program:
             completed = 0
             while completed < PROBES_NEEDED:
                 answer = await ctx.wait_first_list(open_probes, until=WAIT_WINDOW)
-                if isinstance(answer, horsies.TimeReached):
+                if isinstance(answer, perennial.TimeReached):
                     raise AssertionError('no probe ended within the wait window')
-                if isinstance(answer.answer, horsies.Completed):
+                if isinstance(answer.answer, perennial.Completed):
                     completed += 1
                 open_probes.pop(answer.index)
             await ctx.stop_steps(*open_probes)
-            return horsies.Ok(Repriced(count=value.skus, probes=completed, stopped=len(open_probes)))
+            return perennial.Ok(Repriced(count=value.skus, probes=completed, stopped=len(open_probes)))
 
-    definitions = horsies.Definitions(tasks=(price_sku, probe), workflows=(reprice,))
+    definitions = perennial.Definitions(tasks=(price_sku, probe), workflows=(reprice,))
     return Program(mode=mode, definitions=definitions, reprice=reprice, price_sku=price_sku, probe=probe)
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'dur03-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async, shared_thread)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

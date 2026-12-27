@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, HorsiesError, Patch, Queue, Retention,
+use perennial::{
+    DurableFunction, DurableFunctionSpec, Execution, Patch, PerennialError, Queue, Retention,
     RunStop, StepError, Task, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
@@ -19,11 +19,11 @@ const ROUTE_DEADLINE: Duration = Duration::from_secs(7 * 86_400);
 
 /// What happened to the shipment. A step that did not complete (a system failure, a cancel, a deadline) is not here:
 /// it ends the run as failed with that step as its typed cause.
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum RouteShipmentError {
-    #[horsies(code = "SHIPMENT_REJECTED")]
+    #[perennial(code = "SHIPMENT_REJECTED")]
     ShipmentRejected { step: String, detail: String },
-    #[horsies(code = "PARTNER_UNAVAILABLE")]
+    #[perennial(code = "PARTNER_UNAVAILABLE")]
     PartnerUnavailable { step: String, message: String },
 }
 
@@ -98,7 +98,7 @@ async fn run_hub_dispatch(
 /// - New v1 runs take `patch_applies(..) == true` (`ClearCustoms`, then `BookCarrier`).
 pub struct RouteShipmentV1;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for RouteShipmentV1 {
     const NAME: &'static str = "logistics.route_shipment";
     const VERSION: u16 = 1;
@@ -148,7 +148,7 @@ impl DurableFunction for RouteShipmentV1 {
 /// Clean v2 for new runs and for open runs moved with `move_to_version`.
 pub struct RouteShipmentV2;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for RouteShipmentV2 {
     const NAME: &'static str = "logistics.route_shipment";
     const VERSION: u16 = 2;

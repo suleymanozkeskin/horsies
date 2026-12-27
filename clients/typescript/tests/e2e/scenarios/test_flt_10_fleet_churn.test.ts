@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -89,7 +89,7 @@ async function waitRecovered(url: string, victimPids: ReadonlySet<number>, what:
 }
 
 async function checkBounds(
-  app: H.Horsies,
+  app: H.Perennial,
   roots: ReadonlyMap<string, H.DurableRunRef<fc.ChurnIn, fc.ChurnOut, never>>,
 ): Promise<void> {
   const running = await app.ops.listRuns(H.RunFilter.openTaskRuns({ states: ["RUNNING"] }), {
@@ -332,9 +332,9 @@ describe("FLT-10 fleet churn", () => {
                 continue;
               }
 
-              assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${key}: ${JSON.stringify(attempt)}`);
+              assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", `${key}: ${JSON.stringify(attempt)}`);
 
-              if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+              if (attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
                 assert.equal(attempt.end.code, "ATTEMPT_LOST_WITH_WORKER", `${key}: ${JSON.stringify(attempt)}`);
                 assert.equal(attempt.end.endedBy, "RECOVERY", `${key}: ${JSON.stringify(attempt)}`);
               }

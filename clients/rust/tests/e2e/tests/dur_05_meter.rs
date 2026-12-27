@@ -1,24 +1,24 @@
 //! Scenario DUR-05 (durable): a meter rolls into a new segment on version 2 through a kill, and a greedy run
 //! quarantines.
 
-use horsies::{
+use perennial::{
     CommandOutcome, DurableRunRef, KeyedSignalOutcome, NoError, QuarantineReason, RunEndKind,
     RunningSteps, SignalDelivery, StartOutcome, StateChangeCause, StepKind, WaitError,
     WakeUpEndCode, WorkflowRunEvent, WorkflowRunQuarantinedCode, WorkflowRunState,
     sets::{DurableRunEndReason, WorkflowRunEndFailure},
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::programs::meter::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::programs::meter::{
     self as program, DEFAULT_SEGMENT_STEPS, GREEDY_SEGMENT_STEPS, GREEDY_STEPS, GreedyIn,
     GreedyOut, MeterIn, MeterOut, PROBE_SLEEP, ProbeIn, ProbeOut, ROLL_GATE, TOTAL_USAGES, USAGE,
     Usage,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 use std::collections::{BTreeMap, BTreeSet};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
@@ -40,7 +40,7 @@ fn expected_total_cents() -> i64 {
 
 /// Start a greedy run and wait until it is quarantined SEGMENT_FULL, with its fifth recorded value as its last step.
 async fn segment_full_run(
-    app: &horsies::Client,
+    app: &perennial::Client,
     mode: Mode,
     name: &str,
 ) -> DurableRunRef<GreedyIn, GreedyOut, NoError> {
@@ -321,7 +321,7 @@ async fn scenario(mode: Mode) {
             .collect::<Vec<_>>(),
     )
     .await;
-    invariants::check_origin(&app, &run, &horsies::Origin::SentByCaller).await;
+    invariants::check_origin(&app, &run, &perennial::Origin::SentByCaller).await;
 
     // Two greedy runs ignore their segment size: each is quarantined SEGMENT_FULL after its fifth step. The operator
     // cancels one and fails the other.
@@ -395,7 +395,7 @@ async fn scenario(mode: Mode) {
 
 async fn probe_end(
     mode: Mode,
-) -> Result<ProbeOut, WaitError<horsies::NoError, DurableRunEndReason>> {
+) -> Result<ProbeOut, WaitError<perennial::NoError, DurableRunEndReason>> {
     let mut scenario = Scenario::start(WORKER, "dur05probe")
         .await
         .expect("the scenario starts");

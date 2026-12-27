@@ -3,8 +3,8 @@
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from horsies import AsyncHorsies, Schedule, SchedulePattern
-from horsies.sets import ScheduleCreateOutcome
+from perennial import AsyncPerennial, Schedule, SchedulePattern
+from perennial.sets import ScheduleCreateOutcome
 
 from billing.shared import DunningSweepInput, ReconcileInput
 from billing.tasks.payments import sweep_overdue_invoices
@@ -32,7 +32,7 @@ HOURLY_DUNNING_SWEEP = Schedule(
 
 
 async def enable_tenant_reconcile(
-    app: AsyncHorsies, tenant_id: str, account_ids: tuple[str, ...]
+    app: AsyncPerennial, tenant_id: str, account_ids: tuple[str, ...]
 ) -> ScheduleCreateOutcome:
     """Creates the nightly reconciliation schedule of one tenant (owned by data). The caller matches the outcome."""
     # The name acts as the key of the call: the same create again gives ScheduleAlreadyCreated, and a name with another

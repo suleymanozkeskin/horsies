@@ -125,7 +125,7 @@ async fn make_due(h: &GraphTestHarness, schedule_name_id: i32, at: DateTime<Utc>
     let client = crate::test_support::connect(h.db.url()).await;
     let changed = client
         .execute(
-            "UPDATE horsies.horsies_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
+            "UPDATE perennial.perennial_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
             &[&schedule_name_id, &at],
         )
         .await
@@ -153,7 +153,7 @@ async fn fire_facts(h: &GraphTestHarness, run: Uuid) -> FireFacts {
     let row = client
         .query_one(
             "SELECT origin, schedule_name_id, fired_by, fire_command_id, skipped_before \
-             FROM horsies.horsies_workflow_runs WHERE id = $1",
+             FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -443,7 +443,7 @@ async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires
     let client = crate::test_support::connect(h.db.url()).await;
     let refusals: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_schedule_fire_refusals \
+            "SELECT count(*) FROM perennial.perennial_schedule_fire_refusals \
              WHERE schedule_name_id = $1 AND fire_time = $2 AND refusal_cause = 5",
             &[&schedule, &fire_time],
         )
@@ -646,7 +646,7 @@ async fn a_workflow_schedule_stores_the_version_that_it_declares() {
     let client = crate::test_support::connect(h.db.url()).await;
     let stored: Option<i16> = client
         .query_one(
-            "SELECT workflow_version FROM horsies.horsies_schedule_definitions \
+            "SELECT workflow_version FROM perennial.perennial_schedule_definitions \
              WHERE schedule_name_id = $1",
             &[&schedule],
         )
@@ -742,7 +742,7 @@ async fn a_scheduler_fire_of_a_workflow_with_an_input_field_limit_takes_the_key_
     let client = crate::test_support::connect(h.db.url()).await;
     let stored: Option<Uuid> = client
         .query_one(
-            "SELECT limit_key_digest FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT limit_key_digest FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await

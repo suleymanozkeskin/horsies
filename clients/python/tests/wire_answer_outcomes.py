@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Final
 
-import horsies
+import perennial
 from tests.answer_record import OutcomeKinds, RecordWriter, compact, kinds_of, print_never_read, write_record
 from tests.context_answer_outcomes import write_context_record
 from tests.held_call_text import held_call_text
@@ -59,8 +59,8 @@ RECORDED_REFUSALS: Final = FIXTURES / 'refusal_outcomes.json'
 # --- What the core guarantees and a shape does not state
 
 _EVENTS: Final[dict[str, Json]] = event_samples()
-_POSITION: Final[str] = horsies.FeedPosition('EVENT', 1, 9).to_text()
-_WORKER: Final[str] = horsies.WorkerId(3).to_text()
+_POSITION: Final[str] = perennial.FeedPosition('EVENT', 1, 9).to_text()
+_WORKER: Final[str] = perennial.WorkerId(3).to_text()
 _CORE_TEXTS: Final[Mapping[str, str]] = core_texts()
 _REMEDIES: Final[Mapping[str, str]] = remedies()
 
@@ -477,7 +477,7 @@ def can_read(operation: str, call: str, answer: Json) -> bool:
     if not all(_names_the_target(call, definition) for definition in definitions):
         return False
     is_written = kind == 'written' or object_of(members.get('outcome', {})).get('kind') == 'written'
-    # On the horsies database a call with no key is written, and a call with a key is held. A signal is always held.
+    # On the Perennial database a call with no key is written, and a call with a key is held. A signal is always held.
     return kind in _OUTBOX_ANSWERS or 'signal' in call or is_written != ('_keyed' in call)
 
 
@@ -528,7 +528,7 @@ def _outcome_of_reply(runner: asyncio.Runner, call: Call, core: CoreStandIn) -> 
     """The neutral outcome of `call` when `core` answers it."""
     try:
         outcome = outcome_on(runner, call(surface_over(core)))
-    except horsies.HorsiesDefect as defect:
+    except perennial.PerennialDefect as defect:
         return NotForThisCall(str(defect))
     return neutral(outcome)
 

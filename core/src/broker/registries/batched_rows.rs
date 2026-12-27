@@ -63,7 +63,7 @@ pub(super) async fn ensure_error_codes(
     }
     let rows = tx
         .query(
-            "SELECT code, error_code_id FROM horsies.horsies_error_codes \
+            "SELECT code, error_code_id FROM perennial.perennial_error_codes \
              WHERE code = ANY($1::text[])",
             &[&codes],
         )
@@ -81,9 +81,9 @@ pub(super) async fn ensure_error_codes(
     if missing.is_empty() {
         return Ok(());
     }
-    let made = new_ids(tx, "horsies_error_codes", "error_code_id", missing.len()).await?;
+    let made = new_ids(tx, "perennial_error_codes", "error_code_id", missing.len()).await?;
     tx.execute(
-        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+        "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
          SELECT error_code_id, code FROM unnest($1::integer[], $2::text[]) \
              AS new (error_code_id, code)",
         &[&made, &missing],
@@ -107,7 +107,7 @@ pub(super) async fn ensure_task_options(
     let digests: Vec<Uuid> = tasks.iter().map(|task| task.options.digest).collect();
     let rows = tx
         .query(
-            "SELECT options_digest, options_id FROM horsies.horsies_task_options \
+            "SELECT options_digest, options_id FROM perennial.perennial_task_options \
              WHERE options_digest = ANY($1::uuid[])",
             &[&digests],
         )
@@ -125,11 +125,11 @@ pub(super) async fn ensure_task_options(
     if missing.is_empty() {
         return Ok(());
     }
-    let made = new_ids(tx, "horsies_task_options", "options_id", missing.len()).await?;
+    let made = new_ids(tx, "perennial_task_options", "options_id", missing.len()).await?;
     let new_digests: Vec<Uuid> = missing.iter().map(|spec| spec.digest).collect();
     let encoded: Vec<&[u8]> = missing.iter().map(|spec| spec.encoded.as_slice()).collect();
     tx.execute(
-        "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
+        "INSERT INTO perennial.perennial_task_options (options_id, options_digest, options) \
          SELECT options_id, options_digest, options \
          FROM unnest($1::integer[], $2::uuid[], $3::bytea[]) \
              AS new (options_id, options_digest, options)",
@@ -158,7 +158,7 @@ pub(super) async fn read_stored_tasks(
     let rows = tx
         .query(
             "SELECT name, task_name_id, run_limit_id, run_limit_scope \
-             FROM horsies.horsies_task_names \
+             FROM perennial.perennial_task_names \
              WHERE name = ANY($1::text[])",
             &[&names],
         )
@@ -177,7 +177,7 @@ pub(super) async fn read_stored_tasks(
         .collect()
 }
 
-/// The values of one row of `horsies_task_names`, without its id.
+/// The values of one row of `perennial_task_names`, without its id.
 pub(super) struct TaskRow<'a> {
     pub(super) name: &'a str,
     pub(super) options_id: i32,
@@ -210,7 +210,7 @@ pub(super) async fn write_task_rows(
         keep_task_ids(&known, known_ids, ids);
     }
     if !new.is_empty() {
-        let made = new_ids(tx, "horsies_task_names", "task_name_id", new.len()).await?;
+        let made = new_ids(tx, "perennial_task_names", "task_name_id", new.len()).await?;
         insert_task_rows(tx, &new, &made, ids.worker_id).await?;
         keep_task_ids(&new, made, ids);
     }
@@ -235,7 +235,7 @@ async fn update_task_rows(
     let modes: Vec<Option<i16>> = rows.iter().map(|row| row.mode_code).collect();
     let classes: Vec<Option<i16>> = rows.iter().map(|row| row.retention_class_id).collect();
     tx.execute(
-        "UPDATE horsies.horsies_task_names AS t \
+        "UPDATE perennial.perennial_task_names AS t \
          SET options_id = declared.options_id, \
              registered_by = $7, \
              queue_id = declared.queue_id, \
@@ -270,7 +270,7 @@ async fn insert_task_rows(
     let names: Vec<&str> = rows.iter().map(|row| row.name).collect();
     let classes: Vec<Option<i16>> = rows.iter().map(|row| row.retention_class_id).collect();
     tx.execute(
-        "INSERT INTO horsies.horsies_task_names ( \
+        "INSERT INTO perennial.perennial_task_names ( \
              task_name_id, options_id, registered_by, run_limit_id, \
              queue_id, kind, execution_mode, run_limit_scope, name, \
              retention_class_id \
@@ -317,11 +317,11 @@ pub(super) async fn ensure_attempt_routes(
     if missing.is_empty() {
         return Ok(());
     }
-    let made = new_ids(tx, "horsies_claim_routes", "route_id", missing.len()).await?;
+    let made = new_ids(tx, "perennial_claim_routes", "route_id", missing.len()).await?;
     let new_queues: Vec<i16> = missing.iter().map(|&(queue_id, _)| queue_id).collect();
     let new_modes: Vec<i16> = missing.iter().map(|&(_, mode)| mode.to_db_code()).collect();
     tx.execute(
-        "INSERT INTO horsies.horsies_claim_routes \
+        "INSERT INTO perennial.perennial_claim_routes \
              (route_id, workflow_version_id, queue_id, kind, execution_mode) \
          SELECT route_id, NULL, queue_id, 1, execution_mode \
          FROM unnest($1::integer[], $2::smallint[], $3::smallint[]) \
@@ -411,7 +411,7 @@ async fn earlier_tasks(
     }
     let rows = tx
         .query(
-            "SELECT name, task_name_id, kind FROM horsies.horsies_task_names \
+            "SELECT name, task_name_id, kind FROM perennial.perennial_task_names \
              WHERE name = ANY($1::text[])",
             &[&names],
         )
@@ -433,7 +433,7 @@ async fn earlier_workflows(
     }
     let rows = tx
         .query(
-            "SELECT name, workflow_id, form FROM horsies.horsies_workflows \
+            "SELECT name, workflow_id, form FROM perennial.perennial_workflows \
              WHERE name = ANY($1::text[])",
             &[&names],
         )
@@ -486,13 +486,13 @@ impl NewWaitEdges {
             return Ok(());
         }
         tx.execute(
-            "INSERT INTO horsies.horsies_workflow_version_waits ( \
+            "INSERT INTO perennial.perennial_workflow_version_waits ( \
                  workflow_version_id, target_id, edge_kind, target_kind, \
                  lowest_target_version \
              ) SELECT workflow_version_id, target_id, edge_kind, target_kind, \
                       CASE WHEN edge_kind = 1 AND target_kind = 2 THEN \
                           (SELECT COALESCE(MAX(v.version), 1::smallint) \
-                           FROM horsies.horsies_workflow_versions v \
+                           FROM perennial.perennial_workflow_versions v \
                            WHERE v.workflow_id = target_id) \
                       END \
                FROM unnest($1::integer[], $2::integer[], $3::smallint[], $4::smallint[]) \
@@ -575,7 +575,7 @@ pub(super) async fn ensure_wake_up_routes(
     let rows = tx
         .query(
             "SELECT queue_id, workflow_version_id, execution_mode, route_id \
-             FROM horsies.horsies_claim_routes \
+             FROM perennial.perennial_claim_routes \
              WHERE kind = 2 AND workflow_version_id = ANY($1::integer[])",
             &[&versions],
         )
@@ -597,14 +597,14 @@ pub(super) async fn ensure_wake_up_routes(
         .filter(|route| !known.contains_key(&route.key()) && seen.insert(route.key()))
         .collect();
     if !missing.is_empty() {
-        let made = new_ids(tx, "horsies_claim_routes", "route_id", missing.len()).await?;
+        let made = new_ids(tx, "perennial_claim_routes", "route_id", missing.len()).await?;
         insert_wake_up_routes(tx, &missing, &made).await?;
         known.extend(missing.iter().map(|route| route.key()).zip(made));
     }
     let route_ids: Vec<i32> = wanted.iter().map(|route| known[&route.key()]).collect();
     let priorities: Vec<i16> = wanted.iter().map(|route| route.priority).collect();
     tx.execute(
-        "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+        "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
          SELECT route_id, priority FROM unnest($1::integer[], $2::smallint[]) \
              AS wanted (route_id, priority) \
          ON CONFLICT (route_id, priority) DO NOTHING",
@@ -628,7 +628,7 @@ async fn insert_wake_up_routes(
     let queues: Vec<i16> = routes.iter().map(|route| route.queue_id).collect();
     let modes: Vec<i16> = routes.iter().map(|route| route.mode.to_db_code()).collect();
     tx.execute(
-        "INSERT INTO horsies.horsies_claim_routes \
+        "INSERT INTO perennial.perennial_claim_routes \
              (route_id, workflow_version_id, queue_id, kind, execution_mode) \
          SELECT route_id, workflow_version_id, queue_id, 2, execution_mode \
          FROM unnest($1::integer[], $2::integer[], $3::smallint[], $4::smallint[]) \

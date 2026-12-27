@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { NativeCoreStepTx, NativeStepOutcome } from "../../horsies/src/engine/bridge.ts";
-import { inDatabaseStep } from "../../horsies/src/engine/caller_tx.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
-import type { StatementAnswer } from "../../horsies/src/index.ts";
+import type { NativeCoreStepTx, NativeStepOutcome } from "../../perennial/src/engine/bridge.ts";
+import { inDatabaseStep } from "../../perennial/src/engine/caller_tx.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
+import type { StatementAnswer } from "../../perennial/src/index.ts";
 
 const TWO_ROWS = [[{ kind: "INT64", intValue: 4n }], [{ kind: "INT64", intValue: 5n }]];
 
@@ -49,10 +49,10 @@ describe("rowCount of a statement in a database step", () => {
   test("an answer with no count, or with a count of an unknown kind, is a defect", async () => {
     const absent = answerFor({ kind: "ROWS", rows: [] });
 
-    await assert.rejects(absent, (error: unknown) => error instanceof HorsiesDefect && /has no count/.test(error.message));
+    await assert.rejects(absent, (error: unknown) => error instanceof PerennialDefect && /has no count/.test(error.message));
 
     const unknown = answerFor({ kind: "ROWS", rows: [], count: { kind: "ESTIMATE" } });
 
-    await assert.rejects(unknown, (error: unknown) => error instanceof HorsiesDefect && /ESTIMATE/.test(error.message));
+    await assert.rejects(unknown, (error: unknown) => error instanceof PerennialDefect && /ESTIMATE/.test(error.message));
   });
 });

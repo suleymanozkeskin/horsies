@@ -10,7 +10,7 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   Retry,
   defineTask,
@@ -18,9 +18,9 @@ import {
   implement,
   ok,
   type TaskRunRef,
-} from "../../horsies/src/index.ts";
-import type { SendOutcome } from "../../horsies/src/sets.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import type { SendOutcome } from "../../perennial/src/sets.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertKind } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -59,13 +59,13 @@ const SENDER_DEFS = Definitions({
 
 function workerSource(): string {
   return [
-    `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const options = { timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) };`,
     `const asyncQuick = defineTask({ name: "ts_idle_async_quick", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", ...options });`,
     `const threadQuick = defineTask({ name: "ts_idle_thread_quick", input: h.int(), output: h.int(), execution: "SHARED_THREAD", ...options });`,
     `const definitions = Definitions({ tasks: [implement(asyncQuick, async (_attempt, input) => ok(input + 1)), implement(threadQuick, async (_attempt, input) => ok(input + 1))] });`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: {`,
     `    name: "ts-idle-cpu-worker",`,
     `    isolated: { count: 1 },`,
@@ -171,9 +171,9 @@ function clockTicksPerSecond(): number {
 
 describe("idle children of a live worker", () => {
   test("the child processes of an idle worker use almost no CPU time while they wait for frames", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-idle-cpu-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-idle-cpu-"));
     const nodePath = execFileSync("which", ["node"], { encoding: "utf8" }).trim();
-    const runtimePath = process.env["HORSIES_THREAD_WORKER_RUNTIME"] ?? nodePath;
+    const runtimePath = process.env["PERENNIAL_THREAD_WORKER_RUNTIME"] ?? nodePath;
 
     try {
       await withTempDatabase("idle_child_cpu", async (databaseUrl) => {
@@ -182,7 +182,7 @@ describe("idle children of a live worker", () => {
         writeFileSync(scriptPath, workerSource(), "utf8");
 
         const worker = spawnWorker([scriptPath], databaseUrl, {}, runtimePath);
-        const created = Horsies.create(SENDER_DEFS, { database: { url: databaseUrl } });
+        const created = Perennial.create(SENDER_DEFS, { database: { url: databaseUrl } });
 
         assert.equal(created.kind, "OK", JSON.stringify(created));
 

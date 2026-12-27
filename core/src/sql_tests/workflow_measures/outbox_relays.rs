@@ -5,7 +5,7 @@
 //! waits for its next wake (here a pause of [`NEXT_WAKE_PAUSE`]). The
 //! measure: the time to relay the same number of rows with one relay and
 //! with two, the rows each relay applied, the passes that met the lock held,
-//! and the share of samples in which a session of the horsies database
+//! and the share of samples in which a session of the Perennial database
 //! waited for a lock.
 
 #![deny(
@@ -55,16 +55,16 @@ const NEXT_WAKE_PAUSE: Duration = Duration::from_millis(2);
 /// The interval of the lock wait samples.
 const SAMPLE_EVERY: Duration = Duration::from_millis(2);
 
-/// One worker's pools: its horsies database pool and its app database pool.
+/// One worker's pools: its Perennial database pool and its app database pool.
 struct Relay {
-    horsies: CorePool,
+    perennial: CorePool,
     app: CorePool,
 }
 
 impl Relay {
-    fn new(horsies_url: &str, app_url: &str) -> Self {
+    fn new(perennial_url: &str, app_url: &str) -> Self {
         Self {
-            horsies: core_pool_for_test_url(horsies_url),
+            perennial: core_pool_for_test_url(perennial_url),
             app: session_core_pool_for_test_url(app_url, APP_POOL_SIZE),
         }
     }
@@ -146,7 +146,7 @@ async fn relay_until_empty(relay: &Relay, outbox: &AppOutbox) -> RelayTally {
     let mut tally = RelayTally::default();
     for _ in 0..RELAY_PASSES {
         let report = relay_app_outbox(
-            &relay.horsies,
+            &relay.perennial,
             &relay.app,
             outbox,
             StatementLog::Off,
@@ -175,7 +175,7 @@ async fn relay_until_empty(relay: &Relay, outbox: &AppOutbox) -> RelayTally {
     panic!("the outbox kept rows after {RELAY_PASSES} passes");
 }
 
-/// Samples the sessions of the horsies database that wait for a lock until
+/// Samples the sessions of the Perennial database that wait for a lock until
 /// `stop`; answers (samples, samples with a waiting session).
 async fn sample_lock_waits(url: String, stop: Arc<AtomicBool>) -> (u64, u64) {
     let sampler = crate::test_support::connect(&url).await;
@@ -200,9 +200,12 @@ async fn sample_lock_waits(url: String, stop: Arc<AtomicBool>) -> (u64, u64) {
 
 /// Relays the queued rows with every relay of `relays` at once; answers the
 /// time, each relay's tally, and the lock wait samples.
-async fn relay_at_once(relays: Vec<Arc<Relay>>, outbox: &AppOutbox, horsies_url: &str) -> Value {
+async fn relay_at_once(relays: Vec<Arc<Relay>>, outbox: &AppOutbox, perennial_url: &str) -> Value {
     let stop = Arc::new(AtomicBool::new(false));
-    let sampler = tokio::spawn(sample_lock_waits(horsies_url.to_owned(), Arc::clone(&stop)));
+    let sampler = tokio::spawn(sample_lock_waits(
+        perennial_url.to_owned(),
+        Arc::clone(&stop),
+    ));
     let started = Instant::now();
     let loops: Vec<_> = relays
         .into_iter()
@@ -249,7 +252,7 @@ async fn two_workers_that_relay_one_outbox_take_turns_under_its_relay_lock() {
     let relayed: i64 = crate::test_support::connect(fx.pool.url())
         .await
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs t JOIN horsies.horsies_task_names n \
+            "SELECT count(*) FROM perennial.perennial_task_runs t JOIN perennial.perennial_task_names n \
              ON n.task_name_id = t.task_name_id WHERE n.name = $1",
             &[&ROW_TASK],
         )

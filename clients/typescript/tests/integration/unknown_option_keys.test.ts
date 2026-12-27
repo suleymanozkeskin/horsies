@@ -15,7 +15,7 @@ import {
   ok,
   SchedulePattern,
   TestRuntime,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const greet = defineTask({ name: "keys_greet", input: h.string(), output: h.string(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10) });

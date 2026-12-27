@@ -33,7 +33,7 @@ static TRY_CALL_LOCK: TypedStatement = TypedStatement::new(
     "WITH tried AS MATERIALIZED ( \
          SELECT pg_try_advisory_xact_lock($1::integer, hashtext($2::uuid::text)) AS is_free \
      ) \
-     SELECT tried.is_free, horsies.horsies_clock_timestamp() AS db_now FROM tried",
+     SELECT tried.is_free, perennial.perennial_clock_timestamp() AS db_now FROM tried",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 

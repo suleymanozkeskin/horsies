@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import Mode, facts_of, worker_app
 from tests.e2e.scenarios.programs.seats import SharedSeats, build_worker
@@ -67,9 +67,9 @@ class LongReport:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    long_inline: horsies.DurableFunction[LongIn, LongReport, None]
-    nap: horsies.Task[NapIn, Napped, None]
+    definitions: perennial.Definitions
+    long_inline: perennial.DurableFunction[LongIn, LongReport, None]
+    nap: perennial.Task[NapIn, Napped, None]
 
 
 def nap_key(key: str, label: str) -> str:
@@ -84,34 +84,34 @@ def program(mode: Mode) -> Program:
         case Mode.SHARED_THREAD:
             raise ValueError('MOD-03 runs on isolated and shared async seats')
 
-    @horsies.task('mod03_nap', execution=horsies.Execution.SHARED, timeout=NAP_TIMEOUT)
-    async def nap(attempt: horsies.AsyncAttempt, value: NapIn) -> horsies.TaskResult[Napped]:
+    @perennial.task('mod03_nap', execution=perennial.Execution.SHARED, timeout=NAP_TIMEOUT)
+    async def nap(attempt: perennial.AsyncAttempt, value: NapIn) -> perennial.TaskResult[Napped]:
         key = nap_key(value.key, value.label)
         await ledger.record_start_async('nap', key, facts_of(attempt))
         await asyncio.sleep(value.seconds)
         await ledger.apply_effect_async('nap', key, facts_of(attempt))
-        return horsies.Ok(Napped(key=value.key, label=value.label))
+        return perennial.Ok(Napped(key=value.key, label=value.label))
 
-    @horsies.durable_function('mod03_long_inline', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-    async def long_inline(ctx: horsies.AsyncWorkflowContext, value: LongIn) -> horsies.WorkflowResult[LongReport]:
+    @perennial.durable_function('mod03_long_inline', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    async def long_inline(ctx: perennial.AsyncWorkflowContext, value: LongIn) -> perennial.WorkflowResult[LongReport]:
         match await ctx.run_inline_step(nap, NapIn(key=value.key, label='warm', seconds=WARM_SECONDS)):
-            case horsies.Completed(warm):
+            case perennial.Completed(warm):
                 pass
-            case horsies.NotCompleted() as failure:
+            case perennial.NotCompleted() as failure:
                 return failure
         match await ctx.run_inline_step(nap, NapIn(key=value.key, label='long', seconds=LONG_SECONDS)):
-            case horsies.Completed():
-                return horsies.Ok(LongReport(key=value.key, warm=warm, long_nap_code='COMPLETED'))
-            case horsies.NotCompleted(horsies.BuiltInFailure() as stopped):
-                return horsies.Ok(LongReport(key=value.key, warm=warm, long_nap_code=str(stopped.code.value)))
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed():
+                return perennial.Ok(LongReport(key=value.key, warm=warm, long_nap_code='COMPLETED'))
+            case perennial.NotCompleted(perennial.BuiltInFailure() as stopped):
+                return perennial.Ok(LongReport(key=value.key, warm=warm, long_nap_code=str(stopped.code.value)))
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(tasks=(nap,), workflows=(long_inline,))
+    definitions = perennial.Definitions(tasks=(nap,), workflows=(long_inline,))
     return Program(mode=mode, definitions=definitions, long_inline=long_inline, nap=nap)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the worker app of `isolated` or `shared_async` (locator `...programs.long_inline:app_isolated`)."""
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':
@@ -120,7 +120,7 @@ def __getattr__(name: str) -> horsies.AsyncHorsies:
                 isolated=2,
                 shared_async=SharedSeats(processes=1, seats=4),
                 shared_thread=None,
-                workflows=horsies.WorkflowPolicy(
+                workflows=perennial.WorkflowPolicy(
                     wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, wake_up_time_limit=WAKE_UP_TIME_LIMIT,
                     wake_up_time_slice=WAKE_UP_TIME_SLICE, linger=WAKE_UP_LINGER,
                 ),

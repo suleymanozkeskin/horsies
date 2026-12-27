@@ -10,7 +10,7 @@ tags: [quickstart, graph, workflow, tutorial]
 
 A graph is a workflow whose nodes are known when the run starts. A builder function reads the input and declares the nodes. Each node says what it waits for. This page builds a graph with three nodes. Two nodes double a number. The third node adds the two results.
 
-The page assumes the setup of [Getting Started](/horsies/quick-start/getting-started/).
+The page assumes the setup of [Getting Started](/perennial/quick-start/getting-started/).
 
 ## 1. Define the Tasks and the Graph
 
@@ -20,8 +20,8 @@ The page assumes the setup of [Getting Started](/horsies/quick-start/getting-sta
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AllOf,
     AsyncAttempt,
     Definitions,
@@ -50,17 +50,17 @@ class AddInput:
     right: int
 
 
-@horsies.task("double", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("double", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def double(attempt: AsyncAttempt, input: DoubleInput) -> TaskResult[int]:
     return Ok(input.number * 2)
 
 
-@horsies.task("add", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("add", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def add(attempt: AsyncAttempt, input: AddInput) -> TaskResult[int]:
     return Ok(input.left + input.right)
 
 
-@horsies.graph(
+@perennial.graph(
     "sum_of_doubles",
     version=1,
     execution=Execution.SHARED,
@@ -82,14 +82,14 @@ def sum_of_doubles(g: GraphBuilder, input: PairInput) -> GraphEnd[int]:
 DEFINITIONS = Definitions(tasks=(double, add), workflows=(sum_of_doubles,))
 ```
 
-- `@horsies.graph` takes five required arguments: the name, `version`, `execution`, `deadline` and `check_inputs`. `deadline=None` is a written choice for no deadline. `version` is from 1 to 32,767.
+- `@perennial.graph` takes five required arguments: the name, `version`, `execution`, `deadline` and `check_inputs`. `deadline=None` is a written choice for no deadline. `version` is from 1 to 32,767.
 - The function takes a `GraphBuilder` and the input. It returns `GraphEnd[int]`: the output type of the graph is `int`.
 - `g.task(node_id, task, input)` adds a node that runs a task. The node id is unique in the graph and has 1 to 255 bytes. A graph has up to 10,000 nodes.
 - A node with no `waits_for` is ready at once. Both `double` nodes run at the same time.
 - `first.value()` stands for the output of the node `double_first` inside the input of a later node. The type of `first.value()` is `int`, so the type checker holds the wiring to `AddInput`.
 - `waits_for=AllOf(first, second)` makes the node `add` wait until both nodes completed.
 - `g.end(output=total, completes_when=AllOf(total))` names the node whose output is the output of the graph, and the rule that ends the run as completed.
-- `check_inputs` are example inputs, 1 to 100 of them. `horsies check` runs the builder on each one and validates the graph that it makes.
+- `check_inputs` are example inputs, 1 to 100 of them. `perennial check` runs the builder on each one and validates the graph that it makes.
 
 ## 2. Build the App
 
@@ -99,7 +99,7 @@ DEFINITIONS = Definitions(tasks=(double, add), workflows=(sum_of_doubles,))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from workflow import DEFINITIONS
 
@@ -110,8 +110,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -119,19 +119,19 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
 ```
 
-`WorkflowPolicy(wake_up_crash_limit=3)` sets the count of failed wake-ups that quarantines one run (1 to 1,000). See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets a `WorkflowPolicy`.
+`WorkflowPolicy(wake_up_crash_limit=3)` sets the count of failed wake-ups that quarantines one run (1 to 1,000). See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets a `WorkflowPolicy`.
 
 Check the graph, then run the worker:
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 ```
 
 ```text
@@ -160,8 +160,8 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Completed,
     Database,
     Err,
@@ -178,11 +178,11 @@ from workflow import DEFINITIONS, PairInput, sum_of_doubles
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.start(sum_of_doubles, PairInput(first=3, second=4)):
@@ -221,11 +221,11 @@ python producer.py
 
 A failed or skipped dependency skips the nodes that wait for it. Only a node that waits for `node.ended()` tolerates a failed dependency. A node that reads `node.outcome()` must wait for `node.ended()`.
 
-The other nodes run while `completes_when` can still hold. When a failure makes it impossible, horsies skips the nodes that did not start, and the run ends when its running attempts finish. In this example every node must complete, so one failed node ends the run. See [The End of the Run](/horsies/concepts/workflows/graphs/#the-end-of-the-run).
+The other nodes run while `completes_when` can still hold. When a failure makes it impossible, Perennial skips the nodes that did not start, and the run ends when its running attempts finish. In this example every node must complete, so one failed node ends the run. See [The End of the Run](/perennial/concepts/workflows/graphs/#the-end-of-the-run).
 
-`node.outcome()` gives a later node the outcome of a node: `Completed(value)`, a declared error, a failure with a code of horsies (`BuiltInFailure`), a returned failed outcome (`NotCompleted(FailedOutcomeReturned)`), a cancel, a deadline, `NodeSkipped`, or `NodeNotEnded` when the node has not ended. `outcomes_of(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+`node.outcome()` gives a later node the outcome of a node: `Completed(value)`, a declared error, a failure with a code of Perennial (`BuiltInFailure`), a returned failed outcome (`NotCompleted(FailedOutcomeReturned)`), a cancel, a deadline, `NodeSkipped`, or `NodeNotEnded` when the node has not ended. `outcomes_of(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/).
 
 ## Next Steps
 
-- [First Durable Function](/horsies/quick-start/first-durable-function/): the other form of workflow, written as a function.
-- [Running a Worker](/horsies/quick-start/running-a-worker/): the child processes of a worker.
+- [First Durable Function](/perennial/quick-start/first-durable-function/): the other form of workflow, written as a function.
+- [Running a Worker](/perennial/quick-start/running-a-worker/): the child processes of a worker.

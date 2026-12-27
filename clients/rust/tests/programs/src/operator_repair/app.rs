@@ -1,6 +1,6 @@
 //! Operator-only client builder (no worker, no workflow code linked).
 
-use horsies::{Client, Config, Database, Definitions};
+use perennial::{Client, Config, Database, Definitions};
 
 pub fn exit_with(message: String) -> ! {
     eprintln!("{message}");
@@ -16,6 +16,6 @@ pub fn build_app() -> Client {
     let config = Config::new(database);
     match Client::create(Definitions::new(), config) {
         Ok(app) => app,
-        Err(invalid) => exit_with(format!("invalid horsies config: {:?}", invalid.problems)),
+        Err(invalid) => exit_with(format!("invalid Perennial config: {:?}", invalid.problems)),
     }
 }

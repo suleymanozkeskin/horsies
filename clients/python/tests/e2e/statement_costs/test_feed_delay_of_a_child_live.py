@@ -8,7 +8,7 @@ from typing import Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios.conftest import Scenario, scenario
 from tests.e2e.scenarios.harness import open_app, serving_worker_id, wait_until, when_range_open
 from tests.e2e.statement_costs import programs
@@ -23,8 +23,8 @@ next look keeps this bound for one step in two, so for all six in one run of 64.
 
 DELAYS_SQL: Final = """
     SELECT extract(epoch FROM min(f.sequenced_at) - o.recorded_at)::float8
-    FROM horsies.horsies_workflow_run_step_outcomes o
-    JOIN horsies.horsies_feed_events f ON f.sequenced_at >= o.recorded_at
+    FROM perennial.perennial_workflow_run_step_outcomes o
+    JOIN perennial.perennial_feed_events f ON f.sequenced_at >= o.recorded_at
     GROUP BY o.step_seq, o.recorded_at ORDER BY o.step_seq"""
 """The time from each step end to the next group that got its place in the feed: nothing else writes meanwhile.
 The database holds one durable run."""
@@ -45,9 +45,9 @@ async def test_a_step_end_that_a_child_writes_is_in_the_feed_before_the_next_idl
         await serving_worker_id(app, worker.pid)
         value = programs.Units(count=STEPS)
         started = await when_range_open(lambda: app.start(programs.spaced_steps, value))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         ended = await app.wait(started.run, max_wait=timedelta(seconds=60))
-        assert isinstance(ended, horsies.Completed), ended
+        assert isinstance(ended, perennial.Completed), ended
         delays = await wait_until(
             lambda: _delays_of_every_step(scenario.url), bound=FEED_BOUND, what='a place in the feed after each step end'
         )

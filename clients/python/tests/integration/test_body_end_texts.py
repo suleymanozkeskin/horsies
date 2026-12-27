@@ -8,7 +8,7 @@ from typing import Literal, Never
 
 import pytest
 
-import horsies
+import perennial
 from tests.flow_support import open_runtime, run_idle, run_state_of
 from tests.task_support import WEEK, shared_task, thread_task
 
@@ -30,37 +30,37 @@ def _raise(which: str) -> Never:
             raise NoText()
 
 
-@horsies.durable_function('end_texts_async', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK)
-async def raises_async(ctx: horsies.AsyncWorkflowContext, which: str) -> horsies.WorkflowResult[str]:
+@perennial.durable_function('end_texts_async', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK)
+async def raises_async(ctx: perennial.AsyncWorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     _ = ctx
     _raise(which)
 
 
-@horsies.durable_function(
-    'end_texts_blocking', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK
+@perennial.durable_function(
+    'end_texts_blocking', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
 )
-def raises_blocking(ctx: horsies.WorkflowContext, which: str) -> horsies.WorkflowResult[str]:
+def raises_blocking(ctx: perennial.WorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     _ = ctx
     _raise(which)
 
 
 @shared_task('end_texts_task_async', retention=WEEK)
-async def task_raises_async(attempt: horsies.AsyncAttempt, which: str) -> horsies.TaskResult[str]:
+async def task_raises_async(attempt: perennial.AsyncAttempt, which: str) -> perennial.TaskResult[str]:
     _ = attempt
     _raise(which)
 
 
 @thread_task('end_texts_task_blocking', retention=WEEK)
-def task_raises_blocking(attempt: horsies.Attempt, which: str) -> horsies.TaskResult[str]:
+def task_raises_blocking(attempt: perennial.Attempt, which: str) -> perennial.TaskResult[str]:
     _ = attempt
     _raise(which)
 
 
-class TooMuchToTell(horsies.Error, code='END_TEXTS_TOO_MUCH'):
+class TooMuchToTell(perennial.Error, code='END_TEXTS_TOO_MUCH'):
     note: str = 'nothing to tell'
 
 
-class TooMuchRows(horsies.Error, code='END_TEXTS_TOO_MUCH_ROWS'):
+class TooMuchRows(perennial.Error, code='END_TEXTS_TOO_MUCH_ROWS'):
     rows: list[str]
 
 
@@ -69,9 +69,9 @@ OVER_THE_LIMIT = 9 * 1024 * 1024
 
 
 @shared_task('end_texts_large_error', retention=WEEK)
-async def fails_with_a_large_error(attempt: horsies.AsyncAttempt, size: int) -> horsies.TaskResult[str, TooMuchToTell]:
+async def fails_with_a_large_error(attempt: perennial.AsyncAttempt, size: int) -> perennial.TaskResult[str, TooMuchToTell]:
     _ = attempt
-    return horsies.Err(TooMuchToTell(note='x' * size))
+    return perennial.Err(TooMuchToTell(note='x' * size))
 
 
 MEBIBYTE = 1024 * 1024
@@ -79,37 +79,37 @@ type LargeEnd = tuple[Literal['output', 'error'], int]
 """Which value the body returns, and its size in mebibytes."""
 
 
-def _large_end(large: LargeEnd) -> horsies.WorkflowResult[list[str], TooMuchRows]:
+def _large_end(large: LargeEnd) -> perennial.WorkflowResult[list[str], TooMuchRows]:
     which, mebibytes = large
     rows = ['x' * MEBIBYTE] * mebibytes
     match which:
         case 'output':
-            return horsies.Ok(rows)
+            return perennial.Ok(rows)
         case 'error':
-            return horsies.Err(TooMuchRows(rows=rows))
+            return perennial.Err(TooMuchRows(rows=rows))
 
 
-@horsies.durable_function(
-    'end_texts_large_async', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK
+@perennial.durable_function(
+    'end_texts_large_async', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
 )
 async def ends_large_async(
-    ctx: horsies.AsyncWorkflowContext, large: LargeEnd
-) -> horsies.WorkflowResult[list[str], TooMuchRows]:
+    ctx: perennial.AsyncWorkflowContext, large: LargeEnd
+) -> perennial.WorkflowResult[list[str], TooMuchRows]:
     _ = ctx
     return _large_end(large)
 
 
-@horsies.durable_function(
-    'end_texts_large_blocking', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK
+@perennial.durable_function(
+    'end_texts_large_blocking', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
 )
 def ends_large_blocking(
-    ctx: horsies.WorkflowContext, large: LargeEnd
-) -> horsies.WorkflowResult[list[str], TooMuchRows]:
+    ctx: perennial.WorkflowContext, large: LargeEnd
+) -> perennial.WorkflowResult[list[str], TooMuchRows]:
     _ = ctx
     return _large_end(large)
 
 
-DEFINITIONS = horsies.Definitions(
+DEFINITIONS = perennial.Definitions(
     tasks=(task_raises_async, task_raises_blocking, fails_with_a_large_error), workflows=(raises_async, raises_blocking, ends_large_async, ends_large_blocking),
 )
 TEXTS = {
@@ -121,16 +121,16 @@ TEXTS = {
 @pytest.mark.parametrize('which', list(TEXTS))
 @pytest.mark.parametrize('body', [raises_async, raises_blocking], ids=['async', 'blocking'])
 async def test_the_quarantine_of_a_durable_body_that_raises_names_the_class_and_the_text_of_the_exception(
-    db_url: str, body: horsies.DurableFunction[str, str, Never], which: str
+    db_url: str, body: perennial.DurableFunction[str, str, Never], which: str
 ) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         started = await runtime.app.start(body, which)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await run_idle(runtime)
         state = await run_state_of(runtime, started.run)
-    assert isinstance(state, horsies.WorkflowRunQuarantined), state
-    assert state.quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, state
+    assert isinstance(state, perennial.WorkflowRunQuarantined), state
+    assert state.quarantine.reason is perennial.QuarantineReason.WORKFLOW_CODE_RAISED, state
     for part in TEXTS[which]:
         assert part in state.quarantine.detail, state
 
@@ -138,17 +138,17 @@ async def test_the_quarantine_of_a_durable_body_that_raises_names_the_class_and_
 @pytest.mark.parametrize('which', list(TEXTS))
 @pytest.mark.parametrize('body', [task_raises_async, task_raises_blocking], ids=['async', 'blocking'])
 async def test_the_end_of_a_task_body_that_raises_names_the_class_and_the_text_of_the_exception(
-    db_url: str, body: horsies.Task[str, str, Never], which: str
+    db_url: str, body: perennial.Task[str, str, Never], which: str
 ) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         sent = await runtime.app.send(body, which)
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
-    assert isinstance(ended, horsies.NotCompleted), ended
-    assert isinstance(ended.reason, horsies.BuiltInFailure), ended
-    assert ended.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, ended
+    assert isinstance(ended, perennial.NotCompleted), ended
+    assert isinstance(ended.reason, perennial.BuiltInFailure), ended
+    assert ended.reason.code is perennial.BuiltInCode.UNHANDLED_EXCEPTION, ended
     for part in TEXTS[which]:
         assert part in (ended.reason.detail or ''), ended
 
@@ -159,12 +159,12 @@ async def test_the_end_of_a_body_with_an_error_over_the_stored_value_limit_names
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         sent = await runtime.app.send(fails_with_a_large_error, OVER_THE_LIMIT)
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
-    assert isinstance(ended, horsies.NotCompleted), ended
-    assert isinstance(ended.reason, horsies.BuiltInFailure), ended
-    assert ended.reason.code is horsies.BuiltInCode.RESULT_TOO_LARGE, ended
+    assert isinstance(ended, perennial.NotCompleted), ended
+    assert isinstance(ended.reason, perennial.BuiltInFailure), ended
+    assert ended.reason.code is perennial.BuiltInCode.RESULT_TOO_LARGE, ended
     for part in ('END_TEXTS_TOO_MUCH', f'stored value limit of {8 * 1024 * 1024} bytes'):
         assert part in (ended.reason.detail or ''), ended
 
@@ -174,7 +174,7 @@ async def test_the_end_of_a_body_with_an_error_over_the_stored_value_limit_names
 @pytest.mark.parametrize('body', [ends_large_async, ends_large_blocking], ids=['async', 'blocking'])
 async def test_a_durable_body_whose_value_is_too_large_ends_result_too_large(
     db_url: str,
-    body: horsies.DurableFunction[LargeEnd, list[str], TooMuchRows],
+    body: perennial.DurableFunction[LargeEnd, list[str], TooMuchRows],
     which: Literal['output', 'error'],
     mebibytes: int,
 ) -> None:
@@ -183,10 +183,10 @@ async def test_a_durable_body_whose_value_is_too_large_ends_result_too_large(
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         started = await runtime.app.start(body, (which, mebibytes))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await run_idle(runtime)
         ended = await runtime.app.wait(started.run, max_wait=timedelta(seconds=5))
-    assert isinstance(ended, horsies.NotCompleted), ended
-    assert isinstance(ended.reason, horsies.BuiltInFailure), ended
-    assert ended.reason.code is horsies.BuiltInCode.RESULT_TOO_LARGE, ended
+    assert isinstance(ended, perennial.NotCompleted), ended
+    assert isinstance(ended.reason, perennial.BuiltInFailure), ended
+    assert ended.reason.code is perennial.BuiltInCode.RESULT_TOO_LARGE, ended
     assert ('END_TEXTS_TOO_MUCH_ROWS' in (ended.reason.detail or '')) is (which == 'error'), ended

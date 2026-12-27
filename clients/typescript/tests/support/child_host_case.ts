@@ -1,14 +1,14 @@
 // A child process of `native_child.test.ts`: it runs one case of the child host entry and writes its outcome as one
 // line on stdout. A process serves as a child once, so each case runs in its own process.
 
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineTask, Horsies, implement, Retention } from "../../horsies/src/index.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
-import type { NativeCoreClient } from "../../horsies/src/engine/bridge.ts";
-import { serveChildProcess } from "../../horsies/src/engine/child_host.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { Definitions, defineTask, Perennial, implement, Retention } from "../../perennial/src/index.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
+import { getAddon, unwrapSync } from "../../perennial/src/engine/bridge.ts";
+import type { NativeCoreClient } from "../../perennial/src/engine/bridge.ts";
+import { serveChildProcess } from "../../perennial/src/engine/child_host.ts";
 
 requireDevAddon();
 
@@ -19,20 +19,20 @@ const CLOSED_DESCRIPTOR = 987;
 const NOT_THE_PARENT = 1;
 
 /** A database that no case reaches: no call of a case connects. */
-const UNUSED_DATABASE_URL = "postgresql://horsies@127.0.0.1:1/none";
+const UNUSED_DATABASE_URL = "postgresql://perennial@127.0.0.1:1/none";
 
 /** How long the `backstop` case blocks its JavaScript thread: past the backstop of the host thread. */
 const BLOCK_PAST_BACKSTOP_MS = 6_000;
 
 /** The client of the app of a case: its worker serves nothing, because each case ends before the init frame. */
 function clientOfTheCase(definitions: ReturnType<typeof Definitions>): NativeCoreClient {
-  const created = Horsies.create(definitions, { database: { url: UNUSED_DATABASE_URL } });
+  const created = Perennial.create(definitions, { database: { url: UNUSED_DATABASE_URL } });
 
   if (created.kind !== "OK") {
     throw new Error(`create gave ${JSON.stringify(created.error.problems)}`);
   }
 
-  // `Horsies.create` defines `_client`, not enumerable, on every app that it returns.
+  // `Perennial.create` defines `_client`, not enumerable, on every app that it returns.
   const client: NativeCoreClient = Reflect.get(created.value, "_client");
 
   return client;
@@ -82,7 +82,7 @@ async function panicAfterRead(): Promise<string> {
   const addon = getAddon() as unknown as ProbeAddon;
 
   addon.setPanicRule("ABORT_PROCESS");
-  addon.logClientWarning("horsies.app", "a task child rule case starts the log forwarder");
+  addon.logClientWarning("perennial.app", "a task child rule case starts the log forwarder");
 
   const first = addon.probeReadTaskChildCore().value;
 
@@ -109,7 +109,7 @@ async function panicAfterRead(): Promise<string> {
     retention: Retention.days(1),
   });
 
-  const created = Horsies.create(Definitions({ tasks: [implement(Work, async (_attempt, input) => ok(input))] }), {
+  const created = Perennial.create(Definitions({ tasks: [implement(Work, async (_attempt, input) => ok(input))] }), {
     database: { url: UNUSED_DATABASE_URL },
   });
 

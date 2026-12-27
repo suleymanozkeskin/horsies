@@ -81,44 +81,44 @@ type StoredTime = (String, DateTime<Utc>);
 /// and children. A due time and a deadline are plans, not facts: they are not
 /// read.
 const STORED_TIMES: &str = "SELECT fact, at FROM ( \
-        SELECT 'run ' || t.name, t.at FROM horsies.horsies_workflow_runs r, \
+        SELECT 'run ' || t.name, t.at FROM perennial.perennial_workflow_runs r, \
                LATERAL (VALUES ('wake_up_began_at', r.wake_up_began_at), ('quarantined_at', r.quarantined_at), \
                                ('ending_started_at', r.ending_started_at), ('ended_at', r.ended_at)) t(name, at) \
         WHERE r.id = $1 \
         UNION ALL SELECT 'event kind ' || kind || ' seq ' || seq, at \
-        FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 \
+        FROM perennial.perennial_workflow_run_events WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'signal ' || signal_seq, arrived_at \
-        FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1 \
+        FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'reply to signal ' || signal_seq, replied_at \
-        FROM horsies.horsies_workflow_run_signal_replies WHERE workflow_run_id = $1 \
+        FROM perennial.perennial_workflow_run_signal_replies WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'wake-up record ' || wake_up_generation, ended_at \
-        FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1 \
-        UNION ALL SELECT 'step ' || t.name || ' ' || s.step_seq, t.at FROM horsies.horsies_workflow_run_steps s, \
+        FROM perennial.perennial_workflow_run_wake_ups WHERE workflow_run_id = $1 \
+        UNION ALL SELECT 'step ' || t.name || ' ' || s.step_seq, t.at FROM perennial.perennial_workflow_run_steps s, \
                LATERAL (VALUES ('recorded_at', s.recorded_at), ('started_at', s.started_at), ('ended_at', s.ended_at), \
                                ('inline_attempt_began_at', s.inline_attempt_began_at)) t(name, at) \
         WHERE s.workflow_run_id = $1 \
         UNION ALL SELECT 'outcome of step ' || step_seq, recorded_at \
-        FROM horsies.horsies_workflow_run_step_outcomes WHERE workflow_run_id = $1 \
+        FROM perennial.perennial_workflow_run_step_outcomes WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'published value ' || publish_count, set_at \
-        FROM horsies.horsies_workflow_run_published_values WHERE workflow_run_id = $1 \
+        FROM perennial.perennial_workflow_run_published_values WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'quarantine row ' || quarantine_event_seq, quarantined_at \
-        FROM horsies.horsies_workflow_run_quarantines WHERE workflow_run_id = $1 \
+        FROM perennial.perennial_workflow_run_quarantines WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'command row kind ' || kind || ' id ' || command_id, applied_at \
-        FROM horsies.horsies_operator_commands WHERE subject_id = $1 \
+        FROM perennial.perennial_operator_commands WHERE subject_id = $1 \
         UNION ALL SELECT 'attempt entry ' || t.name || ' ' || q.task_run_id, t.at \
-        FROM horsies.horsies_attempt_queue q, \
+        FROM perennial.perennial_attempt_queue q, \
              LATERAL (VALUES ('begun_at', q.begun_at), ('parked_at', q.parked_at), \
                              ('stop_requested_at', q.stop_requested_at)) t(name, at) \
         WHERE q.workflow_run_id = $1 \
-        UNION ALL SELECT 'task end ' || e.task_run_id, e.ended_at FROM horsies.horsies_task_run_ends e \
-        JOIN horsies.horsies_task_runs r ON r.id = e.task_run_id WHERE r.workflow_run_id = $1 \
+        UNION ALL SELECT 'task end ' || e.task_run_id, e.ended_at FROM perennial.perennial_task_run_ends e \
+        JOIN perennial.perennial_task_runs r ON r.id = e.task_run_id WHERE r.workflow_run_id = $1 \
         UNION ALL SELECT 'superseded attempt ' || a.attempt || ' of ' || a.task_run_id, a.ended_at \
-        FROM horsies.horsies_task_run_superseded_attempts a \
-        JOIN horsies.horsies_task_runs r ON r.id = a.task_run_id WHERE r.workflow_run_id = $1 \
+        FROM perennial.perennial_task_run_superseded_attempts a \
+        JOIN perennial.perennial_task_runs r ON r.id = a.task_run_id WHERE r.workflow_run_id = $1 \
         UNION ALL SELECT CASE WHEN origin IN (5, 6) THEN 'end hook ' ELSE 'step task ' END || id, sent_at \
-        FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 \
+        FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 \
         UNION ALL SELECT 'child start ' || id, started_at \
-        FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1 \
+        FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1 \
     ) stored(fact, at) WHERE at IS NOT NULL";
 
 async fn stored_times(observer: &Client, run: Uuid) -> BTreeSet<StoredTime> {
@@ -133,7 +133,7 @@ async fn stored_times(observer: &Client, run: Uuid) -> BTreeSet<StoredTime> {
 
 async fn database_clock(observer: &Client) -> DateTime<Utc> {
     observer
-        .query_one("SELECT horsies.horsies_clock_timestamp()", &[])
+        .query_one("SELECT perennial.perennial_clock_timestamp()", &[])
         .await
         .expect("read the database clock")
         .get(0)
@@ -263,7 +263,7 @@ impl<'h> Stepper<'h> {
         let times: Vec<(i64, i16, DateTime<Utc>)> = self
             .observer
             .query(
-                "SELECT seq, kind, at FROM horsies.horsies_workflow_run_events \
+                "SELECT seq, kind, at FROM perennial.perennial_workflow_run_events \
                  WHERE workflow_run_id = $1 ORDER BY seq",
                 &[&self.run.times_of],
             )

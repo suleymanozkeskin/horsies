@@ -1,11 +1,11 @@
 // Holds of palette bodies on live workers and the planted bug of a live worker palette.
 
-import { Duration } from "../../../horsies/src/index.ts";
+import { Duration } from "../../../perennial/src/index.ts";
 
 import { GATE_BOUND_MS } from "./ledger.ts";
 
-export const HOLD_VARIABLE = "HORSIES_GEN_HOLD";
-export const PLANT_VARIABLE = "HORSIES_GEN_PLANT";
+export const HOLD_VARIABLE = "PERENNIAL_GEN_HOLD";
+export const PLANT_VARIABLE = "PERENNIAL_GEN_PLANT";
 
 export type HoldStage = "before_effect" | "after_effect";
 

@@ -23,7 +23,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
-use horsies_core::client::{
+use perennial_core::client::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
     CallerType, RowShape, SqlStateOf, StatementValue,
 };
@@ -91,7 +91,7 @@ type CallerReplySlot = Arc<Mutex<Option<oneshot::Sender<Result<CallerResult, PyD
 
 /// One-shot bridge callable registered as the done callback of the Python
 /// asyncio task executing a caller statement.
-#[pyclass(module = "horsies._core", name = "_CallerStmtDone", frozen)]
+#[pyclass(module = "perennial._core", name = "_CallerStmtDone", frozen)]
 struct CallerStmtDone {
     columns: &'static [CallerColumn],
     shape: RowShape,
@@ -117,7 +117,7 @@ impl CallerStmtDone {
 }
 
 /// Scheduled onto the caller's asyncio loop to launch `driver_runner(stmt_dict)`.
-#[pyclass(module = "horsies._core", name = "_CallerStmtStart", frozen)]
+#[pyclass(module = "perennial._core", name = "_CallerStmtStart", frozen)]
 struct CallerStmtStart {
     event_loop: Py<PyAny>,
     driver_runner: Py<PyAny>,

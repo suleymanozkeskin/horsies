@@ -1,11 +1,11 @@
 // The arguments of a test runtime that are out of their range: each call answers its declared `INVALID_CALL` reason with
-// the name of the argument, and it raises nothing. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// the name of the argument, and it raises nothing. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, defineTask, Duration, h, implement, ok, Retention, TestRuntime } from "../../horsies/src/index.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { Definitions, defineTask, Duration, h, implement, ok, Retention, TestRuntime } from "../../perennial/src/index.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertOk } from "../support/outcomes.ts";
 

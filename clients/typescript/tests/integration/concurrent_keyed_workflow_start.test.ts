@@ -18,8 +18,8 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+} from "../../perennial/src/index.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -98,7 +98,7 @@ describe("concurrent keyed workflow starts", () => {
         await pg.connect();
 
         try {
-          const row = await pg.query<{ c: number }>("SELECT count(*)::int AS c FROM horsies.horsies_workflow_runs");
+          const row = await pg.query<{ c: number }>("SELECT count(*)::int AS c FROM perennial.perennial_workflow_runs");
 
           assert.equal(row.rows[0]?.c, 2);
         } finally {

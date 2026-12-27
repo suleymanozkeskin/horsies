@@ -5,8 +5,8 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import type * as Sets from "../../../horsies/src/sets.ts";
+import * as H from "../../../perennial/src/index.ts";
+import type * as Sets from "../../../perennial/src/sets.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -110,7 +110,7 @@ function narrowPlaced(raw: RawPlaced): Placed {
 }
 
 async function placeOrder(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   url: string,
   orderId: string,
@@ -196,7 +196,7 @@ async function assertRolledBackCall(
   assert.equal(answer.kind, "CALL_NOT_COMMITTED", `o2: a held call of the rolled back transaction (${label}): ${JSON.stringify(answer)}`);
 }
 
-async function assertNoRun(app: H.Horsies, run: unknown, subject: string): Promise<void> {
+async function assertNoRun(app: H.Perennial, run: unknown, subject: string): Promise<void> {
   const readState = app.state as unknown as (run: unknown) => Promise<{ readonly kind: string }>;
   const state = await readState.call(app, run);
 
@@ -205,7 +205,7 @@ async function assertNoRun(app: H.Horsies, run: unknown, subject: string): Promi
 }
 
 async function assertTaskCompleted(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyTaskRunRef,
   subject: string,
 ): Promise<void> {
@@ -403,12 +403,12 @@ describe("TXN-01 order intake in the application's own transaction", () => {
   }, 180_000);
 });
 
-/** The setting of the application's own session: its transaction may stay idle while the test calls horsies. (The
+/** The setting of the application's own session: its transaction may stay idle while the test calls Perennial. (The
  * scenario database ends a transaction that is idle for two seconds.) */
 const KEEP_THE_TRANSACTION_OPEN = "SET LOCAL idle_in_transaction_session_timeout = 0";
 
 /** `body` inside one application transaction on the database at `url`, committed when `body` returns. */
-async function committed<T>(app: H.Horsies, url: string, body: (tx: H.CallerTransaction<Client>) => Promise<T>): Promise<T> {
+async function committed<T>(app: H.Perennial, url: string, body: (tx: H.CallerTransaction<Client>) => Promise<T>): Promise<T> {
   const connection = new Client({ connectionString: url });
 
   await connection.connect();
@@ -426,7 +426,7 @@ async function committed<T>(app: H.Horsies, url: string, body: (tx: H.CallerTran
   }
 }
 
-/** The advisory locks that the backend `pid` holds or waits for in a mode that stops another holder. horsies serializes
+/** The advisory locks that the backend `pid` holds or waits for in a mode that stops another holder. Perennial serializes
  * the writers of one run, one key of a run limit and one root start id with such locks. */
 async function advisoryLocksNotShared(url: string, pid: number): Promise<string[]> {
   const rows = await rowsOf<{ readonly held: string }>(
@@ -441,7 +441,7 @@ async function advisoryLocksNotShared(url: string, pid: number): Promise<string[
 
 /** How many workflow runs of the database no open transaction has locked: `SKIP LOCKED` passes over the others. */
 async function lockableWorkflowRuns(url: string): Promise<number> {
-  const rows = await rowsOf(url, "SELECT 1 FROM horsies.horsies_workflow_runs FOR UPDATE SKIP LOCKED");
+  const rows = await rowsOf(url, "SELECT 1 FROM perennial.perennial_workflow_runs FOR UPDATE SKIP LOCKED");
 
   return rows.length;
 }

@@ -18,7 +18,7 @@ macro_rules! reasons {
 pub(crate) fn read<T>(_fact: T) {}
 
 /// Reads what every reason has.
-pub(crate) fn read_reason<R: horsies::Reason>(reason: &R) {
+pub(crate) fn read_reason<R: perennial::Reason>(reason: &R) {
     let _facts = (
         reason.code(),
         reason.retry(),

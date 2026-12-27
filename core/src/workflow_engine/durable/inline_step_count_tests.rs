@@ -194,7 +194,7 @@ impl CallRecord {
             .events()
             .into_iter()
             .skip(before.events)
-            .filter(|event| event.target == "horsies.sql")
+            .filter(|event| event.target == "perennial.sql")
             .filter_map(|event| event.field("statement").map(str::to_owned))
             .collect();
         let call = CallStatements {
@@ -513,7 +513,7 @@ async fn a_failure_with_a_retry_and_the_next_attempt_send_their_exact_statements
         .db
         .client()
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '61 seconds')",
             &[],
         )
         .await
@@ -658,7 +658,7 @@ async fn run_with_every_held_statement(
             .db
             .client()
             .query_one(
-                "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+                "SELECT perennial.perennial_test_clock_advance(interval '61 seconds')",
                 &[],
             )
             .await
@@ -696,7 +696,7 @@ async fn assert_each_run_used_the_held_statement(
         let runs = capture
             .events()
             .iter()
-            .filter(|event| event.target == "horsies.sql" && event.message == sql)
+            .filter(|event| event.target == "perennial.sql" && event.message == sql)
             .count();
         let answer = connection
             .query_unnamed(

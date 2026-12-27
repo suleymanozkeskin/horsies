@@ -15,7 +15,7 @@
 // surfaces the error instead of reloading.
 
 /** sessionStorage key holding the epoch-ms of the last recovery reload. */
-export const RELOAD_MARKER_KEY = 'horsies:chunk-reload-at';
+export const RELOAD_MARKER_KEY = 'perennial:chunk-reload-at';
 
 /** How long after a recovery reload a repeat failure counts as a loop. */
 export const RECOVERY_WINDOW_MS = 10_000;

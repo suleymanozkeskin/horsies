@@ -1,11 +1,11 @@
-// A local npm registry of the packed tarballs of one run, for the install checks: npm and Bun install `horsies` from it
+// A local npm registry of the packed tarballs of one run, for the install checks: npm and Bun install `perennial-engine` from it
 // and choose its platform package as they do from the npm registry. Run with Node or Bun:
 //
 //   node tests/packages/registry.ts --packages <folder with index.json and the tarballs> --port <port> [--uplink <url>]
 //
 // It serves `GET /<name>` (the package document of each name in `index.json`) and `GET /-/tarballs/<file>`, on
 // 127.0.0.1 only. Any other request is answered 404, or, with `--uplink`, read from the registry at that URL and
-// passed on unchanged: `horsies` depends on `acorn`, which the tarballs of a run do not hold. The uplink serves no
+// passed on unchanged: `perennial-engine` depends on `acorn`, which the tarballs of a run do not hold. The uplink serves no
 // name of `index.json`. It runs until it is stopped. Exit status: 2 when the arguments or the index do not read.
 
 import { readFileSync, statSync } from "node:fs";

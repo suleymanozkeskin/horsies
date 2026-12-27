@@ -67,7 +67,7 @@ pub(crate) enum PassPosition {
 /// What a command that the relay tried left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TriedCommand {
-    /// The horsies database holds its answer.
+    /// The Perennial database holds its answer.
     Applied,
     /// It stays queued.
     StaysQueued,

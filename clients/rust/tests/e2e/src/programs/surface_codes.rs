@@ -13,7 +13,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, CancelScope,
     ChangeOf, Client, Cluster, CommandApplied, Config, Database, DatabaseStepSpec,
     DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
@@ -136,7 +136,7 @@ macro_rules! answer_task {
     ($struct:ident, $name:literal, $spec:expr) => {
         pub struct $struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = Label;
@@ -193,7 +193,7 @@ answer_task!(
 
 pub struct Echo;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Echo {
     const NAME: &'static str = "surface_codes_echo";
     type Input = Label;
@@ -212,7 +212,7 @@ impl Task for Echo {
 
 pub struct RetryTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RetryTask {
     const NAME: &'static str = "surface_codes_retry_task";
     type Input = Label;
@@ -234,7 +234,7 @@ impl Task for RetryTask {
 
 pub struct ScheduleTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ScheduleTask {
     const NAME: &'static str = "surface_codes_schedule_task";
     type Input = Label;
@@ -255,7 +255,7 @@ impl Task for ScheduleTask {
 
 pub struct HookTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for HookTask {
     const NAME: &'static str = "surface_codes_hook_task";
     type Input = RunEndHookInput<Label, Done, NoError>;
@@ -276,7 +276,7 @@ impl Task for HookTask {
 
 pub struct MissingHookTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for MissingHookTask {
     const NAME: &'static str = "surface_codes_missing_hook_task";
     type Input = StepEndHookInput<Label, Done, NoError>;
@@ -297,7 +297,7 @@ impl Task for MissingHookTask {
 
 pub struct GateTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for GateTask {
     const NAME: &'static str = "surface_codes_gate_task";
     type Input = Label;
@@ -316,7 +316,7 @@ impl Task for GateTask {
 
 pub struct DrainTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for DrainTask {
     const NAME: &'static str = "surface_codes_drain_task";
     type Input = Label;
@@ -335,7 +335,7 @@ impl Task for DrainTask {
 
 pub struct InlineProbe;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for InlineProbe {
     const NAME: &'static str = "surface_codes_inline_probe";
     type Input = InlineIn;
@@ -369,7 +369,7 @@ impl DatabaseStepTask for DatabaseStep {
     }
 
     async fn run(
-        _tx: &mut horsies::CallerTransaction<'_>,
+        _tx: &mut perennial::CallerTransaction<'_>,
         value: Label,
     ) -> Result<Done, DatabaseStepStop<NoError>> {
         Ok(done(value.label))
@@ -378,7 +378,7 @@ impl DatabaseStepTask for DatabaseStep {
 
 pub struct GraphText;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for GraphText {
     const NAME: &'static str = "surface_codes_graph_text";
     type Input = Label;
@@ -396,7 +396,7 @@ impl Task for GraphText {
 
 pub struct ReusedWarm;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReusedWarm {
     const NAME: &'static str = "surface_codes_reused_warm";
     type Input = Label;
@@ -415,7 +415,7 @@ impl Task for ReusedWarm {
 
 pub struct ReusedIsolated;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReusedIsolated {
     const NAME: &'static str = "surface_codes_reused_isolated";
     type Input = Label;
@@ -438,7 +438,7 @@ macro_rules! answer_function {
     ($struct:ident, $name:literal, $spec:expr) => {
         pub struct $struct;
 
-        #[horsies::workflow]
+        #[perennial::workflow]
         impl DurableFunction for $struct {
             const NAME: &'static str = $name;
             const VERSION: u16 = 1;
@@ -459,7 +459,7 @@ macro_rules! answer_function {
 
 pub struct RefusedSend;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for RefusedSend {
     const NAME: &'static str = "surface_codes_refused_send";
     const VERSION: u16 = 1;
@@ -487,7 +487,7 @@ impl DurableFunction for RefusedSend {
 
 pub struct RecordBig;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for RecordBig {
     const NAME: &'static str = "surface_codes_record_big";
     const VERSION: u16 = 1;
@@ -507,7 +507,7 @@ impl DurableFunction for RecordBig {
 
 pub struct PublishBig;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for PublishBig {
     const NAME: &'static str = "surface_codes_publish_big";
     const VERSION: u16 = 1;
@@ -527,7 +527,7 @@ impl DurableFunction for PublishBig {
 
 pub struct PausedSleep;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for PausedSleep {
     const NAME: &'static str = "surface_codes_paused_sleep";
     const VERSION: u16 = 1;
@@ -547,7 +547,7 @@ impl DurableFunction for PausedSleep {
 
 pub struct PausedDeadline;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for PausedDeadline {
     const NAME: &'static str = "surface_codes_paused_deadline";
     const VERSION: u16 = 1;
@@ -583,7 +583,7 @@ answer_function!(
 
 pub struct LimitedHolder;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for LimitedHolder {
     const NAME: &'static str = "surface_codes_limited_holder";
     const VERSION: u16 = 1;
@@ -603,7 +603,7 @@ impl DurableFunction for LimitedHolder {
 
 pub struct LimitedGraph;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for LimitedGraph {
     const NAME: &'static str = "surface_codes_limited_graph";
     const VERSION: u16 = 1;
@@ -622,7 +622,7 @@ impl Graph for LimitedGraph {
 
 pub struct PublishedGraph;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for PublishedGraph {
     const NAME: &'static str = "surface_codes_published_graph";
     const VERSION: u16 = 1;
@@ -642,7 +642,7 @@ impl Graph for PublishedGraph {
 
 pub struct EndHookFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for EndHookFlow {
     const NAME: &'static str = "surface_codes_end_hook_flow";
     const VERSION: u16 = 1;
@@ -662,7 +662,7 @@ impl DurableFunction for EndHookFlow {
 
 pub struct InlineFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for InlineFlow {
     const NAME: &'static str = "surface_codes_inline_flow";
     const VERSION: u16 = 1;
@@ -708,7 +708,7 @@ async fn send_missing_task(ctx: &WorkflowContext, value: Label) -> bool {
 
 pub struct MissingSendFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for MissingSendFlow {
     const NAME: &'static str = "surface_codes_missing_send";
     const VERSION: u16 = 1;
@@ -731,7 +731,7 @@ impl DurableFunction for MissingSendFlow {
 
 pub struct MissingHookFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for MissingHookFlow {
     const NAME: &'static str = "surface_codes_missing_hook";
     const VERSION: u16 = 1;
@@ -756,7 +756,7 @@ impl DurableFunction for MissingHookFlow {
 
 pub struct MissingRetentionFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for MissingRetentionFlow {
     const NAME: &'static str = "surface_codes_missing_retention";
     const VERSION: u16 = 1;
@@ -780,7 +780,7 @@ impl DurableFunction for MissingRetentionFlow {
 /// Version 2 of the workflow of `MissingSegmentFlow`: the definitions do not list it.
 pub struct SegmentTarget;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SegmentTarget {
     const NAME: &'static str = "surface_codes_segment_flow";
     const VERSION: u16 = 2;
@@ -799,7 +799,7 @@ impl DurableFunction for SegmentTarget {
 
 pub struct MissingSegmentFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for MissingSegmentFlow {
     const NAME: &'static str = "surface_codes_segment_flow";
     const VERSION: u16 = 1;
@@ -821,7 +821,7 @@ impl DurableFunction for MissingSegmentFlow {
 
 pub struct CancelTaskByRunFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for CancelTaskByRunFlow {
     const NAME: &'static str = "surface_codes_cancel_task_by_run";
     const VERSION: u16 = 1;

@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -90,7 +90,7 @@ interface BodyRun {
 const DEAD_CHILD_END_BOUND_MS = 8_000;
 
 async function bodyRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   job: H.DurableRunRef<RenderIn, Rendered, never>,
   sheet: H.GraphRunRef<SheetIn, NodeDone>,
@@ -128,9 +128,9 @@ function checkFirstAttemptEnd(
   // guarantee: R14
   assert.ok(invariants.isSameId(attempt.worker, worker), `${key}: ended on ${attempt.worker.toText()}, the worker is ${worker.toText()}`);
   // guarantee: R10
-  assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${key}: ${JSON.stringify(attempt)}`);
+  assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", `${key}: ${JSON.stringify(attempt)}`);
 
-  if (attempt.end.kind !== "ATTEMPT_ENDED_BY_HORSIES") {
+  if (attempt.end.kind !== "ATTEMPT_ENDED_BY_ENGINE") {
     throw new Error(`${key}: ${JSON.stringify(attempt)}`);
   }
 

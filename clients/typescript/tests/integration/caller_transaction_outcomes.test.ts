@@ -7,7 +7,7 @@ import { Client } from "pg";
 import {
   Definitions,
   Duration,
-  HorsiesDefect,
+  PerennialDefect,
   Once,
   TestRuntime,
   defineDurableFunction,
@@ -21,9 +21,9 @@ import {
   type CallerConnection,
   type DurableRunRef,
   type TaskRunRef,
-} from "../../horsies/src/index.ts";
-import type { TransactionOutcome } from "../../horsies/src/sets.ts";
-import { taskRunIdToUuid } from "../../horsies/src/engine/ids.ts";
+} from "../../perennial/src/index.ts";
+import type { TransactionOutcome } from "../../perennial/src/sets.ts";
+import { taskRunIdToUuid } from "../../perennial/src/engine/ids.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertDone } from "../support/outcomes.ts";
 
@@ -101,8 +101,8 @@ function unwrap<T>(result: { readonly kind: string; readonly value?: T }): T {
 }
 
 async function countRuns(pg: Client): Promise<{ readonly tasks: number; readonly workflows: number }> {
-  const tasks = await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs");
-  const workflows = await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_workflow_runs");
+  const tasks = await pg.query("SELECT count(*)::int AS n FROM perennial.perennial_task_runs");
+  const workflows = await pg.query("SELECT count(*)::int AS n FROM perennial.perennial_workflow_runs");
 
   return { tasks: Number(tasks.rows[0]?.n), workflows: Number(workflows.rows[0]?.n) };
 }
@@ -194,7 +194,7 @@ describe("app.inTransaction (v10)", () => {
       assert.equal(counts.workflows, 1);
 
       // The pre-assigned run of a held call is the run that the apply makes.
-      const held = await pg.query("SELECT 1 FROM horsies.horsies_task_runs WHERE id = $1", [taskRunIdToUuid((heldRun as TaskRunRef<unknown, unknown, unknown>).id)]);
+      const held = await pg.query("SELECT 1 FROM perennial.perennial_task_runs WHERE id = $1", [taskRunIdToUuid((heldRun as TaskRunRef<unknown, unknown, unknown>).id)]);
 
       assert.equal(held.rowCount, 1);
     });
@@ -432,7 +432,7 @@ describe("app.inTransaction (v10)", () => {
       await assert.rejects(
         // SAFETY: the missing body is the case under test; the types refuse it.
         (rt.app.inTransaction as unknown as (c: Client, o: { database: string }) => Promise<unknown>)(pg, { database: "x" }),
-        (caught: unknown) => caught instanceof HorsiesDefect,
+        (caught: unknown) => caught instanceof PerennialDefect,
       );
     });
   });

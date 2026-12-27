@@ -1,13 +1,13 @@
 //! Graph workflow blueprints, `check_inputs` static validation, canonical
-//! `horsies_graph_shapes` persistence, deterministic step/child ID minting,
-//! and worker-side graph builder registration for horsies 0.9.0.
+//! `perennial_graph_shapes` persistence, deterministic step/child ID minting,
+//! and worker-side graph builder registration for Perennial 0.9.0.
 //!
 //! Design invariants:
 //! - Every graph workflow run starts in `build_stage = 2` with no shape and no
 //!   step rows; its first active wake-up runs the registered [`GraphBuilder`],
 //!   validates the built [`GraphBlueprint`], persists/locks its canonical
-//!   `horsies_graph_shapes` row under `LOCK_NS_SHAPE` (`1213354824`), writes
-//!   the initial `horsies_workflow_run_steps` rows, and freezes
+//!   `perennial_graph_shapes` row under `LOCK_NS_SHAPE` (`1213354824`), writes
+//!   the initial `perennial_workflow_run_steps` rows, and freezes
 //!   `build_stage = 1` forever.
 //! - Graphs have no `on_error` / pause-on-failure mode: completion and failure
 //!   are determined exclusively by `g.end(output, completes_when)`.
@@ -67,21 +67,21 @@ pub const GRAPH_NODE_ID_MAX_BYTES: usize = 255;
 pub const DEFAULT_SHAPE_TRIES: usize = 8;
 
 /// Engine-minted UUIDv8 domain tag for workflow step task runs (`origin = 4`).
-const STEP_TASK_ID_DOMAIN: &[u8] = b"horsies:0.9:step_task";
+const STEP_TASK_ID_DOMAIN: &[u8] = b"perennial:0.9:step_task";
 
 /// Engine-minted UUIDv8 domain tag for child workflow runs (`origin = 3`).
-const CHILD_WORKFLOW_ID_DOMAIN: &[u8] = b"horsies:0.9:child_workflow";
+const CHILD_WORKFLOW_ID_DOMAIN: &[u8] = b"perennial:0.9:child_workflow";
 
-/// Domain prefix for canonical `horsies_graph_shapes.shape_digest`.
-const GRAPH_SHAPE_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:graph_shape:v2";
+/// Domain prefix for canonical `perennial_graph_shapes.shape_digest`.
+const GRAPH_SHAPE_DIGEST_DOMAIN: &[u8] = b"perennial:0.9:graph_shape:v2";
 
 // ---------------------------------------------------------------------------
-// Prepared SQL statements for `horsies_graph_shapes`
+// Prepared SQL statements for `perennial_graph_shapes`
 // ---------------------------------------------------------------------------
 
 static FIND_GRAPH_SHAPE_BY_DIGEST: TypedStatement = TypedStatement::new(
     "graph_shapes_find_by_digest",
-    "SELECT shape_id FROM horsies.horsies_graph_shapes WHERE shape_digest = $1",
+    "SELECT shape_id FROM perennial.perennial_graph_shapes WHERE shape_digest = $1",
     &[ParameterType::Uuid],
 );
 
@@ -101,25 +101,25 @@ static LOCK_SHAPE_ALLOC_EXCL: TypedStatement = TypedStatement::new(
 // the newest shape is free again then, for another graph.
 static VERIFY_GRAPH_SHAPE_EXISTS: TypedStatement = TypedStatement::new(
     "graph_shapes_verify_exists",
-    "SELECT shape_id FROM horsies.horsies_graph_shapes \
+    "SELECT shape_id FROM perennial.perennial_graph_shapes \
      WHERE shape_id = $1 AND shape_digest = $2",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static INSERT_GRAPH_SHAPE_NEXT_ID: TypedStatement = TypedStatement::new(
     "graph_shapes_insert_next_id",
-    "INSERT INTO horsies.horsies_graph_shapes ( \
+    "INSERT INTO perennial.perennial_graph_shapes ( \
          shape_id, shape_digest, created_at, node_count, nodes, edges, policy \
      ) \
      SELECT \
          (coalesce(max(shape_id), 0) + 1)::integer, \
          $1, \
-         horsies.horsies_now(), \
+         perennial.perennial_now(), \
          $2, \
          $3, \
          $4, \
          $5 \
-     FROM horsies.horsies_graph_shapes \
+     FROM perennial.perennial_graph_shapes \
      ON CONFLICT (shape_digest) DO NOTHING \
      RETURNING shape_id",
     &[
@@ -134,7 +134,7 @@ static INSERT_GRAPH_SHAPE_NEXT_ID: TypedStatement = TypedStatement::new(
 static LOAD_GRAPH_SHAPE_BY_ID: TypedStatement = TypedStatement::new(
     "graph_shapes_load_by_id",
     "SELECT shape_id, shape_digest, created_at, node_count, nodes, edges, policy \
-     FROM horsies.horsies_graph_shapes \
+     FROM perennial.perennial_graph_shapes \
      WHERE shape_id = $1",
     &[ParameterType::Int4],
 );
@@ -275,9 +275,9 @@ pub enum ChildAtParentEnd {
 /// Timer specification for a graph `Sleep` or `SignalWait` deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GraphTimerTarget {
-    /// Relative duration strictly `> 0` (no 365-day upper cap) evaluated on `horsies_now()`.
+    /// Relative duration strictly `> 0` (no 365-day upper cap) evaluated on `perennial_now()`.
     AfterDuration { duration_micros: i64 },
-    /// Absolute UTC instant evaluated on `horsies_now()`.
+    /// Absolute UTC instant evaluated on `perennial_now()`.
     Until(DateTime<Utc>),
 }
 
@@ -319,7 +319,7 @@ pub struct GraphTaskNodeSpec {
     pub queue_override: Option<String>,
     pub priority_override: Option<i16>,
     /// Optional per-run static input bytes (1-byte codec header + payload).
-    /// Stored on `horsies_workflow_run_steps.static_input` (NOT inside the shared shape),
+    /// Stored on `perennial_workflow_run_steps.static_input` (NOT inside the shared shape),
     /// encoded with the value codec by the build.
     #[serde(default, skip_serializing)]
     pub static_input: Option<Vec<u8>>,
@@ -453,7 +453,7 @@ pub enum GraphNodeKind {
 }
 
 impl GraphNodeKind {
-    /// Returns the `horsies_workflow_run_steps.kind` smallint code.
+    /// Returns the `perennial_workflow_run_steps.kind` smallint code.
     pub const fn step_kind_code(&self) -> i16 {
         match self {
             Self::Task(_) => 1,
@@ -481,7 +481,7 @@ impl GraphNodeKind {
         }
     }
 
-    /// Per-run static input bytes stored on `horsies_workflow_run_steps.static_input`.
+    /// Per-run static input bytes stored on `perennial_workflow_run_steps.static_input`.
     pub fn static_input(&self) -> Option<&[u8]> {
         match self {
             Self::Task(spec) => spec.static_input.as_deref(),
@@ -522,7 +522,7 @@ impl GraphNodeKind {
 /// One node in a [`GraphBlueprint`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphNodeSpec {
-    /// Dense 1-based step number matching `horsies_workflow_run_steps.step_seq`.
+    /// Dense 1-based step number matching `perennial_workflow_run_steps.step_seq`.
     pub step_seq: i32,
     /// Stable human-readable node identifier (`1..=255` UTF-8 bytes, unique per graph).
     pub node_id: String,
@@ -979,7 +979,7 @@ pub enum GraphValidationProblem {
     TimerDurationNotPositive { step_seq: i32, duration_micros: i64 },
     /// Task or child node relative deadline duration is zero or past the time range.
     InvalidDeadline { step_seq: i32, duration: Duration },
-    /// Graph signal wait names reserved `horsies.end_request` (forbidden on graphs).
+    /// Graph signal wait names reserved `perennial.end_request` (forbidden on graphs).
     SignalWaitEndRequestForbidden { step_seq: i32 },
     /// Signal wait has empty signal name.
     SignalWaitNameEmpty { step_seq: i32 },
@@ -1612,10 +1612,10 @@ pub(crate) fn encode_static_inputs(
 }
 
 // ---------------------------------------------------------------------------
-// Canonical `horsies_graph_shapes` Serialization & Persistence
+// Canonical `perennial_graph_shapes` Serialization & Persistence
 // ---------------------------------------------------------------------------
 
-/// Decoded canonical graph shape persisted in `horsies_graph_shapes`.
+/// Decoded canonical graph shape persisted in `perennial_graph_shapes`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedGraphShape {
     pub shape_id: i32,
@@ -1643,7 +1643,7 @@ impl DecodedGraphShape {
     }
 }
 
-/// Immutable per-node metadata stored inside `horsies_graph_shapes.nodes`
+/// Immutable per-node metadata stored inside `perennial_graph_shapes.nodes`
 /// (contains NO per-run static input bytes so identical graph shapes deduplicate).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShapeNodeMeta {
@@ -1657,7 +1657,7 @@ pub struct ShapeNodeMeta {
     pub hook_target_ids: Vec<i32>,
 }
 
-/// Outgoing adjacency edge persisted in `horsies_graph_shapes.edges`.
+/// Outgoing adjacency edge persisted in `perennial_graph_shapes.edges`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct ShapeEdgeTuple {
     from_step_seq: i32,
@@ -1666,7 +1666,7 @@ struct ShapeEdgeTuple {
 }
 
 /// Encoded `(shape_digest, node_count, nodes, edges, policy)` ready for
-/// `horsies_graph_shapes`.
+/// `perennial_graph_shapes`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedGraphShape {
     pub shape_digest: Uuid,
@@ -1676,7 +1676,7 @@ pub struct EncodedGraphShape {
     pub policy: Vec<u8>,
 }
 
-/// Encodes a validated [`GraphBlueprint`] into canonical `horsies_graph_shapes`
+/// Encodes a validated [`GraphBlueprint`] into canonical `perennial_graph_shapes`
 /// byte columns and computes its deterministic 128-bit `shape_digest`.
 /// `node_hooks` holds the registered hook list of each node that declares end
 /// hooks, by step number. Pure.
@@ -1771,7 +1771,7 @@ pub fn encode_graph_shape(
     })
 }
 
-/// Decodes a `horsies_graph_shapes` row into [`DecodedGraphShape`]. Pure.
+/// Decodes a `perennial_graph_shapes` row into [`DecodedGraphShape`]. Pure.
 ///
 /// Errors: the nodes, the edges or the policy do not decode.
 pub fn decode_graph_shape(
@@ -1821,7 +1821,7 @@ pub enum ShapePersistOutcome {
     ShapeRaceRepeated,
 }
 
-/// Finds or inserts `encoded` in `horsies_graph_shapes`, acquires
+/// Finds or inserts `encoded` in `perennial_graph_shapes`, acquires
 /// `pg_advisory_xact_lock_shared(LOCK_NS_SHAPE, shape_id)`, and verifies that the
 /// row still holds this shape, retrying up to `max_tries` times
 /// (`DEFAULT_SHAPE_TRIES`): the shape sweep of the recovery pass can delete it
@@ -1930,7 +1930,7 @@ pub async fn persist_and_lock_graph_shape_in(
     Ok(ShapePersistOutcome::ShapeRaceRepeated)
 }
 
-/// Loads and decodes one `horsies_graph_shapes` row inside an open transaction.
+/// Loads and decodes one `perennial_graph_shapes` row inside an open transaction.
 pub async fn load_graph_shape_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

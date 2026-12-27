@@ -17,7 +17,7 @@ import json
 import pathlib
 from typing import Final, cast
 
-import horsies
+import perennial
 import pytest
 from tests.e2e.generated import model as model_module
 from tests.e2e.generated.bulk import repeat_difference
@@ -266,7 +266,7 @@ def test_crash_traceable_accepts_the_reused_child_code_for_a_fired_child_death_f
     lost: list[dict[str, object]] = []  # SAFETY: an attempt of an observation is a JSON object: text keys, values of any JSON type
     for work in observation['works'].values():
         attempts = cast('list[dict[str, object]]', work['attempts'] or [])  # SAFETY: an attempt of an observation is a JSON object: text keys, values of any JSON type
-        lost.extend(attempt for attempt in attempts if attempt['end'] == 'ended_by_horsies')
+        lost.extend(attempt for attempt in attempts if attempt['end'] == 'ended_by_engine')
     assert lost and len(lost) <= len(observation['faults']), 'the fixture has no more lost attempts than faults'
     for attempt in lost:
         attempt['code'] = 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED'
@@ -305,7 +305,7 @@ def test_a_live_graph_ending_that_found_its_node_attempts_finished_conforms_to_a
 
 
 def test_a_task_run_that_its_run_cancelled_reads_as_ended_with_its_run() -> None:
-    assert str(horsies.CancelCause.CANCELLED_BY_RUN) in PARENT_ENDED_CAUSES
+    assert str(perennial.CancelCause.CANCELLED_BY_RUN) in PARENT_ENDED_CAUSES
 
 
 def test_lineage_breaks_on_another_maker() -> None:

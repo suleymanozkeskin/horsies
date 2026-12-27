@@ -94,17 +94,17 @@ jobs:
 
       - name: Run core liveness and partition fault tests
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
-          HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
+          PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
-          .github/scripts/cargo-test.sh -p horsies-core --lib -- worker::liveness::fault_tests::
-          .github/scripts/cargo-test.sh -p horsies-core --lib -- broker::partition_maintenance::tests::
+          .github/scripts/cargo-test.sh -p perennial-core --lib -- worker::liveness::fault_tests::
+          .github/scripts/cargo-test.sh -p perennial-core --lib -- broker::partition_maintenance::tests::
 
       - name: Run core baseline guarantees through faults/run
         env:
-          HORSIES_FAULTS_OPT_IN: "1"
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
-          HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
+          PERENNIAL_FAULTS_OPT_IN: "1"
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
+          PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
           uv run --with "psycopg[binary]" python faults/run \
             --guarantee worker-fails-closed,owner-gone-rule,beats-independent-of-task-code,drain-on-stop,connection-bounds,config-refused-at-boot,type-contract \
@@ -169,16 +169,16 @@ jobs:
 
       - name: Run core task-path wire fault tests
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
-          HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
+          PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
-          .github/scripts/cargo-test.sh -p horsies-core --lib -- worker::task_path_fault_tests:: --test-threads=2
+          .github/scripts/cargo-test.sh -p perennial-core --lib -- worker::task_path_fault_tests:: --test-threads=2
 
       - name: Run core task-path guarantees through faults/run
         env:
-          HORSIES_FAULTS_OPT_IN: "1"
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
-          HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
+          PERENNIAL_FAULTS_OPT_IN: "1"
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
+          PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
           uv run --with "psycopg[binary]" python faults/run \
             --guarantee task-end-once,task-end-survives-outage,crash-retry-bounded,unstarted-is-not-a-crash,crash-detected,child-containment,timeout-per-mode,cancel,send-resend-same-task,send-key-once,send-refused-writes-nothing,send-in,rerun-in-caller-tx,schedule-slot-once,schedule-catch-up,caps-and-priority \
@@ -240,18 +240,18 @@ jobs:
 
       - name: Run core wake-up wire fault tests and two-session race tests
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
-          HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
+          PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         # The walks of every order (races::explore) run in the job core-tests of tests.yml: on PostgreSQL 16 in a
         # landing run, and on 16, 17 and 18 in each run of the full suite.
         run: |
-          .github/scripts/cargo-test.sh -p horsies-core --lib -- worker::wake_up_fault_tests:: sql_tests::v57::races:: --skip sql_tests::v57::races::explore:: --test-threads=2
+          .github/scripts/cargo-test.sh -p perennial-core --lib -- worker::wake_up_fault_tests:: sql_tests::v57::races:: --skip sql_tests::v57::races::explore:: --test-threads=2
 
       - name: Run core workflow guarantees through faults/run
         env:
-          HORSIES_FAULTS_OPT_IN: "1"
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
-          HORSIES_TEST_DATABASE_PREFIX: horsies_fault_
+          PERENNIAL_FAULTS_OPT_IN: "1"
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:5432/postgres
+          PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
           uv run --with "psycopg[binary]" python faults/run \
             --guarantee node-advance-once,pause-resume,workflow-limits \
@@ -291,8 +291,8 @@ jobs:
       - name: Upload the dev wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horsies-fault-dev-wheel
-          path: dist/horsies-*.whl
+          name: perennial-fault-dev-wheel
+          path: dist/perennial_engine-*.whl
           if-no-files-found: error
           retention-days: 7
 
@@ -318,13 +318,13 @@ jobs:
 
       # Debug build (matches python-wheel --profile dev); execution timings differ from release.
       - name: Build the Rust fault worker binary (debug)
-        run: cargo build --manifest-path faults/tier1/clients/rust/Cargo.toml --locked --bin horsies-fault-rust
+        run: cargo build --manifest-path faults/tier1/clients/rust/Cargo.toml --locked --bin perennial-fault-rust
 
       - name: Upload the Rust fault worker binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horsies-fault-rust-worker
-          path: faults/tier1/clients/rust/target/debug/horsies-fault-rust
+          name: perennial-fault-rust-worker
+          path: faults/tier1/clients/rust/target/debug/perennial-fault-rust
           if-no-files-found: error
           retention-days: 7
 
@@ -366,8 +366,8 @@ jobs:
       - name: Upload the TypeScript native dev addon
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horsies-fault-ts-addon
-          path: clients/typescript/bridge/horsies.linux-x64-gnu.node
+          name: perennial-fault-ts-addon
+          path: clients/typescript/bridge/perennial.linux-x64-gnu.node
           if-no-files-found: error
           retention-days: 7
 
@@ -386,19 +386,19 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-fault-dev-wheel
+          name: perennial-fault-dev-wheel
           path: faults/tier1/dist
 
       - name: Download the Rust fault worker binary
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-fault-rust-worker
+          name: perennial-fault-rust-worker
           path: faults/tier1/dist/rust
 
       - name: Download the TypeScript native dev addon
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-fault-ts-addon
+          name: perennial-fault-ts-addon
           path: faults/tier1/dist/ts
 
       - name: Guard zero host port bindings in Compose
@@ -414,7 +414,7 @@ jobs:
         run: |
           mkdir -p faults/tier1/out/logs
           chmod -R 0777 faults/tier1/out
-          chmod +x faults/tier1/dist/rust/horsies-fault-rust
+          chmod +x faults/tier1/dist/rust/perennial-fault-rust
           docker compose -f faults/tier1/compose.yaml build worker worker-rust worker-ts
           docker compose -f faults/tier1/compose.yaml up -d postgres toxiproxy
           docker compose -f faults/tier1/compose.yaml create worker reaper worker-direct worker-oom client-direct worker-rust reaper-rust client-rust worker-ts reaper-ts client-ts web-python metrics-python web-rust metrics-rust web-ts metrics-ts

@@ -203,8 +203,8 @@ async fn place_holder(h: &GraphTestHarness) -> (Uuid, i16) {
     let observer = h.db.connect().await;
     let row = observer
         .query_one(
-            "SELECT p.holder_id, p.holder_kind FROM horsies.horsies_run_limit_places p \
-             JOIN horsies.horsies_run_limits l ON l.run_limit_id = p.run_limit_id \
+            "SELECT p.holder_id, p.holder_kind FROM perennial.perennial_run_limit_places p \
+             JOIN perennial.perennial_run_limits l ON l.run_limit_id = p.run_limit_id \
              WHERE l.name = $1 AND p.holder_id IS NOT NULL",
             &[&ONE_PLACE],
         )
@@ -294,9 +294,9 @@ async fn a_direct_send_waits_behind_a_delayed_workflow_run_of_its_key_that_is_du
     .expect("the delayed start");
     let due = observer
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue \
-             SET due_at = horsies.horsies_now() - interval '1 second', \
-                 arrives_at = horsies.horsies_now() - interval '1 second' \
+            "UPDATE perennial.perennial_wake_up_queue \
+             SET due_at = perennial.perennial_now() - interval '1 second', \
+                 arrives_at = perennial.perennial_now() - interval '1 second' \
              WHERE workflow_run_id = $1 AND state = 7",
             &[&delayed.workflow_run_id],
         )
@@ -318,18 +318,18 @@ async fn a_direct_send_waits_behind_a_delayed_workflow_run_of_its_key_that_is_du
 async fn make_expired_child(observer: &Client, child: Uuid, parent: Uuid) {
     let related = observer
         .execute(
-            "UPDATE horsies.horsies_workflow_runs c \
+            "UPDATE perennial.perennial_workflow_runs c \
              SET origin = 3, depth = 1, parent_workflow_run_id = p.id, parent_step_seq = 1, \
                  root_workflow_run_id = p.root_workflow_run_id \
-             FROM horsies.horsies_workflow_runs p WHERE c.id = $1 AND p.id = $2",
+             FROM perennial.perennial_workflow_runs p WHERE c.id = $1 AND p.id = $2",
             &[&child, &parent],
         )
         .await
         .expect("relate the child to its parent");
     let expired = observer
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue \
-             SET deadline = horsies.horsies_now() - interval '1 second' \
+            "UPDATE perennial.perennial_wake_up_queue \
+             SET deadline = perennial.perennial_now() - interval '1 second' \
              WHERE workflow_run_id = $1 AND state = 6",
             &[&child],
         )
@@ -343,9 +343,9 @@ async fn limit_key_is_free(observer: &Client) -> bool {
     observer
         .query_one(
             "SELECT pg_try_advisory_xact_lock( \
-                 1213354828, horsies.horsies_run_limit_lock_key(k.run_limit_id, k.key_digest)) \
-             FROM horsies.horsies_run_limit_keys k \
-             JOIN horsies.horsies_run_limits l ON l.run_limit_id = k.run_limit_id \
+                 1213354828, perennial.perennial_run_limit_lock_key(k.run_limit_id, k.key_digest)) \
+             FROM perennial.perennial_run_limit_keys k \
+             JOIN perennial.perennial_run_limits l ON l.run_limit_id = k.run_limit_id \
              WHERE l.name = $1",
             &[&ONE_PLACE],
         )

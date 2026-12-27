@@ -1,5 +1,5 @@
-//! Post-commit owed notices: `horsies_owe_notice`, the drain
-//! `horsies_send_owed_notices`, the bound of the outbox, and verifying that
+//! Post-commit owed notices: `perennial_owe_notice`, the drain
+//! `perennial_send_owed_notices`, the bound of the outbox, and verifying that
 //! the drain is the only function of the schema that calls `pg_notify`.
 //!
 //! - One statement of a client calls `pg_notify` too: the second statement of
@@ -21,28 +21,28 @@ use crate::test_support::commit_waits;
 const NOTIFYING_FUNCTIONS_SQL: &str = "
     SELECT p.oid::regprocedure::text
     FROM pg_proc AS p
-    WHERE p.pronamespace = 'horsies'::regnamespace AND p.prosrc LIKE '%pg\\_notify(%'
+    WHERE p.pronamespace = 'perennial'::regnamespace AND p.prosrc LIKE '%pg\\_notify(%'
     ORDER BY 1
 ";
 
 /// Owe one notice: `$1` the channel, `$2` the payload.
-const OWE_SQL: &str = "SELECT horsies.horsies_owe_notice($1, $2)";
+const OWE_SQL: &str = "SELECT perennial.perennial_owe_notice($1, $2)";
 
 /// One drain: `$1` the most rows to take.
 const DRAIN_SQL: &str =
-    "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices($1)";
+    "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices($1)";
 
 /// The owed rows and the overflow rows.
 const OUTBOX_ROWS_SQL: &str = "
-    SELECT (SELECT count(*) FROM horsies.horsies_notice_outbox), (SELECT count(*) FROM horsies.horsies_notice_overflow)
+    SELECT (SELECT count(*) FROM perennial.perennial_notice_outbox), (SELECT count(*) FROM perennial.perennial_notice_overflow)
 ";
 
 /// Sets the outbox sequence so that its next id is `$1 + 1`.
-const SET_NEXT_ID_SQL: &str = "SELECT setval('horsies.horsies_notice_outbox_id', $1)";
+const SET_NEXT_ID_SQL: &str = "SELECT setval('perennial.perennial_notice_outbox_id', $1)";
 
 /// One owed row with the id `$1`, as an older write left it.
 const OLD_ROW_SQL: &str =
-    "INSERT INTO horsies.horsies_notice_outbox (id, channel, payload) VALUES ($1, 'chan_head', 'first')";
+    "INSERT INTO perennial.perennial_notice_outbox (id, channel, payload) VALUES ($1, 'chan_head', 'first')";
 
 /// The time a listener gets to receive the notices of a drain.
 const NOTIFY_WAIT: Duration = Duration::from_millis(300);
@@ -134,7 +134,7 @@ async fn refusal(session: &Session, statement: &str, parameters: &[&(dyn ToSql +
         .unwrap_or_else(|| panic!("not a server error: {error}"))
 }
 
-/// On the baseline schema, only `horsies_send_owed_notices` calls `pg_notify`.
+/// On the baseline schema, only `perennial_send_owed_notices` calls `pg_notify`.
 #[tokio::test]
 async fn only_the_drain_calls_pg_notify() {
     let database = BaselineDatabase::create(&[]).await;
@@ -147,7 +147,7 @@ async fn only_the_drain_calls_pg_notify() {
         .iter()
         .map(|row| row.get(0))
         .collect();
-    assert_eq!(notifying, ["horsies_send_owed_notices(integer)"]);
+    assert_eq!(notifying, ["perennial_send_owed_notices(integer)"]);
 }
 
 /// A committed write owes its notices; nothing goes out at its commit. The
@@ -284,7 +284,7 @@ async fn the_drain_commits_with_synchronous_commit_off_and_writes_no_wal() {
 async fn a_drain_of_logged_rows_is_measured_with_its_wal() {
     let database = BaselineDatabase::create(&[]).await;
     let session = database.session().await;
-    let logged = "ALTER TABLE horsies.horsies_notice_outbox SET LOGGED";
+    let logged = "ALTER TABLE perennial.perennial_notice_outbox SET LOGGED";
     session.run_script("logged rows", logged).await;
     owe(&session, "chan_a", "1").await;
     let limit: i32 = 10;
@@ -320,7 +320,7 @@ async fn a_drain_in_a_written_transaction_or_with_no_positive_limit_is_refused()
     assert_eq!(outbox_rows(&session).await, (1, 0));
 }
 
-/// `horsies_owe_notice` refuses (22023) what `pg_notify` refuses, and the
+/// `perennial_owe_notice` refuses (22023) what `pg_notify` refuses, and the
 /// empty payload, which is the gap notice. The largest channel and payload
 /// that `pg_notify` takes are owed.
 #[tokio::test]

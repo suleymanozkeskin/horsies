@@ -1,4 +1,4 @@
-//! The connection of one process to its horsies database: the steps that a
+//! The connection of one process to its Perennial database: the steps that a
 //! worker parent and an app handle run once, before their first operation.
 //!
 //! [`connect_until_stopped`] runs, in order, and stops at the first failure:
@@ -20,7 +20,7 @@
 //! 4. the family admission of a process that does not install, on the main
 //!    pool ([`admit_family_on`]): a wait for the install lock in share mode
 //!    (a concurrent install is waited out), the catalog read of the schema
-//!    `horsies` (no schema, or an empty one, was never installed), one read
+//!    `perennial` (no schema, or an empty one, was never installed), one read
 //!    of the family row and one read of the migration chain, which must be
 //!    the chain of this build ([`shipped_chain`]); an install has admitted
 //!    the family in step 3;
@@ -147,7 +147,7 @@ impl ProcessPlan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SchemaStepOutcome {
     /// This connect applied the baseline migration to a database with no
-    /// horsies schema.
+    /// Perennial schema.
     Installed,
     /// The database held this build's chain: nothing was written.
     FoundInstalled,
@@ -250,23 +250,23 @@ pub enum ProcessConnectError {
         .0.own.as_str()
     )]
     FamilyRefused(FamilyMismatch),
-    /// A process that does not install met a schema `horsies` that holds
-    /// objects and records no client family: no `horsies_client_family`
+    /// A process that does not install met a schema `perennial` that holds
+    /// objects and records no client family: no `perennial_client_family`
     /// row, or no such table. An install writes the row with the chain, so
     /// the schema is not this build's chain (`DATABASE_SCHEMA_NOT_OWN_CHAIN`).
     /// Not retryable.
     #[error(
-        "the schema horsies exists and does not hold the migration chain of this build: it \
-         records no client family (no horsies_client_family row); an install writes that row in \
+        "the schema perennial exists and does not hold the migration chain of this build: it \
+         records no client family (no perennial_client_family row); an install writes that row in \
          the transaction that writes the chain"
     )]
     NoClientFamily,
     /// A process that does not install met a database with no schema
-    /// `horsies`, or an empty one: the database was never installed
+    /// `perennial`, or an empty one: the database was never installed
     /// (`DATABASE_SCHEMA_OBJECT_MISSING`). Not retryable: a worker must
     /// connect first.
     #[error(
-        "the database holds no schema horsies, or an empty one: it was never installed; a \
+        "the database holds no schema perennial, or an empty one: it was never installed; a \
          worker installs it"
     )]
     SchemaMissing,
@@ -291,7 +291,7 @@ pub enum ProcessConnectError {
     /// The schema holds versions that are not a prefix of this build's chain,
     /// or no chain table (`DATABASE_SCHEMA_NOT_OWN_CHAIN`). Not retryable.
     #[error(
-        "the schema horsies exists and does not hold the migration chain of this build: {content}"
+        "the schema perennial exists and does not hold the migration chain of this build: {content}"
     )]
     SchemaNotOwnChain { content: SchemaContent },
     /// A process that does not install waited for the install lock in share
@@ -308,19 +308,19 @@ pub enum ProcessConnectError {
     /// The read of the installation id failed. Retryable by its cause.
     #[error("the installation id read failed: {0}")]
     InstallationReadFailed(InstallationQueryFailure),
-    /// The installation table holds no row: it was deleted outside horsies.
+    /// The installation table holds no row: it was deleted outside Perennial.
     /// Not retryable.
     #[error(
-        "the installation id is not recorded: horsies_installation holds no row (deleted \
-         outside horsies)"
+        "the installation id is not recorded: perennial_installation holds no row (deleted \
+         outside Perennial)"
     )]
     InstallationNotRecorded,
-    /// The main URL reaches no `horsies_installation`: it names another
+    /// The main URL reaches no `perennial_installation`: it names another
     /// database than the session URL, on which the install runs, or a
-    /// database with no horsies schema. Not retryable.
+    /// database with no Perennial schema. Not retryable.
     #[error(
-        "the database of database_url has no horsies_installation table: database_url names \
-         another database than the session URL, or that database holds no horsies schema"
+        "the database of database_url has no perennial_installation table: database_url names \
+         another database than the session URL, or that database holds no Perennial schema"
     )]
     NoInstallationTable,
     /// The session check failed. Retry rule:

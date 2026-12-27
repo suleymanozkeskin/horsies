@@ -17,7 +17,7 @@ The calls that start a run are the same for both forms:
 | Call (Python) | Call (TypeScript) | Call (Rust) | Writes |
 |---------------|-------------------|-------------|--------|
 | `app.start(workflow, input, ...)` | `app.start(workflow, input, { ... })` | `app.start(call)` | One run. |
-| `app.start_keyed(workflow, input, key=, ...)` | `app.startKeyed(workflow, input, { key, ... })` | `app.start_keyed(call, key)` | One run, or it names the run of the key. See [Start a Workflow Once](/horsies/guides/start-workflow-once/). |
+| `app.start_keyed(workflow, input, key=, ...)` | `app.startKeyed(workflow, input, { key, ... })` | `app.start_keyed(call, key)` | One run, or it names the run of the key. See [Start a Workflow Once](/perennial/guides/start-workflow-once/). |
 | `app.start_batch(workflow, items)` | `app.startBatch(workflow, items)` | `app.start_batch(calls)` | 1 to 1,000 runs of one workflow in one transaction, or none. An item is `StartItem(input, ...)`, in TypeScript `{ input, ... }`. |
 | `app.start_batch_keyed(workflow, items)` | `app.startBatchKeyed(workflow, items)` | `app.start_batch_keyed(items)` | The same, with a key for each item: `KeyedStartItem(input, key=, ...)`, in TypeScript `{ input, key, ... }`. |
 
@@ -30,7 +30,7 @@ Each start and each item take these options:
 | `priority` | 1 to 100. 1 is the highest. It orders the wake-ups of the run. The default is the priority of the queue. |
 | `retention` | How long the records of the run, its steps and its child runs stay after the end. The default is the retention of the definition. |
 
-A start takes no queue: the definition names it. The answer is `Started(run)`, `NotStarted(reason)` or `MaybeStarted(reason)`. A start with a key can also answer `AlreadyStarted(run)` and `KeyConflict(run)`, and its lost reply is `MaybeKeyedStarted(reason)`. A batch answers `BatchStarted`, `NotStarted` or `MaybeBatchStarted` (with keys `KeyedBatchStarted`, `NotStarted` or `MaybeKeyedBatchStarted`). When the reply is lost, call `app.repeat(maybe)`. For a start with a key, the same call again is safe too. See [Result Handling](/horsies/concepts/result-handling/).
+A start takes no queue: the definition names it. The answer is `Started(run)`, `NotStarted(reason)` or `MaybeStarted(reason)`. A start with a key can also answer `AlreadyStarted(run)` and `KeyConflict(run)`, and its lost reply is `MaybeKeyedStarted(reason)`. A batch answers `BatchStarted`, `NotStarted` or `MaybeBatchStarted` (with keys `KeyedBatchStarted`, `NotStarted` or `MaybeKeyedBatchStarted`). When the reply is lost, call `app.repeat(maybe)`. For a start with a key, the same call again is safe too. See [Result Handling](/perennial/concepts/result-handling/).
 
 ## Run States
 
@@ -51,7 +51,7 @@ A run ends with one of four **end kinds**:
 | End kind | Wait answer | Meaning |
 |----------|-------------|---------|
 | `COMPLETED` | `Completed(value)` | The run returned a value, or a graph met its end rule. |
-| `FAILED` | The declared error itself (durable function), `NotCompleted(FailedOutcomeReturned)`, `NotCompleted(BuiltInFailure)`, or `NotCompleted(EndJoinNotMet)` (graph) | The declared error that a durable function returned, a returned failed outcome, a failed outcome that nobody looked at, a horsies cause (`FAILED_BY_OPERATOR`, `FAILED_BY_RUN`), or `END_JOIN_NOT_MET` for a graph. |
+| `FAILED` | The declared error itself (durable function), `NotCompleted(FailedOutcomeReturned)`, `NotCompleted(BuiltInFailure)`, or `NotCompleted(EndJoinNotMet)` (graph) | The declared error that a durable function returned, a returned failed outcome, a failed outcome that nobody looked at, a Perennial cause (`FAILED_BY_OPERATOR`, `FAILED_BY_RUN`), or `END_JOIN_NOT_MET` for a graph. |
 | `CANCELLED` | `NotCompleted(Cancelled)` | A command, a parent, an end request that the body accepted, a window that passed (`END_WINDOW_PASSED` and its two forms for a run that waited for a run limit place or for a paused queue), or a delayed run that arrived at a full run limit (`REFUSED_BY_RUN_LIMIT`). |
 | `DEADLINE_PASSED` | `NotCompleted(DeadlinePassed)` | The deadline of the run passed while it was open. |
 
@@ -68,7 +68,7 @@ A command is a write on an open run. Each command takes a `reason` of 1 to 1,024
 | `app.cancel(run, running_steps=, reason=)` | `app.cancel(run, { runningSteps, reason })` | `app.cancel(&run, how, reason)` | every open state | Ends the run `CANCELLED`. Waiting and claimed steps are always cancelled. `RunningSteps.STOP_RUNNING_STEPS` stops running steps. `LET_RUNNING_STEPS_FINISH` lets them finish while the run is `ENDING`. |
 | `app.fail(run, running_steps=, reason=)` | `app.fail(run, { runningSteps, reason })` | `app.fail(&run, running_steps, reason)` | `ACTIVE`, `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED` | Ends the run `FAILED` with `FAILED_BY_OPERATOR`. |
 | `app.unblock(run, quarantine=, reason=)` | `app.unblock(run, { quarantine, reason })` | `app.unblock(&run, &quarantine, reason)` | the three quarantined states | Returns the run to the state it had. `quarantine` must be the current id. |
-| `app.request_end(run, window=, reason=)` | `app.requestEnd(run, { window, reason })` | `app.request_end(&run, window, reason)` | `ACTIVE`, a durable function run | Delivers the end request. See [Signals](/horsies/concepts/workflows/signals/#the-end-request). |
+| `app.request_end(run, window=, reason=)` | `app.requestEnd(run, { window, reason })` | `app.request_end(&run, window, reason)` | `ACTIVE`, a durable function run | Delivers the end request. See [Signals](/perennial/concepts/workflows/signals/#the-end-request). |
 | `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` | `ACTIVE`, `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED`, a durable function run | The next wake-up replays on another version. A paused run has no wake-up until you resume it, and a quarantined run has none until you unblock it: move the run first, then resume or unblock it. |
 
 `state.allowed_commands` (TypeScript: `state.allowedCommands`, a `ReadonlySet`) lists the commands that the current state allows. A graph takes no `request_end`, no `move_to_version`, and only signals with no reply.
@@ -78,7 +78,7 @@ A command is a write on an open run. Each command takes a `reason` of 1 to 1,024
 - An `ENDING` run takes only a cancel. The cancel keeps the end of the run, and it can only widen the policy: `STOP_RUNNING_STEPS` stops the steps that `LET_RUNNING_STEPS_FINISH` let run. A pause, a resume and a fail of an `ENDING` run give `NotApplied(CommandNotAllowedInState)`.
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end of the run.
 - A body can command other runs with the same calls on `ctx`, but never its own run (`CommandOnOwnRun`).
-- A lost reply gives `MaybeApplied` with `retry` `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+- A lost reply gives `MaybeApplied` with `retry` `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
 The cancel of a parent does not lift the quarantine of its child: a child that is `QUARANTINED_WHILE_ENDING` stays so, and the parent stays `ENDING`, until an operator unblocks or cancels the child.
 
@@ -94,8 +94,8 @@ The Rust client takes a reference to the run and the options as plain arguments.
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AsyncWorkflowContext,
     Definitions,
     Execution,
@@ -107,13 +107,13 @@ from horsies import (
 )
 
 
-@horsies.signal("go", buffer_limit=5, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal("go", buffer_limit=5, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(Signal):
     by: str
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "waiter",
     version=1,
     execution=Execution.SHARED,
@@ -128,7 +128,7 @@ async def waiter(ctx: AsyncWorkflowContext, input: str) -> WorkflowResult[str]:
             return Ok(f"{input} timed out")
 
 
-@horsies.durable_function("buggy", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+@perennial.durable_function("buggy", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
 async def buggy(ctx: AsyncWorkflowContext, input: str) -> WorkflowResult[str]:
     raise ValueError(f"cannot handle {input}")
 
@@ -142,7 +142,7 @@ DEFINITIONS = Definitions(workflows=(waiter, buggy))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from lifecycle import DEFINITIONS
 
@@ -153,8 +153,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -162,7 +162,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -175,9 +175,9 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     Applied,
-    AsyncHorsies,
+    AsyncPerennial,
     Cancelled,
     Completed,
     Database,
@@ -199,11 +199,11 @@ WAIT = timedelta(seconds=30)
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         # Pause, signal, resume.
@@ -291,8 +291,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -314,7 +314,7 @@ failed with FAILED_BY_OPERATOR
 
 ## Quarantine
 
-The engine quarantines a run when a wake-up of the run cannot go on. The cause is one of the `QuarantineReason` values, such as `WORKFLOW_CODE_RAISED` (the body or the builder raised), `JOURNAL_MISMATCH` (a replay met another call than the record), `STEP_NOT_IN_DEFINITIONS` (a step names a target that is not registered or not listed), `RECORD_UNREADABLE` (a recorded value does not decode into its declared type), `SEGMENT_FULL`, and `WAKE_UP_CRASH_LIMIT_REACHED`. [Errors Reference](/horsies/tasks/errors/#quarantine-reasons-quarantinereason) lists them all.
+The engine quarantines a run when a wake-up of the run cannot go on. The cause is one of the `QuarantineReason` values, such as `WORKFLOW_CODE_RAISED` (the body or the builder raised), `JOURNAL_MISMATCH` (a replay met another call than the record), `STEP_NOT_IN_DEFINITIONS` (a step names a target that is not registered or not listed), `RECORD_UNREADABLE` (a recorded value does not decode into its declared type), `SEGMENT_FULL`, and `WAKE_UP_CRASH_LIMIT_REACHED`. [Errors Reference](/perennial/tasks/errors/#quarantine-reasons-quarantinereason) lists them all.
 
 - A quarantined run runs no wake-up. Signals that arrive are stored. The run never fails on its own: its deadline still counts, and so does the end window of an end request.
 - A wake-up that raises after a command moved its run to paused or ending writes no quarantine. The run keeps its state, and an ending goes on by its policy.
@@ -329,7 +329,7 @@ The `detail` of a quarantine says what to look for. For a replay that differs fr
 | `JOURNAL_MISMATCH` | `step 2: the record has the task step "assess_claim", and the code now has the task step "review_claim"` |
 | `STEP_INPUT_CHANGED` | `step 2: the task step "assess_claim" has another input than in the record. Changed: rules.` |
 
-The detail of a changed input names the fields that changed, that are new and that are missing. It never holds a value. With a [value codec](/horsies/configuration/app-config/#the-value-codec) it names only the fields at the top of the input.
+The detail of a changed input names the fields that changed, that are new and that are missing. It never holds a value. With a [value codec](/perennial/configuration/app-config/#the-value-codec) it names only the fields at the top of the input.
 
 ## Deadlines
 
@@ -367,13 +367,13 @@ A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workf
 
 - A signal is stored in the buffer of a run until a wait takes it. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A signal to an ending run gives `NotSignaled(SignalRefusedWorkflowRunEnding)`.
 - A child run has its own deadline and its own end. When a parent ends, its children keep running or are cancelled, by `ChildAtParentEnd`.
-- A workflow run, its steps, its child runs and the runs of its end hooks have the retention of the root workflow run. See [Retention Config](/horsies/configuration/retention-config/#where-it-is-set).
+- A workflow run, its steps, its child runs and the runs of its end hooks have the retention of the root workflow run. See [Retention Config](/perennial/configuration/retention-config/#where-it-is-set).
 - A start runs the version that it names. A rerun runs the version of its source. A schedule fire runs the version that the schedule declares.
-- A durable function that returns stops its open steps. See [Open Steps When the Body Returns](/horsies/concepts/workflows/durable-functions/#open-steps-when-the-body-returns).
+- A durable function that returns stops its open steps. See [Open Steps When the Body Returns](/perennial/concepts/workflows/durable-functions/#open-steps-when-the-body-returns).
 - `end_hooks` start a task or a workflow when a run or a step ends. See [End Hooks](#end-hooks).
 - A graph that an end hook starts needs a sample of the hook input in its `check_inputs`. `for_check` makes one: `RunEndHookInput[Order, int, Never].for_check(input=Order("o-1"), end=Completed(2))`, and `StepEndHookInput[...]` in the same way. The run of a sample has an id of zeros and no workflow name.
 - A durable function that an end hook starts can go on in a new segment with its own input: `ctx.new_segment(workflow, input)`.
-- Retention removes the record of an ended run after its retention class. A read of a removed run gives `NotRead(RunDroppedByRetention)`. When something other than horsies dropped the partition of a run, for example a person with `DROP TABLE`, the read gives `NotRead(RunDroppedOutsideRetention)`.
+- Retention removes the record of an ended run after its retention class. A read of a removed run gives `NotRead(RunDroppedByRetention)`. When something other than Perennial dropped the partition of a run, for example a person with `DROP TABLE`, the read gives `NotRead(RunDroppedOutsideRetention)`.
 
 ## End Hooks
 
@@ -384,8 +384,8 @@ An end hook starts a task or a workflow when a run or a step ends. It starts for
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AsyncAttempt,
     AsyncWorkflowContext,
     Completed,
@@ -405,11 +405,11 @@ class ImportInput:
     file: str
 
 
-class EmptyFile(horsies.Error, code="EMPTY_FILE"):
+class EmptyFile(perennial.Error, code="EMPTY_FILE"):
     file: str
 
 
-@horsies.task("report_import", execution=Execution.SHARED, timeout=timedelta(seconds=30))
+@perennial.task("report_import", execution=Execution.SHARED, timeout=timedelta(seconds=30))
 async def report_import(
     attempt: AsyncAttempt,
     ended: RunEndHookInput[ImportInput, int, EmptyFile],
@@ -423,7 +423,7 @@ async def report_import(
             return Ok(f"{ended.input.file}: {ended.end_kind.value}")
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "import_file",
     version=1,
     execution=Execution.SHARED,
@@ -439,16 +439,16 @@ async def import_file(ctx: AsyncWorkflowContext, input: ImportInput) -> Workflow
 - `EndHook.task(task, start_within=)` starts a task run. `start_within` is a length above 0, from the end of the run or the step. Every attempt, retries too, must begin in that length. With no `start_within` the run has no start bound. `EndHook.workflow(workflow)` starts a run of a durable function or a graph.
 - A definition takes 0 to 8 `end_hooks`. One step, child call or node takes up to 8: `ctx.run_step(task, input, end_hooks=[...])`, `g.task(id, task, input, end_hooks=[...])`.
 - The input of the target is `RunEndHookInput[In, T, E]`, with `run`, `input`, `end` and `end_kind`. `In`, `T` and `E` are the input, the output and the declared errors of the definition. `end` is a `Completed`, a declared error or a `NotCompleted`.
-- The input of the target of a step hook is `StepEndHookInput[In, T, E]`. Its `run_id` is the id of the workflow run, and `step` is the number of the step. `horsies check` refuses a target with another input with `END_HOOK_INPUT_TYPE_MISMATCH`.
+- The input of the target of a step hook is `StepEndHookInput[In, T, E]`. Its `run_id` is the id of the workflow run, and `step` is the number of the step. `perennial check` refuses a target with another input with `END_HOOK_INPUT_TYPE_MISMATCH`.
 - A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run. Its end hooks run too: they get the input of the step and the code of the refusal. A step or a node whose input is above the stored value limit (`STEP_INPUT_REFUSED`) has no stored input, so the code of its hook does not run: a task run of the hook ends as failed with `STORED_INPUT_UNREADABLE`, and a workflow run of the hook is quarantined. A node that is skipped starts no hook.
-- horsies starts the hook in the transaction that writes the end, one time for each end. The hook has the retry policy of its own task, and its result does not change the run that ended.
+- Perennial starts the hook in the transaction that writes the end, one time for each end. The hook has the retry policy of its own task, and its result does not change the run that ended.
 - A hook that cannot start does not change the end of the run. The feed gets an `EndHookNotStartedEvent` with the code `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK`.
 - `app.end_hooks(run)` lists the runs that the hooks of a run started. `app.end_hooks(run, step=...)` does the same for one step (its number) or one node (its id).
 
-The TypeScript form and the Rust form are on the page Workflow API of each client: [TypeScript](/horsies/typescript/concepts/workflows/workflow-api/#end-hooks), [Rust](/horsies/rust/concepts/workflows/workflow-api/#end-hooks).
+The TypeScript form and the Rust form are on the page Workflow API of each client: [TypeScript](/perennial/typescript/concepts/workflows/workflow-api/#end-hooks), [Rust](/perennial/rust/concepts/workflows/workflow-api/#end-hooks).
 
 ## Next Steps
 
-- [Durable Functions](/horsies/concepts/workflows/durable-functions/)
-- [Graphs](/horsies/concepts/workflows/graphs/)
-- [Errors Reference](/horsies/tasks/errors/)
+- [Durable Functions](/perennial/concepts/workflows/durable-functions/)
+- [Graphs](/perennial/concepts/workflows/graphs/)
+- [Errors Reference](/perennial/tasks/errors/)

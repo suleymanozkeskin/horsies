@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use horsies::*;
+use perennial::*;
 
-use horsies::sets::*;
+use perennial::sets::*;
 
 use crate::app_calls::origin_text;
 use crate::fixtures::*;

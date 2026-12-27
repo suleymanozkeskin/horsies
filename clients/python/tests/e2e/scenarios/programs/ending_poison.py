@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
@@ -40,7 +40,7 @@ ISOLATED_PROCESSES: Final = 2
 SEATS_PER_SHARED_PROCESS: Final = 4
 GATE: Final = 'ending_poison'
 LABEL: Final = 'ending'
-FIX_VARIABLE: Final = 'HORSIES_E2E_ENDING_POISON_FIX'
+FIX_VARIABLE: Final = 'PERENNIAL_E2E_ENDING_POISON_FIX'
 
 
 @dataclass(frozen=True)
@@ -53,19 +53,19 @@ class Done:
     label: str
 
 
-@horsies.signal('ver02_ending_note', buffer_limit=1)
+@perennial.signal('ver02_ending_note', buffer_limit=1)
 @dataclass(frozen=True)
-class EndingNote(horsies.Signal):
+class EndingNote(perennial.Signal):
     text: str
 
 
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    poison: horsies.DurableFunction[Label, Done, Any]
-    poison_step: horsies.Task[Label, Done, Any]
-    hook: horsies.Task[horsies.RunEndHookInput[Label, Done, Any], Done, Any]
+    definitions: perennial.Definitions
+    poison: perennial.DurableFunction[Label, Done, Any]
+    poison_step: perennial.Task[Label, Done, Any]
+    hook: perennial.Task[perennial.RunEndHookInput[Label, Done, Any], Done, Any]
 
 
 @functools.cache
@@ -73,45 +73,45 @@ def program(mode: Mode) -> Program:
     assert not mode.blocking, 'R29p runs on async bodies (isolated and shared_async)'
     execution = mode.execution
 
-    @horsies.task('ver02_ending_poison_step', execution=horsies.Execution.SHARED, timeout=INLINE_TIMEOUT)
-    async def poison_step(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('ver02_ending_poison_step', execution=perennial.Execution.SHARED, timeout=INLINE_TIMEOUT)
+    async def poison_step(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('ending_poison', value.label, facts_of(attempt))
         closed = await ledger.wait_gate_async(GATE)
         if closed is not None:
             raise RuntimeError(f'ending_poison {value.label}: the gate {closed.gate} was never opened')
         if environment.optional_variable(FIX_VARIABLE) == '1':
-            return horsies.Ok(Done(label=value.label))
+            return perennial.Ok(Done(label=value.label))
         os.kill(os.getpid(), signal.SIGKILL)
         raise RuntimeError('ending_poison: the process outlived its own SIGKILL')
 
-    @horsies.task('ver02_ending_hook', execution=execution, timeout=timedelta(seconds=60))
-    async def hook(attempt: horsies.AsyncAttempt, value: horsies.RunEndHookInput[Label, Done, Any]) -> horsies.TaskResult[Done]:
+    @perennial.task('ver02_ending_hook', execution=execution, timeout=timedelta(seconds=60))
+    async def hook(attempt: perennial.AsyncAttempt, value: perennial.RunEndHookInput[Label, Done, Any]) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('ending_hook', value.input.label, facts_of(attempt))
         await ledger.apply_effect_async('ending_hook', value.input.label, facts_of(attempt))
-        return horsies.Ok(Done(label=value.input.label))
+        return perennial.Ok(Done(label=value.input.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'ver02_ending_poison', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
-        end_hooks=(horsies.EndHook.task(hook),), signals=(EndingNote,),
+        end_hooks=(perennial.EndHook.task(hook),), signals=(EndingNote,),
     )
-    async def poison(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def poison(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_inline_step(poison_step, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(tasks=(poison_step, hook), workflows=(poison,))
+    definitions = perennial.Definitions(tasks=(poison_step, hook), workflows=(poison,))
     return Program(mode=mode, definitions=definitions, poison=poison, poison_step=poison_step, hook=hook)
 
 
-def _worker(mode: Mode) -> horsies.Worker:
-    return horsies.Worker(
+def _worker(mode: Mode) -> perennial.Worker:
+    return perennial.Worker(
         f'ending-poison-{mode.value}',
-        isolated=horsies.IsolatedProcesses(count=ISOLATED_PROCESSES),
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
-        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=ENDING_CRASH_LIMIT),
+        isolated=perennial.IsolatedProcesses(count=ISOLATED_PROCESSES),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
+        shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=ENDING_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -120,11 +120,11 @@ def _worker(mode: Mode) -> horsies.Worker:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     return worker_app(program(mode).definitions, _worker(mode))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':
             return _app(mode)

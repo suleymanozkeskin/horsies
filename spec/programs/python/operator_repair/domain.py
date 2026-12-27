@@ -1,4 +1,4 @@
-"""Plain domain records for operator_repair. No horsies name."""
+"""Plain domain records for operator_repair. No Perennial name."""
 
 from dataclasses import dataclass
 from enum import Enum

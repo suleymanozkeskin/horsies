@@ -8,7 +8,7 @@ tags: [examples, saga, compensation, escalation, polling, new_segment]
 
 # Workflow Examples
 
-Each pattern is a durable function. The graph patterns (fan-out and fan-in, quorum, tolerant joins) are in [Graphs](/horsies/concepts/workflows/graphs/), and the composition of both forms is in [Child Workflows](/horsies/concepts/workflows/subworkflows/).
+Each pattern is a durable function. The graph patterns (fan-out and fan-in, quorum, tolerant joins) are in [Graphs](/perennial/concepts/workflows/graphs/), and the composition of both forms is in [Child Workflows](/perennial/concepts/workflows/subworkflows/).
 
 ## The Program
 
@@ -22,8 +22,8 @@ Each pattern is a durable function. The graph patterns (fan-out and fan-in, quor
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AsyncAttempt,
     AsyncWorkflowContext,
     Completed,
@@ -76,33 +76,33 @@ class ReleaseInput:
     reservation_id: str
 
 
-class CardDeclined(horsies.Error, code="CARD_DECLINED"):
+class CardDeclined(perennial.Error, code="CARD_DECLINED"):
     order_id: str
 
 
-@horsies.task("reserve_stock", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("reserve_stock", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def reserve_stock(attempt: AsyncAttempt, input: ReservationInput) -> TaskResult[str]:
     return Ok(f"res-{input.order_id}")
 
 
-@horsies.task("charge_card", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("charge_card", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def charge_card(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[str, CardDeclined]:
     if input.cents > 10_000:
         return Err(CardDeclined(order_id=input.order_id))
     return Ok(f"pay-{input.order_id}")
 
 
-@horsies.task("ship_order", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("ship_order", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def ship_order(attempt: AsyncAttempt, input: ShipInput) -> TaskResult[str]:
     return Ok(f"shipped {input.order_id} from {input.reservation_id}")
 
 
-@horsies.task("release_stock", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("release_stock", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def release_stock(attempt: AsyncAttempt, input: ReleaseInput) -> TaskResult[str]:
     return Ok(f"released {input.reservation_id}")
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "order_saga",
     version=1,
     execution=Execution.SHARED,
@@ -150,18 +150,18 @@ class NotifyInput:
     recipient: str
 
 
-class Rejected(horsies.Error, code="REJECTED"):
+class Rejected(perennial.Error, code="REJECTED"):
     by: str
 
 
-@horsies.signal("decision", buffer_limit=3, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal("decision", buffer_limit=3, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Decision(Signal):
     approved: bool
     by: str
 
 
-@horsies.task("notify", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("notify", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def notify(attempt: AsyncAttempt, input: NotifyInput) -> TaskResult[str]:
     return Ok(f"{input.recipient} notified of {input.request_id}")
 
@@ -169,7 +169,7 @@ async def notify(attempt: AsyncAttempt, input: NotifyInput) -> TaskResult[str]:
 APPROVERS = (("manager", timedelta(seconds=2)), ("director", timedelta(seconds=2)))
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "expense_approval",
     version=1,
     execution=Execution.SHARED,
@@ -211,7 +211,7 @@ class CheckInput:
     ready_after: int
 
 
-@horsies.task("check_job", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("check_job", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def check_job(attempt: AsyncAttempt, input: CheckInput) -> TaskResult[bool]:
     return Ok(input.round_number >= input.ready_after)
 
@@ -219,7 +219,7 @@ async def check_job(attempt: AsyncAttempt, input: CheckInput) -> TaskResult[bool
 ROUNDS_PER_SEGMENT = 2
 
 
-@horsies.durable_function("poll_job", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+@perennial.durable_function("poll_job", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
 async def poll_job(ctx: AsyncWorkflowContext, input: PollInput) -> WorkflowResult[str]:
     round_number = input.rounds_done
     for _ in range(ROUNDS_PER_SEGMENT):
@@ -252,7 +252,7 @@ DEFINITIONS = Definitions(
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from patterns import DEFINITIONS
 
@@ -263,8 +263,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -272,7 +272,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -285,8 +285,8 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     ChangeToken,
     Completed,
     Database,
@@ -319,11 +319,11 @@ WAIT = timedelta(seconds=60)
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         for order_id, cents in (("o-1", 5_000), ("o-2", 50_000)):
@@ -387,8 +387,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -443,7 +443,7 @@ poll: job-1 ready after 5 polls
 A durable function has no automatic rollback. The body decides what each failure means.
 
 - A step that ends with a declared error comes back as that error: `case CardDeclined() as declined`. The body runs `release_stock` and then returns `Err(declined)`.
-- A compensating step is a task with the same care as any other task: it uses `attempt.operation_key` as the key at the outside system, and a retry policy for process loss. See [Retry Policy](/horsies/tasks/retry-policy/).
+- A compensating step is a task with the same care as any other task: it uses `attempt.operation_key` as the key at the outside system, and a retry policy for process loss. See [Retry Policy](/perennial/tasks/retry-policy/).
 - A compensating step that fails returns its `NotCompleted`: the run ends failed, and the failed step is the cause. An operator can then act on the run.
 - `ctx.publish(STAGE, "compensated")` records progress that a reader sees with `app.published(run, STAGE)`.
 
@@ -466,6 +466,6 @@ A run record holds up to `max_steps_per_segment` calls (default 1,000). A loop t
 
 ## Next Steps
 
-- [Durable Functions](/horsies/concepts/workflows/durable-functions/)
-- [Signals](/horsies/concepts/workflows/signals/)
-- [Crash-Safe Multi-Step Work](/horsies/guides/crash-safe-multi-step-work/)
+- [Durable Functions](/perennial/concepts/workflows/durable-functions/)
+- [Signals](/perennial/concepts/workflows/signals/)
+- [Crash-Safe Multi-Step Work](/perennial/guides/crash-safe-multi-step-work/)

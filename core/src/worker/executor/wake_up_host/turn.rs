@@ -178,7 +178,7 @@ fn ends(
 fn ends_by_a_stop(cause: EngineStopCause, body_dropped: Arc<AtomicBool>) -> RunEnd {
     ends(
         cause.seat_end(),
-        WakeUpPhase::HorsiesDbCall,
+        WakeUpPhase::PerennialDbCall,
         None,
         body_dropped,
     )

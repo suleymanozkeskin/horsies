@@ -10,7 +10,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -43,7 +43,7 @@ const WORKER_SCRIPT = `
 import { createSpanWorkerApp, definitions } from ${JSON.stringify(SPAN_APP_URL)};
 
 
-const created = createSpanWorkerApp(process.env["HORSIES_E2E_DB_URL"] ?? "", process.env["HORSIES_E2E_OTLP_ENDPOINT"] ?? "");
+const created = createSpanWorkerApp(process.env["PERENNIAL_E2E_DB_URL"] ?? "", process.env["PERENNIAL_E2E_OTLP_ENDPOINT"] ?? "");
 if (created.kind !== "OK") {
   process.stderr.write("create failed: " + JSON.stringify(created.error.problems) + "\\n");
   process.exit(2);
@@ -54,7 +54,7 @@ process.exit(stopped.kind === "OK" ? 0 : 3);
 `;
 
 interface SpanWorld {
-  readonly client: Horsies;
+  readonly client: Perennial;
   readonly collector: SpanCollector;
 }
 
@@ -64,13 +64,13 @@ async function withSpanWorld(label: string, body: (world: SpanWorld) => Promise<
 
   try {
     await withTempDatabase(label, async (dbUrl) => {
-      const tmpDir = mkdtempSync(path.join(tmpdir(), "horsies-attempt-spans-"));
+      const tmpDir = mkdtempSync(path.join(tmpdir(), "perennial-attempt-spans-"));
       const script = path.join(tmpDir, "span_worker.ts");
 
       writeFileSync(script, WORKER_SCRIPT, "utf8");
 
       const worker = spawn(process.execPath, [script], {
-        env: { ...process.env, HORSIES_E2E_DB_URL: dbUrl, HORSIES_E2E_OTLP_ENDPOINT: collector.endpoint },
+        env: { ...process.env, PERENNIAL_E2E_DB_URL: dbUrl, PERENNIAL_E2E_OTLP_ENDPOINT: collector.endpoint },
         stdio: ["ignore", "pipe", "pipe"],
       });
 
@@ -81,7 +81,7 @@ async function withSpanWorld(label: string, body: (world: SpanWorld) => Promise<
       });
       worker.stdout.resume();
 
-      const client = assertOk(Horsies.create(definitions, { database: { url: dbUrl } }));
+      const client = assertOk(Perennial.create(definitions, { database: { url: dbUrl } }));
 
       try {
         const deadline = Date.now() + LIVE_WAIT_MS;
@@ -148,13 +148,13 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
       mode: "isolated",
       taskName: spanIsolatedValue.name,
       execution: "ISOLATED",
-      send: (client: Horsies) => client.send(spanIsolatedValue, { n: 7 }),
+      send: (client: Perennial) => client.send(spanIsolatedValue, { n: 7 }),
     },
     {
       mode: "shared async",
       taskName: spanAsyncValue.name,
       execution: "SHARED_ASYNC",
-      send: (client: Horsies) => client.send(spanAsyncValue, { n: 7 }),
+      send: (client: Perennial) => client.send(spanAsyncValue, { n: 7 }),
     },
   ] as const;
 
@@ -168,12 +168,12 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
 
         const span = onlySpanOf(await spansOfEach(collector, [taskName]), taskName);
 
-        assert.equal(span.name, `horsies.task.${taskName}`);
-        assert.equal(span.attributes.get("horsies.attempt"), 1);
-        assert.equal(span.attributes.get("horsies.execution"), execution);
-        assert.equal(span.attributes.get("horsies.attempt.end"), "returned");
+        assert.equal(span.name, `perennial.task.${taskName}`);
+        assert.equal(span.attributes.get("perennial.attempt"), 1);
+        assert.equal(span.attributes.get("perennial.execution"), execution);
+        assert.equal(span.attributes.get("perennial.attempt.end"), "returned");
         assert.equal(span.attributes.has("error.type"), false);
-        assert.equal(span.attributes.has("horsies.workflow.id"), false);
+        assert.equal(span.attributes.has("perennial.workflow.id"), false);
         assert.equal(span.statusCode, 0);
       });
     });
@@ -191,10 +191,10 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
       const rejectedSpan = onlySpanOf(spans, spanIsolatedRejects.name);
       const thrownSpan = onlySpanOf(spans, spanAsyncThrows.name);
 
-      assert.equal(rejectedSpan.attributes.get("horsies.attempt.end"), "failed");
+      assert.equal(rejectedSpan.attributes.get("perennial.attempt.end"), "failed");
       assert.equal(rejectedSpan.attributes.get("error.type"), "SPAN_REJECTED");
       assert.equal(rejectedSpan.statusCode, 2);
-      assert.equal(thrownSpan.attributes.get("horsies.attempt.end"), "failed");
+      assert.equal(thrownSpan.attributes.get("perennial.attempt.end"), "failed");
       assert.equal(thrownSpan.attributes.get("error.type"), "UNHANDLED_EXCEPTION");
       assert.equal(thrownSpan.statusCode, 2);
     });
@@ -209,8 +209,8 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
 
       const span = onlySpanOf(await spansOfEach(collector, [spanAsyncHolds.name]), spanAsyncHolds.name);
 
-      assert.equal(span.attributes.get("horsies.execution"), "SHARED_ASYNC");
-      assert.equal(span.attributes.get("horsies.attempt.end"), "timed_out");
+      assert.equal(span.attributes.get("perennial.execution"), "SHARED_ASYNC");
+      assert.equal(span.attributes.get("perennial.attempt.end"), "timed_out");
       assert.equal(span.attributes.get("error.type"), "TASK_TIMEOUT");
       assert.equal(span.statusCode, 2);
     });
@@ -223,7 +223,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
   ): string {
     assert.equal(nodeSpans.length, 3, JSON.stringify(nodeSpans.map((s) => [...s.attributes])));
 
-    const workflowIds = new Set(nodeSpans.map((span) => span.attributes.get("horsies.workflow.id")));
+    const workflowIds = new Set(nodeSpans.map((span) => span.attributes.get("perennial.workflow.id")));
 
     assert.equal(workflowIds.size, 1);
 
@@ -236,24 +236,24 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
     const indexes: number[] = [];
 
     for (const span of nodeSpans) {
-      assert.equal(span.attributes.get("horsies.workflow.root_id"), expected.rootId);
-      assert.equal(span.attributes.get("horsies.attempt.end"), "returned");
+      assert.equal(span.attributes.get("perennial.workflow.root_id"), expected.rootId);
+      assert.equal(span.attributes.get("perennial.attempt.end"), "returned");
 
-      const index = span.attributes.get("horsies.step.seq");
+      const index = span.attributes.get("perennial.step.seq");
 
       assert.equal(typeof index, "number");
-      assert.equal(span.attributes.has("horsies.workflow.node_index"), false);
+      assert.equal(span.attributes.has("perennial.workflow.node_index"), false);
       indexes.push(index as number);
     }
 
     const byIndex = [...nodeSpans].sort(
       (a, b) =>
-        (a.attributes.get("horsies.step.seq") as number) -
-        (b.attributes.get("horsies.step.seq") as number),
+        (a.attributes.get("perennial.step.seq") as number) -
+        (b.attributes.get("perennial.step.seq") as number),
     );
 
     assert.deepEqual(
-      byIndex.map((span) => span.attributes.get("horsies.task.name")),
+      byIndex.map((span) => span.attributes.get("perennial.task.name")),
       [...CHAIN_NODE_TASKS],
     );
     assert.equal(new Set(indexes).size, 3, `the nodes share an index: ${indexes.join(",")}`);

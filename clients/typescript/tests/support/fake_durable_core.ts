@@ -2,11 +2,11 @@
 // gives, and keeps the metadata of each call. The answers have the wire form of the core (`core/src/operations/wire/context`),
 // so the generated decoder reads them.
 
-import { WireEncoder } from "../../horsies/src/_catalog/wire_common.ts";
-import type { WireJson, WireSlot } from "../../horsies/src/_catalog/wire_common.ts";
-import type { NativeCoreDurableContext, NativeWireReply } from "../../horsies/src/engine/bridge.ts";
-import { createWorkflowContext } from "../../horsies/src/engine/context.ts";
-import type { WorkflowContextWithLedger } from "../../horsies/src/engine/context.ts";
+import { WireEncoder } from "../../perennial/src/_catalog/wire_common.ts";
+import type { WireJson, WireSlot } from "../../perennial/src/_catalog/wire_common.ts";
+import type { NativeCoreDurableContext, NativeWireReply } from "../../perennial/src/engine/bridge.ts";
+import { createWorkflowContext } from "../../perennial/src/engine/context.ts";
+import type { WorkflowContextWithLedger } from "../../perennial/src/engine/context.ts";
 
 export type WireFields = Readonly<Record<string, unknown>>;
 

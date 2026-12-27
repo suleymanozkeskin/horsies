@@ -1,4 +1,4 @@
-//! Outside mailer client of quick-start task. Declared, not implemented. No horsies name.
+//! Outside mailer client of quick-start task. Declared, not implemented. No Perennial name.
 
 pub struct MailerClient;
 

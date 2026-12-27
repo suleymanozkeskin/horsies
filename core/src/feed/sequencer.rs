@@ -1,8 +1,8 @@
 //! The feed sequencer: one engine transaction that moves the pending group
-//! rows of whole writing transactions into `horsies_feed_events`, with dense
+//! rows of whole writing transactions into `perennial_feed_events`, with dense
 //! positions (design 2.14).
 //!
-//! The statement is `horsies_feed_sequence`. It takes the tried sequencer
+//! The statement is `perennial_feed_sequence`. It takes the tried sequencer
 //! lock, so a second sequencer answers "another sequencer runs" and writes
 //! nothing; it takes no lock that a writer takes, so it never makes a writer
 //! wait and a writer never makes it wait. The transaction commits
@@ -85,14 +85,14 @@ pub(crate) enum SequencerOutcome {
     CounterRowMissing,
 }
 
-/// The answer of `horsies_feed_sequence` is outside its list (-2, -1, 0, n).
+/// The answer of `perennial_feed_sequence` is outside its list (-2, -1, 0, n).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("horsies_feed_sequence answered {answer}; its answers are -2, -1, 0 and the count of moved groups")]
+#[error("perennial_feed_sequence answered {answer}; its answers are -2, -1, 0 and the count of moved groups")]
 pub(crate) struct SequencerAnswerOutsideCatalog {
     pub answer: i32,
 }
 
-/// The answer of `horsies_feed_sequence`, before the transaction reads the
+/// The answer of `perennial_feed_sequence`, before the transaction reads the
 /// last position of a pass that moved groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SequencerAnswer {
@@ -149,21 +149,21 @@ static SET_SYNCHRONOUS_COMMIT: TypedStatement = TypedStatement::new(
 
 static SEQUENCE: TypedStatement = TypedStatement::new(
     "feed_sequencer_sequence",
-    "SELECT horsies.horsies_feed_sequence($1) AS moved",
+    "SELECT perennial.perennial_feed_sequence($1) AS moved",
     &[ParameterType::Int4],
 );
 
 static RING_DOORBELL: TypedStatement = TypedStatement::new(
     "feed_sequencer_ring_doorbell",
-    "SELECT horsies.horsies_owe_notice( \
+    "SELECT perennial.perennial_owe_notice( \
          $1, \
-         (SELECT (next_position - 1)::text FROM horsies.horsies_feed_counter))",
+         (SELECT (next_position - 1)::text FROM perennial.perennial_feed_counter))",
     &[ParameterType::Text],
 );
 
 static READ_LAST_POSITION: TypedStatement = TypedStatement::new(
     "feed_sequencer_read_last_position",
-    "SELECT coalesce((SELECT next_position - 1 FROM horsies.horsies_feed_counter), 0) AS last",
+    "SELECT coalesce((SELECT next_position - 1 FROM perennial.perennial_feed_counter), 0) AS last",
     &[],
 );
 

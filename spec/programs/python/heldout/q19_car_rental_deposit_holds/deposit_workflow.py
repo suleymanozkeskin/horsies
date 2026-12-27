@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AsyncWorkflowContext,
     Completed,
     Definitions,
@@ -16,7 +16,7 @@ from horsies import (
     TimeReached,
     WorkflowResult,
 )
-from horsies.sets import RunEndReason
+from perennial.sets import RunEndReason
 
 from .domain import (
     HoldChargeRequest,
@@ -37,13 +37,13 @@ from .tasks import (
 )
 
 
-class DepositHoldFailedError(horsies.Error, code="DEPOSIT_HOLD_FAILED"):
+class DepositHoldFailedError(perennial.Error, code="DEPOSIT_HOLD_FAILED"):
     rental_id: str
     stage: str
     reason: str
 
 
-@horsies.signal("car_returned", buffer_limit=10)
+@perennial.signal("car_returned", buffer_limit=10)
 @dataclass(frozen=True)
 class CarReturned(Signal):
     station: str
@@ -58,7 +58,7 @@ def not_completed_reason(ended: RunEndReason) -> str:
     return f"{ended.code.value}: {ended.detail}"
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "car_rental_deposit_hold",
     version=1,
     execution=Execution.SHARED,

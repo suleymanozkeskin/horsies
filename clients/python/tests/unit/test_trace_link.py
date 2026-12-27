@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import pytest
 
-import horsies
+import perennial
 
 TEMPLATE = 'https://traces.example.com/t/{trace_id}'
 
 
 def test_a_template_reads_back_as_the_same_link() -> None:
-    parsed = horsies.TraceLink.parse(TEMPLATE)
-    assert isinstance(parsed, horsies.Ok), parsed
+    parsed = perennial.TraceLink.parse(TEMPLATE)
+    assert isinstance(parsed, perennial.Ok), parsed
     assert parsed.value.to_text() == TEMPLATE
-    assert horsies.TraceLink.parse(parsed.value.to_text()) == parsed
+    assert perennial.TraceLink.parse(parsed.value.to_text()) == parsed
 
 
 @pytest.mark.parametrize(
@@ -29,9 +29,9 @@ def test_a_template_reads_back_as_the_same_link() -> None:
     ],
 )
 def test_a_text_that_is_no_template_is_an_invalid_call_that_names_its_rule(text: str, rule: str) -> None:
-    refused = horsies.TraceLink.parse(text)
-    assert isinstance(refused, horsies.Err), refused
-    assert refused.error.code is horsies.InvalidCallCode.TEXT_FORM_MALFORMED
+    refused = perennial.TraceLink.parse(text)
+    assert isinstance(refused, perennial.Err), refused
+    assert refused.error.code is perennial.InvalidCallCode.TEXT_FORM_MALFORMED
     assert refused.error.field == 'text'
-    assert refused.error.retry is horsies.RetryCondition.AFTER_CALL_CHANGE
+    assert refused.error.retry is perennial.RetryCondition.AFTER_CALL_CHANGE
     assert rule in str(refused.error.detail), refused.error

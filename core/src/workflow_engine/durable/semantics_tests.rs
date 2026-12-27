@@ -64,7 +64,7 @@ async fn step_rows(fx: &DurableFixture, run: Uuid) -> Vec<(i32, i16, Option<Uuid
     fx.db
         .client()
         .query(
-            "SELECT step_seq, kind, task_run_id FROM horsies.horsies_workflow_run_steps \
+            "SELECT step_seq, kind, task_run_id FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
@@ -79,7 +79,7 @@ async fn step_rows(fx: &DurableFixture, run: Uuid) -> Vec<(i32, i16, Option<Uuid
 async fn database_now(fx: &DurableFixture) -> DateTime<Utc> {
     fx.db
         .client()
-        .query_one("SELECT horsies.horsies_now()", &[])
+        .query_one("SELECT perennial.perennial_now()", &[])
         .await
         .expect("read the clock")
         .get(0)
@@ -90,7 +90,7 @@ async fn advance_clock(fx: &DurableFixture, seconds: i64) {
     fx.db
         .client()
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(make_interval(secs => $1))",
+            "SELECT perennial.perennial_test_clock_advance(make_interval(secs => $1))",
             &[&(seconds as f64)],
         )
         .await
@@ -145,7 +145,7 @@ async fn a_task_step_gets_its_attempts_from_the_registered_task_options() {
         .db
         .client()
         .query_one(
-            "SELECT max_attempts FROM horsies.horsies_task_runs WHERE id = $1",
+            "SELECT max_attempts FROM perennial.perennial_task_runs WHERE id = $1",
             &[&task_run],
         )
         .await
@@ -426,7 +426,7 @@ async fn a_steps_operation_key_is_the_same_on_every_replay_and_retry() {
         .db
         .client()
         .query_one(
-            "SELECT final_attempt FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT final_attempt FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
             &[&keys[0]],
         )
         .await
@@ -547,7 +547,7 @@ async fn sealed_segment_facts(
         .client()
         .query(
             "SELECT step_seq, kind, state, task_run_id, input_digest, ended_at, ended_rank \
-             FROM horsies.horsies_workflow_run_steps \
+             FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND segment = 1 ORDER BY step_seq",
             &[&run],
         )
@@ -589,8 +589,8 @@ async fn a_step_priority_override_is_the_priority_of_its_task_run_and_its_entry(
             .db
             .client()
             .query_one(
-                "SELECT (SELECT priority FROM horsies.horsies_task_runs WHERE id = $1), \
-                        (SELECT priority FROM horsies.horsies_attempt_queue WHERE task_run_id = $1)",
+                "SELECT (SELECT priority FROM perennial.perennial_task_runs WHERE id = $1), \
+                        (SELECT priority FROM perennial.perennial_attempt_queue WHERE task_run_id = $1)",
                 &[&task_run],
             )
             .await
@@ -716,7 +716,10 @@ async fn a_start_of_an_unregistered_version_is_refused_and_writes_no_run() {
     let runs: i64 = fx
         .db
         .client()
-        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_workflow_runs",
+            &[],
+        )
         .await
         .expect("count the runs")
         .get(0);
@@ -805,7 +808,7 @@ async fn quarantine_of(fx: &DurableFixture, run: Uuid) -> QuarantineId {
         .db
         .client()
         .query_one(
-            "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -829,7 +832,7 @@ async fn standing_of(fx: &DurableFixture, run: Uuid) -> (i16, Option<i16>, Optio
         .client()
         .query_one(
             "SELECT state, intended_end, quarantine_reason \
-             FROM horsies.horsies_workflow_runs WHERE id = $1",
+             FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -991,7 +994,7 @@ async fn a_database_step_that_failed_with_a_declared_error_replays_the_same_fail
         .db
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+            "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND kind = 3 AND state = 5",
             &[&run],
         )
@@ -1023,7 +1026,7 @@ async fn a_step_task_run_of_a_durable_function_carries_no_caller_key() {
             .client()
             .query_one(
                 "SELECT key_digest IS NULL, key_text IS NULL \
-                 FROM horsies.horsies_task_runs WHERE id = $1",
+                 FROM perennial.perennial_task_runs WHERE id = $1",
                 &[&task_run],
             )
             .await
@@ -1380,9 +1383,9 @@ async fn a_child_of_a_parent_on_an_older_version_runs_the_called_or_the_newest_v
         .db
         .client()
         .query(
-            "SELECT v.version FROM horsies.horsies_workflow_run_steps s \
-             JOIN horsies.horsies_workflow_runs r ON r.id = s.child_workflow_run_id \
-             JOIN horsies.horsies_workflow_versions v \
+            "SELECT v.version FROM perennial.perennial_workflow_run_steps s \
+             JOIN perennial.perennial_workflow_runs r ON r.id = s.child_workflow_run_id \
+             JOIN perennial.perennial_workflow_versions v \
                ON v.workflow_version_id = r.workflow_version_id \
              WHERE s.workflow_run_id = $1 AND s.kind = 4 ORDER BY s.step_seq",
             &[&parent],
@@ -1401,8 +1404,8 @@ async fn a_child_of_a_parent_on_an_older_version_runs_the_called_or_the_newest_v
         .db
         .client()
         .query_one(
-            "SELECT v.version FROM horsies.horsies_workflow_runs r \
-             JOIN horsies.horsies_workflow_versions v \
+            "SELECT v.version FROM perennial.perennial_workflow_runs r \
+             JOIN perennial.perennial_workflow_versions v \
                ON v.workflow_version_id = r.workflow_version_id WHERE r.id = $1",
             &[&parent],
         )
@@ -1450,7 +1453,7 @@ async fn assert_wait_returns_at_its_until(
         .db
         .client()
         .query_one(
-            "SELECT due_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT due_at FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -1533,7 +1536,7 @@ async fn signals_of(fx: &DurableFixture, run: Uuid) -> i64 {
     fx.db
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -1565,7 +1568,7 @@ async fn child_run_of(fx: &DurableFixture, parent: Uuid) -> Uuid {
     fx.db
         .client()
         .query_one(
-            "SELECT child_workflow_run_id FROM horsies.horsies_workflow_run_steps \
+            "SELECT child_workflow_run_id FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND kind = 4 ORDER BY step_seq LIMIT 1",
             &[&parent],
         )
@@ -2110,7 +2113,7 @@ async fn an_inline_step_that_crashes_in_each_attempt_reaches_the_crash_limit() {
         .db
         .client()
         .execute(
-            "UPDATE horsies.horsies_task_options SET options = $1",
+            "UPDATE perennial.perennial_task_options SET options = $1",
             &[&RETRIES_A_CRASH.as_bytes()],
         )
         .await

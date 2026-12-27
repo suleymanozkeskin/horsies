@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -25,7 +25,7 @@ interface Tree {
 }
 
 async function startPipeline(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   url: string,
   label: string,
@@ -79,7 +79,7 @@ async function openStageGates(url: string, label: string): Promise<void> {
 }
 
 async function waitState(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   wanted: (state: H.WorkflowRunState) => boolean,
   what: string,
@@ -97,13 +97,13 @@ async function waitState(
   );
 }
 
-async function checkChildrenCancelled(app: H.Horsies, tree: Tree): Promise<void> {
+async function checkChildrenCancelled(app: H.Perennial, tree: Tree): Promise<void> {
   for (const child of [tree.transform, tree.normalize, tree.load]) {
     await invariants.checkWorkflowNotCompleted(app, child, "CANCELLED", "CANCELLED", "CANCELLED_BY_PARENT");
   }
 }
 
-async function checkPublishNeverRan(app: H.Horsies, prog: Program, tree: Tree): Promise<void> {
+async function checkPublishNeverRan(app: H.Perennial, prog: Program, tree: Tree): Promise<void> {
   const skipped = (await invariants.steps(app, tree.root)).filter((step) => step.node === "publish");
 
   // guarantee: G6
@@ -133,7 +133,7 @@ async function checkPublishNeverRan(app: H.Horsies, prog: Program, tree: Tree): 
   }
 }
 
-async function checkLineage(app: H.Horsies, url: string, prog: Program, tree: Tree): Promise<void> {
+async function checkLineage(app: H.Perennial, url: string, prog: Program, tree: Tree): Promise<void> {
   const pairs: [invariants.AnyWorkflowRunRef, invariants.AnyWorkflowRunRef, string, unknown][] = [
     [tree.root, tree.transform, "transform", prog.transform],
     [tree.root, tree.load, "load", prog.load],
@@ -209,7 +209,7 @@ async function checkLineage(app: H.Horsies, url: string, prog: Program, tree: Tr
   }
 }
 
-async function checkStepsMatchEffects(app: H.Horsies, prog: Program, url: string, tree: Tree): Promise<void> {
+async function checkStepsMatchEffects(app: H.Perennial, prog: Program, url: string, tree: Tree): Promise<void> {
   const entries: [invariants.AnyWorkflowRunRef, number | string, unknown, string][] = [
     [tree.root, "extract", prog.extract, "extract"],
     [tree.transform, "clean", prog.clean, "clean"],
@@ -223,7 +223,7 @@ async function checkStepsMatchEffects(app: H.Horsies, prog: Program, url: string
 }
 
 async function stoppedRun(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   url: string,
   label: string,
@@ -253,7 +253,7 @@ async function stoppedRun(
   return tree;
 }
 
-async function letFinishRun(app: H.Horsies, prog: Program, url: string, tree: Tree): Promise<Tree> {
+async function letFinishRun(app: H.Perennial, prog: Program, url: string, tree: Tree): Promise<Tree> {
   const applied = await (app.cancel as any).call(app, tree.root, {
     runningSteps: "LET_RUNNING_STEPS_FINISH",
     reason: "let finish",
@@ -309,7 +309,7 @@ async function letFinishRun(app: H.Horsies, prog: Program, url: string, tree: Tr
   return tree;
 }
 
-async function letFinishFailRun(app: H.Horsies, prog: Program, url: string, label: string): Promise<Tree> {
+async function letFinishFailRun(app: H.Perennial, prog: Program, url: string, label: string): Promise<Tree> {
   const tree = await startPipeline(app, prog, url, label);
 
   const applied = await app.fail(tree.root, {
@@ -350,7 +350,7 @@ async function letFinishFailRun(app: H.Horsies, prog: Program, url: string, labe
   return tree;
 }
 
-async function failPausedRun(app: H.Horsies, prog: Program, url: string, label: string): Promise<Tree> {
+async function failPausedRun(app: H.Perennial, prog: Program, url: string, label: string): Promise<Tree> {
   const tree = await startPipeline(app, prog, url, label);
   const paused = await app.pause(tree.root, { reason: "pause before fail" });
 
@@ -375,7 +375,7 @@ async function failPausedRun(app: H.Horsies, prog: Program, url: string, label: 
   return tree;
 }
 
-async function pausedRun(app: H.Horsies, prog: Program, url: string, label: string): Promise<Tree> {
+async function pausedRun(app: H.Perennial, prog: Program, url: string, label: string): Promise<Tree> {
   const tree = await startPipeline(app, prog, url, label);
   const already = await app.resume(tree.root, { reason: "resume of an active run" });
 

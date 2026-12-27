@@ -56,8 +56,8 @@ async fn a_schedule_created_on_the_wire_keeps_the_retention_class_of_its_days_an
     let fixture = WireFixture::new().await;
     create(&fixture, "wire.create").await;
     let stored: i16 = sql::query_scalar(
-        "SELECT d.retention_class_id FROM horsies.horsies_schedule_definitions d \
-         JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
+        "SELECT d.retention_class_id FROM perennial.perennial_schedule_definitions d \
+         JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
          WHERE n.name = 'wire.create'",
     )
     .fetch_one(&fixture.fx.pool)
@@ -80,8 +80,8 @@ async fn a_schedule_of_an_ordinary_cron_expression_is_stored_with_its_whole_patt
         let (created, _) = answered(fixture.call("create_schedule", args, INPUT).await);
         assert_eq!(created["effect"], "APPLIED", "{expression}");
         let stored: String = sql::query_scalar(
-            "SELECT d.pattern FROM horsies.horsies_schedule_definitions d \
-             JOIN horsies.horsies_schedule_names n USING (schedule_name_id) WHERE n.name = $1",
+            "SELECT d.pattern FROM perennial.perennial_schedule_definitions d \
+             JOIN perennial.perennial_schedule_names n USING (schedule_name_id) WHERE n.name = $1",
         )
         .bind(name)
         .fetch_one(&fixture.fx.pool)
@@ -311,15 +311,15 @@ async fn a_schedule_without_retention_uses_its_targets_registered_class() {
     let (created, _) = answered(fixture.call("create_schedule", create_args, INPUT).await);
     assert_eq!(created["effect"], "APPLIED");
     let stored: i16 = sql::query_scalar(
-        "SELECT d.retention_class_id FROM horsies.horsies_schedule_definitions d \
-         JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
+        "SELECT d.retention_class_id FROM perennial.perennial_schedule_definitions d \
+         JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
          WHERE n.name = 'wire.default_ret'",
     )
     .fetch_one(&fixture.fx.pool)
     .await
     .expect("the definition is stored");
     let task_class: i16 = sql::query_scalar(
-        "SELECT retention_class_id FROM horsies.horsies_task_names WHERE name = 'plain_task'",
+        "SELECT retention_class_id FROM perennial.perennial_task_names WHERE name = 'plain_task'",
     )
     .fetch_one(&fixture.fx.pool)
     .await

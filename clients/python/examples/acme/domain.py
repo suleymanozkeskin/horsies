@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from horsies import Error
+from perennial import Error
 
 # --- Declared errors ----------------------------------------------------
 # One class for each failure that a caller, a retry policy or a workflow node

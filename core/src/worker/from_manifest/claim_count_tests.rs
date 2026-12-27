@@ -179,8 +179,8 @@ impl OneSeat {
             .database
             .client()
             .query_one(
-                "SELECT r.sent_at, e.claimed_at FROM horsies.horsies_task_runs r \
-                 JOIN horsies.horsies_task_run_ends e ON e.task_run_id = r.id WHERE r.id = $1",
+                "SELECT r.sent_at, e.claimed_at FROM perennial.perennial_task_runs r \
+                 JOIN perennial.perennial_task_run_ends e ON e.task_run_id = r.id WHERE r.id = $1",
                 &[&run],
             )
             .await
@@ -333,7 +333,7 @@ async fn one_claim_for_the_seat_and_the_buffer_keeps_the_cap_of_the_queue() {
             .client()
             .query_one(
                 "SELECT count(*) FILTER (WHERE state IN (2, 3)), count(*) \
-                 FROM horsies.horsies_attempt_queue WHERE task_run_id = ANY($1)",
+                 FROM perennial.perennial_attempt_queue WHERE task_run_id = ANY($1)",
                 &[&sent],
             )
             .await
@@ -361,7 +361,7 @@ async fn a_task_whose_doorbell_is_lost_is_claimed_at_the_poll() {
     let lost = served
         .database
         .client()
-        .execute("DELETE FROM horsies.horsies_notice_outbox", &[])
+        .execute("DELETE FROM perennial.perennial_notice_outbox", &[])
         .await
         .expect("lose the notice");
     let record = ended_run(&served.pool, sent).await;
@@ -503,7 +503,7 @@ impl OneSeat {
         self.database
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE payload = $1",
+                "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE payload = $1",
                 &[&SEND_DOORBELL_PAYLOAD],
             )
             .await

@@ -107,7 +107,7 @@ impl CheckProblemCode {
             | C::InlineStepIsolationRefused
             | C::ObservedRunNotInDefinitions
             | C::SentRunNotInDefinitions
-            | C::RecordFunctionCallsHorsies
+            | C::RecordFunctionCallsEngine
             | C::RecordFunctionDoesIo
             | C::PatchNotDeclared
             | C::NewSegmentOfAnotherWorkflow
@@ -215,7 +215,7 @@ impl CheckProblemCode {
             | C::WorkersDisagreeOnClusterSettings
             | C::SharedLockTableSmallForBatches
             | C::ValueCodecCannotDecode
-            | C::AppDatabaseIsHorsiesDatabase
+            | C::AppDatabaseIsEngineDatabase
             | C::AppDatabaseUnreadable
             | C::WorkerHasNoSeatForTaskMode
             | C::WorkerHasNoDatabaseStepConnections
@@ -348,7 +348,7 @@ impl CheckProblemCode {
             CheckProblemCode::BodySourceNotAvailable => CheckOrigin::Client,
             CheckProblemCode::BodyScanBoundReached => CheckOrigin::Client,
             CheckProblemCode::DurableBodySwallowsSuspend => CheckOrigin::Client,
-            CheckProblemCode::RecordFunctionCallsHorsies => CheckOrigin::Client,
+            CheckProblemCode::RecordFunctionCallsEngine => CheckOrigin::Client,
             CheckProblemCode::RecordFunctionDoesIo => CheckOrigin::Client,
             CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind => CheckOrigin::Client,
             CheckProblemCode::PanicStrategyIsAbort => CheckOrigin::Client,
@@ -390,7 +390,7 @@ impl CheckProblemCode {
             CheckProblemCode::HeldCallsRefused => CheckOrigin::Live,
             CheckProblemCode::ScheduleStoredInputDoesNotFit => CheckOrigin::Live,
             CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns => CheckOrigin::Live,
-            CheckProblemCode::AppDatabaseIsHorsiesDatabase => CheckOrigin::Live,
+            CheckProblemCode::AppDatabaseIsEngineDatabase => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseUnreadable => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseRelayWithoutListen => CheckOrigin::Live,
             CheckProblemCode::ServerConnectionLimitUnreadable => CheckOrigin::Live,

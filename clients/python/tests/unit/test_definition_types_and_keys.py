@@ -14,29 +14,29 @@ from typing import Annotated, Any, Literal, NamedTuple, NotRequired, TypedDict
 import pytest
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
-import horsies
-from horsies import AllOf, EndHook, Execution, GraphBuilder, GraphEnd, StepEndHookInput
-from horsies.core.client_checks import run_client_checks
-from horsies.core.codec import decode_bytes, encode_value
+import perennial
+from perennial import AllOf, EndHook, Execution, GraphBuilder, GraphEnd, StepEndHookInput
+from perennial.core.client_checks import run_client_checks
+from perennial.core.codec import decode_bytes, encode_value
 
 SECOND = timedelta(seconds=1)
-LIMIT = horsies.RunLimit('types_and_keys', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
+LIMIT = perennial.RunLimit('types_and_keys', initial_max_open=1, when_full=perennial.WhenFull.REFUSE)
 
 
-def _host_problems(definitions: horsies.Definitions) -> list[tuple[str, str]]:
+def _host_problems(definitions: perennial.Definitions) -> list[tuple[str, str]]:
     """The code and the detail of each problem that the client itself finds."""
     return [(str(problem['code']), problem['detail']) for problem in run_client_checks(definitions).host_problems]
 
 
 # SAFETY: `input_type` is any type expression that a task can declare: the test declares one task for each.
-def _task_with_input(input_type: Any, run_limit: horsies.KeyedRunLimit | None = None) -> horsies.Task[Any, int, Any]:
+def _task_with_input(input_type: Any, run_limit: perennial.KeyedRunLimit | None = None) -> perennial.Task[Any, int, Any]:
     # SAFETY: `input_type` takes the place of this annotation below, before the decorator reads it.
-    async def body(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[int]:
+    async def body(attempt: perennial.AsyncAttempt, value: Any) -> perennial.TaskResult[int]:
         _ = (attempt, value)
-        return horsies.Ok(1)
+        return perennial.Ok(1)
 
     body.__annotations__['value'] = input_type
-    return horsies.task('typed_task', execution=Execution.SHARED, timeout=SECOND, run_limit=run_limit)(body)
+    return perennial.task('typed_task', execution=Execution.SHARED, timeout=SECOND, run_limit=run_limit)(body)
 
 
 # --- the reply of a signal
@@ -46,35 +46,35 @@ class Approval(NamedTuple):
     by: str
 
 
-@horsies.signal('asks_for_approval', buffer_limit=1)
+@perennial.signal('asks_for_approval', buffer_limit=1)
 @dataclass(frozen=True)
-class AsksForApproval(horsies.Signal[Approval]):
+class AsksForApproval(perennial.Signal[Approval]):
     order: str
 
 
-@horsies.signal('asks_for_a_text', buffer_limit=1)
+@perennial.signal('asks_for_a_text', buffer_limit=1)
 @dataclass(frozen=True)
-class AsksForAText(horsies.Signal[str]):
+class AsksForAText(perennial.Signal[str]):
     order: str
 
 
-def _flow_with(signal: type[horsies.AnySignal]) -> horsies.DurableFunction[int, int, Any]:
-    @horsies.durable_function('replies', version=1, execution=Execution.SHARED, deadline=None, signals=(signal,))
-    async def replies(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+def _flow_with(signal: type[perennial.AnySignal]) -> perennial.DurableFunction[int, int, Any]:
+    @perennial.durable_function('replies', version=1, execution=Execution.SHARED, deadline=None, signals=(signal,))
+    async def replies(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
         _ = ctx
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
     return replies
 
 
 def test_a_reply_type_with_no_wire_form_is_type_cannot_cross_wire() -> None:
-    ((code, detail),) = _host_problems(horsies.Definitions(workflows=(_flow_with(AsksForApproval),)))
+    ((code, detail),) = _host_problems(perennial.Definitions(workflows=(_flow_with(AsksForApproval),)))
     assert code == 'TYPE_CANNOT_CROSS_WIRE'
     assert 'signal:AsksForApproval.reply' in detail and 'Approval' in detail
 
 
 def test_a_reply_type_with_a_wire_form_is_no_problem() -> None:
-    assert _host_problems(horsies.Definitions(workflows=(_flow_with(AsksForAText),))) == []
+    assert _host_problems(perennial.Definitions(workflows=(_flow_with(AsksForAText),))) == []
 
 
 # --- a model whose fields have aliases
@@ -101,8 +101,8 @@ class ReadByNameAsAChoice(BaseModel):
 @pytest.mark.parametrize('model', [ReadByAlias, ReadByAliasWithDefault])
 def test_a_model_that_reads_a_field_by_its_alias_only_is_type_cannot_cross_wire(model: type[BaseModel]) -> None:
     encoded = encode_value(model.model_validate({'orderId': 'o-1'}))
-    assert isinstance(encoded, horsies.Ok) and encoded.value == b'{"order_id":"o-1"}'
-    ((code, detail),) = _host_problems(horsies.Definitions(tasks=(_task_with_input(model),)))
+    assert isinstance(encoded, perennial.Ok) and encoded.value == b'{"order_id":"o-1"}'
+    ((code, detail),) = _host_problems(perennial.Definitions(tasks=(_task_with_input(model),)))
     assert code == 'TYPE_CANNOT_CROSS_WIRE'
     assert '`order_id`' in detail and 'validate_by_name' in detail
 
@@ -111,9 +111,9 @@ def test_a_model_that_reads_a_field_by_its_alias_only_is_type_cannot_cross_wire(
 def test_a_model_that_reads_a_field_by_its_name_too_comes_back_and_is_no_problem(model: type[BaseModel]) -> None:
     value = model.model_validate({'orderId': 'o-1'})
     encoded = encode_value(value)
-    assert isinstance(encoded, horsies.Ok)
-    assert decode_bytes(encoded.value, model) == horsies.Ok(value)
-    assert _host_problems(horsies.Definitions(tasks=(_task_with_input(model),))) == []
+    assert isinstance(encoded, perennial.Ok)
+    assert decode_bytes(encoded.value, model) == perennial.Ok(value)
+    assert _host_problems(perennial.Definitions(tasks=(_task_with_input(model),))) == []
 
 
 # --- the key field of a run limit
@@ -145,7 +145,7 @@ class Colour(enum.Enum):
 # SAFETY: `input_type` is a type expression (a class, a union), and Python 3.13 has no type for those.
 def test_a_key_field_that_each_input_has_is_no_problem(input_type: object) -> None:
     task = _task_with_input(input_type, LIMIT.per_key(field='tenant'))
-    assert _host_problems(horsies.Definitions(tasks=(task,))) == []
+    assert _host_problems(perennial.Definitions(tasks=(task,))) == []
 
 
 @pytest.mark.parametrize(
@@ -154,14 +154,14 @@ def test_a_key_field_that_each_input_has_is_no_problem(input_type: object) -> No
 # SAFETY: `input_type` is a type expression (a class, a union, a generic alias), and Python 3.13 has no type for those.
 def test_a_key_field_that_the_input_does_not_have_is_run_limit_key_of_another_input(input_type: object) -> None:
     task = _task_with_input(input_type, LIMIT.per_key(field='account'))
-    ((code, detail),) = _host_problems(horsies.Definitions(tasks=(task,)))
+    ((code, detail),) = _host_problems(perennial.Definitions(tasks=(task,)))
     assert code == 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
     assert '`account`' in detail
 
 
 def test_a_key_field_that_one_form_of_the_input_does_not_have_is_the_same_problem() -> None:
     task = _task_with_input(ClassInput | OtherInput, LIMIT.per_key(field='tenant'))
-    ((code, detail),) = _host_problems(horsies.Definitions(tasks=(task,)))
+    ((code, detail),) = _host_problems(perennial.Definitions(tasks=(task,)))
     assert code == 'RUN_LIMIT_KEY_OF_ANOTHER_INPUT'
     assert 'customer' in detail
 
@@ -170,7 +170,7 @@ def test_a_key_field_that_one_form_of_the_input_does_not_have_is_the_same_proble
 # SAFETY: `input_type` is a type expression (a generic alias, `Any`, `object`), and Python 3.13 has no type for those.
 def test_the_key_field_of_an_input_with_no_closed_list_of_fields_is_not_judged(input_type: object) -> None:
     task = _task_with_input(input_type, LIMIT.per_key(field='tenant'))
-    assert _host_problems(horsies.Definitions(tasks=(task,))) == []
+    assert _host_problems(perennial.Definitions(tasks=(task,))) == []
 
 
 class Priority(enum.IntEnum):
@@ -201,7 +201,7 @@ def _input_with_tenant(field_type: Any) -> type[object]:
 # SAFETY: `field_type` is a type expression, and Python 3.13 has no type for those.
 def test_a_key_field_whose_json_form_is_a_text_or_an_integer_is_no_problem(field_type: object) -> None:
     task = _task_with_input(_input_with_tenant(field_type), LIMIT.per_key(field='tenant'))
-    assert _host_problems(horsies.Definitions(tasks=(task,))) == []
+    assert _host_problems(perennial.Definitions(tasks=(task,))) == []
 
 
 @pytest.mark.parametrize(
@@ -222,7 +222,7 @@ def test_a_key_field_whose_json_form_is_a_text_or_an_integer_is_no_problem(field
 # SAFETY: `input_type` is a type expression, and Python 3.13 has no type for those.
 def test_a_key_field_that_gives_no_text_and_no_integer_is_its_own_problem(input_type: object, cause: str) -> None:
     task = _task_with_input(input_type, LIMIT.per_key(field='tenant'))
-    ((code, detail),) = _host_problems(horsies.Definitions(tasks=(task,)))
+    ((code, detail),) = _host_problems(perennial.Definitions(tasks=(task,)))
     assert code == 'RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER'
     assert cause in detail
 
@@ -230,26 +230,26 @@ def test_a_key_field_that_gives_no_text_and_no_integer_is_its_own_problem(input_
 # --- the end hooks of a graph node
 
 
-@horsies.task('takes_a_number', execution=Execution.SHARED, timeout=SECOND)
-async def takes_a_number(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+@perennial.task('takes_a_number', execution=Execution.SHARED, timeout=SECOND)
+async def takes_a_number(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.task('takes_the_end_of_a_step', execution=Execution.SHARED, timeout=SECOND)
-async def takes_the_end_of_a_step(attempt: horsies.AsyncAttempt, value: StepEndHookInput[int, int, Any]) -> horsies.TaskResult[None]:
+@perennial.task('takes_the_end_of_a_step', execution=Execution.SHARED, timeout=SECOND)
+async def takes_the_end_of_a_step(attempt: perennial.AsyncAttempt, value: StepEndHookInput[int, int, Any]) -> perennial.TaskResult[None]:
     _ = (attempt, value)
-    return horsies.Ok(None)
+    return perennial.Ok(None)
 
 
-@horsies.graph('leaf', version=1, execution=Execution.SHARED, deadline=None, check_inputs=(1,))
+@perennial.graph('leaf', version=1, execution=Execution.SHARED, deadline=None, check_inputs=(1,))
 def leaf(g: GraphBuilder, value: int) -> GraphEnd[int]:
     only = g.task('only', takes_a_number, value)
     return g.end(output=only, completes_when=AllOf(only))
 
 
-def _graph_with(node: str, hook: horsies.Task[Any, Any, Any]) -> horsies.Graph[int, int]:
-    @horsies.graph('hooks_of_nodes', version=1, execution=Execution.SHARED, deadline=None, check_inputs=(1, 2))
+def _graph_with(node: str, hook: perennial.Task[Any, Any, Any]) -> perennial.Graph[int, int]:
+    @perennial.graph('hooks_of_nodes', version=1, execution=Execution.SHARED, deadline=None, check_inputs=(1, 2))
     def hooks_of_nodes(g: GraphBuilder, value: int) -> GraphEnd[int]:
         hooks = (EndHook.task(hook),)
         only = g.task('step', takes_a_number, value, end_hooks=hooks) if node == 'step' else g.child('child', leaf, value, end_hooks=hooks)
@@ -258,8 +258,8 @@ def _graph_with(node: str, hook: horsies.Task[Any, Any, Any]) -> horsies.Graph[i
     return hooks_of_nodes
 
 
-def _definitions_with(node: str, hook: horsies.Task[Any, Any, Any]) -> horsies.Definitions:
-    return horsies.Definitions(tasks=(takes_a_number, takes_the_end_of_a_step), workflows=(leaf, _graph_with(node, hook)))
+def _definitions_with(node: str, hook: perennial.Task[Any, Any, Any]) -> perennial.Definitions:
+    return perennial.Definitions(tasks=(takes_a_number, takes_the_end_of_a_step), workflows=(leaf, _graph_with(node, hook)))
 
 
 @pytest.mark.parametrize('node', ['step', 'child'])

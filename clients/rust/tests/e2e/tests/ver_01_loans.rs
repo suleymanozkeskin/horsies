@@ -4,17 +4,17 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     ReplayAnswer, RunEndKind, SignalDelivery, SignalOutcome, StartOutcome, StepFacts, StepKind,
     WaitAnswer, WorkflowRunEvent,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, when_range_open};
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
-use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
-use horsies_e2e::obs_ver_helpers::{check_fresh_app_reads, task_run_refs, wait_suspended_in};
-use horsies_e2e::programs::loans::{self, APPROVAL, Approval, Disbursed, Loan, LoanRunRef};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, when_range_open};
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
+use perennial_e2e::invariants::{self, body_key, completed_text, effect_set};
+use perennial_e2e::obs_ver_helpers::{check_fresh_app_reads, task_run_refs, wait_suspended_in};
+use perennial_e2e::programs::loans::{self, APPROVAL, Approval, Disbursed, Loan, LoanRunRef};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(60);
@@ -22,7 +22,7 @@ const OLD_LOANS: [&str; 2] = ["L1", "L2"];
 const NEW_LOAN: &str = "L3";
 const ALL_LOANS: [&str; 3] = ["L1", "L2", "L3"];
 
-async fn wait_at_approval(app: &horsies::Client, run: &LoanRunRef, what: &str) {
+async fn wait_at_approval(app: &perennial::Client, run: &LoanRunRef, what: &str) {
     wait_suspended_in(app, run, StepKind::WaitForFirst, what).await;
 }
 
@@ -218,21 +218,21 @@ async fn scenario(mode: Mode) {
             )],
         )
         .await;
-        invariants::check_origin(&app_new, run, &horsies::Origin::SentByCaller).await;
+        invariants::check_origin(&app_new, run, &perennial::Origin::SentByCaller).await;
     }
 
     // The deploy: the old runs ran their first wake-ups on the worker of build 1 and every later one on build 2.
     for loan in OLD_LOANS {
         let run = runs.get(loan).expect("old loan run");
         let rows = invariants::history(&app_new, run).await;
-        let workers: Vec<horsies::WorkerId> = rows
+        let workers: Vec<perennial::WorkerId> = rows
             .into_iter()
             .filter_map(|row| match row.event {
                 WorkflowRunEvent::WakeUpEnded { worker, .. } => Some(worker),
                 _ => None,
             })
             .collect();
-        let on_build1: Vec<horsies::WorkerId> = workers
+        let on_build1: Vec<perennial::WorkerId> = workers
             .iter()
             .filter(|worker| **worker == build1_id)
             .cloned()
@@ -253,7 +253,7 @@ async fn scenario(mode: Mode) {
         assert_eq!(workers, expected, "{loan}");
     }
     let new_events = invariants::history(&app_new, new_run).await;
-    let new_workers: HashSet<horsies::WorkerId> = new_events
+    let new_workers: HashSet<perennial::WorkerId> = new_events
         .into_iter()
         .filter_map(|row| match row.event {
             WorkflowRunEvent::WakeUpEnded { worker, .. } => Some(worker),

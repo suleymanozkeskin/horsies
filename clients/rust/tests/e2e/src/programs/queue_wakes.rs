@@ -3,7 +3,7 @@
 //! The tasks record body starts and effects in the ledger under the names `wake_hold` and `wake_quick`. The queue
 //! `que01_wake_queue` has a cap of one attempt. A worker with one isolated seat claims one task at a time.
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Cap, Definitions, Execution, IsolatedProcesses, NoError, Queue, Task,
     TaskCall, TaskSpec, Worker, WorkflowPolicy,
 };
@@ -76,5 +76,5 @@ pub fn quick_call(key: impl Into<String>) -> TaskCall<WakeIn, Woke, NoError> {
     Quick::call(WakeIn { key: key.into() })
 }
 
-pub type QuickRef = horsies::TaskRunRef<WakeIn, Woke, NoError>;
-pub type HoldRef = horsies::TaskRunRef<WakeIn, Woke, NoError>;
+pub type QuickRef = perennial::TaskRunRef<WakeIn, Woke, NoError>;
+pub type HoldRef = perennial::TaskRunRef<WakeIn, Woke, NoError>;

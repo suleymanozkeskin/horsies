@@ -1,18 +1,18 @@
-//! A stop request that an async body on a shared seat does not read: horsies drops the body future at its await when
+//! A stop request that an async body on a shared seat does not read: Perennial drops the body future at its await when
 //! `cancel_grace` passes.
 
-use horsies::{
+use perennial::{
     CancelScope, CommandOutcome, WaitError,
     sets::{TaskRunEndCancel, TaskRunEndReason},
 };
-use horsies_e2e::flt_helpers::wait_body_starts;
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mod_helpers::send_task;
-use horsies_e2e::programs::ignored_stop::{self as program, CANCEL_GRACE, DeafIn};
-use horsies_e2e::sch_helpers::database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::flt_helpers::wait_body_starts;
+use perennial_e2e::harness::{Scenario, live_worker_id, producer};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mod_helpers::send_task;
+use perennial_e2e::programs::ignored_stop::{self as program, CANCEL_GRACE, DeafIn};
+use perennial_e2e::sch_helpers::database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const KEY: &str = "deaf";

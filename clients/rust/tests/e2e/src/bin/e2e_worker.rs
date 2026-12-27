@@ -11,10 +11,10 @@
 
 use std::process::ExitCode;
 
-use horsies::{Reason, WorkerExitCode, sets::ServeReason};
-use horsies_e2e::ledger::DATABASE_URL_VARIABLE;
-use horsies_e2e::programs;
-use horsies_e2e::selection::Selection;
+use perennial::{Reason, WorkerExitCode, sets::ServeReason};
+use perennial_e2e::ledger::DATABASE_URL_VARIABLE;
+use perennial_e2e::programs;
+use perennial_e2e::selection::Selection;
 
 const EXIT_STOPPED: u8 = WorkerExitCode::Stopped.number();
 const EXIT_CONFIG_INVALID: u8 = WorkerExitCode::ConfigInvalid.number();
@@ -40,7 +40,10 @@ async fn main() -> ExitCode {
     let client = match programs::worker_client(selection, &url) {
         Ok(client) => client,
         Err(invalid) => {
-            eprintln!("e2e-worker: invalid horsies config: {:?}", invalid.problems);
+            eprintln!(
+                "e2e-worker: invalid Perennial config: {:?}",
+                invalid.problems
+            );
             return ExitCode::from(EXIT_CONFIG_INVALID);
         }
     };

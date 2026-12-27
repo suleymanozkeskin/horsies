@@ -14,7 +14,7 @@ Two surfaces give the same events:
 
 | Surface | Delivery | Use |
 |---------|----------|-----|
-| `app.feed` | Durable. A named reader resumes after a crash. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/) | Audit, billing, anything that must not miss an event |
+| `app.feed` | Durable. A named reader resumes after a crash. See [Queues, Run Limits and the Event Feed](/perennial/monitoring/broker-methods/) | Audit, billing, anything that must not miss an event |
 | `app.ops.on_notice(handler)` | Best effort. A handler gets the events that this worker committed. It is not durable | Your own metrics, alerts, logs |
 
 The form of the handler registration:
@@ -31,9 +31,9 @@ Use `on_notice` to send what a worker does to another system. Delivery is best e
 
 ## How To
 
-In Python, `app.ops.on_notice(handler)` registers a `def` function that takes one `FeedEvent`. An `async def` function or a generator function is refused with a `HorsiesDefect`, because nothing awaits it. Register it on the app of the worker, at module level in `app.py`, before the worker serves. The handler takes every event type: match on the ones that it uses.
+In Python, `app.ops.on_notice(handler)` registers a `def` function that takes one `FeedEvent`. An `async def` function or a generator function is refused with a `PerennialDefect`, because nothing awaits it. Register it on the app of the worker, at module level in `app.py`, before the worker serves. The handler takes every event type: match on the ones that it uses.
 
-`app.py` uses `tasks.py` and `producer.py` of the [Overview](/horsies/observability/overview/):
+`app.py` uses `tasks.py` and `producer.py` of the [Overview](/perennial/observability/overview/):
 
 `app.py`:
 
@@ -42,8 +42,8 @@ In Python, `app.ops.on_notice(handler)` registers a `def` function that takes on
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Err,
     FeedEvent,
@@ -72,12 +72,12 @@ def print_notice(event: FeedEvent) -> None:
             print(f"other event: {type(event).__name__}", flush=True)
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -87,17 +87,17 @@ app.ops.on_notice(print_notice)
 Run the worker, then `producer.py`. The worker prints:
 
 ```text
-ended tr_AQEBoomNEqBwAK2fGeGRhYy9ZzcIWA: COMPLETED, cause None
-ended tr_AQEBoomNEuJwAJ9Ml9Kb5f4pNat3NQ: COMPLETED, cause None
-ended tr_AQEBoomNEvZwAInjavMdZKakzOVt0g: FAILED, cause UNHANDLED_EXCEPTION
+ended tr_AQEBoomNEqBwAK2fGeGRhYy9r1k59g: COMPLETED, cause None
+ended tr_AQEBoomNEuJwAJ9Ml9Kb5f4pRH2Ngw: COMPLETED, cause None
+ended tr_AQEBoomNEvZwAInjavMdZKak9nJOPw: FAILED, cause UNHANDLED_EXCEPTION
 ```
 
 The worker prints no `sent` line here. The process of `producer.py` committed the sends, not the worker. A handler gets the events that the transactions of its own worker committed: the end of a run, and the runs that a graph or a task of this worker sends.
 
 ## The Rules of on_notice
 
-- An app with no `Worker`, a call after the worker started to serve, and a 33rd handler are each a `HorsiesDefect`. At most 32 handlers.
-- The handler runs in the handler child, a process apart from the worker and from its task children. A handler that raises is counted in `horsies.telemetry.handler.errors`, and takes its next event. The other handlers get the event too. A handler that blocks delays only its own queue.
+- An app with no `Worker`, a call after the worker started to serve, and a 33rd handler are each a `PerennialDefect`. At most 32 handlers.
+- The handler runs in the handler child, a process apart from the worker and from its task children. A handler that raises is counted in `perennial.telemetry.handler.errors`, and takes its next event. The other handlers get the event too. A handler that blocks delays only its own queue.
 - A handler does not change a task outcome and does not stop the worker.
 - Events of other processes (a producer, another worker) are not here. Read them from the feed.
 
@@ -147,14 +147,14 @@ An event holds ids, names, codes, numbers and times. It never holds task input, 
 |-------|------|--------|
 | `HeldCallRefusedEvent` | The apply of a call of `tx.after_commit` refused it | `call_id`, `verb` (`CallName`), `run`, `definition`, `item`, `code`, `refused_at` |
 
-- horsies writes the event in the transaction that writes the answer: one event for each refused call. A held call that rolled back gives no event.
+- Perennial writes the event in the transaction that writes the answer: one event for each refused call. A held call that rolled back gives no event.
 - `call_id` is the `id` of the held call (`held.call.id`). Compare the two to find the call of the event, also for a batch and a signal.
 - `run` is the run that the call would have made, or the run that a signal was sent to. For a batch it is `HeldCallRunsOfBatch`: the runs are in the outcome that held the batch.
 - `definition` is `HeldCallTask`, `HeldCallWorkflow`, `HeldCallWorkflowOfAnyVersion` (a signal), `HeldCallDefinitionNotRegistered`, `HeldCallDefinitionNotNamed` (a rerun or a signal by a ref made from an id) or `HeldCallNotReadable`.
 - `item` is the refused item of a batch, from 0. It is `None` when the refusal is of the whole call.
 - `code` is the code of the reason that `app.held_answer(call)` gives, for example `KEY_CONFLICT` or `ID_RANGE_CLOSED`. For `ApplyRefused` it is the code of its cause, a `DeployCode` or an `InvalidCallCode`. `RUN_ID_TAKEN` and `CALL_NOT_READABLE` are defects of the stored call.
 
-See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
+See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/).
 
 ## The Handler Child
 
@@ -179,8 +179,8 @@ The handler child is not a slot. Its failure never stops the worker and never to
 | The queue of a handler | 10,000 events. A full queue drops the event for that handler only |
 | A handler that raises | Counted. The handler takes its next event. The failure is logged at the first failure, then once for each 1,000 failures |
 
-- The metric `horsies.telemetry.events.dropped{cause}` counts the drops before the handler child. Its causes are `queue_full`, `child_down`, `forwarder_queue_full`, `undecodable_group` and `name_read_failed`.
-- The metrics `horsies.telemetry.handler.dropped` and `horsies.telemetry.handler.errors` count the drops of full handler queues and the failures of handlers.
+- The metric `perennial.telemetry.events.dropped{cause}` counts the drops before the handler child. Its causes are `queue_full`, `child_down`, `forwarder_queue_full`, `undecodable_group` and `name_read_failed`.
+- The metrics `perennial.telemetry.handler.dropped` and `perennial.telemetry.handler.errors` count the drops of full handler queues and the failures of handlers.
 - The worker writes events to the handler child in frames of at most 256 events, or of what arrived within 25 milliseconds after the first one.
 - The handler child sends the totals of its handlers to the worker every 5 seconds.
 - Delivery is at most once. An event that drops is never sent again. The feed holds every event.

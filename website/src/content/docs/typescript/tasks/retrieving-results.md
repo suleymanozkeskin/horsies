@@ -26,7 +26,7 @@ import {
   ok,
   Retention,
   type TaskResult,
-} from "horsies";
+} from "perennial-engine";
 
 export const PERCENT = definePublishedValue({ name: "percent", value: h.int() });
 export const DivisionByZero = defineError("DIVISION_BY_ZERO", h.object({ numerator: h.int() }));
@@ -85,22 +85,22 @@ export const explodeBody = implement(explode, async (): Promise<TaskResult<null>
 export const definitions = Definitions({ tasks: [copyFilesBody, divideBody, explodeBody] });
 ```
 
-`app.ts` is the app of the worker, as in [Defining Tasks](/horsies/typescript/tasks/defining-tasks/):
+`app.ts` is the app of the worker, as in [Defining Tasks](/perennial/typescript/tasks/defining-tasks/):
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
 export { definitions };
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: { name: "docs-worker", sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) } },
 });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 export const app = created.value;
@@ -109,14 +109,14 @@ export const app = created.value;
 `producer.ts` sends the tasks and reads them in each form.
 
 ```ts title="producer.ts"
-import { type ChangeToken, Duration, Horsies, type OutputPosition } from "horsies";
+import { type ChangeToken, Duration, Perennial, type OutputPosition } from "perennial-engine";
 
 import { copyFiles, definitions, divide, explode, PERCENT } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 const app = created.value;
@@ -258,9 +258,9 @@ try {
 ```
 
 ```bash
-export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/horsies
-horsies check app.ts
-horsies worker app.ts
+export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/perennial
+perennial check app.ts
+perennial worker app.ts
 bun producer.ts
 ```
 
@@ -293,7 +293,7 @@ explode failed: UNHANDLED_EXCEPTION
 
 ## Waiting for the End
 
-`app.wait(run, { maxWait })` waits for the end of the run for at most `maxWait`. `maxWait` is a `Duration` of 0 or more with no maximum. Zero reads the current answer once. A `maxWait` can be the time left until a deadline (`Duration.milliseconds(deadline - performance.now())`): the client rounds a part below one microsecond up. A length that horsies stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`. When the database fails during a wait, the wait reads again inside `maxWait`. It answers `TransientError` when no read worked for `giveUpAfter`, counted from the first failed read.
+`app.wait(run, { maxWait })` waits for the end of the run for at most `maxWait`. `maxWait` is a `Duration` of 0 or more with no maximum. Zero reads the current answer once. A `maxWait` can be the time left until a deadline (`Duration.milliseconds(deadline - performance.now())`): the client rounds a part below one microsecond up. A length that Perennial stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`. When the database fails during a wait, the wait reads again inside `maxWait`. It answers `TransientError` when no read worked for `giveUpAfter`, counted from the first failed read.
 
 The answer of a task run is one of these:
 
@@ -322,7 +322,7 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 - `app.published(run, declaration)` gives `PUBLISHED`, or `NOT_PUBLISHED_YET` when the run has not written one.
 - `app.waitPublished(run, declaration, { after, maxWait })` waits for a value newer than `after`. `SEEN` carries the `value` and its `token`. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NO_NEW_VALUE_YET` says that no newer value came within `maxWait` and that the run is open: wait again. `NO_MORE_VALUES` says that the run ended (`end`) and published no newer value: leave the loop. It comes at once after the end of the run. A value that the run published before its end and that you have not seen comes first, as `SEEN`.
 - A token belongs to one run. A token of another run gives `NOT_READ` with the code `TOKEN_OF_ANOTHER_RUN`.
-- A task body that fails to write gets no outcome: horsies records the failure and the attempt goes on. A value that does not fit its schema, or that is over the size limit of a stored value (default 8 MiB), throws a `HorsiesDefect` in the body.
+- A task body that fails to write gets no outcome: Perennial records the failure and the attempt goes on. A value that does not fit its schema, or that is over the size limit of a stored value (default 8 MiB), throws a `PerennialDefect` in the body.
 
 ## Live Output
 
@@ -332,7 +332,7 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 
 An attempt stores at most the output limit of its task: 1 GiB when the task names none. The limit counts the bytes of each chunk and 112 bytes for its row and index entry, so many small chunks reach it as few large ones do. A task sets its own limit with `outputLimit: OutputLimit.atMost(bytes)`, or none with `OutputLimit.UNLIMITED`.
 
-- The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and horsies records the cut once with the code `OUTPUT_AFTER_LIMIT`.
+- The chunk that would pass the limit is not stored, and no later chunk of this attempt is. The body goes on: `attempt.output.write` gives no outcome, and Perennial records the cut once with the code `OUTPUT_AFTER_LIMIT`.
 - The limit is for each attempt. A retry starts its own output from chunk 1.
 - `OUTPUT_CUT` says that the output of the attempt was cut and that every stored chunk was read. Read on with its `position`: the call then waits for the next attempt or the end of the run.
 - With no limit the output of an attempt is cut only before chunk number 2,147,483,647.
@@ -370,12 +370,12 @@ import {
   DurableRunRef,
   NOT_KNOWN,
   TaskRunRef,
-  type Horsies,
+  type Perennial,
   type TaskRunId,
   type WorkflowRunId,
-} from "horsies";
+} from "perennial-engine";
 
-async function readRunsById(app: Horsies, taskId: TaskRunId, workflowId: WorkflowRunId): Promise<void> {
+async function readRunsById(app: Perennial, taskId: TaskRunId, workflowId: WorkflowRunId): Promise<void> {
   const taskRef = TaskRunRef.ofId(taskId);
   // taskRef.taskName === NOT_KNOWN ({ kind: "NOT_KNOWN" })
 
@@ -390,6 +390,6 @@ async function readRunsById(app: Horsies, taskId: TaskRunId, workflowId: Workflo
 
 ## Next Steps
 
-- [Retry Policy](/horsies/typescript/tasks/retry-policy/)
-- [Errors Reference](/horsies/typescript/tasks/errors/)
-- [Cancellation](/horsies/typescript/tasks/cancellation/)
+- [Retry Policy](/perennial/typescript/tasks/retry-policy/)
+- [Errors Reference](/perennial/typescript/tasks/errors/)
+- [Cancellation](/perennial/typescript/tasks/cancellation/)

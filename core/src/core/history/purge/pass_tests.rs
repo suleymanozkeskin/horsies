@@ -116,13 +116,13 @@ async fn one_pass(
 async fn refuse_the_delete_of(client: &Client, leaf: &str, id: Uuid) {
     client
         .batch_execute(&format!(
-            "CREATE FUNCTION horsies.refuse_one_delete() RETURNS trigger LANGUAGE plpgsql AS $$ \
+            "CREATE FUNCTION perennial.refuse_one_delete() RETURNS trigger LANGUAGE plpgsql AS $$ \
              BEGIN \
                  IF OLD.id = '{id}' THEN RAISE EXCEPTION 'this row stays'; END IF; \
                  RETURN OLD; \
              END $$; \
-             CREATE TRIGGER refuse_one_delete BEFORE DELETE ON horsies.{leaf} \
-             FOR EACH ROW EXECUTE FUNCTION horsies.refuse_one_delete()"
+             CREATE TRIGGER refuse_one_delete BEFORE DELETE ON perennial.{leaf} \
+             FOR EACH ROW EXECUTE FUNCTION perennial.refuse_one_delete()"
         ))
         .await
         .expect("refuse the delete of one row");
@@ -132,10 +132,10 @@ async fn refuse_the_delete_of(client: &Client, leaf: &str, id: Uuid) {
 async fn delete_slowly_from(client: &Client, leaf: &str, seconds: f64) {
     client
         .batch_execute(&format!(
-            "CREATE FUNCTION horsies.delete_slowly() RETURNS trigger LANGUAGE plpgsql AS $$ \
+            "CREATE FUNCTION perennial.delete_slowly() RETURNS trigger LANGUAGE plpgsql AS $$ \
              BEGIN PERFORM pg_sleep({seconds}); RETURN OLD; END $$; \
-             CREATE TRIGGER delete_slowly BEFORE DELETE ON horsies.{leaf} \
-             FOR EACH ROW EXECUTE FUNCTION horsies.delete_slowly()"
+             CREATE TRIGGER delete_slowly BEFORE DELETE ON perennial.{leaf} \
+             FOR EACH ROW EXECUTE FUNCTION perennial.delete_slowly()"
         ))
         .await
         .expect("slow the deletes of a leaf down");
@@ -186,7 +186,7 @@ async fn one_pass_purges_the_ended_runs_of_every_pinned_range() {
 async fn plant_ranges_in_front(client: &Client, class: i16, count: u32) {
     client
         .execute(
-            "UPDATE horsies.horsies_partition_ranges SET range_id = range_id + 1000",
+            "UPDATE perennial.perennial_partition_ranges SET range_id = range_id + 1000",
             &[],
         )
         .await
@@ -201,10 +201,10 @@ async fn plant_ranges_in_front(client: &Client, class: i16, count: u32) {
         let range_id = i32::try_from(index).expect("a small count");
         client
             .execute(
-                "INSERT INTO horsies.horsies_partition_ranges \
+                "INSERT INTO perennial.perennial_partition_ranges \
                      (lower_id, upper_id, closed_at, purged_at, dropped_at, range_id, \
                       retention_class_id, state) \
-                 VALUES ($1, $2, NULL, horsies.horsies_now(), NULL, $3, $4, 5)",
+                 VALUES ($1, $2, NULL, perennial.perennial_now(), NULL, $3, $4, 5)",
                 &[&lower, &upper, &range_id, &class],
             )
             .await
@@ -246,7 +246,7 @@ async fn a_range_that_fails_is_recorded_and_the_range_behind_it_is_purged() {
     let ends = leaf_of(TASK_RUN_ENDS, class, days[0].waiting);
     client
         .batch_execute(&format!(
-            "CREATE TABLE horsies.{ends}{INDEX_ENDED_SUFFIX} (stray integer)"
+            "CREATE TABLE perennial.{ends}{INDEX_ENDED_SUFFIX} (stray integer)"
         ))
         .await
         .expect("take the name of the purge index");
@@ -338,17 +338,17 @@ async fn the_rows_of_a_run_that_one_statement_cannot_delete_go_in_parts() {
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .execute(
-            "INSERT INTO horsies.horsies_task_run_output \
+            "INSERT INTO perennial.perennial_task_run_output \
                  (task_run_id, written_at, bytes_through, seq, attempt, retention_class_id, \
                   kind, data) \
-             SELECT $1, horsies.horsies_now(), n, n, 1, $2, 1, '\\x0061'::bytea \
+             SELECT $1, perennial.perennial_now(), n, n, 1, $2, 1, '\\x0061'::bytea \
              FROM generate_series(1, 100) AS n",
             &[&large, &covered.retention_class_id],
         )
         .await
         .expect("write the output of the run");
     // All the rows take 4 s, 64 of them 2.6 s and 32 of them 1.3 s.
-    let output = leaf_of("horsies_task_run_output", class, large);
+    let output = leaf_of("perennial_task_run_output", class, large);
     delete_slowly_from(&client, &output, 0.04).await;
     let options = PurgeOptions {
         batch_statement_timeout: Duration::from_secs(2),
@@ -383,9 +383,9 @@ async fn a_run_that_stays_does_not_hide_the_run_behind_it() {
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .execute(
-            "INSERT INTO horsies.horsies_run_change_notices \
+            "INSERT INTO perennial.perennial_run_change_notices \
                  (target_id, noticed_at, value_name_id, target_kind, fact_kind) \
-             VALUES ($1, horsies.horsies_now(), 0, 1, 1)",
+             VALUES ($1, perennial.perennial_now(), 0, 1, 1)",
             &[&stays],
         )
         .await
@@ -570,7 +570,7 @@ async fn a_held_run_of_a_tree_in_chunks_keeps_the_root_of_its_tree() {
     holder.batch_execute("BEGIN").await.expect("begin");
     holder
         .query(
-            "SELECT id FROM horsies.horsies_workflow_runs WHERE id = $1 FOR UPDATE",
+            "SELECT id FROM perennial.perennial_workflow_runs WHERE id = $1 FOR UPDATE",
             &[&child],
         )
         .await
@@ -585,7 +585,7 @@ async fn a_held_run_of_a_tree_in_chunks_keeps_the_root_of_its_tree() {
     let report = one_pass(&leaf.pool, &options, &mut places).await;
     let found: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&root],
         )
         .await

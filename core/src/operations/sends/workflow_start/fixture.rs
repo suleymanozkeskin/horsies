@@ -128,7 +128,7 @@ pub(crate) async fn lineage(
     client
         .query_opt(
             "SELECT origin, rerun_of_workflow_run_id, rerun_root_workflow_run_id \
-             FROM horsies.horsies_workflow_runs WHERE id = $1",
+             FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -136,11 +136,11 @@ pub(crate) async fn lineage(
         .map(|row| (row.get(0), row.get(1), row.get(2)))
 }
 
-/// The count of rows of the table `table` of the schema `horsies`.
+/// The count of rows of the table `table` of the schema `perennial`.
 pub(crate) async fn row_count(h: &GraphTestHarness, table: &str) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
-        .query_one(&format!("SELECT count(*) FROM horsies.{table}"), &[])
+        .query_one(&format!("SELECT count(*) FROM perennial.{table}"), &[])
         .await
         .expect("the count")
         .get(0)

@@ -37,8 +37,8 @@ use crate::process_runtime::ProcessRuntimeRefusal;
 use crate::refusal::convert::{Failure, RefusalOf};
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
-    CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect,
-    RefusalKind, UnclassifiedSqlState,
+    CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
+    PerennialDefect, RefusalKind, UnclassifiedSqlState,
 };
 
 /// What the database answered, as far as the call can tell.
@@ -341,7 +341,7 @@ fn unrecognized(sqlstate: Option<&str>) -> Failure {
 
 /// A defect failure of `cause` at the part `component`.
 pub(crate) fn defect(cause: DefectCause, component: CoreComponent) -> Failure {
-    Failure::Defect(HorsiesDefect {
+    Failure::Defect(PerennialDefect {
         subject: DefectSubject::Component(component),
         cause,
     })

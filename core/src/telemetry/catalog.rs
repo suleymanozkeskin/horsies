@@ -1,4 +1,4 @@
-//! The metric catalog: every metric of horsies, once, as data.
+//! The metric catalog: every metric of Perennial, once, as data.
 //!
 //! Each metric has its OpenTelemetry name, its kind, its unit, the process
 //! that records it, its help text and its labels. The Prometheus name is
@@ -27,8 +27,8 @@ use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::{ExecutionMode, TaskAttemptOutcome};
 
 /// The upper bounds of the buckets of the histograms of the durations that
-/// run for a task or a wake-up (`horsies.task.run.duration`,
-/// `horsies.task.queue.duration`, `horsies.workflow.wake_up.duration`). A
+/// run for a task or a wake-up (`perennial.task.run.duration`,
+/// `perennial.task.queue.duration`, `perennial.workflow.wake_up.duration`). A
 /// duration above the last bound counts only in the `+Inf` bucket. The
 /// bounds reach one day; the longest task timeout is about 49.7 days.
 pub const DURATION_BUCKET_BOUNDS: [Duration; 21] = [
@@ -56,10 +56,10 @@ pub const DURATION_BUCKET_BOUNDS: [Duration; 21] = [
 ];
 
 /// The upper bounds of the buckets of the histograms of the short durations
-/// of the core and of a call (`horsies.task.slot_wait.duration`,
-/// `horsies.task.record.duration`, `horsies.worker.child.boot.duration`,
-/// `horsies.task.send.duration`, `horsies.workflow.start.duration`,
-/// `horsies.fleet.query.duration`): 11 bounds from 1 ms to 60 s. A series of
+/// of the core and of a call (`perennial.task.slot_wait.duration`,
+/// `perennial.task.record.duration`, `perennial.worker.child.boot.duration`,
+/// `perennial.task.send.duration`, `perennial.workflow.start.duration`,
+/// `perennial.fleet.query.duration`): 11 bounds from 1 ms to 60 s. A series of
 /// this set is 14 lines of the exposition; a series of
 /// [`DURATION_BUCKET_BOUNDS`] is 24.
 pub const COMPACT_BUCKET_BOUNDS: [Duration; 11] = [
@@ -501,7 +501,7 @@ const QUERY: LabelSpec = LabelSpec {
 // ---------------------------------------------------------------------------
 
 static TASK_ATTEMPTS: MetricSpec = MetricSpec {
-    name: "horsies.task.attempts",
+    name: "perennial.task.attempts",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -510,7 +510,7 @@ static TASK_ATTEMPTS: MetricSpec = MetricSpec {
 };
 
 static TASK_ATTEMPTS_END_NOT_KNOWN: MetricSpec = MetricSpec {
-    name: "horsies.task.attempts.end_not_known",
+    name: "perennial.task.attempts.end_not_known",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -519,7 +519,7 @@ static TASK_ATTEMPTS_END_NOT_KNOWN: MetricSpec = MetricSpec {
 };
 
 static TASK_RUN_DURATION: MetricSpec = MetricSpec {
-    name: "horsies.task.run.duration",
+    name: "perennial.task.run.duration",
     kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
@@ -528,7 +528,7 @@ static TASK_RUN_DURATION: MetricSpec = MetricSpec {
 };
 
 static TASK_QUEUE_DURATION: MetricSpec = MetricSpec {
-    name: "horsies.task.queue.duration",
+    name: "perennial.task.queue.duration",
     kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
@@ -537,7 +537,7 @@ static TASK_QUEUE_DURATION: MetricSpec = MetricSpec {
 };
 
 static TASK_SLOT_WAIT_DURATION: MetricSpec = MetricSpec {
-    name: "horsies.task.slot_wait.duration",
+    name: "perennial.task.slot_wait.duration",
     kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
@@ -546,7 +546,7 @@ static TASK_SLOT_WAIT_DURATION: MetricSpec = MetricSpec {
 };
 
 static TASK_RECORD_DURATION: MetricSpec = MetricSpec {
-    name: "horsies.task.record.duration",
+    name: "perennial.task.record.duration",
     kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
@@ -555,7 +555,7 @@ static TASK_RECORD_DURATION: MetricSpec = MetricSpec {
 };
 
 static TASK_RETRIES: MetricSpec = MetricSpec {
-    name: "horsies.task.retries",
+    name: "perennial.task.retries",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -564,7 +564,7 @@ static TASK_RETRIES: MetricSpec = MetricSpec {
 };
 
 static TASK_CLAIMS_RELEASED: MetricSpec = MetricSpec {
-    name: "horsies.task.claims.released",
+    name: "perennial.task.claims.released",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -576,7 +576,7 @@ static TASK_CLAIMS_RELEASED: MetricSpec = MetricSpec {
 };
 
 static TASK_BEGINS_REFUSED: MetricSpec = MetricSpec {
-    name: "horsies.task.begins.refused",
+    name: "perennial.task.begins.refused",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -588,7 +588,7 @@ static TASK_BEGINS_REFUSED: MetricSpec = MetricSpec {
 };
 
 static END_PATH_RETRIES: MetricSpec = MetricSpec {
-    name: "horsies.end_path.retries",
+    name: "perennial.end_path.retries",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -602,7 +602,7 @@ static END_PATH_RETRIES: MetricSpec = MetricSpec {
 };
 
 static END_PATH_HELD_BYTES: MetricSpec = MetricSpec {
-    name: "horsies.end_path.held_bytes",
+    name: "perennial.end_path.held_bytes",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Bytes,
     recorder: Recorder::Worker,
@@ -611,7 +611,7 @@ static END_PATH_HELD_BYTES: MetricSpec = MetricSpec {
 };
 
 static END_PATH_HELD_ENDS: MetricSpec = MetricSpec {
-    name: "horsies.end_path.held_ends",
+    name: "perennial.end_path.held_ends",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -620,7 +620,7 @@ static END_PATH_HELD_ENDS: MetricSpec = MetricSpec {
 };
 
 static END_PATH_HELD_ENDS_REFUSED: MetricSpec = MetricSpec {
-    name: "horsies.end_path.held_ends.refused",
+    name: "perennial.end_path.held_ends.refused",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -629,7 +629,7 @@ static END_PATH_HELD_ENDS_REFUSED: MetricSpec = MetricSpec {
 };
 
 static END_PATH_SPAN_ENDED: MetricSpec = MetricSpec {
-    name: "horsies.end_path.span_ended",
+    name: "perennial.end_path.span_ended",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -638,7 +638,7 @@ static END_PATH_SPAN_ENDED: MetricSpec = MetricSpec {
 };
 
 static RECOVERY_ROWS: MetricSpec = MetricSpec {
-    name: "horsies.recovery.rows",
+    name: "perennial.recovery.rows",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -650,7 +650,7 @@ static RECOVERY_ROWS: MetricSpec = MetricSpec {
 };
 
 static RECOVERY_PASS_FAILURES: MetricSpec = MetricSpec {
-    name: "horsies.recovery.pass.failures",
+    name: "perennial.recovery.pass.failures",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -662,7 +662,7 @@ static RECOVERY_PASS_FAILURES: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_WAKE_UPS: MetricSpec = MetricSpec {
-    name: "horsies.workflow.wake_ups",
+    name: "perennial.workflow.wake_ups",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -677,7 +677,7 @@ static WORKFLOW_WAKE_UPS: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_WAKE_UPS_UNWRITTEN: MetricSpec = MetricSpec {
-    name: "horsies.workflow.wake_ups.unwritten",
+    name: "perennial.workflow.wake_ups.unwritten",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -691,7 +691,7 @@ static WORKFLOW_WAKE_UPS_UNWRITTEN: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_WAKE_UP_BEGINS_REFUSED: MetricSpec = MetricSpec {
-    name: "horsies.workflow.wake_up.begins.refused",
+    name: "perennial.workflow.wake_up.begins.refused",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -703,7 +703,7 @@ static WORKFLOW_WAKE_UP_BEGINS_REFUSED: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_WAKE_UP_DURATION: MetricSpec = MetricSpec {
-    name: "horsies.workflow.wake_up.duration",
+    name: "perennial.workflow.wake_up.duration",
     kind: MetricKind::Histogram(&DURATION_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
@@ -712,7 +712,7 @@ static WORKFLOW_WAKE_UP_DURATION: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_STEPS_RECORDED: MetricSpec = MetricSpec {
-    name: "horsies.workflow.steps.recorded",
+    name: "perennial.workflow.steps.recorded",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -721,7 +721,7 @@ static WORKFLOW_STEPS_RECORDED: MetricSpec = MetricSpec {
 };
 
 static SCHEDULE_FIRES_REFUSED: MetricSpec = MetricSpec {
-    name: "horsies.schedule.fires.refused",
+    name: "perennial.schedule.fires.refused",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -736,11 +736,11 @@ static SCHEDULE_FIRES_REFUSED: MetricSpec = MetricSpec {
 };
 
 static RELAY_COMMANDS: MetricSpec = MetricSpec {
-    name: "horsies.relay.commands",
+    name: "perennial.relay.commands",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Caller commands that a relay pass of this worker handled, by source database and result. A command that its apply refused counts in horsies.held_calls.refused, not here.",
+    help: "Caller commands that a relay pass of this worker handled, by source database and result. A command that its apply refused counts in perennial.held_calls.refused, not here.",
     labels: &[
         LabelSpec {
             name: LabelName::Source,
@@ -754,7 +754,7 @@ static RELAY_COMMANDS: MetricSpec = MetricSpec {
 };
 
 static HELD_CALLS_REFUSED: MetricSpec = MetricSpec {
-    name: "horsies.held_calls.refused",
+    name: "perennial.held_calls.refused",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -772,7 +772,7 @@ static HELD_CALLS_REFUSED: MetricSpec = MetricSpec {
 };
 
 static CHILDREN_STARTED: MetricSpec = MetricSpec {
-    name: "horsies.worker.children.started",
+    name: "perennial.worker.children.started",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -781,7 +781,7 @@ static CHILDREN_STARTED: MetricSpec = MetricSpec {
 };
 
 static CHILDREN_REPLACED: MetricSpec = MetricSpec {
-    name: "horsies.worker.children.replaced",
+    name: "perennial.worker.children.replaced",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -796,7 +796,7 @@ static CHILDREN_REPLACED: MetricSpec = MetricSpec {
 };
 
 static CHILD_BOOT_DURATION: MetricSpec = MetricSpec {
-    name: "horsies.worker.child.boot.duration",
+    name: "perennial.worker.child.boot.duration",
     kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
@@ -805,7 +805,7 @@ static CHILD_BOOT_DURATION: MetricSpec = MetricSpec {
 };
 
 static SEATS: MetricSpec = MetricSpec {
-    name: "horsies.worker.seats",
+    name: "perennial.worker.seats",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -814,7 +814,7 @@ static SEATS: MetricSpec = MetricSpec {
 };
 
 static SEATS_IN_USE: MetricSpec = MetricSpec {
-    name: "horsies.worker.seats.in_use",
+    name: "perennial.worker.seats.in_use",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -823,7 +823,7 @@ static SEATS_IN_USE: MetricSpec = MetricSpec {
 };
 
 static SLOTS_DOWN: MetricSpec = MetricSpec {
-    name: "horsies.worker.slots.down",
+    name: "perennial.worker.slots.down",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -832,7 +832,7 @@ static SLOTS_DOWN: MetricSpec = MetricSpec {
 };
 
 static CLAIM_PASSES: MetricSpec = MetricSpec {
-    name: "horsies.worker.claim.passes",
+    name: "perennial.worker.claim.passes",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -844,7 +844,7 @@ static CLAIM_PASSES: MetricSpec = MetricSpec {
 };
 
 static BEATS_FAILED: MetricSpec = MetricSpec {
-    name: "horsies.worker.beats.failed",
+    name: "perennial.worker.beats.failed",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -853,7 +853,7 @@ static BEATS_FAILED: MetricSpec = MetricSpec {
 };
 
 static LISTENER_EVENTS: MetricSpec = MetricSpec {
-    name: "horsies.worker.listener.events",
+    name: "perennial.worker.listener.events",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -867,7 +867,7 @@ static LISTENER_EVENTS: MetricSpec = MetricSpec {
 };
 
 static MEMORY_RSS: MetricSpec = MetricSpec {
-    name: "horsies.worker.memory.rss",
+    name: "perennial.worker.memory.rss",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Bytes,
     recorder: Recorder::Worker,
@@ -881,7 +881,7 @@ static MEMORY_RSS: MetricSpec = MetricSpec {
 };
 
 static POOL_OVERSIZED_EVICTIONS: MetricSpec = MetricSpec {
-    name: "horsies.db.pool.oversized_evictions",
+    name: "perennial.db.pool.oversized_evictions",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -890,7 +890,7 @@ static POOL_OVERSIZED_EVICTIONS: MetricSpec = MetricSpec {
 };
 
 static FEED_EVENTS: MetricSpec = MetricSpec {
-    name: "horsies.feed.events",
+    name: "perennial.feed.events",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -904,7 +904,7 @@ static FEED_EVENTS: MetricSpec = MetricSpec {
 };
 
 static FEED_SEQUENCER_GROUPS: MetricSpec = MetricSpec {
-    name: "horsies.feed.sequencer.groups",
+    name: "perennial.feed.sequencer.groups",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -913,7 +913,7 @@ static FEED_SEQUENCER_GROUPS: MetricSpec = MetricSpec {
 };
 
 static FEED_SEQUENCER_STALLED_FOR: MetricSpec = MetricSpec {
-    name: "horsies.feed.sequencer.stalled_for",
+    name: "perennial.feed.sequencer.stalled_for",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
@@ -922,7 +922,7 @@ static FEED_SEQUENCER_STALLED_FOR: MetricSpec = MetricSpec {
 };
 
 static FEED_PENDING_GROUPS: MetricSpec = MetricSpec {
-    name: "horsies.feed.pending.groups",
+    name: "perennial.feed.pending.groups",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -931,7 +931,7 @@ static FEED_PENDING_GROUPS: MetricSpec = MetricSpec {
 };
 
 static RUNS_ENDED: MetricSpec = MetricSpec {
-    name: "horsies.runs.ended",
+    name: "perennial.runs.ended",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -949,7 +949,7 @@ static RUNS_ENDED: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_QUARANTINES: MetricSpec = MetricSpec {
-    name: "horsies.workflow.quarantines",
+    name: "perennial.workflow.quarantines",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -963,7 +963,7 @@ static WORKFLOW_QUARANTINES: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_HOOKS_STARTED: MetricSpec = MetricSpec {
-    name: "horsies.workflow.hooks.started",
+    name: "perennial.workflow.hooks.started",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -977,7 +977,7 @@ static WORKFLOW_HOOKS_STARTED: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_HOOKS_NOT_STARTED: MetricSpec = MetricSpec {
-    name: "horsies.workflow.hooks.not_started",
+    name: "perennial.workflow.hooks.not_started",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -991,7 +991,7 @@ static WORKFLOW_HOOKS_NOT_STARTED: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_SIGNALS: MetricSpec = MetricSpec {
-    name: "horsies.workflow.signals",
+    name: "perennial.workflow.signals",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -1005,7 +1005,7 @@ static WORKFLOW_SIGNALS: MetricSpec = MetricSpec {
 };
 
 static RETENTION_PINNED_RANGES: MetricSpec = MetricSpec {
-    name: "horsies.retention.pinned.ranges",
+    name: "perennial.retention.pinned.ranges",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -1014,7 +1014,7 @@ static RETENTION_PINNED_RANGES: MetricSpec = MetricSpec {
 };
 
 static RETENTION_PINNED_OLDEST_OPEN_AGE: MetricSpec = MetricSpec {
-    name: "horsies.retention.pinned.oldest_open_age",
+    name: "perennial.retention.pinned.oldest_open_age",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Seconds,
     recorder: Recorder::Worker,
@@ -1023,7 +1023,7 @@ static RETENTION_PINNED_OLDEST_OPEN_AGE: MetricSpec = MetricSpec {
 };
 
 static EVENTS_DROPPED: MetricSpec = MetricSpec {
-    name: "horsies.telemetry.events.dropped",
+    name: "perennial.telemetry.events.dropped",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -1035,7 +1035,7 @@ static EVENTS_DROPPED: MetricSpec = MetricSpec {
 };
 
 static SERIES_DROPPED: MetricSpec = MetricSpec {
-    name: "horsies.telemetry.series.dropped",
+    name: "perennial.telemetry.series.dropped",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -1049,7 +1049,7 @@ static SERIES_DROPPED: MetricSpec = MetricSpec {
 };
 
 static HANDLER_ERRORS: MetricSpec = MetricSpec {
-    name: "horsies.telemetry.handler.errors",
+    name: "perennial.telemetry.handler.errors",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -1058,7 +1058,7 @@ static HANDLER_ERRORS: MetricSpec = MetricSpec {
 };
 
 static HANDLER_DROPPED: MetricSpec = MetricSpec {
-    name: "horsies.telemetry.handler.dropped",
+    name: "perennial.telemetry.handler.dropped",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
@@ -1067,11 +1067,11 @@ static HANDLER_DROPPED: MetricSpec = MetricSpec {
 };
 
 static WORKER_INFO: MetricSpec = MetricSpec {
-    name: "horsies.worker.info",
+    name: "perennial.worker.info",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Always 1. version is the horsies version of the process; profile is the name of the Worker that the process runs.",
+    help: "Always 1. version is the Perennial version of the process; profile is the name of the Worker that the process runs.",
     labels: &[
         LabelSpec {
             name: LabelName::Version,
@@ -1085,7 +1085,7 @@ static WORKER_INFO: MetricSpec = MetricSpec {
 };
 
 static TASK_SENT: MetricSpec = MetricSpec {
-    name: "horsies.task.sent",
+    name: "perennial.task.sent",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Producer,
@@ -1101,7 +1101,7 @@ static TASK_SENT: MetricSpec = MetricSpec {
 };
 
 static TASK_SEND_DURATION: MetricSpec = MetricSpec {
-    name: "horsies.task.send.duration",
+    name: "perennial.task.send.duration",
     kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Producer,
@@ -1110,7 +1110,7 @@ static TASK_SEND_DURATION: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_STARTED: MetricSpec = MetricSpec {
-    name: "horsies.workflow.started",
+    name: "perennial.workflow.started",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Producer,
@@ -1125,7 +1125,7 @@ static WORKFLOW_STARTED: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_START_DURATION: MetricSpec = MetricSpec {
-    name: "horsies.workflow.start.duration",
+    name: "perennial.workflow.start.duration",
     kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::Producer,
@@ -1134,11 +1134,11 @@ static WORKFLOW_START_DURATION: MetricSpec = MetricSpec {
 };
 
 static QUEUE_TASKS: MetricSpec = MetricSpec {
-    name: "horsies.queue.tasks",
+    name: "perennial.queue.tasks",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Live task runs, by queue, execution class and state; a WAITING count past the count limit is in horsies.queue.waiting.more_than instead.",
+    help: "Live task runs, by queue, execution class and state; a WAITING count past the count limit is in perennial.queue.waiting.more_than instead.",
     labels: &[
         QUEUE,
         EXECUTION,
@@ -1150,7 +1150,7 @@ static QUEUE_TASKS: MetricSpec = MetricSpec {
 };
 
 static QUEUE_WAITING_MORE_THAN: MetricSpec = MetricSpec {
-    name: "horsies.queue.waiting.more_than",
+    name: "perennial.queue.waiting.more_than",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1159,7 +1159,7 @@ static QUEUE_WAITING_MORE_THAN: MetricSpec = MetricSpec {
 };
 
 static QUEUE_OLDEST_WAITING_AGE: MetricSpec = MetricSpec {
-    name: "horsies.queue.oldest_waiting.age",
+    name: "perennial.queue.oldest_waiting.age",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Seconds,
     recorder: Recorder::FleetCollector,
@@ -1168,7 +1168,7 @@ static QUEUE_OLDEST_WAITING_AGE: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_WAKE_UPS_WAITING: MetricSpec = MetricSpec {
-    name: "horsies.workflow.wake_ups.waiting",
+    name: "perennial.workflow.wake_ups.waiting",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1177,7 +1177,7 @@ static WORKFLOW_WAKE_UPS_WAITING: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_WAKE_UPS_OLDEST_WAITING_AGE: MetricSpec = MetricSpec {
-    name: "horsies.workflow.wake_ups.oldest_waiting.age",
+    name: "perennial.workflow.wake_ups.oldest_waiting.age",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Seconds,
     recorder: Recorder::FleetCollector,
@@ -1186,7 +1186,7 @@ static WORKFLOW_WAKE_UPS_OLDEST_WAITING_AGE: MetricSpec = MetricSpec {
 };
 
 static FLEET_WORKERS: MetricSpec = MetricSpec {
-    name: "horsies.fleet.workers",
+    name: "perennial.fleet.workers",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1198,7 +1198,7 @@ static FLEET_WORKERS: MetricSpec = MetricSpec {
 };
 
 static FLEET_WORKERS_TELEMETRY_DOWN: MetricSpec = MetricSpec {
-    name: "horsies.fleet.workers.telemetry_down",
+    name: "perennial.fleet.workers.telemetry_down",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1207,7 +1207,7 @@ static FLEET_WORKERS_TELEMETRY_DOWN: MetricSpec = MetricSpec {
 };
 
 static FLEET_SEATS: MetricSpec = MetricSpec {
-    name: "horsies.fleet.seats",
+    name: "perennial.fleet.seats",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1216,7 +1216,7 @@ static FLEET_SEATS: MetricSpec = MetricSpec {
 };
 
 static FLEET_SEATS_IN_USE: MetricSpec = MetricSpec {
-    name: "horsies.fleet.seats.in_use",
+    name: "perennial.fleet.seats.in_use",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1225,7 +1225,7 @@ static FLEET_SEATS_IN_USE: MetricSpec = MetricSpec {
 };
 
 static FLEET_UNSERVED_CLASSES: MetricSpec = MetricSpec {
-    name: "horsies.fleet.unserved_classes",
+    name: "perennial.fleet.unserved_classes",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1234,7 +1234,7 @@ static FLEET_UNSERVED_CLASSES: MetricSpec = MetricSpec {
 };
 
 static WORKFLOWS: MetricSpec = MetricSpec {
-    name: "horsies.workflows",
+    name: "perennial.workflows",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1246,7 +1246,7 @@ static WORKFLOWS: MetricSpec = MetricSpec {
 };
 
 static WORKFLOW_OPEN_WAITS: MetricSpec = MetricSpec {
-    name: "horsies.workflow.open_waits",
+    name: "perennial.workflow.open_waits",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1258,7 +1258,7 @@ static WORKFLOW_OPEN_WAITS: MetricSpec = MetricSpec {
 };
 
 static SCHEDULE_LAST_RUN_AGE: MetricSpec = MetricSpec {
-    name: "horsies.schedule.last_run.age",
+    name: "perennial.schedule.last_run.age",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Seconds,
     recorder: Recorder::FleetCollector,
@@ -1267,7 +1267,7 @@ static SCHEDULE_LAST_RUN_AGE: MetricSpec = MetricSpec {
 };
 
 static FLEET_QUERY_DURATION: MetricSpec = MetricSpec {
-    name: "horsies.fleet.query.duration",
+    name: "perennial.fleet.query.duration",
     kind: MetricKind::Histogram(&COMPACT_BUCKET_BOUNDS),
     unit: MetricUnit::Seconds,
     recorder: Recorder::FleetCollector,
@@ -1276,7 +1276,7 @@ static FLEET_QUERY_DURATION: MetricSpec = MetricSpec {
 };
 
 static FLEET_QUERY_ERRORS: MetricSpec = MetricSpec {
-    name: "horsies.fleet.query.errors",
+    name: "perennial.fleet.query.errors",
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1285,7 +1285,7 @@ static FLEET_QUERY_ERRORS: MetricSpec = MetricSpec {
 };
 
 static FLEET_QUERY_FAILED: MetricSpec = MetricSpec {
-    name: "horsies.fleet.query.failed",
+    name: "perennial.fleet.query.failed",
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
@@ -1371,11 +1371,11 @@ mod tests {
         text
     }
 
-    /// `HORSIES_UPDATE_METRIC_CATALOG=1` writes the snapshot in place of the comparison.
+    /// `PERENNIAL_UPDATE_METRIC_CATALOG=1` writes the snapshot in place of the comparison.
     #[test]
     fn the_catalog_is_its_snapshot() {
         let text = catalog_text();
-        if std::env::var_os("HORSIES_UPDATE_METRIC_CATALOG").is_some() {
+        if std::env::var_os("PERENNIAL_UPDATE_METRIC_CATALOG").is_some() {
             let path = concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/telemetry/catalog_snapshot.txt"
@@ -1385,7 +1385,7 @@ mod tests {
         }
         assert!(
             text == CATALOG_SNAPSHOT,
-            "the catalog differs from catalog_snapshot.txt (HORSIES_UPDATE_METRIC_CATALOG=1 writes it); the catalog text is:\n{text}",
+            "the catalog differs from catalog_snapshot.txt (PERENNIAL_UPDATE_METRIC_CATALOG=1 writes it); the catalog text is:\n{text}",
         );
     }
 
@@ -1487,19 +1487,19 @@ mod tests {
     fn the_prometheus_name_adds_the_unit_and_the_counter_suffix() {
         assert_eq!(
             MetricId::TaskAttempts.spec().prometheus_name(),
-            "horsies_task_attempts_total"
+            "perennial_task_attempts_total"
         );
         assert_eq!(
             MetricId::TaskRunDuration.spec().prometheus_name(),
-            "horsies_task_run_duration_seconds"
+            "perennial_task_run_duration_seconds"
         );
         assert_eq!(
             MetricId::MemoryRss.spec().prometheus_name(),
-            "horsies_worker_memory_rss_bytes"
+            "perennial_worker_memory_rss_bytes"
         );
         assert_eq!(
             MetricId::Seats.spec().prometheus_name(),
-            "horsies_worker_seats"
+            "perennial_worker_seats"
         );
     }
 
@@ -1508,15 +1508,15 @@ mod tests {
     fn the_prometheus_name_does_not_repeat_a_unit_that_ends_the_name() {
         assert_eq!(
             MetricId::EndPathHeldBytes.spec().prometheus_name(),
-            "horsies_end_path_held_bytes"
+            "perennial_end_path_held_bytes"
         );
         let unit_inside_a_word = MetricSpec {
-            name: "horsies.test.megabytes",
+            name: "perennial.test.megabytes",
             ..*MetricId::EndPathHeldBytes.spec()
         };
         assert_eq!(
             unit_inside_a_word.prometheus_name(),
-            "horsies_test_megabytes_bytes"
+            "perennial_test_megabytes_bytes"
         );
     }
 }

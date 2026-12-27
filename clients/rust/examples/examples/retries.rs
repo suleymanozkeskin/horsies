@@ -3,28 +3,28 @@
 //! the task's own enum, or a built-in code such as `TASK_TIMEOUT`.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example retries -- worker
-//! cargo run -p horsies-examples --example retries -- demo
+//! cargo run -p perennial-examples --example retries -- worker
+//! cargo run -p perennial-examples --example retries -- demo
 //! ```
 
 use std::process::ExitCode;
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, BuiltInCode, Client, Definitions, Execution, HorsiesError, Retry,
+use perennial::{
+    Attempt, AttemptStop, BuiltInCode, Client, Definitions, Execution, PerennialError, Retry,
     SendOutcome, Task, TaskSpec, WaitAnswer,
 };
-use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use perennial_examples::{config_with, isolated_worker, main_of, DemoFuture};
 use serde::{Deserialize, Serialize};
 
 /// The codes of `call_partner`'s own errors.
-#[derive(Debug, Clone, PartialEq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, PerennialError, Serialize, Deserialize)]
 pub enum PartnerCode {
     /// Retried: the partner asks to try later.
-    #[horsies(code = "RATE_LIMITED")]
+    #[perennial(code = "RATE_LIMITED")]
     RateLimited { request: String },
     /// Not retried: the request is wrong.
-    #[horsies(code = "REJECTED")]
+    #[perennial(code = "REJECTED")]
     Rejected { request: String },
 }
 
@@ -32,7 +32,7 @@ pub enum PartnerCode {
 /// run and two retries, 1 s and 2 s apart, then the final failure.
 pub struct CallPartner;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CallPartner {
     const NAME: &'static str = "call_partner";
     type Input = String;

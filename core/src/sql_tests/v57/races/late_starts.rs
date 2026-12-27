@@ -56,12 +56,12 @@ const PAST_THE_LAST_START: i64 = MAX_CLIENT_CLOCK_SKEW_SECS + 1;
 /// its locks and before its commit.
 fn hold_the_route_pair() -> String {
     format!(
-        "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+        "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
          SELECT r.route_id, {PRIORITY} \
-         FROM horsies.horsies_workflows w \
-         JOIN horsies.horsies_workflow_versions wv \
+         FROM perennial.perennial_workflows w \
+         JOIN perennial.perennial_workflow_versions wv \
            ON wv.workflow_id = w.workflow_id AND wv.version = 1 \
-         JOIN horsies.horsies_claim_routes r \
+         JOIN perennial.perennial_claim_routes r \
            ON r.kind = 2 AND r.workflow_version_id = wv.workflow_version_id \
           AND r.execution_mode = wv.execution_mode \
          WHERE w.name = '{WORKFLOW}'"
@@ -73,7 +73,7 @@ fn hold_the_route_pair() -> String {
 fn renamed(from: &str, to: &str) -> String {
     format!(
         "SET session_replication_role = replica; \
-         UPDATE horsies.horsies_workflows SET name = '{to}' WHERE name = '{from}'; \
+         UPDATE perennial.perennial_workflows SET name = '{to}' WHERE name = '{from}'; \
          RESET session_replication_role"
     )
 }
@@ -95,7 +95,7 @@ async fn warm_harness() -> GraphTestHarness {
 /// The present time of the clock of the database.
 async fn db_now(observer: &Client) -> DateTime<Utc> {
     observer
-        .query_one("SELECT horsies.horsies_clock_timestamp()", &[])
+        .query_one("SELECT perennial.perennial_clock_timestamp()", &[])
         .await
         .expect("the clock of the database")
         .get(0)
@@ -125,7 +125,7 @@ async fn repeated(
 }
 
 async fn is_written(observer: &Client, run: Uuid) -> bool {
-    let runs = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1";
+    let runs = "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1";
     count(observer, runs, &[&run]).await == 1
 }
 
@@ -318,7 +318,7 @@ async fn the_statement_of_a_start_takes_the_call_lock_then_the_root_start_lock_t
     holder.begin().await;
     let _locked = holder
         .query(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2::uuid))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2::uuid))",
             &[&LOCK_NS_ROOT_START_ID, &start.workflow_run_id],
         )
         .await;

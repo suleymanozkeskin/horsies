@@ -18,17 +18,17 @@ import asyncpg  # pyright: ignore[reportMissingTypeStubs] -- asyncpg has no type
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.task_support import WEEK, shared_task
 from tests.transaction_support import ConnectionCanOnlyRollBack, connection_state
 
-_QUEUE = horsies.Queue('rc_flows', priority=10)
+_QUEUE = perennial.Queue('rc_flows', priority=10)
 
 
 @shared_task('rc_work', retention=WEEK)
-async def _work(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def _work(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ class RefusedStep:
     declares: bool
 
 
-class StepGaveUp(horsies.Error, code='RC_STEP_GAVE_UP'):
+class StepGaveUp(perennial.Error, code='RC_STEP_GAVE_UP'):
     seen: list[str]
 
 
@@ -47,16 +47,16 @@ _MISFIT = cast('int', 'not a number')
 _NO_STEP = cast('RefusedStep', 'not a step')
 
 
-async def _refused_send(tx: horsies.AsyncCallerTransaction[Any], *, by_the_core: bool) -> str:
+async def _refused_send(tx: perennial.AsyncCallerTransaction[Any], *, by_the_core: bool) -> str:
     """One refused send: the core refuses a priority of 0, the client refuses an input of another type."""
     sent = await (tx.now.send(_work, 1, priority=0) if by_the_core else tx.now.send(_work, _MISFIT))
-    assert isinstance(sent, horsies.NotSent), sent
-    assert isinstance(sent.reason, horsies.InvalidCall), sent.reason
+    assert isinstance(sent, perennial.NotSent), sent
+    assert isinstance(sent.reason, perennial.InvalidCall), sent.reason
     return sent.reason.code.value
 
 
-@horsies.database_step_task('rc_step', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-async def _step(tx: horsies.AsyncCallerTransaction, how: RefusedStep) -> horsies.DatabaseStepResult[list[str], StepGaveUp]:
+@perennial.database_step_task('rc_step', timeout=timedelta(seconds=10), retry=perennial.Retry.none())
+async def _step(tx: perennial.AsyncCallerTransaction, how: RefusedStep) -> perennial.DatabaseStepResult[list[str], StepGaveUp]:
     await tx.connection.execute("INSERT INTO app_orders (id) VALUES ('before')", ())
     seen = [await _refused_send(tx, by_the_core=how.by_the_core)]
     try:
@@ -65,37 +65,37 @@ async def _step(tx: horsies.AsyncCallerTransaction, how: RefusedStep) -> horsies
     except Exception as refused:
         seen.append(type(refused).__name__)
     later = await tx.now.send(_work, 2)
-    if isinstance(later, horsies.NotSent) and isinstance(later.reason, horsies.CallerTransactionFailed):
+    if isinstance(later, perennial.NotSent) and isinstance(later.reason, perennial.CallerTransactionFailed):
         seen.append(later.reason.cause.value)
     else:
         seen.append(type(later).__name__)
-    return horsies.Err(StepGaveUp(seen=seen)) if how.declares else horsies.Ok(seen)
+    return perennial.Err(StepGaveUp(seen=seen)) if how.declares else perennial.Ok(seen)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'rc_flow',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=_QUEUE,
     deadline=timedelta(hours=1),
     retention=WEEK,
 )
-async def _flow(ctx: horsies.AsyncWorkflowContext, how: RefusedStep) -> horsies.WorkflowResult[list[str]]:
+async def _flow(ctx: perennial.AsyncWorkflowContext, how: RefusedStep) -> perennial.WorkflowResult[list[str]]:
     match await ctx.run_database_step(_step, how):
-        case horsies.Completed(value):
-            return horsies.Ok(['COMPLETED', *value])
+        case perennial.Completed(value):
+            return perennial.Ok(['COMPLETED', *value])
         case StepGaveUp(seen=seen):
-            return horsies.Ok(seen)
-        case horsies.NotCompleted(reason):
-            return horsies.Ok(['NOT_COMPLETED', reason.code.value])
+            return perennial.Ok(seen)
+        case perennial.NotCompleted(reason):
+            return perennial.Ok(['NOT_COMPLETED', reason.code.value])
 
 
-_DEFS = horsies.Definitions(tasks=(_work, _step), workflows=(_flow,))
+_DEFS = perennial.Definitions(tasks=(_work, _step), workflows=(_flow,))
 
 
-async def _open(db_url: str) -> horsies.TestRuntime:
-    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+async def _open(db_url: str) -> perennial.TestRuntime:
+    created = await perennial.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as connection:
         await connection.execute('CREATE TABLE app_orders (id text PRIMARY KEY)')
     return created.value
@@ -106,7 +106,7 @@ async def _stored(db_url: str) -> tuple[int, int]:
     async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as connection:
         cursor = await connection.execute(
             'SELECT (SELECT count(*) FROM app_orders), '
-            '(SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id IS NULL)'
+            '(SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id IS NULL)'
         )
         row = await cursor.fetchone()
         assert row is not None
@@ -116,14 +116,14 @@ async def _stored(db_url: str) -> tuple[int, int]:
 class _RefusedCall(Protocol):
     """A call in a caller transaction with an input that the client refuses. Its outcome has the type of its verb."""
 
-    def __call__(self, tx: horsies.AsyncCallerTransaction[Any], /) -> Awaitable[object]: ...
+    def __call__(self, tx: perennial.AsyncCallerTransaction[Any], /) -> Awaitable[object]: ...
 
 
 _REFUSED_BY_THE_CLIENT: dict[str, _RefusedCall] = {
     'send': lambda tx: tx.now.send(_work, _MISFIT),
-    'send_batch': lambda tx: tx.now.send_batch(_work, [horsies.SendItem(1), horsies.SendItem(_MISFIT)]),
+    'send_batch': lambda tx: tx.now.send_batch(_work, [perennial.SendItem(1), perennial.SendItem(_MISFIT)]),
     'start': lambda tx: tx.now.start(_flow, _NO_STEP),
-    'send_keyed': lambda tx: tx.after_commit.send_keyed(_work, 1, key=horsies.Once('a\ud800b', keep=timedelta(minutes=1))),
+    'send_keyed': lambda tx: tx.after_commit.send_keyed(_work, 1, key=perennial.Once('a\ud800b', keep=timedelta(minutes=1))),
 }
 
 
@@ -137,7 +137,7 @@ async def test_a_call_that_the_client_refuses_leaves_a_psycopg_transaction_able_
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             await connection.execute("INSERT INTO app_orders (id) VALUES ('row')")
             refused = await _REFUSED_BY_THE_CLIENT[call](rt.app.transaction(connection))
-            assert isinstance(refused, (horsies.NotSent, horsies.NotStarted)), refused
+            assert isinstance(refused, (perennial.NotSent, perennial.NotStarted)), refused
             state = await connection_state(connection)
             # The caller forgets the refusal: PostgreSQL turns the commit of an aborted transaction into a rollback.
             await connection.commit()
@@ -158,7 +158,7 @@ async def test_a_send_while_another_statement_runs_on_an_asyncpg_connection_is_n
             running = asyncio.ensure_future(connection.execute('SELECT pg_sleep(1)'))
             await asyncio.sleep(0.1)
             assert not running.done(), 'the first statement ended before the send'
-            with pytest.raises(horsies.HorsiesDefect, match='another operation is in progress'):
+            with pytest.raises(perennial.PerennialDefect, match='another operation is in progress'):
                 _ = await rt.app.transaction(connection).now.send(_work, 1)
             await running
             assert not connection.is_closed()
@@ -193,12 +193,12 @@ async def test_a_blocking_call_that_the_client_refuses_leaves_the_transaction_ab
     async with await _open(db_url):
 
         def blocking() -> None:
-            created = horsies.Horsies.create(_DEFS, database=horsies.Database(url=db_url))
-            assert isinstance(created, horsies.Ok), created
+            created = perennial.Perennial.create(_DEFS, database=perennial.Database(url=db_url))
+            assert isinstance(created, perennial.Ok), created
             with created.value as app, psycopg.connect(db_url) as connection:
                 connection.execute("INSERT INTO app_orders (id) VALUES ('row')")
                 sent = app.transaction(connection).now.send(_work, _MISFIT)
-                assert isinstance(sent, horsies.NotSent), sent
+                assert isinstance(sent, perennial.NotSent), sent
                 with pytest.raises(psycopg.errors.InFailedSqlTransaction):
                     connection.execute('SELECT 1')
                 connection.commit()
@@ -225,12 +225,12 @@ async def test_a_step_that_goes_on_after_a_refused_call_ends_with_its_declared_e
 ) -> None:
     async with await _open(db_url) as rt:
         started = await rt.app.start(_flow, RefusedStep(by_the_core=by_the_core, declares=True))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         idle = await rt.run_until_idle(max_items=200)
-        assert isinstance(idle, horsies.Ok), idle
+        assert isinstance(idle, perennial.Ok), idle
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
         code = 'COUNT_OUT_OF_RANGE' if by_the_core else 'INPUT_REFUSED'
-        assert isinstance(ended, horsies.Completed), ended
+        assert isinstance(ended, perennial.Completed), ended
         assert ended.value[0] == code and ended.value[2] == 'TRANSACTION_ALREADY_ABORTED', ended
         assert ended.value[1] != 'the statement ran', ended
         assert await _stored(db_url) == (0, 0)
@@ -244,11 +244,11 @@ async def test_a_step_that_returns_a_value_after_a_refused_call_ends_as_a_failur
 ) -> None:
     async with await _open(db_url) as rt:
         started = await rt.app.start(_flow, RefusedStep(by_the_core=by_the_core, declares=False))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         idle = await rt.run_until_idle(max_items=200)
-        assert isinstance(idle, horsies.Ok), idle
+        assert isinstance(idle, perennial.Ok), idle
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
-        assert isinstance(ended, horsies.Completed), ended
+        assert isinstance(ended, perennial.Completed), ended
         assert ended.value == ['NOT_COMPLETED', 'STEP_TRANSACTION_ABORTED'], ended
         assert await _stored(db_url) == (0, 0)
 
@@ -256,16 +256,16 @@ async def test_a_step_that_returns_a_value_after_a_refused_call_ends_as_a_failur
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_batch_names_the_item_that_fails_a_check_of_the_client_or_of_the_core(db_url: str) -> None:
-    good, misfit = horsies.SendItem(1), horsies.SendItem(_MISFIT)
-    of_the_core = horsies.SendItem(1, priority=0)
+    good, misfit = perennial.SendItem(1), perennial.SendItem(_MISFIT)
+    of_the_core = perennial.SendItem(1, priority=0)
     async with await _open(db_url) as rt:
         outcomes = {
             ('INPUT_REFUSED', 'input'): await rt.app.send_batch(_work, [good, misfit]),
             ('COUNT_OUT_OF_RANGE', 'priority'): await rt.app.send_batch(_work, [good, of_the_core]),
         }
         for expected, outcome in outcomes.items():
-            assert isinstance(outcome, horsies.NotSent), outcome
-            assert isinstance(outcome.reason, horsies.BatchItemRefused), outcome.reason
+            assert isinstance(outcome, perennial.NotSent), outcome
+            assert isinstance(outcome.reason, perennial.BatchItemRefused), outcome.reason
             assert outcome.reason.item == 1, outcome.reason
             assert (outcome.reason.cause.code.value, outcome.reason.cause.field) == expected, outcome.reason
         assert await _stored(db_url) == (0, 0)

@@ -290,16 +290,16 @@ impl TaskSendFixture {
     }
 
     pub(crate) async fn db_now(&self) -> DateTime<Utc> {
-        sql::query_scalar("SELECT horsies.horsies_now()")
+        sql::query_scalar("SELECT perennial.perennial_now()")
             .fetch_one(&self.pool)
             .await
-            .expect("read horsies_now()")
+            .expect("read perennial_now()")
     }
 
     pub(crate) async fn advance_clock(&self, by: Duration) -> DateTime<Utc> {
         let micros = i64::try_from(by.as_micros()).expect("advance micros fit i64");
         sql::query_scalar(
-            "SELECT horsies.horsies_test_clock_advance($1::bigint * interval '1 microsecond')",
+            "SELECT perennial.perennial_test_clock_advance($1::bigint * interval '1 microsecond')",
         )
         .bind(micros)
         .fetch_one(&self.pool)
@@ -321,7 +321,7 @@ impl TaskSendFixture {
     }
 
     /// Moves a waiting (`state = 1`) attempt to begun (`state = 3`) and ends it
-    /// cleanly as completed (`outcome = 1, ended_by = 1`) via `horsies_end_task_run`.
+    /// cleanly as completed (`outcome = 1, ended_by = 1`) via `perennial_end_task_run`.
     pub(crate) async fn end_task_run_completed(
         &self,
         task_run_id: Uuid,
@@ -329,13 +329,13 @@ impl TaskSendFixture {
     ) -> DateTime<Utc> {
         let worker_id = self.ids.worker_id;
         let gen: i64 = sql::query_scalar(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), \
-                 begun_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), \
+                 begun_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 \
                AND state = 1 \
@@ -349,7 +349,7 @@ impl TaskSendFixture {
 
         let row = sql::query(
             "SELECT write_status, ended_at \
-             FROM horsies.horsies_end_task_run( \
+             FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, \
                  p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, \

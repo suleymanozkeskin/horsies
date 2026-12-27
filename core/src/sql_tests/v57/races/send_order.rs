@@ -35,7 +35,7 @@ async fn holder_of_the_new_pair(fx: &TaskSendFixture, route: i32) -> Holder {
     pair.begin().await;
     let inserted = pair
         .execute(
-            "INSERT INTO horsies.horsies_route_priorities (route_id, priority) VALUES ($1, $2)",
+            "INSERT INTO perennial.perennial_route_priorities (route_id, priority) VALUES ($1, $2)",
             &[&route, &NEW_PAIR_PRIORITY],
         )
         .await;
@@ -54,7 +54,7 @@ async fn a_keyed_send_that_waits_for_its_route_pair_holds_no_key_row_and_the_end
     let fence = take_entry(&fx, &observer, first_run, 3).await;
     let route: i32 = observer
         .query_one(
-            "SELECT route_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT route_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&first_run],
         )
         .await
@@ -104,7 +104,7 @@ async fn a_keyed_send_that_waits_for_its_route_pair_holds_no_key_row_and_the_end
     assert_eq!(end_row(&observer, first_run).await.outcome, 1);
     let key_ended = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_idempotency_keys WHERE subject_id = $1 AND state = 2",
+        "SELECT count(*) FROM perennial.perennial_idempotency_keys WHERE subject_id = $1 AND state = 2",
         &[&first_run],
     )
     .await;

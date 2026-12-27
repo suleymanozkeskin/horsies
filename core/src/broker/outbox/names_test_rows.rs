@@ -288,7 +288,7 @@ pub(crate) async fn outbox_start_batch_in_tx(
 }
 
 /// One writer per form of every task send and workflow start row, each tied to
-/// the decoder of its form: the held form (a row on the horsies database) and
+/// the decoder of its form: the held form (a row on the Perennial database) and
 /// the names form (an outbox row on a separate app database).
 #[cfg(test)]
 mod form_tests {
@@ -315,7 +315,7 @@ mod form_tests {
     /// The two forms of a row, by where it is written.
     #[derive(Debug, Clone, Copy)]
     enum Form {
-        /// A held row on the horsies database.
+        /// A held row on the Perennial database.
         Held,
         /// An outbox row on a separate app database.
         Outbox,

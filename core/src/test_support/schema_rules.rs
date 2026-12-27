@@ -1,4 +1,4 @@
-//! The rules of a table of the schema `horsies`, wherever the schema keeps
+//! The rules of a table of the schema `perennial`, wherever the schema keeps
 //! them: as a constraint of the table (a CHECK or a foreign key), or as a
 //! rule of the row rule function of the table
 //! (`core/baseline/0002_row_rules.sql`, which `tools/row-rules/generate.py`
@@ -16,44 +16,46 @@ enum RulePlace {
     RowRule,
 }
 
-/// Where the schema keeps the rule `rule` of `horsies.<table>`. Panics when
+/// Where the schema keeps the rule `rule` of `perennial.<table>`. Panics when
 /// the table has no rule of that name, or has it in both places.
 async fn rule_place(client: &Client, table: &str, rule: &str) -> RulePlace {
     let found = client
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM pg_constraint c \
-                            WHERE c.conrelid = to_regclass('horsies.' || $1::text) \
+                            WHERE c.conrelid = to_regclass('perennial.' || $1::text) \
                               AND c.conname = $2::text), \
                     EXISTS (SELECT 1 FROM pg_proc p \
                             JOIN pg_namespace n ON n.oid = p.pronamespace \
-                            WHERE n.nspname = 'horsies' AND p.proname = $1::text || '_row_rules' \
+                            WHERE n.nspname = 'perennial' AND p.proname = $1::text || '_row_rules' \
                               AND strpos(p.prosrc, 'CONSTRAINT = ' || quote_literal($2::text)) > 0)",
             &[&table, &rule],
         )
         .await
-        .unwrap_or_else(|cause| panic!("find the rule {rule} of horsies.{table}: {cause:?}"));
+        .unwrap_or_else(|cause| panic!("find the rule {rule} of perennial.{table}: {cause:?}"));
     match (found.get::<_, bool>(0), found.get::<_, bool>(1)) {
         (true, false) => RulePlace::Constraint,
         (false, true) => RulePlace::RowRule,
-        (false, false) => panic!("horsies.{table} has no rule {rule}"),
+        (false, false) => panic!("perennial.{table} has no rule {rule}"),
         (true, true) => panic!(
-            "horsies.{table} has the rule {rule} as a constraint and in its row rule function"
+            "perennial.{table} has the rule {rule} as a constraint and in its row rule function"
         ),
     }
 }
 
-/// The definition of the row rule function of `horsies.<table>`, as
+/// The definition of the row rule function of `perennial.<table>`, as
 /// `pg_get_functiondef` gives it: one `CREATE OR REPLACE FUNCTION` statement.
 async fn row_rule_function(client: &Client, table: &str) -> String {
     client
         .query_one(
             "SELECT pg_get_functiondef(p.oid) FROM pg_proc p \
              JOIN pg_namespace n ON n.oid = p.pronamespace \
-             WHERE n.nspname = 'horsies' AND p.proname = $1::text || '_row_rules'",
+             WHERE n.nspname = 'perennial' AND p.proname = $1::text || '_row_rules'",
             &[&table],
         )
         .await
-        .unwrap_or_else(|cause| panic!("read the row rule function of horsies.{table}: {cause:?}"))
+        .unwrap_or_else(|cause| {
+            panic!("read the row rule function of perennial.{table}: {cause:?}")
+        })
         .get(0)
 }
 
@@ -146,19 +148,19 @@ fn with_rule_text_lifted(definition: &str, rule: &str, text: &str) -> String {
         .join("\n")
 }
 
-/// The expression of the rule `rule` of `horsies.<table>` over the columns
+/// The expression of the rule `rule` of `perennial.<table>` over the columns
 /// of the table.
 pub(crate) async fn rule_expression(client: &Client, table: &str, rule: &str) -> String {
     match rule_place(client, table, rule).await {
         RulePlace::Constraint => client
             .query_one(
                 "SELECT pg_get_expr(c.conbin, c.conrelid) FROM pg_constraint c \
-                 WHERE c.conrelid = to_regclass('horsies.' || $1::text) \
+                 WHERE c.conrelid = to_regclass('perennial.' || $1::text) \
                    AND c.conname = $2::text AND c.contype = 'c'",
                 &[&table, &rule],
             )
             .await
-            .unwrap_or_else(|cause| panic!("horsies.{table} has no CHECK {rule}: {cause:?}"))
+            .unwrap_or_else(|cause| panic!("perennial.{table} has no CHECK {rule}: {cause:?}"))
             .get(0),
         RulePlace::RowRule => {
             row_rule_text(&row_rule_function(client, table).await, rule).to_owned()
@@ -166,7 +168,7 @@ pub(crate) async fn rule_expression(client: &Client, table: &str, rule: &str) ->
     }
 }
 
-/// The statement that lifts the rule `rule` of `horsies.<table>`. For a
+/// The statement that lifts the rule `rule` of `perennial.<table>`. For a
 /// constraint it is the `ALTER TABLE` that drops it (a partitioned table
 /// drops it from its partitions too). For a rule of the row rule function it
 /// is the definition of the function without the rule: the other rules of
@@ -174,12 +176,12 @@ pub(crate) async fn rule_expression(client: &Client, table: &str, rule: &str) ->
 /// transaction that runs the statement and rolls back restores the rule.
 pub(crate) async fn lift_statement(client: &Client, table: &str, rule: &str) -> String {
     match rule_place(client, table, rule).await {
-        RulePlace::Constraint => format!("ALTER TABLE horsies.{table} DROP CONSTRAINT {rule}"),
+        RulePlace::Constraint => format!("ALTER TABLE perennial.{table} DROP CONSTRAINT {rule}"),
         RulePlace::RowRule => without_row_rule(&row_rule_function(client, table).await, rule),
     }
 }
 
-/// Lifts the rule `rule` of `horsies.<table>`: runs its [`lift_statement`]
+/// Lifts the rule `rule` of `perennial.<table>`: runs its [`lift_statement`]
 /// on `client`.
 pub(crate) async fn lift_rule(client: &Client, table: &str, rule: &str) {
     let lift = lift_statement(client, table, rule).await;
@@ -195,7 +197,7 @@ mod tests {
 
     /// A row rule function with two rules, in the form of the build tool.
     const DEFINITION: &str =
-        "CREATE OR REPLACE FUNCTION horsies.a_row_rules(state smallint, kind smallint)
+        "CREATE OR REPLACE FUNCTION perennial.a_row_rules(state smallint, kind smallint)
  RETURNS boolean
  LANGUAGE plpgsql
  IMMUTABLE PARALLEL SAFE
@@ -207,12 +209,12 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'a',
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'a',
             CONSTRAINT = 'a_kind_known',
             MESSAGE = 'new row for relation \"a\" violates check constraint \"a_kind_known\"';
     END IF;
     IF NOT (state IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'a',
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'a',
             CONSTRAINT = 'a_state_known',
             MESSAGE = 'new row for relation \"a\" violates check constraint \"a_state_known\"';
     END IF;

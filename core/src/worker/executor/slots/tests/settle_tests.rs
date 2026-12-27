@@ -33,7 +33,7 @@ use crate::worker::task_path_fault_tests::TaskFaultProxy;
 
 /// No server listens on port 1: each connect is refused at once, a failure
 /// that may clear.
-const NO_SERVER_URL: &str = "postgresql://horsies@127.0.0.1:1/horsies";
+const NO_SERVER_URL: &str = "postgresql://perennial@127.0.0.1:1/perennial";
 
 /// `T_self` of the writers of these tests.
 const SELF_STOP_AFTER: Duration = Duration::from_secs(2);
@@ -243,9 +243,9 @@ async fn a_release_at_a_drain_is_sent_again_through_a_cut_database_and_applied_o
 
     let left: (i16, i16, i64) = sql::query_as(
         "SELECT q.state, q.attempt, \
-                (SELECT count(*) FROM horsies.horsies_attempt_drain_releases d \
+                (SELECT count(*) FROM perennial.perennial_attempt_drain_releases d \
                  WHERE d.task_run_id = q.task_run_id) \
-         FROM horsies.horsies_attempt_queue q WHERE q.task_run_id = $1",
+         FROM perennial.perennial_attempt_queue q WHERE q.task_run_id = $1",
     )
     .bind(claimed.task_id)
     .fetch_one(&fx.pool)
@@ -329,7 +329,7 @@ async fn a_write_that_cannot_reach_the_database_is_held_until_t_self_and_stops_t
 async fn a_write_error_that_cannot_clear_is_not_sent_again() {
     let missing = crate::test_support::with_database(
         &crate::test_support::server_url(),
-        &format!("horsies_p2_missing_{}", Uuid::new_v4().simple()),
+        &format!("perennial_p2_missing_{}", Uuid::new_v4().simple()),
     );
     let state = liveness();
     let ends = test_held_ends_on(state.gate(), LockRegains::new(), SELF_STOP_AFTER);
@@ -397,7 +397,7 @@ async fn a_held_end_is_sent_again_through_a_cut_database_and_written_once() {
         proxy.refused_connections()
     );
     let end_rows: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
     )
     .bind(claimed.task_id)
     .fetch_one(&fx.pool)
@@ -435,8 +435,8 @@ async fn a_failure_write_on_a_row_this_claim_does_not_hold_writes_nothing() {
 
     assert_eq!(settled, Settlement::NotHeld);
     let (state_now, ends_count): (i16, i64) = sql::query_as(
-        "SELECT q.state, (SELECT count(*) FROM horsies.horsies_task_run_ends e WHERE e.task_run_id = $1) \
-         FROM horsies.horsies_attempt_queue q WHERE q.task_run_id = $1",
+        "SELECT q.state, (SELECT count(*) FROM perennial.perennial_task_run_ends e WHERE e.task_run_id = $1) \
+         FROM perennial.perennial_attempt_queue q WHERE q.task_run_id = $1",
     )
     .bind(stale.task_id)
     .fetch_one(&fx.pool)

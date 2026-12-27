@@ -29,7 +29,7 @@ mod tests;
 mod worker_start_tests;
 
 use crate::operations::CallSite;
-use crate::refusal::{HorsiesDefect, RefusalDetail, RefusalKind, SubjectTarget};
+use crate::refusal::{PerennialDefect, RefusalDetail, RefusalKind, SubjectTarget};
 
 /// Why a call did not answer: it was refused, or it met a defect.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub enum Failure {
         target: Option<SubjectTarget>,
     },
     /// The call met a defect. It is raised, never returned to a client.
-    Defect(HorsiesDefect),
+    Defect(PerennialDefect),
 }
 
 impl Failure {

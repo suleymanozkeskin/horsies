@@ -1,6 +1,6 @@
 //! Live PostgreSQL tests of a worker's relay: a [`WorkerCoordinator`] with
 //! one separate app database relays its outbox (its own relay, woken as its
-//! relay wake says) and the held commands of the horsies database (its
+//! relay wake says) and the held commands of the Perennial database (its
 //! recovery turn; a served worker has a relay loop for them); a failure that
 //! retrying does not clear is reported and leaves its command queued without
 //! blocking the commands of other transactions, even when more such commands
@@ -34,7 +34,7 @@ use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::SendMode;
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
-    call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx,
+    call_answer_outbox, call_answer_perennial, ensure_app_outbox_schema, outbox_send_in_tx,
     outbox_signal_in_tx, outbox_start_in_tx, send_in_caller_tx, AppOutbox, AppliedCommandOutcome,
     CallAnswerOutcome, CallRefusedAtApply, CallerSendOutcome, DeferredCallRecord,
     FIXTURE_RETENTION,
@@ -86,7 +86,7 @@ pub(super) fn orders() -> AppDatabaseName {
     AppDatabaseName::parse("orders").expect("name")
 }
 
-/// The app database on the horsies database, for held calls.
+/// The app database on the Perennial database, for held calls.
 fn main_database() -> AppDatabaseName {
     AppDatabaseName::parse("main").expect("name")
 }
@@ -120,7 +120,7 @@ pub(super) fn with_application_name(url: &str, application_name: &str) -> String
     format!("{url}{separator}application_name={application_name}")
 }
 
-/// A horsies database (the default tasks and graphs, and `wf.sig` with the
+/// A Perennial database (the default tasks and graphs, and `wf.sig` with the
 /// signal `ask`), one separate app database with its outbox in `schema`, a
 /// pool on it for the caller's transactions, and a worker that relays it.
 pub(super) struct RelayWorld {
@@ -173,7 +173,7 @@ pub(super) async fn relay_world_on(
         .await
         .expect("install the outbox");
     let app_databases = AppDatabases::new([
-        ("main", AppDatabaseLocation::SameAsHorsiesDatabase),
+        ("main", AppDatabaseLocation::SameAsEngineDatabase),
         ("orders", AppDatabaseLocation::Separate(declared)),
     ])
     .expect("app databases");
@@ -210,15 +210,15 @@ pub(super) fn test_worker_own_connections() -> WorkerConnectionNeed {
     }
 }
 
-/// Starts the relays of `app_databases` for a worker of the horsies
-/// database at `horsies_url`.
+/// Starts the relays of `app_databases` for a worker of the Perennial
+/// database at `perennial_url`.
 pub(super) async fn start_relays(
     app_databases: &AppDatabases,
-    horsies_url: &str,
+    perennial_url: &str,
 ) -> Result<AppOutboxRelays, super::AppOutboxRelayRefused> {
     AppOutboxRelays::start(
         app_databases,
-        &PostgresConfig::from_database_url(horsies_url),
+        &PostgresConfig::from_database_url(perennial_url),
         &test_worker_own_connections(),
         LoopWork::NoLoops,
         &ConnectionEnvironment::isolated(),
@@ -382,7 +382,7 @@ pub(super) async fn commit_outbox_call_into(
     record
 }
 
-/// Holds one keyed send in its own caller's transaction on the horsies database.
+/// Holds one keyed send in its own caller's transaction on the Perennial database.
 pub(super) async fn hold_keyed_send(
     h: &GraphTestHarness,
     item: &crate::core::history::enqueue::PreparedTaskSend,
@@ -431,7 +431,7 @@ pub(super) async fn held_answer(
     world: &RelayWorld,
     call: &DeferredCallRecord,
 ) -> CallAnswerOutcome {
-    call_answer_horsies(&world.h.pool, StatementLog::Off, &main_database(), call)
+    call_answer_perennial(&world.h.pool, StatementLog::Off, &main_database(), call)
         .await
         .expect("answer")
 }
@@ -439,7 +439,7 @@ pub(super) async fn held_answer(
 /// The command ids in the world's outbox table, oldest first.
 pub(super) async fn outbox_ids(world: &RelayWorld) -> Vec<Uuid> {
     let sql = format!(
-        "SELECT command_id FROM {}.horsies_app_outbox ORDER BY queued_at, command_id",
+        "SELECT command_id FROM {}.perennial_app_outbox ORDER BY queued_at, command_id",
         world.outbox.schema().quoted()
     );
     world
@@ -540,7 +540,7 @@ async fn a_worker_relays_a_held_task_send_and_a_held_workflow_start_from_its_sep
     let client = world.h.db.client();
     let task_runs: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&send.task_run_id],
         )
         .await
@@ -548,7 +548,7 @@ async fn a_worker_relays_a_held_task_send_and_a_held_workflow_start_from_its_sep
         .get(0);
     let wake_ups: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&start.workflow_run_id],
         )
         .await
@@ -573,11 +573,11 @@ async fn refuse_rows(h: &GraphTestHarness, task_runs: &[Uuid], workflow_run: Uui
     let sql = format!(
         "CREATE FUNCTION relay_test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ \
          BEGIN RAISE EXCEPTION 'relay test refuses this row of %', TG_TABLE_NAME; END $$; \
-         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON horsies.horsies_attempt_queue FOR EACH ROW \
+         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON perennial.perennial_attempt_queue FOR EACH ROW \
          WHEN (NEW.task_run_id IN ('{}')) EXECUTE FUNCTION relay_test_refuse(); \
-         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON horsies.horsies_wake_up_queue FOR EACH ROW \
+         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON perennial.perennial_wake_up_queue FOR EACH ROW \
          WHEN (NEW.workflow_run_id = '{workflow_run}') EXECUTE FUNCTION relay_test_refuse(); \
-         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON horsies.horsies_workflow_run_signals \
+         CREATE TRIGGER relay_test_refuse BEFORE INSERT ON perennial.perennial_workflow_run_signals \
          FOR EACH ROW WHEN (NEW.request_id = '{request}') EXECUTE FUNCTION relay_test_refuse();",
         tasks.join("', '"),
     );
@@ -890,7 +890,10 @@ async fn the_relay_of_an_app_database_sends_the_doorbell_of_the_run_that_it_made
 /// The notices that no drain has sent.
 async fn owed_notices(h: &GraphTestHarness) -> i64 {
     h.db.client()
-        .query_one("SELECT count(*) FROM horsies.horsies_notice_outbox", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_notice_outbox",
+            &[],
+        )
         .await
         .expect("read the owed notices")
         .get(0)
@@ -971,7 +974,7 @@ async fn a_signal_to_a_run_that_starts_in_the_same_callers_transaction_finds_its
         .db
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1",
             &[&start.workflow_run_id],
         )
         .await

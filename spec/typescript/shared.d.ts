@@ -1,11 +1,11 @@
-// The types that `horsies.d.ts` and `sets.d.ts` share and that no entry of the package exports.
+// The types that `perennial.d.ts` and `sets.d.ts` share and that no entry of the package exports.
 
 import type {
   DurableRunRef, GraphRunRef, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, LostReply,
   MaybeKeyedSignaled, MaybeSignaled, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild,
   RunAlreadyEnded, RunLimitFull, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding,
   TargetNotReadable, TaskRunRef,
-} from "./horsies.js";
+} from "./perennial.js";
 import type {
   RepeatKeyedSignalOutcome, RepeatSignalOutcome,
 } from "./sets.js";

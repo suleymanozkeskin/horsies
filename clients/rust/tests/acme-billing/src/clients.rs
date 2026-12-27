@@ -1,5 +1,5 @@
 //! Outside services of acme-billing. The test doubles answer from their arguments alone, so a worker process and a
-//! test runtime give the same answer. No horsies name.
+//! test runtime give the same answer. No Perennial name.
 
 #[derive(Debug, Clone)]
 pub struct StripeChargeOutcome {

@@ -1,7 +1,7 @@
 //! `parse_password_file`: no panic on any text, with entries or a typed
 //! refusal.
 
-use horsies_core::db::parse_password_file;
+use perennial_core::db::parse_password_file;
 
 use crate::{targets::Outcome, Target};
 

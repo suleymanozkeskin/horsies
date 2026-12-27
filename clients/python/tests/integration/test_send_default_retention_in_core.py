@@ -13,74 +13,74 @@ from zoneinfo import ZoneInfo
 import psycopg
 import pytest
 
-import horsies
-from horsies._catalog import wire_context as wc
-from horsies.core.durable import encode_opt_ctx_retention
-from horsies.core.wire_reads import build_schedule_create_or_change_call
-from horsies.core.wire_sends import build_send_task_call, build_start_workflow_call
+import perennial
+from perennial._catalog import wire_context as wc
+from perennial.core.durable import encode_opt_ctx_retention
+from perennial.core.wire_reads import build_schedule_create_or_change_call
+from perennial.core.wire_sends import build_send_task_call, build_start_workflow_call
 from tests.flow_support import Num, open_runtime
 
 
-@horsies.task(
+@perennial.task(
     'sr_default_task',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=10),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
+    retry=perennial.Retry.none(),
 )
-async def _default_task(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+async def _default_task(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value.n)
+    return perennial.Ok(value.n)
 
 
-@horsies.task(
+@perennial.task(
     'sr_forever_task',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=10),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.forever(),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.forever(),
 )
-async def _forever_task(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+async def _forever_task(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value.n)
+    return perennial.Ok(value.n)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'sr_default_wf',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=2),
 )
-async def _default_wf(ctx: horsies.AsyncWorkflowContext, value: Num) -> horsies.WorkflowResult[int]:
+async def _default_wf(ctx: perennial.AsyncWorkflowContext, value: Num) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(value.n)
+    return perennial.Ok(value.n)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'sr_forever_wf',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=2),
-    retention=horsies.Retention.forever(),
+    retention=perennial.Retention.forever(),
 )
-async def _forever_wf(ctx: horsies.AsyncWorkflowContext, value: Num) -> horsies.WorkflowResult[int]:
+async def _forever_wf(ctx: perennial.AsyncWorkflowContext, value: Num) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(value.n)
+    return perennial.Ok(value.n)
 
 
-DEFINITIONS = horsies.Definitions(
+DEFINITIONS = perennial.Definitions(
     tasks=(_default_task, _forever_task),
     workflows=(_default_wf, _forever_wf),
-    default_retention=horsies.Retention.days(30),
+    default_retention=perennial.Retention.days(30),
 )
 
 
 def _class_of_task_run(db_url: str, run_id: uuid.UUID) -> tuple[int, int | None]:
     with psycopg.connect(db_url) as conn, conn.cursor() as cur:
         cur.execute(
-            'SELECT c.kind, c.period_days FROM horsies.horsies_task_runs r '
-            'JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id '
+            'SELECT c.kind, c.period_days FROM perennial.perennial_task_runs r '
+            'JOIN perennial.perennial_retention_classes c ON c.retention_class_id = r.retention_class_id '
             'WHERE r.id = %s',
             (run_id,),
         )
@@ -92,8 +92,8 @@ def _class_of_task_run(db_url: str, run_id: uuid.UUID) -> tuple[int, int | None]
 def _class_of_workflow_run(db_url: str, run_id: uuid.UUID) -> tuple[int, int | None]:
     with psycopg.connect(db_url) as conn, conn.cursor() as cur:
         cur.execute(
-            'SELECT c.kind, c.period_days FROM horsies.horsies_workflow_runs r '
-            'JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id '
+            'SELECT c.kind, c.period_days FROM perennial.perennial_workflow_runs r '
+            'JOIN perennial.perennial_retention_classes c ON c.retention_class_id = r.retention_class_id '
             'WHERE r.id = %s',
             (run_id,),
         )
@@ -104,7 +104,7 @@ def _class_of_workflow_run(db_url: str, run_id: uuid.UUID) -> tuple[int, int | N
 
 @pytest.mark.parametrize(('task', 'workflow'), [(_default_task, _default_wf), (_forever_task, _forever_wf)])
 def test_send_wire_omits_the_retention_that_the_call_does_not_name(
-    task: horsies.Task[Num, int, Never], workflow: horsies.DurableFunction[Num, int, Never]
+    task: perennial.Task[Num, int, Never], workflow: perennial.DurableFunction[Num, int, Never]
 ) -> None:
     built = build_send_task_call(
         task,
@@ -153,7 +153,7 @@ def test_send_wire_omits_the_retention_that_the_call_does_not_name(
         name='sr.default.sched',
         target=_default_task,
         input_val=Num(1),
-        pattern=horsies.SchedulePattern.interval(timedelta(hours=1)),
+        pattern=perennial.SchedulePattern.interval(timedelta(hours=1)),
         timezone_val=ZoneInfo('UTC'),
         catch_up=1,
         reason='test default retention',
@@ -169,9 +169,9 @@ def test_send_wire_omits_the_retention_that_the_call_does_not_name(
 def _class_of_schedule(db_url: str, name: str) -> tuple[int, int | None]:
     with psycopg.connect(db_url) as conn, conn.cursor() as cur:
         cur.execute(
-            'SELECT c.kind, c.period_days FROM horsies.horsies_schedule_definitions d '
-            'JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id '
-            'JOIN horsies.horsies_retention_classes c ON c.retention_class_id = d.retention_class_id '
+            'SELECT c.kind, c.period_days FROM perennial.perennial_schedule_definitions d '
+            'JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = d.schedule_name_id '
+            'JOIN perennial.perennial_retention_classes c ON c.retention_class_id = d.retention_class_id '
             'WHERE n.name = %s',
             (name,),
         )
@@ -186,23 +186,23 @@ async def test_send_start_and_schedule_land_in_registered_default_retention_clas
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         sent_default = await runtime.app.send(_default_task, Num(1))
-        assert isinstance(sent_default, horsies.Sent), sent_default
-        sent_explicit = await runtime.app.send(_default_task, Num(2), retention=horsies.Retention.forever())
-        assert isinstance(sent_explicit, horsies.Sent), sent_explicit
+        assert isinstance(sent_default, perennial.Sent), sent_default
+        sent_explicit = await runtime.app.send(_default_task, Num(2), retention=perennial.Retention.forever())
+        assert isinstance(sent_explicit, perennial.Sent), sent_explicit
         started_default = await runtime.app.start(_default_wf, Num(3))
-        assert isinstance(started_default, horsies.Started), started_default
-        started_explicit = await runtime.app.start(_default_wf, Num(4), retention=horsies.Retention.forever())
-        assert isinstance(started_explicit, horsies.Started), started_explicit
+        assert isinstance(started_default, perennial.Started), started_default
+        started_explicit = await runtime.app.start(_default_wf, Num(4), retention=perennial.Retention.forever())
+        assert isinstance(started_explicit, perennial.Started), started_explicit
         created_sched = await runtime.app.schedules.create(
             'sr.default.live',
             _default_task,
             Num(5),
-            pattern=horsies.SchedulePattern.interval(timedelta(hours=1)),
+            pattern=perennial.SchedulePattern.interval(timedelta(hours=1)),
             timezone=ZoneInfo('UTC'),
             catch_up=1,
             reason='default retention',
         )
-        assert isinstance(created_sched, horsies.ScheduleCreated), created_sched
+        assert isinstance(created_sched, perennial.ScheduleCreated), created_sched
         assert _class_of_task_run(db_url, sent_default.run.id._uuid) == (1, 30)
         assert _class_of_task_run(db_url, sent_explicit.run.id._uuid) == (2, None)
         assert _class_of_workflow_run(db_url, started_default.run.id._uuid) == (1, 30)

@@ -48,10 +48,10 @@ async fn begun_attempt() -> BegunAttempt {
     let fixture = WireFixture::new().await;
     let task_run = fixture.send_task_run("plain_task", b"{}").await;
     let generation: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue SET state = 3, worker_id = $2, \
-         claim_generation = nextval('horsies.horsies_claim_generation'), \
-         claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-         lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+        "UPDATE perennial.perennial_attempt_queue SET state = 3, worker_id = $2, \
+         claim_generation = nextval('perennial.perennial_claim_generation'), \
+         claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+         lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 AND state = 1 RETURNING claim_generation",
     )
     .bind(task_run.uuid())
@@ -103,13 +103,13 @@ impl BegunAttempt {
     async fn declare_value(&self, name: &str) {
         let pool = &self.fixture.fx.pool;
         let next_id: i32 = sql::query_scalar(
-            "SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies.horsies_value_names",
+            "SELECT coalesce(max(value_name_id), 0) + 1 FROM perennial.perennial_value_names",
         )
         .fetch_one(pool)
         .await
         .expect("an id");
         sql::query(
-            "INSERT INTO horsies.horsies_value_names \
+            "INSERT INTO perennial.perennial_value_names \
              (value_name_id, workflow_id, task_name_id, owner_kind, name) \
              VALUES ($1, NULL, $2, 1, $3)",
         )

@@ -264,7 +264,7 @@ impl<'s> StepDefinitionColumns<'s> {
 /// has no durable column: those are NULL.
 fn built_steps_insert_sql(steps_leaf: &str) -> String {
     format!(
-        "INSERT INTO horsies.{steps_leaf} ( \
+        "INSERT INTO perennial.{steps_leaf} ( \
              workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
              target_workflow_run_id, limit_key_digest, due_at, started_at, ended_at, recorded_at, \
              inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, \
@@ -278,7 +278,7 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
              $1, u.task_run_id, u.child_workflow_run_id, NULL, \
              NULL, u.limit_key_digest, u.due_at, u.started_at, u.ended_at, $20, \
              NULL, NULL, NULL, \
-             u.step_seq, horsies.horsies_step_span_id($1, u.step_seq), $21, u.ended_rank, u.input_rank_bound, NULL, NULL, \
+             u.step_seq, perennial.perennial_step_span_id($1, u.step_seq), $21, u.ended_rank, u.input_rank_bound, NULL, NULL, \
              u.remaining_dependencies, u.succeeded_dependencies, u.failed_dependencies, \
              u.kind, u.state, $2, u.static_input, \
              CASE WHEN u.signal_name_id IS NULL THEN NULL ELSE ARRAY[u.signal_name_id] END, \
@@ -357,7 +357,7 @@ async fn insert_every_step_row_in(
 pub(super) fn changed_steps_update_sql(steps_leaf: &str) -> String {
     format!(
         "WITH updated AS ( \
-             UPDATE horsies.{steps_leaf} AS s \
+             UPDATE perennial.{steps_leaf} AS s \
              SET state = c.state, \
                  task_run_id = c.task_run_id, \
                  child_workflow_run_id = c.child_workflow_run_id, \
@@ -379,7 +379,7 @@ pub(super) fn changed_steps_update_sql(steps_leaf: &str) -> String {
                            remaining_dependencies, succeeded_dependencies, failed_dependencies) \
                  CROSS JOIN LATERAL ( \
                      SELECT r.ctid AS row_id \
-                     FROM horsies.{steps_leaf} AS r \
+                     FROM perennial.{steps_leaf} AS r \
                      WHERE r.workflow_run_id = $1 \
                        AND r.step_seq = u.step_seq \
                        AND r.retention_class_id = $2 \
@@ -662,7 +662,7 @@ async fn update_run_counters_in(
         StepRowsInLeaf::EveryStep => ("graph_steps_flush_run_counters", "", None),
     };
     let sql = format!(
-        "UPDATE horsies.{} \
+        "UPDATE perennial.{} \
          SET open_steps = $3, \
              failed_steps = $4, \
              next_ended_rank = $5{frozen_build} \
@@ -699,7 +699,7 @@ mod linear_batch_tests {
     #[tokio::test]
     async fn the_update_of_the_changed_steps_is_linear() {
         assert_linear_in_the_batch(
-        "CREATE TABLE horsies.linear_steps PARTITION OF horsies.horsies_workflow_run_steps DEFAULT",
+        "CREATE TABLE perennial.linear_steps PARTITION OF perennial.perennial_workflow_run_steps DEFAULT",
         &["linear_steps"],
         &[BatchStatement { name: CHANGED_STEPS_UPDATE, sql: &changed_steps_update_sql("linear_steps"), members: &["u", "c"] }],
     )

@@ -22,7 +22,7 @@
 //! - a data schedule whose stored input does not fit the type of this build,
 //!   and an open graph run with a pending child whose graph this build would
 //!   build in another shape;
-//! - a separate app database that has no outbox table, or is the horsies
+//! - a separate app database that has no outbox table, or is the Perennial
 //!   database;
 //! - a worker whose connections, with the relays of the separate app
 //!   databases, exceed a server's usable connections;
@@ -139,7 +139,7 @@ pub struct SeparateAppDatabaseConnection {
     pub relay: AppDatabaseRelayConnections,
 }
 
-/// What the check reads besides the horsies database.
+/// What the check reads besides the Perennial database.
 pub struct LiveCheckInputs<'a> {
     /// What this build registers.
     pub declared: &'a RegistrationRequest,
@@ -255,8 +255,8 @@ pub enum LiveFinding {
         task_run_id: uuid::Uuid,
         cause: ValueCodecError,
     },
-    /// The separate app database is the horsies database.
-    SeparateDatabaseIsHorsiesDatabase { database: AppDatabaseName },
+    /// The separate app database is the Perennial database.
+    SeparateDatabaseIsEngineDatabase { database: AppDatabaseName },
     /// The separate app database has no outbox table.
     AppOutboxTableMissing { database: AppDatabaseName },
     /// The separate app database could not be checked.
@@ -364,7 +364,7 @@ pub enum LiveFinding {
         database: AppDatabaseName,
         detail: String,
     },
-    /// The outbox table of the separate app database belongs to another horsies
+    /// The outbox table of the separate app database belongs to another Perennial
     /// installation.
     AppOutboxOfAnotherInstallation {
         database: AppDatabaseName,

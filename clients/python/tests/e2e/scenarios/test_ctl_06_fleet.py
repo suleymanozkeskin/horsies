@@ -11,7 +11,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
@@ -35,57 +35,57 @@ IDLER: Final = f'{LABEL}:idler'
 # The recorded signal of the supervisor mints its request id with `ctx.new_id`, a recorded value step before the
 # signal.
 STEP_KINDS_AFTER_THE_STARTS: Final = [
-    horsies.StepKind.RECORDED_COMMAND,  # pause the sweeper
-    horsies.StepKind.RECORDED_VALUE,  # ctx.new_id, the request id of the signal (only when the supervisor signals)
-    horsies.StepKind.SIGNAL,  # signal the listener (only when the supervisor signals)
-    horsies.StepKind.INLINE_TASK,  # the checkpoint (a TASK step when the checkpoint is queued)
-    horsies.StepKind.RECORDED_COMMAND,  # resume the sweeper
-    horsies.StepKind.RECORDED_COMMAND,  # request the end of the idler
-    horsies.StepKind.RECORDED_READ,  # the state of the sweeper
-    horsies.StepKind.RECORDED_READ,  # the published value of the listener
-    horsies.StepKind.RECORDED_COMMAND,  # cancel the listener
+    perennial.StepKind.RECORDED_COMMAND,  # pause the sweeper
+    perennial.StepKind.RECORDED_VALUE,  # ctx.new_id, the request id of the signal (only when the supervisor signals)
+    perennial.StepKind.SIGNAL,  # signal the listener (only when the supervisor signals)
+    perennial.StepKind.INLINE_TASK,  # the checkpoint (a TASK step when the checkpoint is queued)
+    perennial.StepKind.RECORDED_COMMAND,  # resume the sweeper
+    perennial.StepKind.RECORDED_COMMAND,  # request the end of the idler
+    perennial.StepKind.RECORDED_READ,  # the state of the sweeper
+    perennial.StepKind.RECORDED_READ,  # the published value of the listener
+    perennial.StepKind.RECORDED_COMMAND,  # cancel the listener
 ]
 
 
-SIGNAL_REQUEST_ID_STEPS: Final = frozenset({horsies.StepKind.RECORDED_VALUE, horsies.StepKind.SIGNAL})
+SIGNAL_REQUEST_ID_STEPS: Final = frozenset({perennial.StepKind.RECORDED_VALUE, perennial.StepKind.SIGNAL})
 
 
-def expected_step_kinds(*, supervisor_signals: bool, inline_checkpoint: bool) -> list[horsies.StepKind]:
+def expected_step_kinds(*, supervisor_signals: bool, inline_checkpoint: bool) -> list[perennial.StepKind]:
     after = [
         k for k in STEP_KINDS_AFTER_THE_STARTS if supervisor_signals or k not in SIGNAL_REQUEST_ID_STEPS
     ]
     if not inline_checkpoint:
-        after = [horsies.StepKind.TASK if k is horsies.StepKind.INLINE_TASK else k for k in after]
-    return [horsies.StepKind.START] * 3 + after
+        after = [perennial.StepKind.TASK if k is perennial.StepKind.INLINE_TASK else k for k in after]
+    return [perennial.StepKind.START] * 3 + after
 
 
-async def check_cancelled_by_reads(app: horsies.AsyncHorsies, listener: horsies.AnyWorkflowRunRef, cause: horsies.CancelCause) -> None:
+async def check_cancelled_by_reads(app: perennial.AsyncPerennial, listener: perennial.AnyWorkflowRunRef, cause: perennial.CancelCause) -> None:
     """outcome_everywhere for a run that the supervisor commanded, by the reads that do not need its history: `app.wait`
     and `app.state`."""
     waited = await app.wait(listener, max_wait=timedelta(0))
     # guarantee: P8-6
-    assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
+    assert isinstance(waited, perennial.NotCompleted) and isinstance(waited.reason, perennial.Cancelled), waited
     # guarantee: B62
     assert waited.reason.code is cause, waited
     state = await app.state(listener)
     # guarantee: D04p
-    assert isinstance(state, horsies.Found), state
+    assert isinstance(state, perennial.Found), state
     # guarantee: R41p
-    assert state.value.state == horsies.RunEnded(end=horsies.RunEndKind.CANCELLED), state
+    assert state.value.state == perennial.RunEnded(end=perennial.RunEndKind.CANCELLED), state
 
 
-async def count_events(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, kind: type[horsies.WorkflowRunEvent]) -> int:
+async def count_events(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, kind: type[perennial.WorkflowRunEvent]) -> int:
     return len(inv.events_of(await inv.history(app, run), kind))
 
 
-async def wait_for_checkpoint(app: horsies.AsyncHorsies, url: str, root: horsies.AnyWorkflowRunRef) -> None:
+async def wait_for_checkpoint(app: perennial.AsyncPerennial, url: str, root: perennial.AnyWorkflowRunRef) -> None:
     """Wait until the inline step stands at its gate; a supervisor that ends first fails the wait at once."""
 
     async def read() -> bool | None:
         if any(s.key == LABEL for s in ledger.body_starts(url, 'checkpoint')):
             return True
         outcome = await app.wait(root, max_wait=timedelta(0))
-        if not isinstance(outcome, horsies.StillOpen):
+        if not isinstance(outcome, perennial.StillOpen):
             raise AssertionError(f'the supervisor ended before its checkpoint: {outcome}')
         return None
 
@@ -108,10 +108,10 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         idler = await sent_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
         if not supervisor_signals:
             sent = await app.signal(listener, Wake(note='caller'))
-            assert isinstance(sent, horsies.Signaled), sent
+            assert isinstance(sent, perennial.Signaled), sent
         await wait_for_checkpoint(app, url, root)
         await wait_body_started(url, 'hold', {LISTENER}, what='the listener step standing at its gate')
-        await wait_state(app, sweeper, horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.RUN), 'the sweeper paused by the supervisor')
+        await wait_state(app, sweeper, perennial.WorkflowRunPaused(pause_reason=perennial.PauseReason.RUN), 'the sweeper paused by the supervisor')
         assert not any(s.key == SWEEPER for s in ledger.body_starts(url, 'tidy')), 'tidy started while paused'
 
         first.kill_tree()
@@ -122,7 +122,7 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         ledger.open_gate(url, f'checkpoint:{LABEL}')
 
         end = await wait_for_end(app, root, bound=RECOVERY_BOUND)
-        assert isinstance(end, horsies.Completed) and isinstance(end.value, Supervised), end
+        assert isinstance(end, perennial.Completed) and isinstance(end.value, Supervised), end
         supervised = end.value
         assert (supervised.label, supervised.listener_status) == (LABEL, 'woken'), supervised
         assert supervised.pause_result == 'APPLIED', supervised
@@ -131,38 +131,38 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         assert supervised.end_request_result == 'END_REQUEST_RECORDED', supervised
         assert supervised.sweeper_state in {'OPEN ACTIVE', 'OPEN ENDING', 'ENDED COMPLETED'}, supervised
         assert supervised.cancel_result == 'APPLIED', supervised
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         swept = await wait_for_end(app, sweeper, bound=RECOVERY_BOUND)
-        assert swept == horsies.Completed(Done(stage='tidy', label=SWEEPER)), swept
-        await inv.check_workflow_end(app, sweeper, horsies.RunEndKind.COMPLETED, swept)
+        assert swept == perennial.Completed(Done(stage='tidy', label=SWEEPER)), swept
+        await inv.check_workflow_end(app, sweeper, perennial.RunEndKind.COMPLETED, swept)
         listener_waited = await wait_for_end(app, listener, bound=RECOVERY_BOUND)
-        await check_cancelled_by_reads(app, listener, horsies.CancelCause.CANCELLED_BY_RUN)
+        await check_cancelled_by_reads(app, listener, perennial.CancelCause.CANCELLED_BY_RUN)
         listener_causes = await inv.state_causes(app, listener)
-        assert listener_causes.count(horsies.StateChangeCause.ENDING_BY_RUN_CANCEL) == 1, f'listener: {listener_causes}'
-        listener_accepted = inv.events_of(await inv.history(app, listener), horsies.SignalAcceptedEvent)
+        assert listener_causes.count(perennial.StateChangeCause.ENDING_BY_RUN_CANCEL) == 1, f'listener: {listener_causes}'
+        listener_accepted = inv.events_of(await inv.history(app, listener), perennial.SignalAcceptedEvent)
         assert len(listener_accepted) == 1 and listener_accepted[0].delivery in (
-            horsies.SignalDelivery.DELIVERED, horsies.SignalDelivery.BUFFERED,
+            perennial.SignalDelivery.DELIVERED, perennial.SignalDelivery.BUFFERED,
         ), listener_accepted
         await inv.check_signals_once(app, listener, [(listener_accepted[0].delivery, inv.SignalResolution.CONSUMED)])
         ledger.open_gate(url, f'hold:{LISTENER}')
         idler_waited = await wait_for_end(app, idler, bound=RECOVERY_BOUND)
-        await check_cancelled_by_reads(app, idler, horsies.CancelCause.END_WINDOW_PASSED)
+        await check_cancelled_by_reads(app, idler, perennial.CancelCause.END_WINDOW_PASSED)
         idler_causes = await inv.state_causes(app, idler)
-        assert idler_causes.count(horsies.StateChangeCause.ENDING_BY_END_WINDOW) == 1, f'idler: {idler_causes}'
-        assert len(inv.events_of(await inv.history(app, idler), horsies.EndRequestedEvent)) == 1, 'the end request was recorded twice'
+        assert idler_causes.count(perennial.StateChangeCause.ENDING_BY_END_WINDOW) == 1, f'idler: {idler_causes}'
+        assert len(inv.events_of(await inv.history(app, idler), perennial.EndRequestedEvent)) == 1, 'the end request was recorded twice'
 
         # Each command appears once in the history of its target, with the cause of a command of a run.
         sweeper_causes = await inv.state_causes(app, sweeper)
-        wanted = [horsies.StateChangeCause.PAUSED_BY_RUN, horsies.StateChangeCause.RESUMED_BY_RUN]
+        wanted = [perennial.StateChangeCause.PAUSED_BY_RUN, perennial.StateChangeCause.RESUMED_BY_RUN]
         assert [c for c in sweeper_causes if c in wanted] == wanted, f'sweeper: {sweeper_causes}'
-        assert await count_events(app, sweeper, horsies.CommandAppliedEvent) == 0, 'a command that changed state'
+        assert await count_events(app, sweeper, perennial.CommandAppliedEvent) == 0, 'a command that changed state'
         fed = await feed_since(app, 'ctl06', feed_start)
         for run in (root, sweeper, listener, idler):
-            for kind in (horsies.WorkflowRunStateChangedEvent, horsies.CommandAppliedEvent, horsies.EndRequestedEvent):
+            for kind in (perennial.WorkflowRunStateChangedEvent, perennial.CommandAppliedEvent, perennial.EndRequestedEvent):
                 in_feed = [e for e in fed if isinstance(e, kind) and e.run_id == run.id]
                 # guarantee: E11p
                 assert in_feed == inv.events_of(await inv.history(app, run), kind), (run.id, kind.__name__, in_feed)
-        end_requests = [e.run_id for e in fed if isinstance(e, horsies.EndRequestedEvent)]
+        end_requests = [e.run_id for e in fed if isinstance(e, perennial.EndRequestedEvent)]
         # guarantee: E11p
         assert end_requests == [idler.id], end_requests
 
@@ -172,44 +172,44 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         assert [f.kind for f in facts] == expected_kinds, [(f.number, f.kind.value) for f in facts]
         assert [f.number for f in facts] == list(range(1, len(expected_kinds) + 1))
         for step in facts:
-            assert isinstance(step, horsies.StepEnded) and step.end is horsies.RunEndKind.COMPLETED, step
+            assert isinstance(step, perennial.StepEnded) and step.end is perennial.RunEndKind.COMPLETED, step
 
         # crash_traceable: the wake-up that held the inline step was lost with the killed worker; the held step of the
         # listener lost its attempt once and was retried.
         lost = [
-            e for e in inv.events_of(await inv.history(app, root), horsies.WakeUpEndedEvent)
-            if e.ended_how is horsies.WakeUpEndCode.WORKER_LOST
+            e for e in inv.events_of(await inv.history(app, root), perennial.WakeUpEndedEvent)
+            if e.ended_how is perennial.WakeUpEndCode.WORKER_LOST
         ]
         assert len(lost) == 1, f'the supervisor lost {len(lost)} wake-ups, expected 1: {lost}'
         await inv.check_lost_wake_ups(app, root, killed_worker, require_loss=True)
-        hold_step = next(s for s in await inv.steps(app, listener) if s.kind is horsies.StepKind.TASK)
+        hold_step = next(s for s in await inv.steps(app, listener) if s.kind is perennial.StepKind.TASK)
         hold_run = prog.hold.ref(hold_step.run.run_id)
         attempts = await inv.attempts(app, hold_run)
         assert len(attempts) == 2, attempts
         assert inv.check_lost_then_retried(
             attempts, worker=killed_worker, subject='hold', last_completed=False
         ) == 1
-        tidy_step = next(s for s in await inv.steps(app, sweeper) if s.kind is horsies.StepKind.TASK)
+        tidy_step = next(s for s in await inv.steps(app, sweeper) if s.kind is perennial.StepKind.TASK)
         tidy_read = await app.step(sweeper, tidy_step.number, prog.tidy)
-        assert isinstance(tidy_read, horsies.Found)
+        assert isinstance(tidy_read, perennial.Found)
         tidy_run = prog.tidy.ref(inv.task_run_id_of_step(tidy_read.value.facts))
         checkpoint_steps = [
             s for s in await inv.steps(app, root)
-            if s.kind in (horsies.StepKind.INLINE_TASK, horsies.StepKind.TASK)
+            if s.kind in (perennial.StepKind.INLINE_TASK, perennial.StepKind.TASK)
         ]
         assert len(checkpoint_steps) == 1, checkpoint_steps
         checkpoint_read = await app.step(root, checkpoint_steps[0].number, prog.checkpoint)
-        assert isinstance(checkpoint_read, horsies.Found)
+        assert isinstance(checkpoint_read, perennial.Found)
         checkpoint_run = prog.checkpoint.ref(inv.task_run_id_of_step(checkpoint_read.value.facts))
         task_origins = {
-            ('tidy', SWEEPER): (tidy_run, horsies.SentByRun(run_id=sweeper.id, step=tidy_step.number)),
+            ('tidy', SWEEPER): (tidy_run, perennial.SentByRun(run_id=sweeper.id, step=tidy_step.number)),
             ('checkpoint', LABEL): (
                 checkpoint_run,
-                horsies.SentByRun(run_id=root.id, step=checkpoint_steps[0].number),
+                perennial.SentByRun(run_id=root.id, step=checkpoint_steps[0].number),
             ),
             ('hold', LISTENER): (
                 hold_run,
-                horsies.SentByRun(run_id=listener.id, step=hold_step.number),
+                perennial.SentByRun(run_id=listener.id, step=hold_step.number),
             ),
         }
         for run, origin in task_origins.values():
@@ -224,9 +224,9 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         inv.check_tokens_grow(
             url, 'checkpoint', attempts_by_key={LABEL: await inv.attempts(app, checkpoint_run)},
         )
-        await inv.check_origin(app, root, horsies.SentByCaller())
+        await inv.check_origin(app, root, perennial.SentByCaller())
         for role, member in (('sweeper', sweeper), ('listener', listener), ('idler', idler)):
-            await inv.check_origin(app, member, horsies.SentByRun(run_id=root.id, step=MEMBER_STEP_NUMBERS[role]))
+            await inv.check_origin(app, member, perennial.SentByRun(run_id=root.id, step=MEMBER_STEP_NUMBERS[role]))
         await check_fresh_app_reads(
             prog.definitions, url,
             [(root, end), (sweeper, swept), (listener, listener_waited), (idler, idler_waited)],
@@ -263,14 +263,14 @@ async def test_ctl_06_bug_the_worker_dies_while_the_checkpoint_is_an_inline_step
     await run_fleet(scenario, mode, supervisor_signals=False, inline_checkpoint=True)
 
 
-async def wait_for_starts(app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, url: str, body: str, key: str, count: int) -> None:
+async def wait_for_starts(app: perennial.AsyncPerennial, root: perennial.AnyWorkflowRunRef, url: str, body: str, key: str, count: int) -> None:
     """Wait until `body` started `count` times for `key`; a supervisor that ends first fails the wait at once."""
 
     async def read() -> bool | None:
         if len([s for s in ledger.body_starts(url, body) if s.key == key]) >= count:
             return True
         outcome = await app.wait(root, max_wait=timedelta(0))
-        if not isinstance(outcome, horsies.StillOpen):
+        if not isinstance(outcome, perennial.StillOpen):
             raise AssertionError(f'the supervisor ended before {count} starts of {body} {key}: {outcome}')
         return None
 
@@ -291,7 +291,7 @@ async def test_ctl_06_bug_the_history_of_a_run_that_another_run_commanded_is_rea
         listener = await sent_ref(app, root, MEMBER_STEP_NUMBERS['listener'], prog.listener)
         idler = await sent_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
         sent = await app.signal(listener, Wake(note='caller'))
-        assert isinstance(sent, horsies.Signaled), sent
+        assert isinstance(sent, perennial.Signaled), sent
         await wait_for_checkpoint(app, url, root)
         ledger.open_gate(url, f'checkpoint:{LABEL}')
         await wait_for_end(app, root, bound=RECOVERY_BOUND)
@@ -299,11 +299,11 @@ async def test_ctl_06_bug_the_history_of_a_run_that_another_run_commanded_is_rea
         await wait_for_end(app, idler, bound=RECOVERY_BOUND)
         ledger.open_gate(url, f'hold:{LISTENER}')
         causes = await inv.state_causes(app, listener)
-        assert causes.count(horsies.StateChangeCause.ENDING_BY_RUN_CANCEL) == 1, f'listener: {causes}'
-        assert await count_events(app, listener, horsies.SignalAcceptedEvent) == 1
-        assert await count_events(app, listener, horsies.SignalConsumedEvent) == 1
-        assert await count_events(app, idler, horsies.EndRequestedEvent) == 1, 'the end request was recorded twice'
-        assert (await inv.state_causes(app, idler)).count(horsies.StateChangeCause.ENDING_BY_END_WINDOW) == 1
+        assert causes.count(perennial.StateChangeCause.ENDING_BY_RUN_CANCEL) == 1, f'listener: {causes}'
+        assert await count_events(app, listener, perennial.SignalAcceptedEvent) == 1
+        assert await count_events(app, listener, perennial.SignalConsumedEvent) == 1
+        assert await count_events(app, idler, perennial.EndRequestedEvent) == 1, 'the end request was recorded twice'
+        assert (await inv.state_causes(app, idler)).count(perennial.StateChangeCause.ENDING_BY_END_WINDOW) == 1
 
 
 @pytest.mark.e2e
@@ -325,19 +325,19 @@ async def test_ctl_06_a_connection_that_breaks_while_an_end_request_is_written_c
         listener = await sent_ref(app, root, MEMBER_STEP_NUMBERS['listener'], prog.listener)
         idler = await sent_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
         sent = await app.signal(listener, Wake(note='caller'))
-        assert isinstance(sent, horsies.Signaled), sent
+        assert isinstance(sent, perennial.Signaled), sent
         await wait_for_checkpoint(app, url, root)
         await wait_body_started(url, 'hold', {LISTENER}, what='the listener step standing at its gate')
         # The end request is the only signal that is written from here on.
-        with held_writes(url, 'horsies_workflow_run_signals') as holder_pid:
+        with held_writes(url, 'perennial_workflow_run_signals') as holder_pid:
             ledger.open_gate(url, f'checkpoint:{LABEL}')
-            await end_waiting_session(url, statement='horsies_workflow_run_signals', behind=holder_pid)
+            await end_waiting_session(url, statement='perennial_workflow_run_signals', behind=holder_pid)
 
         end = await wait_for_end(app, root, bound=STEP_BOUND)
-        assert isinstance(end, horsies.Completed) and isinstance(end.value, Supervised), end
+        assert isinstance(end, perennial.Completed) and isinstance(end.value, Supervised), end
         # guarantee: O11p
         assert end.value.end_request_result == 'END_REQUEST_RECORDED', end
-        requested = await count_events(app, idler, horsies.EndRequestedEvent)
+        requested = await count_events(app, idler, perennial.EndRequestedEvent)
         # guarantee: O11p
         assert requested == 1, f'the end request was recorded {requested} times'
         wake_ups = inv.check_wake_ups_serial(await inv.history(app, root))

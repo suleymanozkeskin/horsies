@@ -7,26 +7,26 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
-use horsies::{
+use perennial::{
     Client, DurableRunRef, HealthCheckName, HealthCheckStatus, HeldAnswer, NoError, Once,
     OutboxInstallOutcome, PageRequest, Reason, ReasonCode, RelayWake, RunEndKind, RunFilter,
     SendHeld, SendOutcome, SignalOrStartHeld, SignalOrStartOutcome, StartHeld, StartOutcome,
     TaskRunRef, WorkerEntry,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, wait_until, worker_start,
 };
-use horsies_e2e::helpers::{wait_effect_keys, wait_for_end};
-use horsies_e2e::invariants::{self, BodyKey, EffectSet, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::storefront::{
+use perennial_e2e::helpers::{wait_effect_keys, wait_for_end};
+use perennial_e2e::invariants::{self, BodyKey, EffectSet, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::storefront::{
     self as program, APP_DATABASE_URL_VARIABLE, CartRef, Done, GoSignal, POLL_EVERY,
     SESSION_URL_VARIABLE, WAKE_VARIABLE,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::wrk_txn_helpers::{answer_of, assert_call_not_yet_applied, wait_for_task_end};
-use horsies_program_test_support::database::{ScratchDatabase, url_with_query_parameter};
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::wrk_txn_helpers::{answer_of, assert_call_not_yet_applied, wait_for_task_end};
+use perennial_program_test_support::database::{ScratchDatabase, url_with_query_parameter};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -36,7 +36,7 @@ BEGIN
     PERFORM pg_sleep(30);
     RETURN OLD;
 END $$;
-CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.horsies_app_outbox
+CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.perennial_app_outbox
 FOR EACH ROW EXECUTE FUNCTION e2e_hold_outbox_delete();
 ";
 
@@ -72,7 +72,7 @@ async fn release_outbox_deletes(app_url: &str) {
         .expect("terminate the app database backends");
     connection
         .batch_execute(
-            "DROP TRIGGER IF EXISTS e2e_hold_outbox_delete ON public.horsies_app_outbox;\n\
+            "DROP TRIGGER IF EXISTS e2e_hold_outbox_delete ON public.perennial_app_outbox;\n\
              DROP FUNCTION IF EXISTS e2e_hold_outbox_delete();",
         )
         .await
@@ -84,7 +84,7 @@ async fn outbox_count(app_url: &str) -> i64 {
         .await
         .expect("the app database connection");
     let row = connection
-        .query_one("SELECT count(*) FROM public.horsies_app_outbox", &[])
+        .query_one("SELECT count(*) FROM public.perennial_app_outbox", &[])
         .await
         .expect("read the outbox count");
     row.get(0)
@@ -116,7 +116,7 @@ async fn commit_cart(app: &Client, app_url: &str, cart_id: &str) -> CartCalls {
         .expect("begin the cart transaction");
     let (started, sent, session) = {
         let mut tx = app.transaction_in(&mut pg_tx, program::SALES_DATABASE);
-        let _rows = horsies::CallerConnection::execute(
+        let _rows = perennial::CallerConnection::execute(
             tx.connection(),
             "INSERT INTO e2e_carts (cart_id) VALUES ($1)",
             &[cart_id],
@@ -487,7 +487,7 @@ async fn scenario(mode: Mode) {
     let selection = Selection::standard(Program::Storefront, mode);
     let app = program::producer_with_app_database(mode, &url, &app_url).expect("the producer");
 
-    // A short worker with no app database installs the horsies schema (and opens today's id range), so the
+    // A short worker with no app database installs the Perennial schema (and opens today's id range), so the
     // application can install the outbox table before its worker starts.
     let setup = scenario
         .workers
@@ -552,7 +552,7 @@ struct RelayScenario {
 
 impl RelayScenario {
     /// A fresh app database with the table of the application and the outbox table. A short worker with no app database
-    /// installs the horsies schema first: the install of the outbox compares the two installations.
+    /// installs the Perennial schema first: the install of the outbox compares the two installations.
     async fn start(label: &str) -> RelayScenario {
         let app_database = ScratchDatabase::create("txn02relayapp")
             .await
@@ -650,13 +650,13 @@ impl RelayScenario {
             for open_runs in [
                 RunFilter::from(
                     RunFilter::open_workflow_runs()
-                        .states(&[horsies::OpenWorkflowRunState::Active]),
+                        .states(&[perennial::OpenWorkflowRunState::Active]),
                 ),
                 RunFilter::open_task_runs()
                     .states(&[
-                        horsies::TaskRunOpenCode::Claimed,
-                        horsies::TaskRunOpenCode::Running,
-                        horsies::TaskRunOpenCode::Cancelling,
+                        perennial::TaskRunOpenCode::Claimed,
+                        perennial::TaskRunOpenCode::Running,
+                        perennial::TaskRunOpenCode::Cancelling,
                     ])
                     .into(),
             ] {
@@ -821,7 +821,7 @@ async fn txn_02_a_polling_relay_applies_a_call_within_its_interval_and_holds_no_
 
 /// How a worker refuses its start when the LISTEN of its relay cannot work.
 struct ListenRefusal {
-    /// The exit code of `horsies worker` for the refusal: 3 a deployment problem.
+    /// The exit code of `perennial worker` for the refusal: 3 a deployment problem.
     exit_code: i32,
     line: &'static str,
 }
@@ -879,17 +879,17 @@ async fn a_worker_that_cannot_listen_refuses(
     relay.finish();
 }
 
-/// The session URL names the horsies database, which gets no notice of the app database.
+/// The session URL names the Perennial database, which gets no notice of the app database.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_relays_nothing_listen_on_another_database()
  {
     let relay = RelayScenario::start("txn02_deaf_other").await;
-    let horsies_url = relay.scenario.url.clone();
+    let perennial_url = relay.scenario.url.clone();
     let refusal = ListenRefusal {
         exit_code: 3,
         line: "worker refused (APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED)",
     };
-    a_worker_that_cannot_listen_refuses(relay, &horsies_url, &refusal).await;
+    a_worker_that_cannot_listen_refuses(relay, &perennial_url, &refusal).await;
 }
 
 /// Nothing answers on the URL of the LISTEN. The worker starts and serves, the relay applies each held call by its poll,

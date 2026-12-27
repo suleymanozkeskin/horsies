@@ -47,7 +47,7 @@ A cap bounds the attempts and the workflow wake-ups of one queue that are claime
 | Queue cap | `Queue(cap=Cap.at_most(n))` | Claimed or running attempts and wake-ups of the queue. |
 | Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))`, in `Definitions(cluster=...)` | Claimed or running attempts and wake-ups of all queues. |
 | Seats | `seats_per_process`, `count` | What one worker holds at once. |
-| Run limit | `RunLimit(...)` | Open runs that name the limit. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/). |
+| Run limit | `RunLimit(...)` | Open runs that name the limit. See [Queues, Run Limits and the Event Feed](/perennial/monitoring/broker-methods/). |
 
 The newest registration of a worker sets each cap. A lower cap ends no run: no new run is claimed until fewer runs than the new cap are claimed or running. A registration with no cap removes the cap. A new cap counts the runs that are claimed or running.
 
@@ -57,4 +57,4 @@ The newest registration of a worker sets each cap. A lower cap ends no run: no n
 
 ## Which Queues a Worker Serves
 
-A worker serves the queues of the definitions that it registers. It also claims the runs that an older build sent to these queues with another execution mode, when its seats can run them. A run stays in its queue when a deploy moves its task to another queue, so keep the old queue declared until its runs have ended. A queue with no worker that serves it keeps its runs waiting. `horsies check --live` reports waiting work on a route that no worker serves (`WAITING_WORK_ON_UNSERVED_ROUTE`). The static check (`horsies check` and `create`) reports a worker that serves no queue (`WORKER_SERVES_NO_QUEUE`) and a worker with no seat for the execution mode of a task (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). A send of a task whose queue has no route for the execution mode of the task is refused with the deploy code `QUEUE_NOT_SERVED_FOR_TASK_MODE`.
+A worker serves the queues of the definitions that it registers. It also claims the runs that an older build sent to these queues with another execution mode, when its seats can run them. A run stays in its queue when a deploy moves its task to another queue, so keep the old queue declared until its runs have ended. A queue with no worker that serves it keeps its runs waiting. `perennial check --live` reports waiting work on a route that no worker serves (`WAITING_WORK_ON_UNSERVED_ROUTE`). The static check (`perennial check` and `create`) reports a worker that serves no queue (`WORKER_SERVES_NO_QUEUE`) and a worker with no seat for the execution mode of a task (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). A send of a task whose queue has no route for the execution mode of the task is refused with the deploy code `QUEUE_NOT_SERVED_FOR_TASK_MODE`.

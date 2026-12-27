@@ -183,7 +183,7 @@ fn check_bound(pattern: &str, field: &str, bound: IntBound, value: u32) -> Resul
     Hash,
     Serialize,
     Deserialize,
-    horsies_core_derive::ManifestSchema,
+    perennial_core_derive::ManifestSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Weekday {
@@ -205,7 +205,7 @@ pub enum Weekday {
 /// unit first and writes no zero part. The reader refuses years, months,
 /// weeks, a fraction, a sign, a text without a part and an unknown member,
 /// with a refusal that names the field `every` and the text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::ManifestSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::ManifestSchema)]
 pub struct IntervalSchedule {
     /// The length of the interval, in whole seconds (`>= 1` second).
     #[manifest_schema(int_bound = INTERVAL_EVERY_SECONDS)]
@@ -490,7 +490,7 @@ const fn default_hourly_second() -> u32 {
 
 /// Run task every hour at a specific minute and second.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct HourlySchedule {
@@ -532,7 +532,7 @@ fn validate_whole_second(pattern: &str, time: NaiveTime) -> Result<(), String> {
 
 /// Run task every day at a specific time.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct DailySchedule {
@@ -550,7 +550,7 @@ impl DailySchedule {
 
 /// Run task on specific days of the week at a specific time.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct WeeklySchedule {
@@ -580,7 +580,7 @@ impl WeeklySchedule {
 
 /// Run task on a specific day of the month at a specific time.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct MonthlySchedule {
@@ -620,7 +620,7 @@ impl MonthlySchedule {
     Hash,
     Serialize,
     Deserialize,
-    horsies_core_derive::ManifestSchema,
+    perennial_core_derive::ManifestSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Month {
@@ -736,7 +736,7 @@ const fn default_cron_step() -> u32 {
 /// names the offending field — the variants are domain-agnostic. Wire tags
 /// match the Python implementation (`every`/`step`/`values`/`range`).
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CronNumericTerm {
@@ -772,7 +772,7 @@ pub enum CronNumericTerm {
 /// Wire tags match the Python implementation
 /// (`every`/`enum_values`/`enum_range`/`enum_step`).
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[manifest_schema(uses(Weekday, Month))]
@@ -802,7 +802,7 @@ pub enum CronEnumTerm<T> {
 /// A single sum type forces an explicit choice when both day-of-month and
 /// day-of-week are restricted, eliminating cron's silent OR ambiguity.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DaySelector {
@@ -834,7 +834,7 @@ pub enum DaySelector {
 /// second :00 (minute granularity). The `day` field collapses day-of-month and
 /// day-of-week into an explicit [`DaySelector`].
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct CronSchedule {
@@ -1169,7 +1169,7 @@ impl CronSchedule {
 /// Union of all schedule pattern types. The text form names the pattern in
 /// the member `kind` (`{"kind": "interval", "every": "PT30S"}`).
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SchedulePattern {
@@ -3085,7 +3085,7 @@ mod tests {
     /// member that it does not declare, and the error names the member. The
     /// unit variants `every` and `every_day` refuse it too, as Python's
     /// `CronEvery` and `EveryDay` do. The config is read from TOML, as
-    /// `horsies web <CONFIG>` reads it, and it loads without the member.
+    /// `perennial web <CONFIG>` reads it, and it loads without the member.
     /// [`CronEnumTerm`] is generic over the month and the weekday; the rows
     /// use the month.
     #[test]

@@ -24,8 +24,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use horsies_core::host::{HostLoop, LoopSpanDefect};
 use napi_derive::napi;
+use perennial_core::host::{HostLoop, LoopSpanDefect};
 
 use crate::call::guard::sync_call;
 use crate::call::thrown::{Envelope, NativeThrown};

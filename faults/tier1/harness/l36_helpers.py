@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final, assert_never
-import horsies
+import perennial
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
@@ -48,9 +48,9 @@ from faults.tier1.harness.public_api import (
     wait_workflow_handle_detail,
 )
 
-type _TaskRef = horsies.TaskRunRef[Any, Any, Any]
-type _WorkflowRef = horsies.DurableRunRef[Any, Any, Any] | horsies.GraphRunRef[Any, Any]
-type _WorkflowGraph = horsies.Graph[L36DiamondInput, str]
+type _TaskRef = perennial.TaskRunRef[Any, Any, Any]
+type _WorkflowRef = perennial.DurableRunRef[Any, Any, Any] | perennial.GraphRunRef[Any, Any]
+type _WorkflowGraph = perennial.Graph[L36DiamondInput, str]
 from faults.tier1.harness.verdicts import (
     L36_MIN_BATCH_COALESCED_ROWS,
     L36_MIN_TASK_OVERLAP_FRACTION,
@@ -247,7 +247,7 @@ def count_promote_workflows_overlapped(
     Uses strictly public monitoring fields:
     - ``WorkflowNodeSummary.completed_at`` for ``step_a`` (set by phase-2 finish), and
     - ``TaskDetail.task_row.enqueued_at`` for ``step_b`` and ``step_c`` (set when phase-2
-      ``horsies_run_promote`` enqueued the dependent task rows; never overwritten by
+      ``perennial_run_promote`` enqueued the dependent task rows; never overwritten by
       ``start_attempt``). Pure.
     """
     overlapped = 0
@@ -378,16 +378,16 @@ def verify_reset_toxic_active(env: FaultEnv, *, toxic_name: str) -> bool:
     )
 
 
-async def _send_task(task: horsies.Task[Any, Any, Any], payload: dict[str, Any]) -> _TaskRef:
+async def _send_task(task: perennial.Task[Any, Any, Any], payload: dict[str, Any]) -> _TaskRef:
     sent = await instance.app.send(task, payload)
-    if not isinstance(sent, horsies.Sent):
+    if not isinstance(sent, perennial.Sent):
         raise AssertionError(f'send of {task.name} refused: {sent!r}')
     return sent.run
 
 
 async def _start_graph(graph: _WorkflowGraph, payload: L36DiamondInput) -> _WorkflowRef:
     started = await instance.app.start(graph, payload)
-    if not isinstance(started, horsies.Started):
+    if not isinstance(started, perennial.Started):
         raise AssertionError(f'start of {graph.name} refused: {started!r}')
     return started.run
 
@@ -840,7 +840,7 @@ async def run_task_end_burst(
             if detail.task_row.error_code == 'ATTEMPT_LOST_WITH_WORKER':
                 worker_crashed_count += 1
         expected_val = f'l36_ok:{spec.case_id}:{idx}'
-        if not (isinstance(read, horsies.Completed) and read.value == expected_val):
+        if not (isinstance(read, perennial.Completed) and read.value == expected_val):
             payload_mismatch_count += 1
         max_attempts = max(max_attempts, len(detail.attempts))
 
@@ -1327,7 +1327,7 @@ async def run_workflow_phase2_burst(
         if wf_detail.run.status == 'COMPLETED':
             completed_workflows += 1
         expected = f'{label}:joined:{label}:B+{label}:C'
-        if not (isinstance(read, horsies.Completed) and read.value == expected):
+        if not (isinstance(read, perennial.Completed) and read.value == expected):
             output_mismatches.append(f'{label}: got={read!r} expected={expected!r}')
 
     pre_fault_mode_proven = holder_mode_ok and promote_step_a_mode_ok and iso_step_b_mode_ok

@@ -3,23 +3,23 @@
 
 use std::path::Path;
 
-use horsies::{Client, FireRefusalCode, Reason, ReasonCode, SendOutcome, Task, WaitAnswer};
-use horsies_e2e::flt_helpers::send_task;
-use horsies_e2e::harness::{
+use perennial::{Client, FireRefusalCode, Reason, ReasonCode, SendOutcome, Task, WaitAnswer};
+use perennial_e2e::flt_helpers::send_task;
+use perennial_e2e::harness::{
     Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, producer, wait_until,
     worker_start,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::command_line::WORKER_VARIABLE;
-use horsies_e2e::programs::schedule_sets::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::command_line::WORKER_VARIABLE;
+use perennial_e2e::programs::schedule_sets::{
     self as program, BILLING_SET, EVERY, INVOICES, REPORTS_SET, SetBuild, Tick, TickIn, WEEKLY,
 };
-use horsies_e2e::sch_helpers::{fires_of, history_of, pass_database_time, wait_fires};
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::sch_helpers::{fires_of, history_of, pass_database_time, wait_fires};
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
-/// The program that gives its command line to `horsies::cli::create_and_run`.
+/// The program that gives its command line to `perennial::cli::create_and_run`.
 const COMMAND_LINE: &str = env!("CARGO_BIN_EXE_e2e-cli");
 const DEPLOYMENT_PROBLEM_EXIT_CODE: i32 = 3;
 const EXIT_OK: i32 = 0;
@@ -40,8 +40,8 @@ async fn stored_schedules(url: &str) -> Vec<(String, String)> {
         .expect("connect for the schedules");
     let rows = client
         .query(
-            "SELECT d.schedule_set, n.name FROM horsies.horsies_schedule_definitions d \
-             JOIN horsies.horsies_schedule_names n USING (schedule_name_id) ORDER BY 1, 2",
+            "SELECT d.schedule_set, n.name FROM perennial.perennial_schedule_definitions d \
+             JOIN perennial.perennial_schedule_names n USING (schedule_name_id) ORDER BY 1, 2",
             &[],
         )
         .await

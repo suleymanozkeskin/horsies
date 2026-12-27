@@ -11,7 +11,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -48,7 +48,7 @@ def root_wake_up_open_at_kill(url: str, run_id: uuid.UUID) -> bool:
     """Whether the root's wake-up was running (open) in the database when the worker was killed."""
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            'SELECT wake_up_state FROM horsies.horsies_workflow_runs WHERE id = %s', (run_id,)
+            'SELECT wake_up_state FROM perennial.perennial_workflow_runs WHERE id = %s', (run_id,)
         ).fetchone()
     # guarantee: D16p
     assert row is not None, f'no workflow run row for {run_id}'
@@ -73,7 +73,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.nightly_digest, DigestIn(day=DAY)))
         # guarantee: C18
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         root = started.run
 
         # Kill place: the three emails, the archive and the cleanup are done, the rollup ended, and the inline step
@@ -86,11 +86,11 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
 
         async def rollup_ended() -> object | None:
             waited = await app.wait(rollup, max_wait=timedelta(0))
-            return None if isinstance(waited, horsies.StillOpen) else waited
+            return None if isinstance(waited, perennial.StillOpen) else waited
 
         rollup_end = await wait_until(rollup_ended, bound=STEP_BOUND, what='the rollup ended')
         # guarantee: E7
-        assert isinstance(await app.wait(root, max_wait=timedelta(0)), horsies.StillOpen)
+        assert isinstance(await app.wait(root, max_wait=timedelta(0)), perennial.StillOpen)
         first.kill_tree()
         # SAFETY: the SQL helper takes the raw UUID of the root workflow run id
         root_wake_up_open = root_wake_up_open_at_kill(scenario.url, root.id._uuid)  # pyright: ignore[reportPrivateUsage]
@@ -99,15 +99,15 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         await live_worker_id(app, second.pid)
         ledger.open_gate(scenario.url, DIGEST_GATE)
         end = await app.wait(root, max_wait=END_BOUND)
-        assert end == horsies.Completed(Digested(day=DAY)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(Digested(day=DAY)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
 
         # The replay made no second run: three sends and one keyed start stand in the journal, and one run per key exists.
         steps = await inv.steps(app, root)
         # guarantee: D02p
         assert [(s.number, s.kind) for s in steps] == [
-            (1, horsies.StepKind.SEND), (2, horsies.StepKind.SEND), (3, horsies.StepKind.SEND),
-            (ROLLUP_STEP, horsies.StepKind.START), (MARK_STEP, horsies.StepKind.TASK),
+            (1, perennial.StepKind.SEND), (2, perennial.StepKind.SEND), (3, perennial.StepKind.SEND),
+            (ROLLUP_STEP, perennial.StepKind.START), (MARK_STEP, perennial.StepKind.TASK),
         ], steps
         rollups = await inv.every_workflow_run(app, prog.rollup)
         assert [r.run_id for r in rollups] == [rollup.id], rollups
@@ -119,23 +119,23 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
             email = prog.send_email.ref(inv.task_run_id_of_step(steps[number - 1]))
             emails[number] = email
             done = await app.wait(email, max_wait=timedelta(0))
-            assert done == horsies.Completed(Emailed(day=DAY, number=number)), f'email {number}: {done}'
+            assert done == perennial.Completed(Emailed(day=DAY, number=number)), f'email {number}: {done}'
             email_state = await app.state(email)
-            assert isinstance(email_state, horsies.Found) and email_state.value.state == horsies.RunEnded(
-                end=horsies.RunEndKind.COMPLETED
+            assert isinstance(email_state, perennial.Found) and email_state.value.state == perennial.RunEnded(
+                end=perennial.RunEndKind.COMPLETED
             ), (number, email_state)
             email_attempts = await inv.attempts(app, email)
-            assert len(email_attempts) == 1 and isinstance(email_attempts[0], horsies.AttemptEnded), (number, email_attempts)
-            assert isinstance(email_attempts[0].end, horsies.AttemptCompleted), (number, email_attempts[0])
-            await inv.check_origin(app, email, horsies.SentByRun(run_id=root.id, step=number))
+            assert len(email_attempts) == 1 and isinstance(email_attempts[0], perennial.AttemptEnded), (number, email_attempts)
+            assert isinstance(email_attempts[0].end, perennial.AttemptCompleted), (number, email_attempts[0])
+            await inv.check_origin(app, email, perennial.SentByRun(run_id=root.id, step=number))
             reads.append((email, done))
-        assert isinstance(rollup_end, horsies.NotCompleted) and isinstance(rollup_end.reason, horsies.EndJoinNotMet), rollup_end
+        assert isinstance(rollup_end, perennial.NotCompleted) and isinstance(rollup_end.reason, perennial.EndJoinNotMet), rollup_end
         await inv.check_end_reads(
-            app, rollup, horsies.RunEndKind.FAILED,
-            lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.EndJoinNotMet), subject='rollup',
+            app, rollup, perennial.RunEndKind.FAILED,
+            lambda o: isinstance(o, perennial.NotCompleted) and isinstance(o.reason, perennial.EndJoinNotMet), subject='rollup',
         )
-        await inv.check_origin(app, rollup, horsies.SentByRun(run_id=root.id, step=ROLLUP_STEP))
-        await inv.check_origin(app, root, horsies.SentByCaller())
+        await inv.check_origin(app, rollup, perennial.SentByRun(run_id=root.id, step=ROLLUP_STEP))
+        await inv.check_origin(app, root, perennial.SentByCaller())
         await check_fresh_app_reads(prog.definitions, scenario.url, reads)
 
         # The defect of the aggregate body: a wait through an app that it kept is refused, and the attempt ends with the
@@ -144,31 +144,31 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         aggregate_attempts = await inv.attempts(app, aggregate_run)
         assert len(aggregate_attempts) == 1, aggregate_attempts
         attempt = aggregate_attempts[0]
-        assert isinstance(attempt, horsies.AttemptEnded) and isinstance(attempt.end, horsies.AttemptEndedByHorsies), attempt
-        assert attempt.end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, attempt
+        assert isinstance(attempt, perennial.AttemptEnded) and isinstance(attempt.end, perennial.AttemptEndedByEngine), attempt
+        assert attempt.end.code is perennial.BuiltInCode.UNHANDLED_EXCEPTION, attempt
         node = await app.step(rollup, 'aggregate', prog.aggregate_task)
-        assert isinstance(node, horsies.Found), node
+        assert isinstance(node, perennial.Found), node
         failure = node.value.outcome
-        assert isinstance(failure, horsies.NotCompleted) and isinstance(failure.reason, horsies.BuiltInFailure), failure
+        assert isinstance(failure, perennial.NotCompleted) and isinstance(failure.reason, perennial.BuiltInFailure), failure
         detail = failure.reason.detail
-        assert detail is not None and 'HorsiesDefect' in detail, detail
+        assert detail is not None and 'PerennialDefect' in detail, detail
 
         # The archive task run that the aggregate body sent ended COMPLETED, with its origin on the aggregate run.
         archive_starts = [s for s in ledger.detailed_body_starts(scenario.url) if s.start.body == 'archive']
         assert len(archive_starts) == 1 and archive_starts[0].task_run_id is not None, archive_starts
-        parsed_archive = horsies.TaskRunId.parse(archive_starts[0].task_run_id)
-        assert isinstance(parsed_archive, horsies.Ok), parsed_archive
+        parsed_archive = perennial.TaskRunId.parse(archive_starts[0].task_run_id)
+        assert isinstance(parsed_archive, perennial.Ok), parsed_archive
         archive = prog.archive_task.ref(parsed_archive.value)
         archive_end = await app.wait(archive, max_wait=timedelta(0))
-        assert archive_end == horsies.Completed(Archived(day=DAY)), archive_end
+        assert archive_end == perennial.Completed(Archived(day=DAY)), archive_end
         archive_state = await app.state(archive)
-        assert isinstance(archive_state, horsies.Found) and archive_state.value.state == horsies.RunEnded(
-            end=horsies.RunEndKind.COMPLETED
+        assert isinstance(archive_state, perennial.Found) and archive_state.value.state == perennial.RunEnded(
+            end=perennial.RunEndKind.COMPLETED
         ), archive_state
-        await inv.check_origin(app, archive, horsies.SentByRun(run_id=aggregate_run.id, step=None))
+        await inv.check_origin(app, archive, perennial.SentByRun(run_id=aggregate_run.id, step=None))
         archive_attempts = await inv.attempts(app, archive)
-        assert len(archive_attempts) == 1 and isinstance(archive_attempts[0], horsies.AttemptEnded), archive_attempts
-        assert isinstance(archive_attempts[0].end, horsies.AttemptCompleted), archive_attempts[0]
+        assert len(archive_attempts) == 1 and isinstance(archive_attempts[0], perennial.AttemptEnded), archive_attempts
+        assert isinstance(archive_attempts[0].end, perennial.AttemptCompleted), archive_attempts[0]
         reads.append((archive, archive_end))
 
         # Lineage of the runs that a task body made: their origin is the aggregate attempt's run, with no step; their
@@ -176,26 +176,26 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         cleanups = await inv.every_workflow_run(app, prog.cleanup)
         assert len(cleanups) == 1, cleanups
         cleanup_run = cleanups[0].run_id
-        assert isinstance(cleanup_run, horsies.WorkflowRunId), cleanups
+        assert isinstance(cleanup_run, perennial.WorkflowRunId), cleanups
         cleanup = prog.cleanup.ref(cleanup_run)
         cleanup_end = await app.wait(cleanup, max_wait=timedelta(0))
-        assert cleanup_end == horsies.Completed(CleanedUp(day=DAY)), cleanup_end
+        assert cleanup_end == perennial.Completed(CleanedUp(day=DAY)), cleanup_end
         cleanup_state = await app.state(cleanup)
-        assert isinstance(cleanup_state, horsies.Found) and cleanup_state.value.state == horsies.RunEnded(
-            end=horsies.RunEndKind.COMPLETED
+        assert isinstance(cleanup_state, perennial.Found) and cleanup_state.value.state == perennial.RunEnded(
+            end=perennial.RunEndKind.COMPLETED
         ), cleanup_state
         cleanup_steps = await inv.steps(app, cleanup)
-        assert len(cleanup_steps) == 1 and isinstance(cleanup_steps[0], horsies.StepEnded), cleanup_steps
-        await inv.check_origin(app, cleanup, horsies.SentByRun(run_id=aggregate_run.id, step=None))
+        assert len(cleanup_steps) == 1 and isinstance(cleanup_steps[0], perennial.StepEnded), cleanup_steps
+        await inv.check_origin(app, cleanup, perennial.SentByRun(run_id=aggregate_run.id, step=None))
         reads.append((archive, archive_end))
         reads.append((cleanup, cleanup_end))
         reads.append((rollup, rollup_end))
         await check_fresh_app_reads(prog.definitions, scenario.url, reads)
-        origin = repr(horsies.SentByRun(run_id=aggregate_run.id, step=None))
+        origin = repr(perennial.SentByRun(run_id=aggregate_run.id, step=None))
         # A send or a start from a body makes a new run tree, so each of these runs is the root of its own tree: the root
         # origin of the archive is its own origin, and the root origin of the aggregate node is the origin of its rollup.
-        node_origin = repr(horsies.SentByRun(run_id=rollup.id, step=1))
-        rollup_origin = repr(horsies.SentByRun(run_id=root.id, step=ROLLUP_STEP))
+        node_origin = repr(perennial.SentByRun(run_id=rollup.id, step=1))
+        rollup_origin = repr(perennial.SentByRun(run_id=root.id, step=ROLLUP_STEP))
 
         # effects_once and bodies_bounded: one apply of each effect; the step of mark_sent started twice (the kill ended its
         # first attempt) and applied once; no email, archive or cleanup ran a second time.
@@ -230,18 +230,18 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
 
 
 def child_run_ref[In, T, E](
-    run_id: horsies.TaskRunId | None, definition: horsies.Task[In, T, E]
-) -> horsies.TaskRunRef[In, T, E]:
+    run_id: perennial.TaskRunId | None, definition: perennial.Task[In, T, E]
+) -> perennial.TaskRunRef[In, T, E]:
     """The ref of the run that a step made (the step must have made it)."""
     assert run_id is not None, f'the step of {definition} made no run'
     return definition.ref(run_id)
 
 
-async def no_open_run(app: horsies.AsyncHorsies) -> bool | None:
+async def no_open_run(app: perennial.AsyncPerennial) -> bool | None:
     """True when no run is open, else None. The workflow runs are read first: only an open one can still send a task run."""
-    for run_filter in (horsies.RunFilter.open_workflow_runs(), horsies.RunFilter.open_task_runs()):
+    for run_filter in (perennial.RunFilter.open_workflow_runs(), perennial.RunFilter.open_task_runs()):
         found = await app.ops.list_runs(run_filter, page_size=inv.PAGE_SIZE)
-        assert isinstance(found, horsies.Found), found
+        assert isinstance(found, perennial.Found), found
         if found.value.items:
             return None
     return True
@@ -258,44 +258,44 @@ async def test_cmp_09_a_sent_run_is_untouched_when_the_sender_returns(scenario: 
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.nightly_digest, DigestIn(day=day)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         root = started.run
         email_keys = {f'{day}:{n}' for n in SEND_STEPS}
         await wait_body_keys(scenario.url, 'email', email_keys)
         await wait_body_keys(scenario.url, 'mark_sent', {day})
         ledger.open_gate(scenario.url, DIGEST_GATE)
         end = await app.wait(root, max_wait=STEP_BOUND)
-        assert end == horsies.Completed(Digested(day=day)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(Digested(day=day)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
 
         email3 = await sent_ref(app, root, EMAILS, prog.send_email)
         email3_state = await app.state(email3)
         # guarantee: D16p
         assert (
-            isinstance(email3_state, horsies.Found)
-            and isinstance(email3_state.value.state, horsies.TaskRunOpen)
-            and email3_state.value.state.code is horsies.TaskRunStateCode.RUNNING
+            isinstance(email3_state, perennial.Found)
+            and isinstance(email3_state.value.state, perennial.TaskRunOpen)
+            and email3_state.value.state.code is perennial.TaskRunStateCode.RUNNING
         ), email3_state
         # guarantee: D16p
-        assert isinstance(await app.wait(email3, max_wait=timedelta(0)), horsies.StillOpen)
+        assert isinstance(await app.wait(email3, max_wait=timedelta(0)), perennial.StillOpen)
         open_attempts = await inv.attempts(app, email3)
         # guarantee: D16p
-        assert len(open_attempts) == 1 and isinstance(open_attempts[0], horsies.AttemptOpen), open_attempts
+        assert len(open_attempts) == 1 and isinstance(open_attempts[0], perennial.AttemptOpen), open_attempts
 
         ledger.open_gate(scenario.url, EMAIL3_GATE)
         done = await app.wait(email3, max_wait=STEP_BOUND)
         # guarantee: D16p
-        assert done == horsies.Completed(Emailed(day=day, number=EMAILS)), done
+        assert done == perennial.Completed(Emailed(day=day, number=EMAILS)), done
         # guarantee: D16p
         assert {e.key for e in ledger.effects(scenario.url) if e.effect == 'email3_stop'} == {f'{day}|none'}, ledger.effects(scenario.url)
         attempts = await inv.attempts(app, email3)
-        assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), attempts
-        assert isinstance(attempts[0].end, horsies.AttemptCompleted), attempts[0]
+        assert len(attempts) == 1 and isinstance(attempts[0], perennial.AttemptEnded), attempts
+        assert isinstance(attempts[0].end, perennial.AttemptCompleted), attempts[0]
         # The gate held the other emails of the day too: they end on their own.
         for number in SEND_STEPS:
             email = await sent_ref(app, root, number, prog.send_email)
             emailed = await app.wait(email, max_wait=STEP_BOUND)
-            assert emailed == horsies.Completed(Emailed(day=day, number=number)), emailed
+            assert emailed == perennial.Completed(Emailed(day=day, number=number)), emailed
         # The digest did not wait for its rollup, and the rollup starts a clean-up and sends an archive that nobody waits
         # for: each ends alone.
         await wait_until(

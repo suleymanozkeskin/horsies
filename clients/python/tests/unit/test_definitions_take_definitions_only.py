@@ -8,22 +8,22 @@ from typing import Any
 
 import pytest
 
-import horsies
+import perennial
 from tests.task_support import WEEK
 
 
-@horsies.task('listed_task', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=5), retention=WEEK)
-async def _task(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+@perennial.task('listed_task', execution=perennial.Execution.SHARED, timeout=timedelta(seconds=5), retention=WEEK)
+async def _task(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.durable_function(
-    'listed_flow', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+@perennial.durable_function(
+    'listed_flow', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
 )
-async def _flow(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+async def _flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 def _undecorated(value: int) -> int:
@@ -46,9 +46,9 @@ _FUNCTION: Any = _undecorated
 )
 # SAFETY: the parameter list holds the keyword lists of `Definitions` with a wrong object in each; `Definitions` checks them
 def test_an_object_that_its_list_does_not_take_is_a_defect_that_names_it(lists: dict[str, Any], cause: str) -> None:
-    with pytest.raises(horsies.HorsiesDefect, match=cause):
-        horsies.Definitions(**lists)
+    with pytest.raises(perennial.PerennialDefect, match=cause):
+        perennial.Definitions(**lists)
 
 
 def test_each_definition_in_its_own_list_is_taken() -> None:
-    _ = horsies.Definitions(tasks=(_task,), workflows=(_flow,))
+    _ = perennial.Definitions(tasks=(_task,), workflows=(_flow,))

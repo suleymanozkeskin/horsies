@@ -1,7 +1,7 @@
 //! A worker profile as `AppConfig.worker_profiles` holds it: every count,
 //! size and task limit is a plain number, and the drain timeout is a
 //! `Duration` (Python `WorkerProfile`,
-//! `clients/python/horsies/core/models/worker_profile.py`).
+//! `clients/python/perennial/core/models/worker_profile.py`).
 //!
 //! A Rust app writes a profile with these types:
 //! `WorkerProfile { isolated: IsolatedChildren::new(2).into(), ..WorkerProfile::default() }`.
@@ -32,7 +32,7 @@ use crate::core::config::bounded::{BoundedU32, BoundedU64, OutOfBounds, OutOfBou
 use crate::core::config::child_sizing::{
     DEFAULT_DATABASE_STEP_CONNECTIONS, DEFAULT_ISOLATED_POOL_CONNECTIONS,
 };
-use crate::core::error::HorsiesError;
+use crate::core::error::PerennialError;
 
 /// Connections that a pool keeps open when the profile does not say: none.
 const NO_OPEN_CONNECTIONS: u32 = 0;
@@ -531,7 +531,7 @@ impl ProfileValueRefused {
 
     /// The config refusal: `CONFIG_INVALID_WORKER_PROFILE`, with the path
     /// and the bound of the value in the message and the bound in the help.
-    pub(crate) fn to_horsies_error(&self) -> HorsiesError {
+    pub(crate) fn to_perennial_error(&self) -> PerennialError {
         let help = match self {
             Self::OutOfBounds { refused, .. } => {
                 format!("set a value from {} to {}", refused.min, refused.max)

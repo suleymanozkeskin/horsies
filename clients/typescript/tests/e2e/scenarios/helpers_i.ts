@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -43,7 +43,7 @@ export function isLostWithWorker(outcome: unknown): boolean {
 }
 
 export async function nodeRead<I, O, E>(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyGraphRunRef,
   nodeId: string,
   definition: H.TaskDefinition<I, O, E>,
@@ -76,7 +76,7 @@ export function attemptInterval(attempt: H.AttemptFacts): [H.Instant, H.Instant]
 }
 
 export async function checkLostOnce(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyTaskRunRef,
   options: { readonly worker: H.WorkerId; readonly subject: string },
 ): Promise<void> {
@@ -93,9 +93,9 @@ export async function checkLostOnce(
 
   const end = attempt.end;
 
-  assert.equal(end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${options.subject}: ${JSON.stringify(attempt)}`);
+  assert.equal(end.kind, "ATTEMPT_ENDED_BY_ENGINE", `${options.subject}: ${JSON.stringify(attempt)}`);
 
-  if (end.kind !== "ATTEMPT_ENDED_BY_HORSIES") {
+  if (end.kind !== "ATTEMPT_ENDED_BY_ENGINE") {
     throw new Error(`${options.subject}: ${JSON.stringify(attempt)}`);
   }
 
@@ -108,7 +108,7 @@ export async function checkLostOnce(
 }
 
 export async function checkQueue(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyTaskRunRef,
   queueName: string,
   options: { readonly subject: string },
@@ -130,7 +130,7 @@ export async function checkQueue(
 }
 
 export async function waitWorkerState(
-  app: H.Horsies,
+  app: H.Perennial,
   pid: number,
   state: H.WorkerStateCode,
   options: { readonly what: string },
@@ -156,7 +156,7 @@ export async function waitWorkerState(
 }
 
 /** What `ops.health()` reads of `worker`; a worker that it does not list fails. */
-export async function workerFacts(app: H.Horsies, worker: H.WorkerId): Promise<H.WorkerFacts | H.WorkerWithoutSnapshot> {
+export async function workerFacts(app: H.Perennial, worker: H.WorkerId): Promise<H.WorkerFacts | H.WorkerWithoutSnapshot> {
   const health = await app.ops.health();
 
   if (health.kind !== "FOUND") {
@@ -171,7 +171,7 @@ export async function workerFacts(app: H.Horsies, worker: H.WorkerId): Promise<H
 }
 
 /** The state of `worker` once it beat after `lastBeat`, or once it is no longer LIVE. */
-export async function stateAtNextBeat(app: H.Horsies, worker: H.WorkerId, lastBeat: H.Instant): Promise<H.WorkerStateCode> {
+export async function stateAtNextBeat(app: H.Perennial, worker: H.WorkerId, lastBeat: H.Instant): Promise<H.WorkerStateCode> {
   return await harness.waitUntil(
     async () => {
       const facts = await workerFacts(app, worker);

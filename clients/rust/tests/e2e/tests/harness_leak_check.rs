@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use horsies_e2e::harness::{WORKER_BOOT_BOUND, Workers, wait_until};
+use perennial_e2e::harness::{WORKER_BOOT_BOUND, Workers, wait_until};
 
 /// The worker of this test starts one child in a session of its own, as the core starts a task child, and then ends at
 /// once. The child would run longer than the test.
@@ -16,7 +16,7 @@ pathlib.Path(sys.argv[1]).write_text(str(child.pid), encoding='utf-8')
 #[tokio::test]
 async fn a_child_that_outlives_its_worker_is_a_leak_when_no_read_of_the_tree_saw_it() {
     let folder = std::env::temp_dir().join(format!(
-        "horsies-leak-check-{}",
+        "perennial-leak-check-{}",
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir(&folder).expect("the folder of the test");

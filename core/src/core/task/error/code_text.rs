@@ -12,7 +12,7 @@
 //!
 //! Callers: the stored retry policy reader of the worker
 //! (`worker/retry/stored_policy.rs`) and the check of a task's
-//! `retry_for` in the Rust client (`clients/rust/horsies/src/check.rs`).
+//! `retry_for` in the Rust client (`clients/rust/perennial/src/check.rs`).
 
 use super::RESERVED_NON_TASK_CODES;
 use crate::core::defaults::DECLARED_ERROR_CODE_MAX_BYTES;
@@ -213,7 +213,7 @@ pub const RESERVED_DECLARED_ERROR_CODES: &[&str] = &[
 
 /// Maximum UTF-8 byte length of an error code text: `A-Z` first, then 0 to 63
 /// bytes of `A-Z`, `0-9` and `_`. The stored catalog of error codes
-/// (`horsies_error_codes_code_shape`) and the wire form of a feed event hold
+/// (`perennial_error_codes_code_shape`) and the wire form of a feed event hold
 /// the same bound.
 pub const ERROR_CODE_TEXT_MAX_BYTES: usize = DECLARED_ERROR_CODE_MAX_BYTES;
 
@@ -221,7 +221,7 @@ pub const ERROR_CODE_TEXT_MAX_BYTES: usize = DECLARED_ERROR_CODE_MAX_BYTES;
 /// first, then up to [`ERROR_CODE_TEXT_MAX_BYTES`] bytes of `A-Z`, `0-9` and
 /// `_`. Only
 /// [`ErrorCodeText::parse`] and [`ErrorCodeText::engine_written`] build one,
-/// so a code that is registered in `horsies_error_codes` always has a wire
+/// so a code that is registered in `perennial_error_codes` always has a wire
 /// form in a feed event.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ErrorCodeText(String);

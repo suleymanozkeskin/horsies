@@ -26,7 +26,7 @@ use crate::operations::wire::run::wire_call_of;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{NoWaitOperation, RelayAnswerReader, RelayedCall};
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
 };
 
 /// The relayed call of the operation `operation`, which is its own request:
@@ -72,7 +72,7 @@ pub fn read_reply<A: ReadWire>(reply: WireReply) -> Result<A, Refusal> {
 
 /// Raises the defect of a reply that the child cannot read.
 fn unreadable() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::ChildHost),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::RelayedReplyUnreadable,

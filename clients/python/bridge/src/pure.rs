@@ -11,22 +11,22 @@
 )]
 
 use chrono::{DateTime, Utc};
-use horsies_core::check::BuilderAnswer;
-use horsies_core::client::ClientFamily;
-use horsies_core::client::{
+use perennial_core::check::BuilderAnswer;
+use perennial_core::client::ClientFamily;
+use perennial_core::client::{
     check_call_guards, CallForm, ConnectInputs, GuardFacts, HostLoopOnThread, PoolProfile,
 };
-use horsies_core::definitions::{
+use perennial_core::definitions::{
     fire_times_between, parse_schedule_pattern, FireTimesError, WorkflowForm,
 };
-use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
-use horsies_core::operations::reads::{ChangeSeen, ChangeToken};
-use horsies_core::ops_cli::{
+use perennial_core::operations::caller::{DeferredCallRecord, RunDefinition};
+use perennial_core::operations::reads::{ChangeSeen, ChangeToken};
+use perennial_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
     ResetInstallationError,
 };
-use horsies_core::refusal::{CoreComponent, DefectSubject, HorsiesDefect};
-use horsies_core::text_forms::{
+use perennial_core::refusal::{CoreComponent, DefectSubject, PerennialDefect};
+use perennial_core::text_forms::{
     key_of_text, runs_of_text, subtag_of_text, ChangeTokenText, ChildProcessIncidentIdText,
     FeedPositionText, FeedPositionWithin, LostCallKey, LostCallRuns, LostCallSubtag,
     PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError, WorkerIdText,
@@ -459,7 +459,7 @@ pub fn reset_installation_blocking(
             false => CallForm::Blocking(HostLoopOnThread::NoLoop),
         };
         if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), form) {
-            HorsiesDefect {
+            PerennialDefect {
                 subject: DefectSubject::Component(CoreComponent::ClientHandle),
                 cause,
             }

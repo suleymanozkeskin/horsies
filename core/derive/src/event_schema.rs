@@ -1,5 +1,5 @@
 //! `#[derive(EventSchema)]`: the wire codec and the schema of a type of
-//! the event contract (`horsies_core::events`), read from the type itself.
+//! the event contract (`perennial_core::events`), read from the type itself.
 //!
 //! - A struct of named fields is an event type. Its wire form is
 //!   `[tag, field, ...]`: the struct name, then each field in declaration
@@ -13,7 +13,7 @@
 //!   variant name. The derive implements `EventValue` and
 //!   `EventNamedValue`.
 //!
-//! Each field type implements `horsies_core::events::EventValue`. A field
+//! Each field type implements `perennial_core::events::EventValue`. A field
 //! with `#[event_schema(internal)]` is read only by the handler child: it is
 //! on the wire and on the class of the type, and it is not a field of the stable
 //! contract. A tuple struct, a tuple variant, a union and a generic type are
@@ -89,8 +89,8 @@ fn event_record(ident: &Ident, doc: &str, named: &FieldsNamed) -> syn::Result<To
     let names: Vec<&String> = fields.iter().map(|field| &field.name).collect();
     let bindings: Vec<&Ident> = fields.iter().map(|field| &field.binding).collect();
     Ok(quote! {
-        impl ::horsies_core::events::EventRecord for #ident {
-            const TYPE: ::horsies_core::events::EventType = ::horsies_core::events::EventType {
+        impl ::perennial_core::events::EventRecord for #ident {
+            const TYPE: ::perennial_core::events::EventType = ::perennial_core::events::EventType {
                 name: #name,
                 doc: #doc,
                 fields: &[#(#schemas,)*],
@@ -98,11 +98,11 @@ fn event_record(ident: &Ident, doc: &str, named: &FieldsNamed) -> syn::Result<To
 
             fn fields_to_wire(
                 &self,
-                items: &mut ::std::vec::Vec<::horsies_core::events::WireValue>,
-            ) -> ::std::result::Result<(), ::horsies_core::events::EncodeRefusal> {
+                items: &mut ::std::vec::Vec<::perennial_core::events::WireValue>,
+            ) -> ::std::result::Result<(), ::perennial_core::events::EncodeRefusal> {
                 #(
                     items.push(
-                        ::horsies_core::events::EventValue::to_wire(&self.#idents)
+                        ::perennial_core::events::EventValue::to_wire(&self.#idents)
                             .map_err(|refusal| refusal.inside(#names))?,
                     );
                 )*
@@ -110,16 +110,16 @@ fn event_record(ident: &Ident, doc: &str, named: &FieldsNamed) -> syn::Result<To
             }
 
             fn from_wire_fields(
-                fields: &[::horsies_core::events::WireValue],
-            ) -> ::std::result::Result<Self, ::horsies_core::events::DecodeRefusal> {
+                fields: &[::perennial_core::events::WireValue],
+            ) -> ::std::result::Result<Self, ::perennial_core::events::DecodeRefusal> {
                 let [#(#bindings,)*] = fields else {
                     return ::std::result::Result::Err(
-                        ::horsies_core::events::DecodeRefusal::item_count(#count, fields.len()),
+                        ::perennial_core::events::DecodeRefusal::item_count(#count, fields.len()),
                     );
                 };
                 ::std::result::Result::Ok(Self {
                     #(
-                        #idents: ::horsies_core::events::EventValue::from_wire(#bindings)
+                        #idents: ::perennial_core::events::EventValue::from_wire(#bindings)
                             .map_err(|refusal| refusal.inside(#names))?,
                     )*
                 })
@@ -145,39 +145,39 @@ fn choice(ident: &Ident, doc: &str, data: &DataEnum) -> syn::Result<TokenStream>
         &name,
         doc,
         quote! {
-            ::horsies_core::events::NamedShape::Choice {
+            ::perennial_core::events::NamedShape::Choice {
                 values: &[#(
-                    ::horsies_core::events::ChoiceValue { value: #values, doc: #docs },
+                    ::perennial_core::events::ChoiceValue { value: #values, doc: #docs },
                 )*],
             }
         },
     );
     Ok(quote! {
-        impl ::horsies_core::events::EventValue for #ident {
-            const FORM: ::horsies_core::events::ValueForm =
-                ::horsies_core::events::ValueForm::Named(#name);
+        impl ::perennial_core::events::EventValue for #ident {
+            const FORM: ::perennial_core::events::ValueForm =
+                ::perennial_core::events::ValueForm::Named(#name);
 
             fn to_wire(
                 &self,
             ) -> ::std::result::Result<
-                ::horsies_core::events::WireValue,
-                ::horsies_core::events::EncodeRefusal,
+                ::perennial_core::events::WireValue,
+                ::perennial_core::events::EncodeRefusal,
             > {
                 let value: &'static str = match self {
                     #(Self::#variant_idents => #values,)*
                 };
-                ::std::result::Result::Ok(::horsies_core::events::WireValue::String(
+                ::std::result::Result::Ok(::perennial_core::events::WireValue::String(
                     ::std::borrow::ToOwned::to_owned(value),
                 ))
             }
 
             fn from_wire(
-                wire: &::horsies_core::events::WireValue,
-            ) -> ::std::result::Result<Self, ::horsies_core::events::DecodeRefusal> {
-                match ::horsies_core::events::wire_text(wire)? {
+                wire: &::perennial_core::events::WireValue,
+            ) -> ::std::result::Result<Self, ::perennial_core::events::DecodeRefusal> {
+                match ::perennial_core::events::wire_text(wire)? {
                     #(#values => ::std::result::Result::Ok(Self::#variant_idents),)*
                     other => ::std::result::Result::Err(
-                        ::horsies_core::events::DecodeRefusal::unknown_name(#name, other),
+                        ::perennial_core::events::DecodeRefusal::unknown_name(#name, other),
                     ),
                 }
             }
@@ -216,7 +216,7 @@ fn variants(ident: &Ident, doc: &str, data: &DataEnum) -> syn::Result<TokenStrea
         let names: Vec<&String> = fields.iter().map(|field| &field.name).collect();
         let bindings: Vec<&Ident> = fields.iter().map(|field| &field.binding).collect();
         schemas.push(quote! {
-            ::horsies_core::events::VariantType {
+            ::perennial_core::events::VariantType {
                 tag: #tag,
                 type_name: #type_name,
                 doc: #variant_doc,
@@ -226,18 +226,18 @@ fn variants(ident: &Ident, doc: &str, data: &DataEnum) -> syn::Result<TokenStrea
         to_wire_arms.push(quote! {
             Self::#variant_ident { #(#idents,)* } => {
                 // Not `items`: a field of that name is bound in this arm.
-                let mut variant_wire_items: ::std::vec::Vec<::horsies_core::events::WireValue> =
+                let mut variant_wire_items: ::std::vec::Vec<::perennial_core::events::WireValue> =
                     ::std::vec::Vec::with_capacity(#count + 1);
-                variant_wire_items.push(::horsies_core::events::WireValue::String(
+                variant_wire_items.push(::perennial_core::events::WireValue::String(
                     ::std::borrow::ToOwned::to_owned(#tag),
                 ));
                 #(
                     variant_wire_items.push(
-                        ::horsies_core::events::EventValue::to_wire(#idents)
+                        ::perennial_core::events::EventValue::to_wire(#idents)
                             .map_err(|refusal| refusal.inside(#names).inside(#tag))?,
                     );
                 )*
-                ::std::result::Result::Ok(::horsies_core::events::WireValue::Array(
+                ::std::result::Result::Ok(::perennial_core::events::WireValue::Array(
                     variant_wire_items,
                 ))
             }
@@ -246,13 +246,13 @@ fn variants(ident: &Ident, doc: &str, data: &DataEnum) -> syn::Result<TokenStrea
             #tag => {
                 let [#(#bindings,)*] = fields else {
                     return ::std::result::Result::Err(
-                        ::horsies_core::events::DecodeRefusal::item_count(#count, fields.len())
+                        ::perennial_core::events::DecodeRefusal::item_count(#count, fields.len())
                             .inside(#tag),
                     );
                 };
                 ::std::result::Result::Ok(Self::#variant_ident {
                     #(
-                        #idents: ::horsies_core::events::EventValue::from_wire(#bindings)
+                        #idents: ::perennial_core::events::EventValue::from_wire(#bindings)
                             .map_err(|refusal| refusal.inside(#names).inside(#tag))?,
                     )*
                 })
@@ -264,21 +264,21 @@ fn variants(ident: &Ident, doc: &str, data: &DataEnum) -> syn::Result<TokenStrea
         &name,
         doc,
         quote! {
-            ::horsies_core::events::NamedShape::Variants {
+            ::perennial_core::events::NamedShape::Variants {
                 variants: &[#(#schemas,)*],
             }
         },
     );
     Ok(quote! {
-        impl ::horsies_core::events::EventValue for #ident {
-            const FORM: ::horsies_core::events::ValueForm =
-                ::horsies_core::events::ValueForm::Named(#name);
+        impl ::perennial_core::events::EventValue for #ident {
+            const FORM: ::perennial_core::events::ValueForm =
+                ::perennial_core::events::ValueForm::Named(#name);
 
             fn to_wire(
                 &self,
             ) -> ::std::result::Result<
-                ::horsies_core::events::WireValue,
-                ::horsies_core::events::EncodeRefusal,
+                ::perennial_core::events::WireValue,
+                ::perennial_core::events::EncodeRefusal,
             > {
                 match self {
                     #(#to_wire_arms)*
@@ -286,13 +286,13 @@ fn variants(ident: &Ident, doc: &str, data: &DataEnum) -> syn::Result<TokenStrea
             }
 
             fn from_wire(
-                wire: &::horsies_core::events::WireValue,
-            ) -> ::std::result::Result<Self, ::horsies_core::events::DecodeRefusal> {
-                let (tag, fields) = ::horsies_core::events::wire_variant(wire, #name)?;
+                wire: &::perennial_core::events::WireValue,
+            ) -> ::std::result::Result<Self, ::perennial_core::events::DecodeRefusal> {
+                let (tag, fields) = ::perennial_core::events::wire_variant(wire, #name)?;
                 match tag {
                     #(#from_wire_arms)*
                     other => ::std::result::Result::Err(
-                        ::horsies_core::events::DecodeRefusal::unknown_name(#name, other),
+                        ::perennial_core::events::DecodeRefusal::unknown_name(#name, other),
                     ),
                 }
             }
@@ -305,8 +305,8 @@ fn variants(ident: &Ident, doc: &str, data: &DataEnum) -> syn::Result<TokenStrea
 /// `impl EventNamedValue` with the given shape.
 fn named_impl(ident: &Ident, name: &str, doc: &str, shape: TokenStream) -> TokenStream {
     quote! {
-        impl ::horsies_core::events::EventNamedValue for #ident {
-            const NAMED: ::horsies_core::events::NamedType = ::horsies_core::events::NamedType {
+        impl ::perennial_core::events::EventNamedValue for #ident {
+            const NAMED: ::perennial_core::events::NamedType = ::perennial_core::events::NamedType {
                 name: #name,
                 doc: #doc,
                 shape: #shape,
@@ -326,17 +326,17 @@ fn field_parts(named: &FieldsNamed) -> syn::Result<Vec<FieldParts<'_>>> {
         let doc = doc_text(&field.attrs);
         let field_type = &field.ty;
         let access = match field_access(&field.attrs)? {
-            Access::Public => quote!(::horsies_core::events::FieldAccess::Public),
-            Access::Internal => quote!(::horsies_core::events::FieldAccess::Internal),
+            Access::Public => quote!(::perennial_core::events::FieldAccess::Public),
+            Access::Internal => quote!(::perennial_core::events::FieldAccess::Internal),
         };
         parts.push(FieldParts {
             ident,
             binding: format_ident!("wire_{}", name),
             schema: quote! {
-                ::horsies_core::events::EventField {
+                ::perennial_core::events::EventField {
                     name: #name,
                     doc: #doc,
-                    form: <#field_type as ::horsies_core::events::EventValue>::FORM,
+                    form: <#field_type as ::perennial_core::events::EventValue>::FORM,
                     access: #access,
                 }
             },
@@ -405,7 +405,7 @@ mod tests {
             }
         })
         .expect("the derive accepts the struct");
-        assert!(text.contains("impl::horsies_core::events::EventRecordforTaskClaimed"));
+        assert!(text.contains("impl::perennial_core::events::EventRecordforTaskClaimed"));
         assert!(text.contains("name:\"TaskClaimed\",doc:\"Ataskwasclaimed.\""));
         let at = text
             .find("name:\"at\"")
@@ -416,7 +416,7 @@ mod tests {
         assert!(at < task_id);
         assert!(text.contains("let[wire_at,wire_task_id,]=fieldselse"));
         assert!(text.contains("DecodeRefusal::item_count(2usize,fields.len())"));
-        assert!(text.contains("access:::horsies_core::events::FieldAccess::Public"));
+        assert!(text.contains("access:::perennial_core::events::FieldAccess::Public"));
     }
 
     #[test]
@@ -465,7 +465,7 @@ mod tests {
             }
         })
         .expect("the derive accepts the enum");
-        assert!(text.contains("access:::horsies_core::events::FieldAccess::Internal"));
+        assert!(text.contains("access:::perennial_core::events::FieldAccess::Internal"));
     }
 
     #[test]

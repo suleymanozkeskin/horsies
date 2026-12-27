@@ -9,20 +9,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, HeldAnswer, KeyedRerunOutcome, KeyedSendOutcome, Once, Origin, OutboxInstallOutcome,
     PageRequest, RerunHeld, RunFilter, RunId, RunSummary, SendHeld, WaitError,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, wait_until};
-use horsies_e2e::invariants::{self, BodyKey, EffectSet, body_key, completed_text, origin_text};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::rerun_desk::{
+use perennial_e2e::harness::{Scenario, live_worker_id, wait_until};
+use perennial_e2e::invariants::{self, BodyKey, EffectSet, body_key, completed_text, origin_text};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::rerun_desk::{
     self as program, APP_DATABASE_URL_VARIABLE, Paid, PayOutRef, PayoutIn, PayoutRefused,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::wrk_txn_helpers::{answer_of, wait_for_task_end};
-use horsies_program_test_support::database::ScratchDatabase;
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::wrk_txn_helpers::{answer_of, wait_for_task_end};
+use perennial_program_test_support::database::ScratchDatabase;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const REFERENCE: &str = "p1";
@@ -54,14 +54,14 @@ async fn app_scalar(app_url: &str, sql: &str) -> i64 {
 }
 
 async fn outbox_count(app_url: &str) -> i64 {
-    app_scalar(app_url, "SELECT count(*) FROM public.horsies_app_outbox").await
+    app_scalar(app_url, "SELECT count(*) FROM public.perennial_app_outbox").await
 }
 
 /// One application transaction on the app database: the payout row and a held keyed send of `pay_out`.
 async fn commit_send(
     app: &Client,
     app_url: &str,
-) -> SendHeld<PayOutRef, horsies::HeldKeyedSend<PayOutRef>> {
+) -> SendHeld<PayOutRef, perennial::HeldKeyedSend<PayOutRef>> {
     let (mut pg_client, connection) = tokio_postgres::connect(app_url, tokio_postgres::NoTls)
         .await
         .expect("connect to the app database");
@@ -74,7 +74,7 @@ async fn commit_send(
         .expect("begin the send transaction");
     let held = {
         let mut tx = app.transaction_in(&mut pg_tx, program::PAYOUTS_DATABASE);
-        let _rows = horsies::CallerConnection::execute(
+        let _rows = perennial::CallerConnection::execute(
             tx.connection(),
             "INSERT INTO e2e_payouts (ref) VALUES ($1)",
             &[REFERENCE],
@@ -97,7 +97,7 @@ async fn commit_rerun(
     app: &Client,
     app_url: &str,
     source: &PayOutRef,
-) -> RerunHeld<PayOutRef, horsies::HeldKeyedRerun<PayOutRef>> {
+) -> RerunHeld<PayOutRef, perennial::HeldKeyedRerun<PayOutRef>> {
     let (mut pg_client, connection) = tokio_postgres::connect(app_url, tokio_postgres::NoTls)
         .await
         .expect("connect to the app database");
@@ -270,7 +270,7 @@ async fn scenario_after_install(
     assert!(repeats.is_empty(), "repeats: {repeats:?}");
 
     // outcome_everywhere, last surface: an app made after the end reads the same outcome of every run.
-    let fresh = horsies_e2e::harness::producer(program::definitions(mode), url)
+    let fresh = perennial_e2e::harness::producer(program::definitions(mode), url)
         .expect("the fresh producer");
     assert_eq!(
         invariants::read_text(&fresh, &rerun.run).await,
@@ -320,7 +320,7 @@ async fn scenario(mode: Mode) {
     let selection = Selection::standard(Program::RerunDesk, mode);
     let app = program::producer_with_app_database(mode, &url, &app_url).expect("the producer");
 
-    // A short worker with no app database installs the horsies schema (and opens today's id range), so the
+    // A short worker with no app database installs the Perennial schema (and opens today's id range), so the
     // application can install the outbox table before its worker starts.
     let setup = scenario
         .workers

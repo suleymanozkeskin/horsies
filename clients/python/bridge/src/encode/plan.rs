@@ -18,9 +18,9 @@ use super::text::preescape_key_prefix;
 pub(super) type NodeId = usize;
 
 /// Cached Python class references and cold-path fallback helpers registered
-/// once from `horsies.core.codec`. Held via `Arc` inside every `TypePlan`
+/// once from `perennial.core.codec`. Held via `Arc` inside every `TypePlan`
 /// (zero globals, zero locks).
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct CodecHelpers {
     // Standard Python types
     pub(super) py_datetime: Py<PyAny>,
@@ -35,7 +35,7 @@ pub struct CodecHelpers {
     pub(super) py_is_dataclass: Py<PyAny>,
     pub(super) py_dataclasses_fields: Py<PyAny>,
     pub(super) py_pydantic_base_model: Option<Py<PyAny>>,
-    // Horsies wire classes
+    // Perennial wire classes
     pub(super) py_encoded_value: Py<PyAny>,
     pub(super) py_placeholder: Py<PyAny>,
     pub(super) py_task_run_id: Py<PyAny>,
@@ -201,7 +201,7 @@ impl CodecHelpers {
     }
 }
 
-/// Which opaque horsies ID/token class a node represents.
+/// Which opaque Perennial ID/token class a node represents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OpaqueIdKind {
     TaskRunId,
@@ -509,11 +509,11 @@ pub(super) enum PlanNode {
     },
 }
 
-/// Immutable compiled type plan exposed to Python as `horsies._core.TypePlan`.
+/// Immutable compiled type plan exposed to Python as `perennial._core.TypePlan`.
 ///
 /// Strictly `frozen`: holds zero locks; safe to share across threads and
 /// re-entrant user callbacks.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct TypePlan {
     pub(super) nodes: Arc<Vec<PlanNode>>,
     pub(super) root: NodeId,
@@ -572,7 +572,7 @@ impl TypePlan {
         value: &Bound<'py, PyAny>,
         limit: Option<usize>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let bound = limit.unwrap_or(horsies_core::values::STORED_VALUE_MAXIMUM);
+        let bound = limit.unwrap_or(perennial_core::values::STORED_VALUE_MAXIMUM);
         super::walk_encode::encode_one_shot_bytes(py, self, value, bound)
     }
 
@@ -587,7 +587,7 @@ impl TypePlan {
         limit: Option<usize>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let default_bound =
-            usize::try_from(horsies_core::host::MAX_RESULT_VALUE_BYTES).unwrap_or(usize::MAX);
+            usize::try_from(perennial_core::host::MAX_RESULT_VALUE_BYTES).unwrap_or(usize::MAX);
         let bound = limit.unwrap_or(default_bound);
         super::walk_encode::encode_one_shot_output(py, self, value, bound)
     }
@@ -603,9 +603,9 @@ impl TypePlan {
         depth: usize,
     ) -> PyResult<super::walk_encode::EncodeStepper> {
         let default_bound = if as_output {
-            usize::try_from(horsies_core::host::MAX_RESULT_VALUE_BYTES).unwrap_or(usize::MAX)
+            usize::try_from(perennial_core::host::MAX_RESULT_VALUE_BYTES).unwrap_or(usize::MAX)
         } else {
-            horsies_core::values::STORED_VALUE_MAXIMUM
+            perennial_core::values::STORED_VALUE_MAXIMUM
         };
         let bound = limit.unwrap_or(default_bound);
         super::walk_encode::EncodeStepper::start(py, self, value, bound, as_output, depth)

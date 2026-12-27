@@ -37,7 +37,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use horsies_core::telemetry::logs::logger_name;
+use perennial_core::telemetry::logs::logger_name;
 use proc_macro2::{Delimiter, LexError, Spacing, TokenStream, TokenTree};
 
 /// The deepest directory level under `src/` that the file walk enters.
@@ -1117,16 +1117,16 @@ fn every_named_target_of_an_event_of_the_core_is_a_logger_of_the_clients() {
 
 /// One event per line from line 5 to line 12: the first three reach a logger.
 const TARGET_FORMS: &str = r#"
-const KNOWN: &str = "horsies.worker";
-const UNKNOWN: &str = "horsies::worker::boot";
+const KNOWN: &str = "perennial.worker";
+const UNKNOWN: &str = "perennial::worker::boot";
 fn forms() {
     tracing::info!("the target is the module path");
-    tracing::info!(target: "horsies.sql", "a logger");
+    tracing::info!(target: "perennial.sql", "a logger");
     tracing::info!(target: crate::KNOWN, "a constant of a logger");
-    tracing::info!(target: "horsies.progress", "no logger has this name");
+    tracing::info!(target: "perennial.progress", "no logger has this name");
     tracing::info!(target: UNKNOWN, "a constant of another text");
     tracing::info!(target: names::ABSENT, "a constant with no text here");
-    tracing::info!(target: concat!("horsies", ".sql"), "a form the scan does not read");
+    tracing::info!(target: concat!("perennial", ".sql"), "a form the scan does not read");
     tracing::event!(target: "other", tracing::Level::WARN, "no logger has this name");
 }
 "#;

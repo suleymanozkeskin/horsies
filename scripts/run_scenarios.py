@@ -10,8 +10,8 @@ run beside each other. The list of files comes from the folder of the scenarios.
 K-th on, so N parts run each file once. The exit code is 1 when a file failed, passed its time limit or passed no test, and
 also when the part holds no file.
 
-Needs: HORSIES_TEST_DATABASE_URL; the built client (Python: the installed extension; TypeScript: the addon of
-HORSIES_NATIVE_ADDON_PATH; Rust: this script builds the test programs of the part).
+Needs: PERENNIAL_TEST_DATABASE_URL; the built client (Python: the installed extension; TypeScript: the addon of
+PERENNIAL_NATIVE_ADDON_PATH; Rust: this script builds the test programs of the part).
 """
 
 from __future__ import annotations
@@ -152,7 +152,7 @@ def passed_tests(output: str) -> int:
 def run_file(file: ScenarioFile, slot: int, prefix: str, logs: pathlib.Path) -> Ended:
     """Run `file`. Its databases have a prefix of their own, so no other file sees or drops them."""
     log = logs / f'{file.name}.log'
-    environment = os.environ | {'HORSIES_TEST_DATABASE_PREFIX': f'{prefix}{slot}_'}
+    environment = os.environ | {'PERENNIAL_TEST_DATABASE_PREFIX': f'{prefix}{slot}_'}
     began = time.monotonic()
     with open(log, 'w', encoding='utf-8') as handle:
         process = subprocess.Popen(
@@ -195,7 +195,7 @@ def main() -> int:
         return 1
     logs = arguments.logs / arguments.client
     logs.mkdir(parents=True, exist_ok=True)
-    prefix = f'horsies_sc{arguments.client[0]}{part.number}x'
+    prefix = f'perennial_sc{arguments.client[0]}{part.number}x'
     red: list[Ended] = []
     began = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(arguments.at_once) as pool:

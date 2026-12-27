@@ -10,8 +10,8 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -28,7 +28,7 @@ const RETENTION_CHECK_BOUND = H.Duration.seconds(90);
 // The default retention of the public promise (spec/model/definitions.toml, `default_retention`).
 const DEFAULT_PERIOD_DAYS = 7;
 
-// `horsies_retention_classes.kind` of a class with a period (forever is 2).
+// `perennial_retention_classes.kind` of a class with a period (forever is 2).
 const PERIOD_CLASS_KIND = 1;
 
 // The ranges of one pass detach and drop one after the other; this is far above the time of the few ranges of the test.
@@ -65,7 +65,7 @@ async function withClient<T>(url: string, body: (client: Client) => Promise<T>):
 
 async function classOf(url: string, table: string, runUuid: string): Promise<number> {
   return await withClient(url, async (client) => {
-    const row = await client.query(`SELECT retention_class_id FROM horsies.${table} WHERE id = $1`, [runUuid]);
+    const row = await client.query(`SELECT retention_class_id FROM perennial.${table} WHERE id = $1`, [runUuid]);
 
     assert.ok(row.rows.length > 0, `${table} ${runUuid}`);
 
@@ -78,7 +78,7 @@ async function rangeOf(url: string, table: string, runUuid: string): Promise<rea
 
   return await withClient(url, async (client) => {
     const row = await client.query(
-      "SELECT range_id FROM horsies.horsies_partition_ranges "
+      "SELECT range_id FROM perennial.perennial_partition_ranges "
         + "WHERE retention_class_id = $1 AND lower_id <= $2::uuid AND $2::uuid < upper_id",
       [classId, runUuid],
     );
@@ -92,7 +92,7 @@ async function rangeOf(url: string, table: string, runUuid: string): Promise<rea
 async function rangeState(url: string, rangeId: number): Promise<readonly [number, boolean]> {
   return await withClient(url, async (client) => {
     const row = await client.query(
-      "SELECT state, purged_at IS NOT NULL AS purged FROM horsies.horsies_partition_ranges WHERE range_id = $1",
+      "SELECT state, purged_at IS NOT NULL AS purged FROM perennial.perennial_partition_ranges WHERE range_id = $1",
       [rangeId],
     );
 
@@ -107,10 +107,10 @@ async function rangeState(url: string, rangeId: number): Promise<readonly [numbe
 async function rangeFacts(url: string, rangeId: number): Promise<string> {
   return await withClient(url, async (client) => {
     const row = await client.query(
-      "SELECT r.retention_class_id, c.period_days, r.state, horsies.horsies_uuid_time(r.lower_id)::text AS lower_at,"
-        + " horsies.horsies_uuid_time(r.upper_id)::text AS upper_at, r.closed_at::text, r.purged_at::text,"
-        + " r.dropped_at::text, horsies.horsies_now()::text AS database_time"
-        + " FROM horsies.horsies_partition_ranges r JOIN horsies.horsies_retention_classes c USING (retention_class_id)"
+      "SELECT r.retention_class_id, c.period_days, r.state, perennial.perennial_uuid_time(r.lower_id)::text AS lower_at,"
+        + " perennial.perennial_uuid_time(r.upper_id)::text AS upper_at, r.closed_at::text, r.purged_at::text,"
+        + " r.dropped_at::text, perennial.perennial_now()::text AS database_time"
+        + " FROM perennial.perennial_partition_ranges r JOIN perennial.perennial_retention_classes c USING (retention_class_id)"
         + " WHERE r.range_id = $1",
       [rangeId],
     );
@@ -123,7 +123,7 @@ async function rangeFacts(url: string, rangeId: number): Promise<string> {
 
 async function rowsOf(url: string, table: string, runUuid: string): Promise<number> {
   return await withClient(url, async (client) => {
-    const row = await client.query(`SELECT count(*)::int AS n FROM horsies.${table} WHERE id = $1`, [runUuid]);
+    const row = await client.query(`SELECT count(*)::int AS n FROM perennial.${table} WHERE id = $1`, [runUuid]);
 
     assert.ok(row.rows.length > 0, table);
 
@@ -137,7 +137,7 @@ async function leafNames(url: string, pattern: string): Promise<Set<string>> {
       "SELECT c.relname FROM pg_inherits i "
         + "JOIN pg_class c ON c.oid = i.inhrelid "
         + "JOIN pg_namespace n ON n.oid = c.relnamespace "
-        + "WHERE n.nspname = 'horsies' AND c.relname LIKE $1",
+        + "WHERE n.nspname = 'perennial' AND c.relname LIKE $1",
       [pattern],
     );
 
@@ -147,7 +147,7 @@ async function leafNames(url: string, pattern: string): Promise<Set<string>> {
 
 async function leafOfRow(url: string, table: string, runUuid: string): Promise<string> {
   return await withClient(url, async (client) => {
-    const row = await client.query(`SELECT tableoid::regclass::text AS name FROM horsies.${table} WHERE id = $1`, [runUuid]);
+    const row = await client.query(`SELECT tableoid::regclass::text AS name FROM perennial.${table} WHERE id = $1`, [runUuid]);
 
     assert.ok(row.rows.length > 0, table);
     const name = String((row.rows[0] as { readonly name: unknown }).name);
@@ -162,7 +162,7 @@ async function detachPending(url: string, leafName: string): Promise<boolean> {
       "SELECT coalesce(bool_or(i.inhdetachpending), false) AS pending FROM pg_inherits i "
         + "JOIN pg_class c ON c.oid = i.inhrelid "
         + "JOIN pg_namespace n ON n.oid = c.relnamespace "
-        + "WHERE n.nspname = 'horsies' AND c.relname = $1",
+        + "WHERE n.nspname = 'perennial' AND c.relname = $1",
       [leafName],
     );
 
@@ -175,7 +175,7 @@ async function detachPending(url: string, leafName: string): Promise<boolean> {
 async function retentionRows(url: string, classId: number): Promise<readonly [number, number | null]> {
   return await withClient(url, async (client) => {
     const row = await client.query(
-      "SELECT kind, period_days FROM horsies.horsies_retention_classes WHERE retention_class_id = $1",
+      "SELECT kind, period_days FROM perennial.perennial_retention_classes WHERE retention_class_id = $1",
       [classId],
     );
 
@@ -189,7 +189,7 @@ async function retentionRows(url: string, classId: number): Promise<readonly [nu
 async function foreverRangeCount(url: string, classId: number): Promise<number> {
   return await withClient(url, async (client) => {
     const row = await client.query(
-      "SELECT count(*)::int AS n FROM horsies.horsies_partition_ranges WHERE retention_class_id = $1",
+      "SELECT count(*)::int AS n FROM perennial.perennial_partition_ranges WHERE retention_class_id = $1",
       [classId],
     );
 
@@ -208,14 +208,14 @@ async function waitingDetaches(url: string): Promise<DetachRequest[]> {
   return await withClient(url, async (client) => {
     const rows = await client.query(
       "SELECT a.pid, a.query_start::text AS started, a.query FROM pg_stat_activity a "
-        + "WHERE a.datname = current_database() AND a.query LIKE '%horsies_task_runs_c%DETACH PARTITION%' "
+        + "WHERE a.datname = current_database() AND a.query LIKE '%perennial_task_runs_c%DETACH PARTITION%' "
         + "AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid AND NOT l.granted)",
     );
 
     const found: DetachRequest[] = [];
 
     for (const row of rows.rows as { readonly pid: unknown; readonly started: unknown; readonly query: unknown }[]) {
-      const parent = /horsies_task_runs_c(\d+) DETACH PARTITION/.exec(String(row.query));
+      const parent = /perennial_task_runs_c(\d+) DETACH PARTITION/.exec(String(row.query));
 
       if (parent !== null) {
         found.push({ key: `${String(row.pid)} ${String(row.started)}`, classId: Number(parent[1]) });
@@ -236,7 +236,7 @@ async function readTaskRunsUnderALockTimeout(url: string): Promise<number | stri
     await client.query(`SET lock_timeout = '${READER_LOCK_TIMEOUT}'`);
 
     try {
-      const row = await client.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs");
+      const row = await client.query("SELECT count(*)::int AS n FROM perennial.perennial_task_runs");
 
       return Number((row.rows[0] as { readonly n: unknown }).n);
     } catch (refused) {
@@ -256,7 +256,7 @@ async function sleep(milliseconds: number): Promise<void> {
 
 /** Send the quick task `afterMs` after this call, and give the time from the send to the end of its run. */
 async function sendToEnd(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   label: string,
   retention: H.Retention,
@@ -280,7 +280,7 @@ async function sendToEnd(
 }
 
 /** Open the gate of the probe body, and give the time from the gate to the end of its run. */
-async function openProbeToEnd(app: H.Horsies, url: string, probeRun: H.TaskRunRef<RetIn, RetOut, never>): Promise<number> {
+async function openProbeToEnd(app: H.Perennial, url: string, probeRun: H.TaskRunRef<RetIn, RetOut, never>): Promise<number> {
   const began = performance.now();
 
   await ledger.openGate(url, "ret01_probe");
@@ -308,7 +308,7 @@ class ReaderHold {
     await connection.connect();
     await connection.query("SET idle_in_transaction_session_timeout = '0'");
     await connection.query("BEGIN");
-    await connection.query(`SELECT count(*) FROM horsies.${table}`);
+    await connection.query(`SELECT count(*) FROM perennial.${table}`);
 
     return new ReaderHold(connection);
   }
@@ -495,24 +495,24 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
       const parentUuid = workflowRunIdToUuid(parentRun.id);
       const childUuid = workflowRunIdToUuid(heldChild.id);
 
-      const taskLeaf = await leafOfRow(url, "horsies_task_runs", shortUuid);
-      const [taskClass, taskRange] = await rangeOf(url, "horsies_task_runs", shortUuid);
-      const [keyedClass, keyedRange] = await rangeOf(url, "horsies_workflow_runs", keyedUuid);
-      const [familyClass, familyRange] = await rangeOf(url, "horsies_workflow_runs", parentUuid);
-      const [childClass, childRange] = await rangeOf(url, "horsies_workflow_runs", childUuid);
-      const foreverClass = await classOf(url, "horsies_task_runs", foreverUuid);
+      const taskLeaf = await leafOfRow(url, "perennial_task_runs", shortUuid);
+      const [taskClass, taskRange] = await rangeOf(url, "perennial_task_runs", shortUuid);
+      const [keyedClass, keyedRange] = await rangeOf(url, "perennial_workflow_runs", keyedUuid);
+      const [familyClass, familyRange] = await rangeOf(url, "perennial_workflow_runs", parentUuid);
+      const [childClass, childRange] = await rangeOf(url, "perennial_workflow_runs", childUuid);
+      const foreverClass = await classOf(url, "perennial_task_runs", foreverUuid);
 
       const loneUuid = workflowRunIdToUuid(loneRun.id);
       const keyedTaskUuid = taskRunIdToUuid(keyedTaskRun.id);
 
-      assert.deepEqual(await rangeOf(url, "horsies_task_runs", keyedTaskUuid), [taskClass, taskRange]);
-      assert.deepEqual(await rangeOf(url, "horsies_workflow_runs", loneUuid), [familyClass, familyRange]);
+      assert.deepEqual(await rangeOf(url, "perennial_task_runs", keyedTaskUuid), [taskClass, taskRange]);
+      assert.deepEqual(await rangeOf(url, "perennial_workflow_runs", loneUuid), [familyClass, familyRange]);
       // guarantee: H9
       assert.ok(childClass === familyClass && childRange === familyRange, `${String(familyRange)} ${String(childRange)}`);
       assert.deepEqual(await retentionRows(url, familyClass), [1, 1]);
       assert.deepEqual(await retentionRows(url, keyedClass), [1, 2]);
       assert.deepEqual(await retentionRows(url, foreverClass), [2, null]);
-      assert.ok((await leafNames(url, `horsies_task_runs_c${String(taskClass)}_%`)).has(taskLeaf), taskLeaf);
+      assert.ok((await leafNames(url, `perennial_task_runs_c${String(taskClass)}_%`)).has(taskLeaf), taskLeaf);
 
       const advanced = await rt.clock.advance(H.Duration.days(2));
 
@@ -547,7 +547,7 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
       // guarantee: H3
       assert.ok(pinned.detail.includes("the oldest open run that pins one is"), JSON.stringify(pinned));
 
-      const reader = await ReaderHold.open(url, "horsies_task_runs");
+      const reader = await ReaderHold.open(url, "perennial_task_runs");
 
       try {
         const advancedMore = await rt.clock.advance(H.Duration.days(15));
@@ -617,14 +617,14 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
 
       // The purge of the pinned workflow leaf removes the ended tree without a child, row by row. The tree of the
       // parent has an open child, so its ended root stays past its period.
-      await harness.waitUntil(() => rowGone(url, "horsies_workflow_runs", loneUuid), {
+      await harness.waitUntil(() => rowGone(url, "perennial_workflow_runs", loneUuid), {
         bound: PURGE_BOUND,
         what: "the ended lone run purged from the pinned leaf",
       });
       // guarantee: H1
-      assert.equal(await rowsOf(url, "horsies_workflow_runs", loneUuid), 0, "the ended lone run is in the pinned leaf");
+      assert.equal(await rowsOf(url, "perennial_workflow_runs", loneUuid), 0, "the ended lone run is in the pinned leaf");
       // guarantee: H9
-      assert.equal(await rowsOf(url, "horsies_workflow_runs", parentUuid), 1, "the parent of an open child was purged");
+      assert.equal(await rowsOf(url, "perennial_workflow_runs", parentUuid), 1, "the parent of an open child was purged");
       const parentState = await app.state(parentRun);
 
       assert.equal(parentState.kind, "FOUND", JSON.stringify(parentState));
@@ -662,14 +662,14 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
       });
       assert.equal((await rangeState(url, familyRange))[0], 2, JSON.stringify(await rangeState(url, familyRange)));
 
-      assert.equal(await rowsOf(url, "horsies_task_runs", shortUuid), 0);
+      assert.equal(await rowsOf(url, "perennial_task_runs", shortUuid), 0);
       // guarantee: H1
-      assert.ok(!(await leafNames(url, `horsies_task_runs_c${String(taskClass)}_%`)).has(taskLeaf), taskLeaf);
-      assert.equal(await rowsOf(url, "horsies_task_runs", foreverUuid), 1);
+      assert.ok(!(await leafNames(url, `perennial_task_runs_c${String(taskClass)}_%`)).has(taskLeaf), taskLeaf);
+      assert.equal(await rowsOf(url, "perennial_task_runs", foreverUuid), 1);
       assert.equal(await foreverRangeCount(url, foreverClass), 0);
       // guarantee: H14
-      assert.equal(await rowsOf(url, "horsies_task_runs", foreverUuid), 1);
-      assert.equal(await rowsOf(url, "horsies_workflow_runs", keyedUuid), 0);
+      assert.equal(await rowsOf(url, "perennial_task_runs", foreverUuid), 1);
+      assert.equal(await rowsOf(url, "perennial_workflow_runs", keyedUuid), 0);
 
       const replay = await harness.whenRangeOpen(() =>
         app.startKeyed(prog.keyedFlow, { label: "keyed" }, { key: when })
@@ -683,7 +683,7 @@ test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class
       );
 
       // The same for a keyed task send: the task record left history with its leaf.
-      assert.equal(await rowsOf(url, "horsies_task_runs", keyedTaskUuid), 0);
+      assert.equal(await rowsOf(url, "perennial_task_runs", keyedTaskUuid), 0);
 
       const taskReplay = await harness.whenRangeOpen(() =>
         app.sendKeyed(prog.keyedTask, { label: "keyed-task" }, { key: taskWhen })
@@ -792,15 +792,15 @@ test("ret_01_each_record_lives_its_class_period_after_its_range_closes_and_a_for
       const foreverUuid = taskRunIdToUuid(foreverRun.id);
       const flowUuid = workflowRunIdToUuid(flowRun.id);
       // An unset retention takes a class with a period, not forever.
-      const defaultClass = await classOf(url, "horsies_task_runs", defaultUuid);
+      const defaultClass = await classOf(url, "perennial_task_runs", defaultUuid);
 
       // guarantee: H14
       assert.equal((await retentionRows(url, defaultClass))[0], PERIOD_CLASS_KIND, "an unset retention is not a period class");
-      const [, defaultRange] = await rangeOf(url, "horsies_task_runs", defaultUuid);
-      const [, twoDayRange] = await rangeOf(url, "horsies_task_runs", taskRunIdToUuid(twoDayRun.id));
-      const [, monthRange] = await rangeOf(url, "horsies_task_runs", monthUuid);
-      const [, twentyFiveDayRange] = await rangeOf(url, "horsies_task_runs", taskRunIdToUuid(twentyFiveDayRun.id));
-      const [, flowRange] = await rangeOf(url, "horsies_workflow_runs", flowUuid);
+      const [, defaultRange] = await rangeOf(url, "perennial_task_runs", defaultUuid);
+      const [, twoDayRange] = await rangeOf(url, "perennial_task_runs", taskRunIdToUuid(twoDayRun.id));
+      const [, monthRange] = await rangeOf(url, "perennial_task_runs", monthUuid);
+      const [, twentyFiveDayRange] = await rangeOf(url, "perennial_task_runs", taskRunIdToUuid(twentyFiveDayRun.id));
+      const [, flowRange] = await rangeOf(url, "perennial_workflow_runs", flowUuid);
 
       const liveWorker = workers.start(PERIODS_LOCATOR, { name: "w1" });
 
@@ -830,7 +830,7 @@ test("ret_01_each_record_lives_its_class_period_after_its_range_closes_and_a_for
       await dropPassDropped(url, twoDayRange, "the 2-day range dropped");
       // guarantee: H1
       assert.equal(
-        await rowsOf(url, "horsies_task_runs", defaultUuid),
+        await rowsOf(url, "perennial_task_runs", defaultUuid),
         1,
         `the default record left inside 7 days: ${await rangeFacts(url, defaultRange)}`,
       );
@@ -843,32 +843,32 @@ test("ret_01_each_record_lives_its_class_period_after_its_range_closes_and_a_for
       });
       // guarantee: H1
       assert.equal(
-        await rowsOf(url, "horsies_task_runs", defaultUuid),
+        await rowsOf(url, "perennial_task_runs", defaultUuid),
         0,
         `the default record is there after 7 days: ${await rangeFacts(url, defaultRange)}`,
       );
       // guarantee: H14
-      assert.equal(await rowsOf(url, "horsies_task_runs", foreverUuid), 1, "the forever record left");
+      assert.equal(await rowsOf(url, "perennial_task_runs", foreverUuid), 1, "the forever record left");
 
       // Age 29, 26 days after the close: the 25-day range drops. The 30-day task and workflow records are inside theirs.
       await advance(18);
       await dropPassDropped(url, twentyFiveDayRange, "the 25-day range dropped");
       // guarantee: H1
       assert.equal(
-        await rowsOf(url, "horsies_task_runs", monthUuid),
+        await rowsOf(url, "perennial_task_runs", monthUuid),
         1,
         `a 30-day task record left inside 30 days: ${await rangeFacts(url, monthRange)}`,
       );
       assert.equal((await rangeState(url, monthRange))[0], 2, await rangeFacts(url, monthRange));
       // guarantee: H9
       assert.equal(
-        await rowsOf(url, "horsies_workflow_runs", flowUuid),
+        await rowsOf(url, "perennial_workflow_runs", flowUuid),
         1,
         `a 30-day workflow run left inside 30 days: ${await rangeFacts(url, flowRange)}`,
       );
       assert.equal((await rangeState(url, flowRange))[0], 2, await rangeFacts(url, flowRange));
       // guarantee: H14
-      assert.equal(await rowsOf(url, "horsies_task_runs", foreverUuid), 1, "the forever record left");
+      assert.equal(await rowsOf(url, "perennial_task_runs", foreverUuid), 1, "the forever record left");
       // The record of the unset retention had the default class of 7 days.
       assert.deepEqual(await retentionRows(url, defaultClass), [PERIOD_CLASS_KIND, DEFAULT_PERIOD_DAYS]);
 

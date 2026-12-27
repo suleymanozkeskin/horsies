@@ -13,8 +13,8 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, NoError, RunStop, Signal, StopRequestAnswer,
@@ -169,7 +169,7 @@ macro_rules! async_program {
 
             pub struct Slow;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Slow {
                 const NAME: &'static str = "dur03_slow";
                 type Input = Label;
@@ -189,7 +189,7 @@ macro_rules! async_program {
 
             pub struct Follow;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Follow {
                 const NAME: &'static str = "dur03_follow";
                 type Input = Label;
@@ -209,7 +209,7 @@ macro_rules! async_program {
 
             pub struct Race;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Race {
                 const NAME: &'static str = "dur03_race";
                 const VERSION: u16 = 1;
@@ -257,7 +257,7 @@ pub mod shared_thread {
 
     pub struct Slow;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Slow {
         const NAME: &'static str = "dur03_slow";
         type Input = Label;
@@ -289,7 +289,7 @@ pub mod shared_thread {
 
     pub struct Follow;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Follow {
         const NAME: &'static str = "dur03_follow";
         type Input = Label;
@@ -309,7 +309,7 @@ pub mod shared_thread {
 
     pub struct Race;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Race {
         const NAME: &'static str = "dur03_race";
         const VERSION: u16 = 1;

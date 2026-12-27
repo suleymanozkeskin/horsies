@@ -75,7 +75,7 @@ async fn facts_of(h: &GraphTestHarness, run: Uuid) -> ChangeFacts {
     let client = crate::test_support::connect(h.db.url()).await;
     let seq: i32 = client
         .query_one(
-            "SELECT state_change_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state_change_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -83,7 +83,7 @@ async fn facts_of(h: &GraphTestHarness, run: Uuid) -> ChangeFacts {
         .get(0);
     let owed: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox \
+            "SELECT count(*) FROM perennial.perennial_notice_outbox \
              WHERE channel = 'run_change' AND payload = $1",
             &[&run.to_string()],
         )
@@ -109,10 +109,10 @@ pub(super) async fn send_parent_command(h: &GraphTestHarness, run: Uuid, command
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+            "INSERT INTO perennial.perennial_workflow_run_inbox ( \
                  workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
                  kind, outcome_kind, command, fact_kind, ending_task_policy \
-             ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
+             ) VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, NULL, NULL, \
                  4::smallint, NULL, $2, NULL, NULL)",
             &[&run, &command],
         )
@@ -120,12 +120,12 @@ pub(super) async fn send_parent_command(h: &GraphTestHarness, run: Uuid, command
         .expect("write the parent command");
     client
         .execute(
-            "SELECT horsies.horsies_arm_wake_up(w.id, w.retention_class_id, r.route_id, \
-                 50::smallint, horsies.horsies_now()) \
-             FROM horsies.horsies_workflow_runs w \
-             JOIN horsies.horsies_workflow_versions v \
+            "SELECT perennial.perennial_arm_wake_up(w.id, w.retention_class_id, r.route_id, \
+                 50::smallint, perennial.perennial_now()) \
+             FROM perennial.perennial_workflow_runs w \
+             JOIN perennial.perennial_workflow_versions v \
                ON v.workflow_version_id = w.workflow_version_id \
-             JOIN horsies.horsies_claim_routes r \
+             JOIN perennial.perennial_claim_routes r \
                ON r.kind = 2 AND r.workflow_version_id = v.workflow_version_id \
               AND r.queue_id = v.wake_up_queue_id \
              WHERE w.id = $1 \
@@ -141,8 +141,8 @@ async fn owed_doorbells(h: &GraphTestHarness, run: Uuid) -> i64 {
     crate::test_support::connect(h.db.url())
         .await
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox \
-             WHERE channel LIKE 'horsies!_route!_%' ESCAPE '!' AND payload = $1::uuid::text",
+            "SELECT count(*) FROM perennial.perennial_notice_outbox \
+             WHERE channel LIKE 'perennial!_route!_%' ESCAPE '!' AND payload = $1::uuid::text",
             &[&run],
         )
         .await
@@ -177,7 +177,7 @@ async fn an_arm_of_a_held_wake_up_owes_the_notice_of_a_held_wake_up_and_no_doorb
     let held_notices: i64 = crate::test_support::connect(h.db.url())
         .await
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox \
+            "SELECT count(*) FROM perennial.perennial_notice_outbox \
              WHERE payload = 'held:' || $1::uuid::text",
             &[&run],
         )
@@ -271,14 +271,14 @@ async fn wait_for_the_state_of(h: &GraphTestHarness, run: Uuid, waiter: Uuid) {
     let registered =
         h.db.client()
             .execute(
-                "INSERT INTO horsies.horsies_run_change_waiters ( \
+                "INSERT INTO perennial.perennial_run_change_waiters ( \
                      target_id, waiter_run_id, waiter_step_seq, value_name_id, \
                      seen_state_change_seq, seen_publish_count, waiter_retention_class_id, \
                      target_kind, fact_kind \
                  ) \
                  SELECT t.id, w.id, 1, 0, t.state_change_seq, NULL, w.retention_class_id, \
                         2::smallint, 2::smallint \
-                 FROM horsies.horsies_workflow_runs t, horsies.horsies_workflow_runs w \
+                 FROM perennial.perennial_workflow_runs t, perennial.perennial_workflow_runs w \
                  WHERE t.id = $1 AND w.id = $2",
                 &[&run, &waiter],
             )
@@ -361,7 +361,7 @@ async fn the_release_of_a_wake_up_at_the_crash_limit_quarantines_the_run_raises_
     let client = crate::test_support::connect(h.db.url()).await;
     let released: String = client
         .query_one(
-            "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, 9::smallint, NULL, NULL, 0, \
+            "SELECT perennial.perennial_release_wake_up($1, $2, $3, $4, 9::smallint, NULL, NULL, 0, \
                  NULL, NULL, 1::smallint)",
             &[
                 &run,
@@ -432,9 +432,9 @@ async fn the_begin_of_a_wake_up_ends_an_active_run_at_the_earlier_due_timer_and_
         let client = crate::test_support::connect(h.db.url()).await;
         client
             .execute(
-                "UPDATE horsies.horsies_workflow_runs \
-                 SET deadline = horsies.horsies_now() + $2::float8 * interval '1 second', \
-                     end_window_ends_at = horsies.horsies_now() + $3::float8 * interval '1 second' \
+                "UPDATE perennial.perennial_workflow_runs \
+                 SET deadline = perennial.perennial_now() + $2::float8 * interval '1 second', \
+                     end_window_ends_at = perennial.perennial_now() + $3::float8 * interval '1 second' \
                  WHERE id = $1",
                 &[
                     &run,
@@ -471,7 +471,7 @@ async fn an_insert_of_a_workflow_run_must_name_the_state_change_seq() {
     let column = client
         .query_one(
             "SELECT column_default, is_nullable FROM information_schema.columns \
-             WHERE table_schema = 'horsies' AND table_name = 'horsies_workflow_runs' \
+             WHERE table_schema = 'perennial' AND table_name = 'perennial_workflow_runs' \
                AND column_name = 'state_change_seq'",
             &[],
         )

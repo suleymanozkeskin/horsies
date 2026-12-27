@@ -1,6 +1,6 @@
 """The worker process of the ``claim-finish`` scenario: start, wait, stop.
 
-The harness starts ``horsies worker`` with the CLI, counts the terminal tasks
+The harness starts ``perennial worker`` with the CLI, counts the terminal tasks
 until every sent task is terminal, and then stops the worker with SIGTERM. A
 drain that does not end in its timeout, or a worker that exits early or does
 not stop clean, must stop the run instead of giving a number. These tests
@@ -260,11 +260,11 @@ class TestWorkerState:
 
 
 def _echo_script(directory: Path) -> Path:
-    """A stand-in for the ``horsies`` script: it prints its arguments, one
+    """A stand-in for the ``perennial`` script: it prints its arguments, one
     variable of its environment and its working directory."""
     script = directory / WORKER_SCRIPT_NAME
     script.write_text(
-        '#!/bin/sh\necho "$@"\necho "$HORSIES_PERF_PROBE"\npwd -P\n',
+        '#!/bin/sh\necho "$@"\necho "$PERENNIAL_PERF_PROBE"\npwd -P\n',
         encoding='utf-8',
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -276,7 +276,7 @@ class TestStartWorker:
         self,
         tmp_path: Path,
     ) -> None:
-        """``horsies worker <locator>`` and any extra arguments, with the
+        """``perennial worker <locator>`` and any extra arguments, with the
         added variables, in the working directory, to the log."""
         working_directory = tmp_path / 'checkout'
         working_directory.mkdir()
@@ -284,7 +284,7 @@ class TestStartWorker:
             script=_echo_script(tmp_path),
             app_locator='crossclient.perf.worker_drain_app:app',
             extra_arguments=(),
-            environment={'HORSIES_PERF_PROBE': 'probe-value'},
+            environment={'PERENNIAL_PERF_PROBE': 'probe-value'},
             working_directory=working_directory,
             clock_ns=lambda: 42,
         )
@@ -317,4 +317,4 @@ class TestStartWorker:
 
     def test_the_script_is_the_one_of_the_running_environment(self) -> None:
         """The worker runs the library of the checkout that runs the harness."""
-        assert cli_script() == Path(sysconfig.get_path('scripts')) / 'horsies'
+        assert cli_script() == Path(sysconfig.get_path('scripts')) / 'perennial'

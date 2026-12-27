@@ -48,7 +48,7 @@ pub(super) enum StepTry {
 }
 
 /// Where the step stands while no attempt of it runs. The numbers are the states
-/// of `horsies_attempt_queue`.
+/// of `perennial_attempt_queue`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum StepPlace {
     /// Waiting (1), and due.
@@ -446,7 +446,7 @@ fn end(state: StepState, body: EndOfBody) -> Row {
 
 /// Where the retry of a failed or lost attempt waits. `None`: the step gets no
 /// retry, because no attempt is left (R1), or because its owner is ending and
-/// starts no attempt any more (`horsies_end_task_run_batch`).
+/// starts no attempt any more (`perennial_end_task_run_batch`).
 const fn retry_place(owner: Owner, attempt: StepTry) -> Option<StepPlace> {
     match (attempt, owner.lets()) {
         (StepTry::First, OwnerLets::Run) => Some(StepPlace::DueLater),
@@ -457,7 +457,7 @@ const fn retry_place(owner: Owner, attempt: StepTry) -> Option<StepPlace> {
     }
 }
 
-/// `horsies_release_unreached_attempt`: the attempt waits again, whatever its
+/// `perennial_release_unreached_attempt`: the attempt waits again, whatever its
 /// owner does. A worker claims it, and its begin looks at the owner.
 fn release_unreached(state: StepState) -> Row {
     match state.step {
@@ -482,7 +482,7 @@ fn release_unreached(state: StepState) -> Row {
     }
 }
 
-/// `horsies_release_begun_attempt`: as [`release_unreached`], for a running
+/// `perennial_release_begun_attempt`: as [`release_unreached`], for a running
 /// attempt only.
 fn release_at_drain(state: StepState) -> Row {
     match state.step {

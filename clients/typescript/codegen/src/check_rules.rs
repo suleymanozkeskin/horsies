@@ -1,7 +1,7 @@
 //! Renders `src/_catalog/check_rules.ts`: the rule table of the client checks
-//! (`horsies-check-rules`), so every client reports the same rule text.
+//! (`perennial-check-rules`), so every client reports the same rule text.
 
-use horsies_check_rules::{Detection, Entry, Floor, Hint, Language, Rule, RULES};
+use perennial_check_rules::{Detection, Entry, Floor, Hint, Language, Rule, RULES};
 
 use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{module_text, string_literal};

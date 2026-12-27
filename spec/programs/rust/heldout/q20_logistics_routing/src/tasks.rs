@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry,
+use perennial::{
+    Attempt, AttemptStop, Execution, PROCESS_LOSS_CODES, PerennialError, Queue, Retention, Retry,
     Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -16,11 +16,11 @@ use crate::domain::{
 
 pub const LOGISTICS_TASKS_QUEUE: Queue = Queue::new("logistics.tasks", 20);
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum RoutingTaskError {
-    #[horsies(code = "PARTNER_UNAVAILABLE")]
+    #[perennial(code = "PARTNER_UNAVAILABLE")]
     PartnerUnavailable { message: String },
-    #[horsies(code = "SHIPMENT_REJECTED")]
+    #[perennial(code = "SHIPMENT_REJECTED")]
     ShipmentRejected { detail: String },
 }
 
@@ -51,7 +51,7 @@ fn partner_task_spec<D: Task<Error = RoutingTaskError>>() -> TaskSpec<D> {
 
 pub struct ClearCustoms;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ClearCustoms {
     const NAME: &'static str = "logistics.clear_customs";
     type Input = CustomsClearanceInput;
@@ -77,7 +77,7 @@ impl Task for ClearCustoms {
 
 pub struct BookCarrier;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for BookCarrier {
     const NAME: &'static str = "logistics.book_carrier";
     type Input = CarrierBookingInput;
@@ -103,7 +103,7 @@ impl Task for BookCarrier {
 
 pub struct DispatchToHub;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for DispatchToHub {
     const NAME: &'static str = "logistics.dispatch_to_hub";
     type Input = HubDispatchInput;

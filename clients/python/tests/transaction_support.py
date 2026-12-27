@@ -8,7 +8,7 @@ from typing import Any
 import psycopg
 from psycopg.rows import TupleRow
 
-import horsies
+import perennial
 
 
 @dataclass(frozen=True)
@@ -35,14 +35,14 @@ async def connection_state(connection: psycopg.AsyncConnection[TupleRow]) -> Con
     return ConnectionStillUsable()
 
 
-type AnyCallerTransaction = horsies.AsyncCallerTransaction[Any] | horsies.AsyncOutboxTransaction[Any]
+type AnyCallerTransaction = perennial.AsyncCallerTransaction[Any] | perennial.AsyncOutboxTransaction[Any]
 
 
-def unkeyed_calls(tx: AnyCallerTransaction) -> horsies.AsyncCallsNow | horsies.AsyncOutboxCallsAfterCommit:
-    """The object that has the unkeyed `send`, `start`, their batches and `rerun`: `tx.now` on the horsies database, which
+def unkeyed_calls(tx: AnyCallerTransaction) -> perennial.AsyncCallsNow | perennial.AsyncOutboxCallsAfterCommit:
+    """The object that has the unkeyed `send`, `start`, their batches and `rerun`: `tx.now` on the Perennial database, which
     writes them, and `tx.after_commit` on an app database, which holds them."""
     match tx:
-        case horsies.AsyncCallerTransaction():
+        case perennial.AsyncCallerTransaction():
             return tx.now
-        case horsies.AsyncOutboxTransaction():
+        case perennial.AsyncOutboxTransaction():
             return tx.after_commit

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import {
@@ -62,7 +62,7 @@ const SUSPEND_CASES: readonly SuspendCase[] = [
 
 /** Starts a run whose one step stands at its gate: the next write of its wake-up is the suspend after the linger. */
 async function startWithHeldStep(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   prog: Program,
   suspendCase: SuspendCase,
@@ -89,7 +89,7 @@ function timesInOrder(row: HeldRow, times: { readonly suspend: H.Instant; readon
  * second wake-up ended the run. Nothing but the step end can start the second wake-up: the wait has no time bound, and the
  * run has no deadline or a far one. */
 async function checkStepEndStartedTheNextWakeUp(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   prog: Program,
   run: HeldRun,

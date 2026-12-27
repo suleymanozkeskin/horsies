@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
-from horsies.core import cli as cli_mod
+from perennial._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
+from perennial.core import cli as cli_mod
 
 _BOOM_MODULE = "raise RuntimeError('boom at import')\n"
 

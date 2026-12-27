@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { BuiltInCode } from "../../horsies/src/_catalog/catalog.ts";
-import { check, defineTask, Definitions, Duration, h, implement, ok, Retention, Retry } from "../../horsies/src/index.ts";
-import type { CheckProblemCode, RetryableBuiltInCode } from "../../horsies/src/index.ts";
+import { BuiltInCode } from "../../perennial/src/_catalog/catalog.ts";
+import { check, defineTask, Definitions, Duration, h, implement, ok, Retention, Retry } from "../../perennial/src/index.ts";
+import type { CheckProblemCode, RetryableBuiltInCode } from "../../perennial/src/index.ts";
 
 /** The codes that the type leaves out, with the code of the refusal by `check`. The type makes the list complete. */
 const LEFT_OUT: Readonly<Record<Exclude<BuiltInCode, RetryableBuiltInCode>, CheckProblemCode>> = {

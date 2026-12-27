@@ -440,7 +440,7 @@ async fn a_run_whose_leaves_are_gone_is_absent_for_the_cause_of_its_id_range() {
     let client = h.db.connect().await;
     let leaf = h.run_leaf_of(run).await;
     client
-        .batch_execute(&format!("DROP TABLE horsies.\"{leaf}\""))
+        .batch_execute(&format!("DROP TABLE perennial.\"{leaf}\""))
         .await
         .expect("a person drops the partition");
     assert_eq!(
@@ -449,7 +449,7 @@ async fn a_run_whose_leaves_are_gone_is_absent_for_the_cause_of_its_id_range() {
     );
     let changed = client
         .execute(
-            "UPDATE horsies.horsies_partition_ranges \
+            "UPDATE perennial.perennial_partition_ranges \
              SET state = 4, closed_at = now(), dropped_at = now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.workflow_class_id, &run],

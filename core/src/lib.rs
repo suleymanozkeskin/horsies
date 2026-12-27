@@ -15,12 +15,12 @@
 // The futures of `serve` nest deeply: the layout of a test that awaits it passes the default limit.
 #![recursion_limit = "256"]
 
-// `#[derive(horsies_core_derive::CodeCatalog)]` names `::horsies_core::catalog`,
-// `#[derive(horsies_core_derive::ManifestSchema)]` names
-// `::horsies_core::manifest_schema`, and
-// `#[derive(horsies_core_derive::EventSchema)]` names `::horsies_core::events`;
+// `#[derive(perennial_core_derive::CodeCatalog)]` names `::perennial_core::catalog`,
+// `#[derive(perennial_core_derive::ManifestSchema)]` names
+// `::perennial_core::manifest_schema`, and
+// `#[derive(perennial_core_derive::EventSchema)]` names `::perennial_core::events`;
 // this crate reaches them through its own name.
-extern crate self as horsies_core;
+extern crate self as perennial_core;
 
 // Internal modules (merged from formerly separate crates).
 pub(crate) mod broker;
@@ -83,22 +83,22 @@ pub(crate) use crate::core::{
     CapError, ContractCode, CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule, CustomCode,
     CustomCodeRefused, CustomQueueConfig, CustomQueueConfigError, DailySchedule, DaySelector,
     DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
-    DeclaredErrorCodes, EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel, ExecutionMode,
-    HorsiesErrorCategory, HorsiesErrorCode, HourlySchedule, IntervalSchedule, InvocationKind,
-    JoinType, Month, MonthlySchedule, NodeKey, OperationalCode, OutcomeCode, PayloadPolicy,
-    PostgresConfig, PostgresConfigError, QueueMode, RecoveryConfig, RecoveryConfigError,
-    ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
-    RetryPolicy, RetryPolicyError, RunState, ScheduleConfig, SchedulePattern, SendOnce,
-    SendOnceError, SentKey, SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary,
-    SupersededAttemptFacts, TaskAttemptInfo, TaskAttemptOutcome, TaskEndFacts, TaskError,
-    TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskRunOrigin,
-    TaskSchedule, TaskSendError, TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus,
-    ValidationReport, Weekday, WeeklySchedule, WorkflowMetadata, WorkflowNodeStatus,
+    DeclaredErrorCodes, EngineErrorCategory, EngineErrorCode, EnqueueFailureCause,
+    EnqueueRetention, ErrorCodeLabel, ExecutionMode, HourlySchedule, IntervalSchedule,
+    InvocationKind, JoinType, Month, MonthlySchedule, NodeKey, OperationalCode, OutcomeCode,
+    PayloadPolicy, PostgresConfig, PostgresConfigError, QueueMode, RecoveryConfig,
+    RecoveryConfigError, ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig,
+    RetentionConfigError, RetryPolicy, RetryPolicyError, RunState, ScheduleConfig, SchedulePattern,
+    SendOnce, SendOnceError, SentKey, SubWorkflowFailure, SubWorkflowParameters,
+    SubWorkflowSummary, SupersededAttemptFacts, TaskAttemptInfo, TaskAttemptOutcome, TaskEndFacts,
+    TaskError, TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskRegistry, TaskResult,
+    TaskRunOrigin, TaskSchedule, TaskSendError, TaskSendErrorCode, TaskSendPayload, TaskSendResult,
+    TaskStatus, ValidationReport, Weekday, WeeklySchedule, WorkflowMetadata, WorkflowNodeStatus,
     DEFAULT_CANCEL_GRACE_MICROS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
     TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
     WORKFLOW_TERMINAL_STATES,
 };
-pub(crate) use crate::core::{AppConfig, HorsiesError};
+pub(crate) use crate::core::{AppConfig, PerennialError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
 pub(crate) use crate::core::codec::{JsonText, JsonTextRefused};
 // Stored value codec boundary, framing constants, and pre-codec digests.
@@ -181,7 +181,7 @@ pub(crate) use crate::core::task::{
 };
 
 // The parent-child frame codec, for the Python child program and the
-// preload process: they speak it through `horsies._core`.
+// preload process: they speak it through `perennial._core`.
 pub use crate::worker::executor::protocol as frame_protocol;
 
 // How the core ends the process from its own threads.

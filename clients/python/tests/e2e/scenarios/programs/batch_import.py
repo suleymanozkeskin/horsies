@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -72,9 +72,9 @@ def item_key(item: str) -> str:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    batch_import: horsies.DurableFunction[BatchIn, Batched, Any]
-    import_item: horsies.Task[ImportIn, Imported, Any]
+    definitions: perennial.Definitions
+    batch_import: perennial.DurableFunction[BatchIn, Batched, Any]
+    import_item: perennial.Task[ImportIn, Imported, Any]
 
 
 @functools.cache
@@ -85,48 +85,48 @@ def program(mode: Mode) -> Program:
         case Mode.SHARED_THREAD:
             raise ValueError('FLT-04 runs on isolated and shared async seats')
     execution = mode.execution
-    import_retry = horsies.Retry.fixed(max_attempts=IMPORT_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
+    import_retry = perennial.Retry.fixed(max_attempts=IMPORT_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
 
-    @horsies.task('flt04_import_item', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=import_retry)
-    async def import_item(attempt: horsies.AsyncAttempt, value: ImportIn) -> horsies.TaskResult[Imported]:
+    @perennial.task('flt04_import_item', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=import_retry)
+    async def import_item(attempt: perennial.AsyncAttempt, value: ImportIn) -> perennial.TaskResult[Imported]:
         await ledger.record_start_async('import', value.key, facts_of(attempt))
         closed = await ledger.wait_gate_async(IMPORT_GATE)
         if closed is not None:
             raise RuntimeError(f'import {value.key}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('import', value.key, facts_of(attempt))
-        return horsies.Ok(Imported(key=value.key))
+        return perennial.Ok(Imported(key=value.key))
 
-    @horsies.durable_function('flt04_batch_import', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def batch_import(ctx: horsies.AsyncWorkflowContext, value: BatchIn) -> horsies.WorkflowResult[Batched]:
+    @perennial.durable_function('flt04_batch_import', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def batch_import(ctx: perennial.AsyncWorkflowContext, value: BatchIn) -> perennial.WorkflowResult[Batched]:
         pending = [await ctx.start_step(import_item, ImportIn(key=f'{value.batch_id}:{item}')) for item in value.items]
         outcomes = await ctx.wait_all_list(pending)
         for outcome in outcomes:
-            if not isinstance(outcome, horsies.Completed):
+            if not isinstance(outcome, perennial.Completed):
                 return outcome
-        return horsies.Ok(Batched(count=len(value.items)))
+        return perennial.Ok(Batched(count=len(value.items)))
 
-    definitions = horsies.Definitions(tasks=(import_item,), workflows=(batch_import,))
+    definitions = perennial.Definitions(tasks=(import_item,), workflows=(batch_import,))
     return Program(mode=mode, definitions=definitions, batch_import=batch_import, import_item=import_item)
 
 
-def _worker(mode: Mode) -> horsies.Worker:
+def _worker(mode: Mode) -> perennial.Worker:
     name = f'flt04-{mode.value}'
     match mode:
         case Mode.ISOLATED:
-            isolated = horsies.IsolatedProcesses(count=ISOLATED_PROCESSES)
+            isolated = perennial.IsolatedProcesses(count=ISOLATED_PROCESSES)
             shared_async = None
         case Mode.SHARED_ASYNC:
             isolated = None
-            shared_async = horsies.SharedAsyncProcesses(
+            shared_async = perennial.SharedAsyncProcesses(
                 count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME
             )
         case Mode.SHARED_THREAD:
             raise ValueError('FLT-04 runs on isolated and shared async seats')
-    return horsies.Worker(
+    return perennial.Worker(
         name,
         isolated=isolated,
         shared_async=shared_async,
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -135,11 +135,11 @@ def _worker(mode: Mode) -> horsies.Worker:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     return worker_app(program(mode).definitions, _worker(mode))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':
             return _app(mode)

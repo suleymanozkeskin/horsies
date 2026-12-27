@@ -3,15 +3,15 @@
 
 use std::path::Path;
 
-use horsies_test_support::process::TestProcess;
-use horsies_test_worker::harness::{Must, READY_LIMIT, Suite};
-use horsies_test_worker::instance::{INSTANCE_ENV, Instance, Profile};
-use horsies_test_worker::tasks::problems::{
+use perennial_test_support::process::TestProcess;
+use perennial_test_worker::harness::{Must, READY_LIMIT, Suite};
+use perennial_test_worker::instance::{INSTANCE_ENV, Instance, Profile};
+use perennial_test_worker::tasks::problems::{
     BAD_CRON_SCHEDULE, NAMED_TWICE, SIGNAL_LIMITS_WORKFLOW, SIGNAL_NAME,
 };
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 
 /// Definitions with a signal of two buffer limits on two versions of one workflow, a task name declared twice and a
 /// schedule with a cron text of three fields: the worker exits with the core's three problems, each once, in the
@@ -46,7 +46,7 @@ async fn test_refused_definitions_give_each_core_problem_once() {
     assert_eq!(status.code(), Some(1), "{}", refused.report());
 
     let expected = format!(
-        "invalid horsies config (3 item(s)); \
+        "invalid Perennial config (3 item(s)); \
          TASK_NAME_REPEATED [tasks]: `{NAMED_TWICE}` is declared more than once; \
          SIGNAL_BUFFER_LIMIT_CONFLICT [workflow {SIGNAL_LIMITS_WORKFLOW}]: signal `{SIGNAL_NAME}` is declared with \
          the buffer limits [8, 16]; \
@@ -67,17 +67,17 @@ async fn test_refused_definitions_give_each_core_problem_once() {
         assert_eq!(found, 1, "{code}\n{}", refused.report());
     }
 
-    let horsies_schemas: i64 = suite
+    let perennial_schemas: i64 = suite
         .client()
         .await
         .query_one(
-            "SELECT count(*) FROM pg_namespace WHERE nspname = 'horsies'",
+            "SELECT count(*) FROM pg_namespace WHERE nspname = 'perennial'",
             &[],
         )
         .await
-        .must("count the horsies schema")
+        .must("count the Perennial schema")
         .get(0);
-    assert_eq!(horsies_schemas, 0, "the refused worker wrote nothing");
+    assert_eq!(perennial_schemas, 0, "the refused worker wrote nothing");
 
     let _worker = suite.worker(Profile::Isolated1).await;
 }

@@ -23,8 +23,8 @@ use crate::operations::{
 };
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalCode,
-    RefusalDetail, RefusalKind, StoredWhat, SubjectTarget,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
+    RefusalCode, RefusalDetail, RefusalKind, StoredWhat, SubjectTarget,
 };
 use crate::test_support::own_process::OwnProcess;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -36,7 +36,7 @@ use crate::test_support::TestDatabase;
 const OWN_PROCESS: OwnProcess = OwnProcess::of_module("web::action_tests", "wa_");
 
 /// A URL whose server never answers: nothing listens on port 1.
-const UNREACHABLE_URL: &str = "postgresql://horsies@127.0.0.1:1/horsies";
+const UNREACHABLE_URL: &str = "postgresql://perennial@127.0.0.1:1/perennial";
 
 const RUN: &str = "0190a3c0-0000-7000-8000-000000000001";
 
@@ -480,7 +480,7 @@ impl CoreOperation for ScriptedCall {
                     detail: RefusalDetail::new("scripted"),
                     target: None,
                 },
-                Script::MeetsDefect(cause) => Failure::Defect(HorsiesDefect {
+                Script::MeetsDefect(cause) => Failure::Defect(PerennialDefect {
                     subject: DefectSubject::Component(CoreComponent::Dispatch),
                     cause,
                 }),
@@ -559,7 +559,7 @@ async fn a_defect_that_the_web_does_not_answer_unwinds_to_the_host() {
 
     let payload = unwound.expect_err("the defect is not an answer");
     let defect = payload
-        .downcast::<HorsiesDefect>()
+        .downcast::<PerennialDefect>()
         .expect("the payload is the defect itself");
     assert_eq!(defect.cause, DefectCause::ClientUsedAfterClose);
 }
@@ -694,7 +694,7 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
             .await;
             let payload = unwound.expect_err("an unrecognized SQLSTATE unwinds");
             let raised = payload
-                .downcast::<HorsiesDefect>()
+                .downcast::<PerennialDefect>()
                 .expect("the payload is the defect");
             assert!(
                 matches!(raised.cause, DefectCause::UnrecognizedSqlState { .. }),
@@ -721,11 +721,11 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     // Running task with ONLY_IF_NOT_RUNNING answers 409 and keeps running.
     let running = super::db_tests::send_plain_task(&fx).await;
     sql::query(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1",
     )
     .bind(running)
@@ -741,12 +741,13 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "CANCEL_REFUSED_TASK_RUNNING", "{body}");
-    let live_state: i16 =
-        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
-            .bind(running)
-            .fetch_one(&fx.pool)
-            .await
-            .expect("the task stays live");
+    let live_state: i16 = sql::query_scalar(
+        "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(running)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the task stays live");
     assert_eq!(live_state, 3);
 
     // Live and ended workflow step tasks answer 409 TASK_RUN_IS_STEP_OF_WORKFLOW_RUN.
@@ -766,7 +767,7 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     let _dispatched = h.pump_one_wake_up(None).await;
     let wf_client = crate::test_support::connect(h.db.url()).await;
     let step_live: uuid::Uuid = sql::query_scalar(
-        "SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1",
+        "SELECT task_run_id FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1",
     )
     .bind(wf_live)
     .fetch_one(&wf_client)
@@ -781,12 +782,13 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     .await;
     assert_eq!(live_status, StatusCode::CONFLICT, "{live_body}");
     assert_eq!(live_body["code"], "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN");
-    let still_waiting: i16 =
-        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
-            .bind(step_live)
-            .fetch_one(&wf_client)
-            .await
-            .expect("the step stays waiting");
+    let still_waiting: i16 = sql::query_scalar(
+        "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(step_live)
+    .fetch_one(&wf_client)
+    .await
+    .expect("the step stays waiting");
     assert_eq!(still_waiting, 1);
 
     h.drive_until_quiescent(None, 20).await;

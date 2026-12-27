@@ -11,7 +11,7 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import { RETENTION, WORKFLOW_DEADLINE, scenarioDefinitions, type Mode, type WorkerProfileOptions } from "./common.ts";
 

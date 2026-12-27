@@ -101,7 +101,7 @@ async fn input_reads_of(
 ) -> [String; 2] {
     let task_runs: String = client
         .query_one(
-            "SELECT c.relname::text FROM horsies.horsies_task_runs t \
+            "SELECT c.relname::text FROM perennial.perennial_task_runs t \
              JOIN pg_class c ON c.oid = t.tableoid WHERE t.id = $1",
             &[&claimed[0].task_run_id],
         )
@@ -110,9 +110,11 @@ async fn input_reads_of(
         .get(0);
     let leaf = InputLeaf {
         retention_class_id: claimed[0].retention_class_id,
-        superseded_attempts: task_runs
-            .replace("horsies_task_runs", "horsies_task_run_superseded_attempts"),
-        workflow_runs: "horsies_workflow_runs".to_owned(),
+        superseded_attempts: task_runs.replace(
+            "perennial_task_runs",
+            "perennial_task_run_superseded_attempts",
+        ),
+        workflow_runs: "perennial_workflow_runs".to_owned(),
         task_runs,
     };
     [input_read_sql(&leaf, false), input_read_sql(&leaf, true)]
@@ -125,8 +127,8 @@ async fn the_plan_of_a_batch_begin_joins_nothing_and_reads_the_queue_by_its_key(
     fill_attempt_queue(&client).await;
     client
         .batch_execute(
-            "CREATE TABLE horsies.batch_plan_runs \
-             PARTITION OF horsies.horsies_workflow_runs DEFAULT",
+            "CREATE TABLE perennial.batch_plan_runs \
+             PARTITION OF perennial.perennial_workflow_runs DEFAULT",
         )
         .await
         .expect("a leaf of the workflow runs");
@@ -142,7 +144,7 @@ async fn the_plan_of_a_batch_begin_joins_nothing_and_reads_the_queue_by_its_key(
             "the begin joins the batch: {plan:#?}"
         );
         assert!(
-            reads_index(&plan, "horsies_attempt_queue_pkey"),
+            reads_index(&plan, "perennial_attempt_queue_pkey"),
             "the begin does not read the queue by its key: {plan:#?}"
         );
     }
@@ -174,13 +176,13 @@ async fn no_statement_before_the_bodies_compares_the_members_of_a_batch_with_eac
         ),
         (
             format!("{begin_types}, smallint"),
-            begin_update_steps_sql("horsies_workflow_runs"),
+            begin_update_steps_sql("perennial_workflow_runs"),
             format!("{begin_values}, {class}::smallint"),
         ),
         (input_types.clone(), input_read, input_values.clone()),
         (input_types, owned_input_read, input_values),
     ];
-    for statistics in ["", "ANALYZE horsies.horsies_attempt_queue"] {
+    for statistics in ["", "ANALYZE perennial.perennial_attempt_queue"] {
         client.batch_execute(statistics).await.expect("statistics");
         for mode in ["force_generic_plan", "force_custom_plan"] {
             for (planner, (types, sql, values)) in PLANNERS
@@ -209,7 +211,7 @@ async fn leaf_of_now(
     let id = fx.mint_id_at_db_now().await;
     let task_runs: String = client
         .query_one(
-            "SELECT horsies.horsies_task_fact_leaf_name('horsies_task_runs', $1, $2)",
+            "SELECT perennial.perennial_task_fact_leaf_name('perennial_task_runs', $1, $2)",
             &[&class, &id],
         )
         .await
@@ -217,9 +219,11 @@ async fn leaf_of_now(
         .get(0);
     InputLeaf {
         retention_class_id: class,
-        superseded_attempts: task_runs
-            .replace("horsies_task_runs", "horsies_task_run_superseded_attempts"),
-        workflow_runs: "horsies_workflow_runs".to_owned(),
+        superseded_attempts: task_runs.replace(
+            "perennial_task_runs",
+            "perennial_task_run_superseded_attempts",
+        ),
+        workflow_runs: "perennial_workflow_runs".to_owned(),
         task_runs,
     }
 }
@@ -235,7 +239,7 @@ async fn assert_the_input_read_goes_by_the_key(
     let key: String = client
         .query_one(
             "SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid \
-             WHERE i.indrelid = ('horsies.' || $1)::regclass AND i.indisprimary",
+             WHERE i.indrelid = ('perennial.' || $1)::regclass AND i.indisprimary",
             &[&leaf.task_runs],
         )
         .await
@@ -283,7 +287,7 @@ async fn the_kept_plan_of_the_input_read_goes_by_the_key_in_each_state_of_its_le
     assert_the_input_read_goes_by_the_key(&client, &leaf, "a grown leaf, no statistics").await;
 
     client
-        .batch_execute(&format!("ANALYZE horsies.{}", leaf.task_runs))
+        .batch_execute(&format!("ANALYZE perennial.{}", leaf.task_runs))
         .await
         .expect("the statistics of the leaf");
     assert_the_input_read_goes_by_the_key(&client, &leaf, "a grown leaf with statistics").await;
@@ -339,7 +343,7 @@ async fn the_kept_plan_of_the_begin_of_step_attempts_reads_no_leaf_as_a_whole() 
         let _run_id = h.start_graph(PARENT, 1, b"{}").await;
     }
     client
-        .batch_execute(&format!("ANALYZE horsies.{leaf}"))
+        .batch_execute(&format!("ANALYZE perennial.{leaf}"))
         .await
         .expect("the statistics of the leaf");
     assert_the_begin_of_steps_reads_no_whole_leaf(&client, &leaf, "a grown leaf with statistics")

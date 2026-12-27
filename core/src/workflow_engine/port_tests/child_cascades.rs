@@ -365,7 +365,7 @@ async fn state_of(h: &GraphTestHarness, run: Uuid) -> WorkflowRunState {
 async fn children_of(h: &GraphTestHarness, parent: Uuid) -> Vec<Uuid> {
     h.db.client()
         .query(
-            "SELECT id FROM horsies.horsies_workflow_runs \
+            "SELECT id FROM perennial.perennial_workflow_runs \
              WHERE parent_workflow_run_id = $1 ORDER BY id",
             &[&parent],
         )
@@ -382,7 +382,7 @@ async fn waiting_commands(h: &GraphTestHarness, runs: &[Uuid], command: i16) -> 
     h.db.client()
         .query(
             "SELECT count(i.seq) FROM unnest($1::uuid[]) AS u(run_id) \
-             LEFT JOIN horsies.horsies_workflow_run_inbox i \
+             LEFT JOIN perennial.perennial_workflow_run_inbox i \
                ON i.workflow_run_id = u.run_id AND i.kind = 4 AND i.command = $2 \
              GROUP BY u.run_id ORDER BY u.run_id",
             &[&runs, &command],
@@ -406,7 +406,7 @@ async fn count_of(h: &GraphTestHarness, sql: &str, run: Uuid) -> i64 {
 /// The items in the inbox of `run`.
 async fn inbox_size(h: &GraphTestHarness, run: Uuid) -> i64 {
     let items =
-        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1";
     count_of(h, items, run).await
 }
 
@@ -414,7 +414,7 @@ async fn set_crash_count_to_the_limit(h: &GraphTestHarness, run: Uuid) {
     let changed =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workflow_runs \
+                "UPDATE perennial.perennial_workflow_runs \
                  SET wake_up_crash_count = $2, wake_up_placement = 2 WHERE id = $1",
                 &[&run, &CRASH_LIMIT],
             )
@@ -429,8 +429,8 @@ async fn holders_and_waiters(h: &GraphTestHarness) -> (i32, i32) {
         h.db.client()
             .query_one(
                 "SELECT coalesce(sum(k.holders), 0)::int4, coalesce(sum(k.waiters), 0)::int4 \
-                 FROM horsies.horsies_run_limit_keys k \
-                 JOIN horsies.horsies_run_limits l ON l.run_limit_id = k.run_limit_id \
+                 FROM perennial.perennial_run_limit_keys k \
+                 JOIN perennial.perennial_run_limits l ON l.run_limit_id = k.run_limit_id \
                  WHERE l.name = $1",
                 &[&ONE_PLACE],
             )
@@ -538,7 +538,7 @@ async fn a_stopped_child_ends_when_its_parent_died_before_it_told_the_child() {
     dies_after_commit(COMMITS_UP_TO_THE_STOP, family.parent.run(&h, &lost)).await;
     let children = children_of(&h, parent).await;
     assert_eq!(children.len(), 1, "the start of the child is recorded");
-    let open_stops = "SELECT count(*) FROM horsies.horsies_workflow_run_open_waits \
+    let open_stops = "SELECT count(*) FROM perennial.perennial_workflow_run_open_waits \
                       WHERE workflow_run_id = $1 AND kind = 15";
     assert_eq!(count_of(&h, open_stops, parent).await, 1, "and its stop");
 
@@ -866,9 +866,9 @@ async fn waits_for_its_own_version(h: &GraphTestHarness, run: Uuid) -> bool {
     h.db.client()
         .query_one(
             "SELECT r.workflow_version_id = w.workflow_version_id \
-             FROM horsies.horsies_workflow_runs w \
-             JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = w.id \
-             JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
+             FROM perennial.perennial_workflow_runs w \
+             JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = w.id \
+             JOIN perennial.perennial_claim_routes r ON r.route_id = q.route_id \
              WHERE w.id = $1",
             &[&run],
         )

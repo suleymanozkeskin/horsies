@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -20,11 +20,11 @@ const TASK = defineTask({ name: "script_hook_task", input: h.int(), output: h.in
 function scriptSource(hookMarker: string): string {
   return [
     `import { appendFileSync } from "node:fs";`,
-    `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const task = defineTask({ name: "script_hook_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retention: Retention.days(1) });`,
     `const definitions = Definitions({ tasks: [implement(task, async (_attempt, input) => ok(input + 1))] });`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: {`,
     `    name: "script-hook-worker",`,
     `    sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },`,
@@ -44,7 +44,7 @@ function scriptSource(hookMarker: string): string {
 describe("a worker that a program script serves", () => {
   for (const [name, runtimePath] of Object.entries(RUNTIMES)) {
     test(`runs the start hook of its worker config in its child, and the child runs a task [${name}]`, async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-script-hook-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-script-hook-"));
 
       try {
         await withTempDatabase(`script_hook_${name}`, async (databaseUrl) => {
@@ -54,7 +54,7 @@ describe("a worker that a program script serves", () => {
           writeFileSync(scriptPath, scriptSource(hookMarker), "utf8");
 
           const worker = spawnWorker([scriptPath], databaseUrl, {}, runtimePath);
-          const created = Horsies.create(Definitions({ tasks: [implement(TASK, async () => ok(0))] }), { database: { url: databaseUrl } });
+          const created = Perennial.create(Definitions({ tasks: [implement(TASK, async () => ok(0))] }), { database: { url: databaseUrl } });
 
           assert.ok(created.kind === "OK");
 

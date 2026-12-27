@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
 
-import { SEAT_PROTOCOL_VERSION, type SeatTarget } from "../../horsies/src/engine/seat_marker.ts";
-import { createSeatRunner, type SeatRunner, type SeatWorkerHandle } from "../../horsies/src/engine/seat_pool.ts";
+import { SEAT_PROTOCOL_VERSION, type SeatTarget } from "../../perennial/src/engine/seat_marker.ts";
+import { createSeatRunner, type SeatRunner, type SeatWorkerHandle } from "../../perennial/src/engine/seat_pool.ts";
 
-const TARGET: SeatTarget = { kind: "PROGRAM_SCRIPT", scriptPath: "/nonexistent/horsies/seat/program.ts" };
+const TARGET: SeatTarget = { kind: "PROGRAM_SCRIPT", scriptPath: "/nonexistent/perennial/seat/program.ts" };
 
 /** A seat worker that the test plays. */
 class PlayedWorker extends EventEmitter {

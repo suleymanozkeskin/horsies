@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono_tz::UTC;
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, Graph,
     GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, InvalidConfig, NoError, Origin,
@@ -74,7 +74,7 @@ pub fn fire_key(origin: &Origin) -> String {
 }
 
 pub struct RollupNode;
-#[horsies::task]
+#[perennial::task]
 impl Task for RollupNode {
     const NAME: &'static str = "sch01_rollup_node";
     type Input = Label;
@@ -94,7 +94,7 @@ impl Task for RollupNode {
 }
 
 pub struct SyncStep;
-#[horsies::task]
+#[perennial::task]
 impl Task for SyncStep {
     const NAME: &'static str = "sch01_sync_step";
     type Input = Label;
@@ -114,7 +114,7 @@ impl Task for SyncStep {
 }
 
 pub struct QuotaStep;
-#[horsies::task]
+#[perennial::task]
 impl Task for QuotaStep {
     const NAME: &'static str = "sch01_quota_step";
     type Input = QuotaIn;
@@ -137,7 +137,7 @@ impl Task for QuotaStep {
 }
 
 pub struct ReportStep;
-#[horsies::task]
+#[perennial::task]
 impl Task for ReportStep {
     const NAME: &'static str = "sch01_report_step";
     type Input = ReportIn;
@@ -158,7 +158,7 @@ impl Task for ReportStep {
 }
 
 pub struct DailyRollup;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for DailyRollup {
     const NAME: &'static str = "sch01_daily_rollup";
     const VERSION: u16 = 1;
@@ -184,7 +184,7 @@ impl Graph for DailyRollup {
 }
 
 pub struct SyncAccounts;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SyncAccounts {
     const NAME: &'static str = "sch01_sync_accounts";
     const VERSION: u16 = 1;
@@ -208,7 +208,7 @@ impl DurableFunction for SyncAccounts {
 }
 
 pub struct QuotaReport;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for QuotaReport {
     const NAME: &'static str = "sch01_quota_report";
     const VERSION: u16 = 1;
@@ -237,7 +237,7 @@ impl DurableFunction for QuotaReport {
 }
 
 pub struct QuotaCheck;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for QuotaCheck {
     const NAME: &'static str = "sch01_quota_check";
     const VERSION: u16 = 1;
@@ -396,54 +396,54 @@ pub type SyncStepRef = TaskRunRef<Label, Done, NoError>;
 pub type QuotaStepRef = TaskRunRef<QuotaIn, Done, NoError>;
 pub type ReportStepRef = TaskRunRef<ReportIn, Done, NoError>;
 
-pub fn rollup_ref(id: horsies::WorkflowRunId) -> RollupRef {
+pub fn rollup_ref(id: perennial::WorkflowRunId) -> RollupRef {
     DailyRollup::ref_of(id)
 }
 
-pub fn sync_ref(id: horsies::WorkflowRunId) -> SyncRef {
+pub fn sync_ref(id: perennial::WorkflowRunId) -> SyncRef {
     SyncAccounts::ref_of(id)
 }
 
-pub fn quota_ref(id: horsies::WorkflowRunId) -> QuotaRef {
+pub fn quota_ref(id: perennial::WorkflowRunId) -> QuotaRef {
     QuotaCheck::ref_of(id)
 }
 
-pub fn quota_report_ref(id: horsies::WorkflowRunId) -> QuotaReportRef {
+pub fn quota_report_ref(id: perennial::WorkflowRunId) -> QuotaReportRef {
     QuotaReport::ref_of(id)
 }
 
-pub fn rollup_node_ref(id: horsies::TaskRunId) -> RollupNodeRef {
+pub fn rollup_node_ref(id: perennial::TaskRunId) -> RollupNodeRef {
     RollupNode::ref_of(id)
 }
 
-pub fn sync_step_ref(id: horsies::TaskRunId) -> SyncStepRef {
+pub fn sync_step_ref(id: perennial::TaskRunId) -> SyncStepRef {
     SyncStep::ref_of(id)
 }
 
-pub fn quota_step_ref(id: horsies::TaskRunId) -> QuotaStepRef {
+pub fn quota_step_ref(id: perennial::TaskRunId) -> QuotaStepRef {
     QuotaStep::ref_of(id)
 }
 
-pub fn report_step_ref(id: horsies::TaskRunId) -> ReportStepRef {
+pub fn report_step_ref(id: perennial::TaskRunId) -> ReportStepRef {
     ReportStep::ref_of(id)
 }
 
-pub fn rollup_node_definition() -> horsies::DefinitionRef<RollupNodeRef> {
+pub fn rollup_node_definition() -> perennial::DefinitionRef<RollupNodeRef> {
     RollupNode::definition()
 }
 
-pub fn quota_report_definition() -> horsies::DefinitionRef<QuotaReportRef> {
+pub fn quota_report_definition() -> perennial::DefinitionRef<QuotaReportRef> {
     QuotaReport::definition()
 }
 
-pub fn quota_check_definition() -> horsies::DefinitionRef<QuotaRef> {
+pub fn quota_check_definition() -> perennial::DefinitionRef<QuotaRef> {
     QuotaCheck::definition()
 }
 
-pub fn daily_rollup_definition() -> horsies::DefinitionRef<RollupRef> {
+pub fn daily_rollup_definition() -> perennial::DefinitionRef<RollupRef> {
     DailyRollup::definition()
 }
 
-pub fn sync_accounts_definition() -> horsies::DefinitionRef<SyncRef> {
+pub fn sync_accounts_definition() -> perennial::DefinitionRef<SyncRef> {
     SyncAccounts::definition()
 }

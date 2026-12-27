@@ -1,7 +1,7 @@
 //! A hold on the end of a wake-up: a test transaction locks a row that the end needs, so the end stands still before it
 //! writes.
 //!
-//! `horsies_release_wake_up` (core/baseline/0005_workflow_functions.sql) ends a wake-up that did not end its run. It
+//! `perennial_release_wake_up` (core/baseline/0005_workflow_functions.sql) ends a wake-up that did not end its run. It
 //! locks the row of the run, then takes the lock of the run, then locks the queue entry of the wake-up. The end of a
 //! task run that is a step takes the lock of the run as a shared lock before it writes. So the row that a test holds
 //! decides the order of a step end and the end of the wake-up:
@@ -16,16 +16,16 @@
 
 use std::time::Duration;
 
-use horsies::WorkflowRunId;
-use horsies_core::text_forms::WorkflowRunIdText;
+use perennial::WorkflowRunId;
+use perennial_core::text_forms::WorkflowRunIdText;
 
 use crate::harness::wait_until;
 use crate::ledger;
 
 /// The SQL function that ends a wake-up whose run goes on.
-pub const WAKE_UP_END: &str = "horsies_release_wake_up";
+pub const WAKE_UP_END: &str = "perennial_release_wake_up";
 
-/// The state of a queue entry that a worker holds (`horsies_wake_up_queue.state` in core/baseline/0001_schema.sql).
+/// The state of a queue entry that a worker holds (`perennial_wake_up_queue.state` in core/baseline/0001_schema.sql).
 const ENTRY_CLAIMED: i16 = 2;
 
 /// The row that the test transaction locks.
@@ -39,11 +39,11 @@ impl HeldRow {
     fn lock_statement(self) -> &'static str {
         match self {
             HeldRow::WakeUpEntry => {
-                "SELECT 1 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE"
+                "SELECT 1 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE"
             }
             // The weakest row lock that a `FOR UPDATE` waits for: a plain read and an update of the row go on.
             HeldRow::Run => {
-                "SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1 FOR KEY SHARE"
+                "SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = $1 FOR KEY SHARE"
             }
         }
     }
@@ -108,7 +108,7 @@ pub async fn hold(url: &str, run: &WorkflowRunId, row: HeldRow) -> Hold {
         .expect("the hold locks its row");
     let entry = connection
         .query_opt(
-            "SELECT claim_generation, pg_backend_pid() FROM horsies.horsies_wake_up_queue \
+            "SELECT claim_generation, pg_backend_pid() FROM perennial.perennial_wake_up_queue \
              WHERE workflow_run_id = $1 AND state = $2",
             &[&id, &ENTRY_CLAIMED],
         )

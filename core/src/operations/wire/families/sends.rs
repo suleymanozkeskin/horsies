@@ -46,7 +46,7 @@ use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch}
 use crate::operations::sends::workflow_start::{
     RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
 };
-use crate::operations::wire::families::caller::database::expected_horsies_name;
+use crate::operations::wire::families::caller::database::expected_perennial_name;
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
@@ -305,17 +305,17 @@ impl WireOperation for WorkflowRunForKey {
 /// Errors: `InvalidCall(APP_DATABASE_NOT_IN_CONFIG, database)` for a record
 /// whose database the client does not declare;
 /// `InvalidCall(CALL_OF_ANOTHER_DATABASE, call)` for a record of a separate
-/// database that the client declares as the horsies database.
+/// database that the client declares as the Perennial database.
 fn call_answer_of(
     call: DeferredCallRecord,
     context: &BuildContext<'_>,
 ) -> Result<CallAnswer, Failure> {
     match call.storage {
         DeferredCallStorage::SameDbInline | DeferredCallStorage::SameDbHeld => {
-            let expected_database = expected_horsies_name(context.checked(), &call);
+            let expected_database = expected_perennial_name(context.checked(), &call);
             Ok(CallAnswer {
                 call,
-                source: CallAnswerSource::Horsies { expected_database },
+                source: CallAnswerSource::Perennial { expected_database },
             })
         }
         DeferredCallStorage::SeparateAppOutbox => {
@@ -349,7 +349,7 @@ fn separate_source(
             InvalidCallCode::CallOfAnotherDatabase,
             CallField::Call,
             format!(
-                "the call is in the outbox of app database {}, which this client declares as the horsies database",
+                "the call is in the outbox of app database {}, which this client declares as the Perennial database",
                 call.app_database
             ),
         ));

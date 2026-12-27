@@ -10,7 +10,7 @@ from typing import Never
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e import stopped_database_step_app as program
 from tests.e2e.test_six_programs_live_worker import producer, running_worker, wait_for_live_worker
 
@@ -41,7 +41,7 @@ async def _until_the_statement_runs(connection: psycopg.AsyncConnection) -> None
 @pytest.mark.asyncio
 @pytest.mark.parametrize('flow', [program.on_a_shared_child, program.on_an_isolated_child], ids=['shared', 'isolated'])
 async def test_a_cancel_of_a_run_stops_the_statement_of_its_database_step_and_rolls_its_writes_back(
-    db_url: str, flow: horsies.DurableFunction[int, int, Never]
+    db_url: str, flow: perennial.DurableFunction[int, int, Never]
 ) -> None:
     async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as connection:
         await connection.execute('CREATE TABLE stopped_step_writes (number integer)')
@@ -49,16 +49,16 @@ async def test_a_cancel_of_a_run_stops_the_statement_of_its_database_step_and_ro
             async with producer(program.DEFINITIONS, db_url) as app:
                 await wait_for_live_worker(app)
                 started = await app.start(flow, 1)
-                assert isinstance(started, horsies.Started), started
+                assert isinstance(started, perennial.Started), started
                 await _until_the_statement_runs(connection)
                 applied = await app.cancel(
-                    started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='stop the step'
+                    started.run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='stop the step'
                 )
-                assert isinstance(applied, horsies.Applied), applied
+                assert isinstance(applied, perennial.Applied), applied
                 ended = await app.wait(started.run, max_wait=_STOPPED_WITHIN)
                 still_runs = await _statements_that_run(connection)
         writes = await (await connection.execute('SELECT count(*) FROM stopped_step_writes')).fetchone()
-    assert isinstance(ended, horsies.NotCompleted), ended
-    assert isinstance(ended.reason, horsies.Cancelled), ended
+    assert isinstance(ended, perennial.NotCompleted), ended
+    assert isinstance(ended.reason, perennial.Cancelled), ended
     assert still_runs == 0
     assert writes == (0,)

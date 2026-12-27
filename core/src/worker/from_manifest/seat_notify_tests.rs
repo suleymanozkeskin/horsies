@@ -216,8 +216,8 @@ async fn a_claim_loop_woken_by_the_freed_seat_of_a_confirmation_finds_the_confir
     until_count(
         &database,
         "the run lost in a reused child waits for its retry",
-        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts s \
-         JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts s \
+         JOIN perennial.perennial_attempt_queue q ON q.task_run_id = s.task_run_id \
          WHERE s.task_run_id = ANY($1) AND s.attempt = 1 AND s.ended_how = 16 \
            AND q.attempt = 2 AND q.state = 1",
         &[lost],
@@ -229,7 +229,7 @@ async fn a_claim_loop_woken_by_the_freed_seat_of_a_confirmation_finds_the_confir
     let moved = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_attempt_queue SET due_at = perennial.perennial_now() \
              WHERE task_run_id = $1 AND state = 1",
             &[&lost],
         )
@@ -326,7 +326,7 @@ async fn a_retry_that_the_end_write_committed_is_not_claimed_while_the_worker_ke
     let moved = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_attempt_queue SET due_at = perennial.perennial_now() \
              WHERE task_run_id = $1 AND state = 1 AND attempt = 2",
             &[&lost],
         )
@@ -338,7 +338,7 @@ async fn a_retry_that_the_end_write_committed_is_not_claimed_while_the_worker_ke
         .client()
         .query_one(
             "SELECT claimed_at IS NULL AND state = 1 \
-             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 AND attempt = 2",
+             FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 AND attempt = 2",
             &[&lost],
         )
         .await
@@ -400,8 +400,8 @@ async fn leave_a_run_lost_in_a_reused_child(
     let entry: (i16, i16) = database
         .client()
         .query_one(
-            "SELECT q.state, r.execution_mode FROM horsies.horsies_wake_up_queue q \
-             JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
+            "SELECT q.state, r.execution_mode FROM perennial.perennial_wake_up_queue q \
+             JOIN perennial.perennial_claim_routes r ON r.route_id = q.route_id \
              WHERE q.workflow_run_id = $1",
             &[&run],
         )

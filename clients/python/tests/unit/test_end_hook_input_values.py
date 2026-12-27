@@ -12,28 +12,28 @@ from typing import Any, Final, Never, cast
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
-from horsies.core.codec import decode_bytes
-from horsies.core.durable import DurableContextEngine
+import perennial.sets
+from perennial.core.codec import decode_bytes
+from perennial.core.durable import DurableContextEngine
 
 _AT: Final[datetime] = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
-_SUBJECT: Final[horsies.ReasonSubject] = horsies.ReasonSubject(call=horsies.CallName.WAIT, target=None)
-_FAILED = horsies.NotCompleted(horsies.BuiltInFailure(code=horsies.BuiltInCode.TASK_TIMEOUT, ended_at=_AT, subject=_SUBJECT, detail='x'))
-_CANCELLED = horsies.NotCompleted(
-    horsies.Cancelled(code=horsies.CancelCause.TASK_RUN_CANCELLED_BY_OPERATOR, ended_at=_AT, subject=_SUBJECT, detail='x')
+_SUBJECT: Final[perennial.ReasonSubject] = perennial.ReasonSubject(call=perennial.CallName.WAIT, target=None)
+_FAILED = perennial.NotCompleted(perennial.BuiltInFailure(code=perennial.BuiltInCode.TASK_TIMEOUT, ended_at=_AT, subject=_SUBJECT, detail='x'))
+_CANCELLED = perennial.NotCompleted(
+    perennial.Cancelled(code=perennial.CancelCause.TASK_RUN_CANCELLED_BY_OPERATOR, ended_at=_AT, subject=_SUBJECT, detail='x')
 )
-_LATE = horsies.NotCompleted(
-    horsies.DeadlinePassed(code=horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, ended_at=_AT, subject=_SUBJECT, detail='x')
+_LATE = perennial.NotCompleted(
+    perennial.DeadlinePassed(code=perennial.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, ended_at=_AT, subject=_SUBJECT, detail='x')
 )
-_JOIN = horsies.NotCompleted(horsies.EndJoinNotMet(not_completed=('a',), total=1, ended_at=_AT, subject=_SUBJECT, detail='x'))
-_RELEASED = horsies.NotCompleted(
-    horsies.ChildStepKeptRunning(child=horsies.WorkflowRunId(uuid.UUID(int=1)), parent_ended_at=_AT, subject=_SUBJECT, detail='x')
+_JOIN = perennial.NotCompleted(perennial.EndJoinNotMet(not_completed=('a',), total=1, ended_at=_AT, subject=_SUBJECT, detail='x'))
+_RELEASED = perennial.NotCompleted(
+    perennial.ChildStepKeptRunning(child=perennial.WorkflowRunId(uuid.UUID(int=1)), parent_ended_at=_AT, subject=_SUBJECT, detail='x')
 )
 
 
-class _Declined(horsies.Error, code='HOOK_INPUT_DECLINED'):
+class _Declined(perennial.Error, code='HOOK_INPUT_DECLINED'):
     amount: int
 
 
@@ -43,7 +43,7 @@ class _Order:
 
 
 _ENDS: Final = [
-    pytest.param(horsies.Completed(2), 'COMPLETED', id='completed'),
+    pytest.param(perennial.Completed(2), 'COMPLETED', id='completed'),
     pytest.param(_Declined(amount=3), 'FAILED', id='declared_error'),
     pytest.param(_FAILED, 'FAILED', id='system_failure'),
     pytest.param(_JOIN, 'FAILED', id='end_join_not_met'),
@@ -52,26 +52,26 @@ _ENDS: Final = [
 ]
 
 
-type _RunEnd = horsies.sets.ChildOutcome[int, _Declined] | horsies.NotCompleted[horsies.EndJoinNotMet]
-type _StepEnd = horsies.sets.StepOutcome[int, _Declined] | horsies.NotCompleted[horsies.EndJoinNotMet]
+type _RunEnd = perennial.sets.ChildOutcome[int, _Declined] | perennial.NotCompleted[perennial.EndJoinNotMet]
+type _StepEnd = perennial.sets.StepOutcome[int, _Declined] | perennial.NotCompleted[perennial.EndJoinNotMet]
 
 
 @pytest.mark.parametrize(('end', 'kind'), _ENDS)
 def test_a_sample_of_a_run_end_has_the_end_kind_of_its_end(end: _RunEnd, kind: str) -> None:
-    sample = horsies.RunEndHookInput[_Order, int, _Declined].for_check(input=_Order('o1'), end=end)
-    assert (sample.input, sample.end, sample.end_kind) == (_Order('o1'), end, horsies.RunEndKind(kind))
-    assert sample.run.workflow_name is horsies.NOT_KNOWN
+    sample = perennial.RunEndHookInput[_Order, int, _Declined].for_check(input=_Order('o1'), end=end)
+    assert (sample.input, sample.end, sample.end_kind) == (_Order('o1'), end, perennial.RunEndKind(kind))
+    assert sample.run.workflow_name is perennial.NOT_KNOWN
 
 
 @pytest.mark.parametrize(('end', 'kind'), _ENDS)
 def test_a_sample_of_a_step_end_has_the_end_kind_of_its_end(end: _StepEnd, kind: str) -> None:
-    sample = horsies.StepEndHookInput[_Order, int, _Declined].for_check(input=_Order('o1'), end=end)
-    assert (sample.step, sample.input, sample.end, sample.end_kind) == (1, _Order('o1'), end, horsies.StepEndKind(kind))
+    sample = perennial.StepEndHookInput[_Order, int, _Declined].for_check(input=_Order('o1'), end=end)
+    assert (sample.step, sample.input, sample.end, sample.end_kind) == (1, _Order('o1'), end, perennial.StepEndKind(kind))
 
 
 def test_only_a_step_can_end_with_a_kept_child() -> None:
-    sample = horsies.StepEndHookInput[_Order, int, Never].for_check(input=_Order('o1'), end=_RELEASED)
-    assert sample.end_kind is horsies.StepEndKind.CHILD_KEPT_RUNNING
+    sample = perennial.StepEndHookInput[_Order, int, Never].for_check(input=_Order('o1'), end=_RELEASED)
+    assert sample.end_kind is perennial.StepEndKind.CHILD_KEPT_RUNNING
 
 
 # The text that the core writes for a hook, with a number that Python writes in another way.
@@ -91,7 +91,7 @@ _STORED: Final[bytes] = json.dumps(
     }
 ).encode().replace(b'"value": 7', b'"value": 7.0e0')
 
-_HOOK_INPUT: Final[object] = horsies.RunEndHookInput[_Order, float, Never]
+_HOOK_INPUT: Final[object] = perennial.RunEndHookInput[_Order, float, Never]
 
 
 class _Core:
@@ -116,7 +116,7 @@ def _engine(core: _Core) -> DurableContextEngine:
 
 
 # SAFETY: `new_segment` reads the name, the version and the input type of its workflow, and the type is a type expression.
-def _workflow(input_type: object) -> horsies.DurableFunction[Any, Any, Any]:
+def _workflow(input_type: object) -> perennial.DurableFunction[Any, Any, Any]:
     # SAFETY: a namespace with the three members that `new_segment` reads stands in for the definition.
     return cast('Any', SimpleNamespace(name='after', version=1, _input_type=input_type))
 
@@ -124,20 +124,20 @@ def _workflow(input_type: object) -> horsies.DurableFunction[Any, Any, Any]:
 def test_a_run_that_an_end_hook_started_carries_its_input_into_the_next_segment_as_it_was_stored() -> None:
     core = _Core()
     read = decode_bytes(_STORED, _HOOK_INPUT)
-    assert isinstance(read, horsies.Ok), read
+    assert isinstance(read, perennial.Ok), read
     answer = _engine(core).new_segment(_workflow(_HOOK_INPUT), read.value)
-    assert isinstance(answer, horsies.Ok), answer
+    assert isinstance(answer, perennial.Ok), answer
     assert core.carried == [_STORED]
 
 
 def test_a_hook_input_that_the_next_version_does_not_take_is_a_defect() -> None:
     read = decode_bytes(_STORED, _HOOK_INPUT)
-    assert isinstance(read, horsies.Ok), read
-    with pytest.raises(horsies.HorsiesDefect, match='does not fit the input type'):
+    assert isinstance(read, perennial.Ok), read
+    with pytest.raises(perennial.PerennialDefect, match='does not fit the input type'):
         _engine(_Core()).new_segment(_workflow(int), read.value)
 
 
 def test_a_sample_of_a_check_is_no_input_of_a_segment() -> None:
-    sample = horsies.RunEndHookInput[_Order, float, Never].for_check(input=_Order('o1'), end=horsies.Completed(7.0))
-    with pytest.raises(horsies.HorsiesDefect, match='the carried input cannot be encoded'):
+    sample = perennial.RunEndHookInput[_Order, float, Never].for_check(input=_Order('o1'), end=perennial.Completed(7.0))
+    with pytest.raises(perennial.PerennialDefect, match='the carried input cannot be encoded'):
         _engine(_Core()).new_segment(_workflow(_HOOK_INPUT), sample)

@@ -5,13 +5,13 @@
 //! - `new_segment(carry_bytes, target_version)` refuses with
 //!   [`NewSegmentError::NewSegmentWithOpenSteps`] if ANY step, child, or open
 //!   wait in the current segment is still open (`open_steps > 0` or any row in
-//!   `horsies_workflow_run_open_waits`).
+//!   `perennial_workflow_run_open_waits`).
 //! - The end of the body encodes the carried state and checks it against the stored
-//!   value limit; the commit takes the stored form for `horsies_workflow_runs.input`.
+//!   value limit; the commit takes the stored form for `perennial_workflow_runs.input`.
 //! - Atomically increments `segment = segment + 1`, sets
 //!   `segment_first_seq = last_step_seq`, updates `input` (and
 //!   `workflow_version_id` when the call names another version), and closes
-//!   the wake-up via `horsies_release_wake_up(..., ended_how = 6)` so the next
+//!   the wake-up via `perennial_release_wake_up(..., ended_how = 6)` so the next
 //!   wake-up loads ONLY steps `step_seq > segment_first_seq`.
 //! - The step limit of a segment is the one that the code declared when its body
 //!   ran first (`segment_step_limit`), or the declared one of now when that is
@@ -65,21 +65,21 @@ use crate::workflow_engine::wake_up::{decode_release_outcome, CleanReleaseOutcom
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_segments_lock_workflow_run_excl",
-    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static COUNT_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "durable_segments_count_open_waits",
     "SELECT count(*)::integer AS cnt \
-     FROM horsies.horsies_workflow_run_open_waits \
+     FROM perennial.perennial_workflow_run_open_waits \
      WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
 );
 
 static CALL_RELEASE_WAKE_UP_NEW_SEGMENT: TypedStatement = TypedStatement::new(
     "durable_segments_release_wake_up_new_segment",
-    "SELECT horsies.horsies_release_wake_up( \
+    "SELECT perennial.perennial_release_wake_up( \
          $1, $2, $3, $4, $5, NULL, NULL, $6, NULL, NULL, NULL \
      ) AS status",
     &[
@@ -225,20 +225,20 @@ pub(crate) async fn commit_new_segment(
         return Ok(SegmentTransitionOutcome::RunAbsent);
     };
     let run_leaf = retention_leaf_name(
-        "horsies_workflow_runs",
+        "perennial_workflow_runs",
         req.workflow_run_id,
         req.retention_class_id,
         meta,
     )?;
     let events_leaf = retention_leaf_name(
-        "horsies_workflow_run_events",
+        "perennial_workflow_run_events",
         req.workflow_run_id,
         req.retention_class_id,
         meta,
     )?;
 
     let signals_leaf = retention_leaf_name(
-        "horsies_workflow_run_signals",
+        "perennial_workflow_run_signals",
         req.workflow_run_id,
         req.retention_class_id,
         meta,
@@ -352,7 +352,7 @@ async fn commit_new_segment_in_tx(
              state, open_steps, segment, segment_first_seq, \
              workflow_version_id, \
              wake_up_state, wake_up_worker_id, wake_up_generation \
-         FROM horsies.{run_leaf} \
+         FROM perennial.{run_leaf} \
          WHERE id = $1 AND retention_class_id = $2 \
          FOR UPDATE"
     );
@@ -458,7 +458,7 @@ async fn commit_new_segment_in_tx(
     };
     let moved_version = target_version_id != stored_ver_id;
 
-    // A durable run (form 2) holds its segment (CHECK on `horsies_workflow_runs`).
+    // A durable run (form 2) holds its segment (CHECK on `perennial_workflow_runs`).
     let Some(current_seg) = stored_segment else {
         return Err(RowDecodeError::Shape {
             statement: "durable_segments_lock_run_row",
@@ -475,7 +475,7 @@ async fn commit_new_segment_in_tx(
     // 4. Advance segment, segment_first_seq, carry input, and optional version
     //    atomically. A pending move to another version than the segment's stays.
     let update_sql = format!(
-        "UPDATE horsies.{run_leaf} \
+        "UPDATE perennial.{run_leaf} \
          SET segment = $3, \
              segment_first_seq = $4, \
              segment_step_limit = NULL, \

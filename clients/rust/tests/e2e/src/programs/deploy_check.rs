@@ -11,9 +11,9 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, MatchKeyRequired, NoError,
+    DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError, PerennialError,
     RunStop, SharedAsyncProcesses, SharedProcessSpec, Signal, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext, WorkflowPolicy,
 };
@@ -129,7 +129,7 @@ async_effect_task!(
 
 pub struct NoticeBoard;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for NoticeBoard {
     const NAME: &'static str = "obs02_notice_board";
     const VERSION: u16 = 1;
@@ -149,7 +149,7 @@ impl DurableFunction for NoticeBoard {
 
 pub struct PermitReview;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for PermitReview {
     const NAME: &'static str = PERMIT_WORKFLOW;
     const VERSION: u16 = 1;
@@ -186,7 +186,7 @@ impl DurableFunction for PermitReview {
 /// Version 2 of the permit workflow, as another service declares it.
 struct PermitReviewOfOtherService;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for PermitReviewOfOtherService {
     const NAME: &'static str = PERMIT_WORKFLOW;
     const VERSION: u16 = 2;
@@ -285,43 +285,43 @@ pub fn permit_review_call(input: Permit) -> DurableFunctionCall<Permit, Filed, N
     PermitReview::call(input)
 }
 
-pub fn lookup_call(input: Permit) -> horsies::TaskCall<Permit, Stamped, NoError> {
+pub fn lookup_call(input: Permit) -> perennial::TaskCall<Permit, Stamped, NoError> {
     Lookup::call(input)
 }
 
-pub fn isolated_report_call(input: Permit) -> horsies::TaskCall<Permit, Stamped, NoError> {
+pub fn isolated_report_call(input: Permit) -> perennial::TaskCall<Permit, Stamped, NoError> {
     IsolatedReport::call(input)
 }
 
-pub fn note_call(input: Permit) -> horsies::TaskCall<Permit, Stamped, NoError> {
+pub fn note_call(input: Permit) -> perennial::TaskCall<Permit, Stamped, NoError> {
     Note::call(input)
 }
 
-pub fn permit_review_ref(id: horsies::WorkflowRunId) -> PermitReviewRef {
+pub fn permit_review_ref(id: perennial::WorkflowRunId) -> PermitReviewRef {
     PermitReview::ref_of(id)
 }
 
-pub fn permit_review_definition() -> horsies::DefinitionRef<PermitReviewRef> {
+pub fn permit_review_definition() -> perennial::DefinitionRef<PermitReviewRef> {
     PermitReview::definition()
 }
 
-pub fn lookup_ref(id: horsies::TaskRunId) -> PermitTaskRef {
+pub fn lookup_ref(id: perennial::TaskRunId) -> PermitTaskRef {
     Lookup::ref_of(id)
 }
 
-pub fn lookup_definition() -> horsies::DefinitionRef<PermitTaskRef> {
+pub fn lookup_definition() -> perennial::DefinitionRef<PermitTaskRef> {
     Lookup::definition()
 }
 
-pub fn file_permit_ref(id: horsies::TaskRunId) -> FilePermitRef {
+pub fn file_permit_ref(id: perennial::TaskRunId) -> FilePermitRef {
     FilePermit::ref_of(id)
 }
 
-pub fn file_permit_definition() -> horsies::DefinitionRef<FilePermitRef> {
+pub fn file_permit_definition() -> perennial::DefinitionRef<FilePermitRef> {
     FilePermit::definition()
 }
 
-pub fn isolated_report_ref(id: horsies::TaskRunId) -> PermitTaskRef {
+pub fn isolated_report_ref(id: perennial::TaskRunId) -> PermitTaskRef {
     IsolatedReport::ref_of(id)
 }
 
@@ -329,6 +329,6 @@ pub fn isolated_report_ref(id: horsies::TaskRunId) -> PermitTaskRef {
 #[allow(dead_code)]
 fn task_contract<D: Task>() {}
 #[allow(dead_code)]
-fn outcome_contract<E: HorsiesError>() {}
+fn outcome_contract<E: PerennialError>() {}
 #[allow(dead_code)]
 fn attempt_contract(_: Attempt, _: AttemptStop<NoError>) {}

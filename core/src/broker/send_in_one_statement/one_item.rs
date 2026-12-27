@@ -14,7 +14,7 @@
 //!
 //! Through a transaction pooler the form owes its notice in the outbox, as the form for a
 //! list does ([`super::Doorbells`]): two statements in one write need a pooler that answers
-//! both in order, and horsies asks no pooler for that.
+//! both in order, and Perennial asks no pooler for that.
 
 #![deny(
     clippy::too_many_lines,
@@ -59,20 +59,20 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
     concat!("WITH held AS MATERIALIZED ( \
          SELECT CASE WHEN NOT (", runs_at_read_committed!(), ") THEN NULL \
              WHEN pg_try_advisory_xact_lock($27::integer, hashtext($1::uuid::text)) \
-             THEN horsies.horsies_clock_timestamp() END AS at \
+             THEN perennial.perennial_clock_timestamp() END AS at \
      ), go AS MATERIALIZED ( \
          SELECT t.task_name_id, t.options_id, r.route_id, d.due_at, d.deadline \
-         FROM (SELECT horsies.horsies_now() AS db_now, horsies.horsies_clock_timestamp() AS called_at) c \
+         FROM (SELECT perennial.perennial_now() AS db_now, perennial.perennial_clock_timestamp() AS called_at) c \
          CROSS JOIN LATERAL ( \
              SELECT coalesce($6::timestamptz, greatest(c.called_at, c.db_now) + $7::bigint * interval '1 microsecond') AS due_at, \
                  coalesce($8::timestamptz, greatest(c.called_at, c.db_now) + $9::bigint * interval '1 microsecond') AS deadline \
          ) d \
          CROSS JOIN held \
-         CROSS JOIN horsies.horsies_cluster_settings s \
-         JOIN horsies.horsies_task_names t ON t.name = $19::text AND t.kind = 1 AND t.run_limit_id IS NULL \
-         JOIN horsies.horsies_queues q ON q.queue_id = CASE WHEN $20::text IS NULL THEN t.queue_id \
-             ELSE (SELECT n.queue_id FROM horsies.horsies_queues n WHERE n.name = $20::text) END \
-         JOIN horsies.horsies_claim_routes r \
+         CROSS JOIN perennial.perennial_cluster_settings s \
+         JOIN perennial.perennial_task_names t ON t.name = $19::text AND t.kind = 1 AND t.run_limit_id IS NULL \
+         JOIN perennial.perennial_queues q ON q.queue_id = CASE WHEN $20::text IS NULL THEN t.queue_id \
+             ELSE (SELECT n.queue_id FROM perennial.perennial_queues n WHERE n.name = $20::text) END \
+         JOIN perennial.perennial_claim_routes r \
              ON r.kind = 1 AND r.queue_id = q.queue_id AND r.execution_mode = t.execution_mode \
          WHERE t.options_id = coalesce($21::integer, t.options_id) \
              AND q.priority = coalesce($22::smallint, q.priority) \
@@ -84,21 +84,21 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
                  OR (held.at - $24::timestamptz <= $25::bigint * interval '1 microsecond' \
                      AND $24::timestamptz - c.called_at <= $25::bigint * interval '1 microsecond')) \
              AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false \
-                 WHEN $18::boolean THEN horsies.horsies_id_range_admit_one(( \
+                 WHEN $18::boolean THEN perennial.perennial_id_range_admit_one(( \
                      SELECT p.range_id FROM (SELECT 1) AS one JOIN ", range_of_id!("$13::smallint", "$1::uuid"), " \
                  )) ELSE true END \
      ), route_priority AS ( \
-         INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+         INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
          SELECT go.route_id, $11::smallint FROM go \
          ON CONFLICT (route_id, priority) DO NOTHING RETURNING 1 \
      ), new_key AS ( \
-         INSERT INTO horsies.horsies_idempotency_keys ( \
+         INSERT INTO perennial.perennial_idempotency_keys ( \
              key_digest, subject_id, request_digest, expires_at, keep, subject_kind, state, end_kind) \
          SELECT $3::uuid, $1::uuid, $2::uuid, NULL, $17::bigint * interval '1 microsecond', 1::smallint, 1::smallint, NULL \
          FROM go WHERE $3::uuid IS NOT NULL AND (SELECT count(*) FROM route_priority) >= 0 \
          ON CONFLICT (key_digest) DO NOTHING RETURNING 1 \
      ), run AS ( \
-         INSERT INTO horsies.horsies_task_runs ( \
+         INSERT INTO perennial.perennial_task_runs ( \
              id, request_digest, key_digest, trace_id, sent_at, due_at, deadline, task_name_id, route_id, options_id, \
              priority, max_attempts, retention_class_id, origin, deadline_scope, answer_due_at, answer_limit_kind, \
              invocation, input, trace_carrier, key_text) \
@@ -108,13 +108,13 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
          FROM go WHERE CASE WHEN $3::uuid IS NULL THEN true ELSE (SELECT count(*) FROM new_key) = 1 END \
          RETURNING id, due_at, deadline, task_name_id, route_id, sent_at \
      ), feed AS ( \
-         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), 1::smallint, \
-             horsies.horsies_feed_event(1::smallint, run.id, NULL::uuid, 1::smallint, 1::smallint, run.task_name_id::bigint, \
+         INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+         SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), 1::smallint, \
+             perennial.perennial_feed_event(1::smallint, run.id, NULL::uuid, 1::smallint, 1::smallint, run.task_name_id::bigint, \
                  run.sent_at, NULL::bytea, NULL::text) \
          FROM run \
      ), entry AS ( \
-         INSERT INTO horsies.horsies_attempt_queue ( \
+         INSERT INTO perennial.perennial_attempt_queue ( \
              task_run_id, due_at, deadline, route_id, task_name_id, priority, state, attempt, claims, origin, \
              suspect_count, retention_class_id) \
          SELECT run.id, run.due_at, run.deadline, run.route_id, run.task_name_id, $11::smallint, 1::smallint, 1::smallint, \
@@ -123,7 +123,7 @@ static SEND_ONE_ITEM: TypedStatement = TypedStatement::new(
      ) \
      SELECT run.id, run.due_at, run.deadline, run.route_id, \
          CASE WHEN $28::boolean \
-             THEN horsies.horsies_owe_notice($29::text || run.route_id::text, $30::text) END AS owed \
+             THEN perennial.perennial_owe_notice($29::text || run.route_id::text, $30::text) END AS owed \
      FROM run"),
     &[
         ParameterType::Uuid, // $1 id
@@ -177,7 +177,7 @@ static RING_DOORBELL_OF_ONE_RUN: TypedStatement = TypedStatement::new(
     RING_DOORBELL_STATEMENT,
     "SELECT set_config('synchronous_commit', 'off', true), \
          pg_notify($1::text || q.route_id::text, $2::text) \
-     FROM horsies.horsies_attempt_queue q \
+     FROM perennial.perennial_attempt_queue q \
      WHERE q.task_run_id = $3::uuid AND q.state = 1",
     &[
         ParameterType::Text, // $1 the prefix of a route doorbell
@@ -407,9 +407,9 @@ mod tests {
     #[test]
     fn the_statement_that_rings_the_doorbell_reads_the_queue_entry_only() {
         let sql = RING_DOORBELL_OF_ONE_RUN.sql();
-        assert_eq!(sql.matches("horsies.").count(), 1, "{sql}");
+        assert_eq!(sql.matches("perennial.").count(), 1, "{sql}");
         assert!(
-            sql.contains("FROM horsies.horsies_attempt_queue q"),
+            sql.contains("FROM perennial.perennial_attempt_queue q"),
             "{sql}"
         );
     }

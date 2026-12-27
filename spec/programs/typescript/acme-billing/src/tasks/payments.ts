@@ -13,7 +13,7 @@ import {
   Retry,
   type RunEndKind,
   type TaskResult,
-} from "horsies";
+} from "perennial-engine";
 
 import { ledgerClient, mailer, metrics, stripeClient, type InvoiceEnd } from "../clients";
 import {

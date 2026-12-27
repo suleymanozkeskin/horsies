@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import { comparable } from "./helpers_feed.ts";
@@ -71,7 +71,7 @@ function delayBefore(attemptNumber: number): H.Duration {
 }
 
 async function checkAttempts(
-  app: H.Horsies,
+  app: H.Perennial,
   run: CaptureRun,
   caseName: CaptureCase,
   busyAttempts: number,
@@ -90,7 +90,7 @@ async function checkAttempts(
     !facts.some(
       (attempt) =>
         attempt.kind === "ENDED"
-        && attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+        && attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE"
         && attempt.end.code === "UNHANDLED_EXCEPTION",
     ),
     `${caseName}: an attempt ended with an unhandled exception: ${JSON.stringify(facts)}`,
@@ -152,7 +152,7 @@ async function checkAttempts(
 }
 
 async function checkOutput(
-  app: H.Horsies,
+  app: H.Perennial,
   run: CaptureRun,
   lastAttempt: number,
   end: H.RunEndKind,
@@ -191,7 +191,7 @@ async function checkOutput(
   assert.deepEqual(done, { kind: "OUTPUT_DONE", end }, JSON.stringify(done));
 }
 
-async function runCapture(app: H.Horsies, prog: Program, url: string): Promise<void> {
+async function runCapture(app: H.Perennial, prog: Program, url: string): Promise<void> {
   const sendCapture = async (
     caseName: CaptureCase,
     options?: H.SendOptions,

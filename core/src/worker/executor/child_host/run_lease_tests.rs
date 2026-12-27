@@ -57,10 +57,10 @@ const NO_EXIT_WAIT: Duration = Duration::from_secs(1);
 const PROBE_LIVED_EXIT_CODE: i32 = 0;
 /// The longest run of a probe.
 const PROBE_WAIT: Duration = Duration::from_secs(20);
-const PROBE_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE";
+const PROBE_ENV: &str = "PERENNIAL_TEST_RUN_LEASE_PROBE";
 /// The task and begin time of a serve probe.
-const PROBE_TASK_ID_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE_TASK_ID";
-const PROBE_BEGUN_AT_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE_BEGUN_AT";
+const PROBE_TASK_ID_ENV: &str = "PERENNIAL_TEST_RUN_LEASE_PROBE_TASK_ID";
+const PROBE_BEGUN_AT_ENV: &str = "PERENNIAL_TEST_RUN_LEASE_PROBE_BEGUN_AT";
 /// The text a probe prints right before it sends the lease that must end
 /// it; the test counts the probe's time from the line that holds it (the
 /// test harness writes the name of the test at the start of that line).
@@ -84,10 +84,10 @@ const PROBE_FRAME_BOUND: usize = 16;
 const PROBE_RUNTIME_THREADS: usize = 2;
 const PROBE_TEST: &str = "worker::executor::child_host::run_lease_tests::run_lease_probe";
 /// The descriptor number of the child's socket in the `child-host` probe.
-const PROBE_SOCKET_FD_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE_SOCKET_FD";
+const PROBE_SOCKET_FD_ENV: &str = "PERENNIAL_TEST_RUN_LEASE_PROBE_SOCKET_FD";
 /// The stack, in bytes, of the thread that runs the real child host in the `child-host` probe. Not set:
 /// the host runs on the main thread of the probe process.
-const PROBE_HOST_STACK_ENV: &str = "HORSIES_TEST_RUN_LEASE_PROBE_HOST_STACK_BYTES";
+const PROBE_HOST_STACK_ENV: &str = "PERENNIAL_TEST_RUN_LEASE_PROBE_HOST_STACK_BYTES";
 /// The stack of the thread that the Rust client and the TypeScript package start their child host on:
 /// the default stack of a Rust thread (`std::thread::Builder` with no size).
 const CLIENT_HOST_THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
@@ -615,7 +615,7 @@ fn child_host_probe(fast_return: bool) {
     let end = match std::env::var(PROBE_HOST_STACK_ENV) {
         Err(_) => run_child_host(app, args),
         Ok(bytes) => std::thread::Builder::new()
-            .name("horsies-child-host".to_owned())
+            .name("perennial-child-host".to_owned())
             .stack_size(bytes.parse().expect("a stack size in bytes"))
             .spawn(move || run_child_host(app, args))
             .expect("the host thread starts")
@@ -635,7 +635,7 @@ fn probe_init() -> InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
         database: None,
-        process_name: "horsies-child".to_owned(),
+        process_name: "perennial-child".to_owned(),
         start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
         stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
             1_048_576,
@@ -1012,7 +1012,9 @@ fn the_lease_end_line_is_shorter_than_one_atomic_pipe_write() {
     let longest = lease_end_line(u32::MAX, usize::MAX, u64::MAX);
     assert!(longest.len() < POSIX_PIPE_BUF, "{} bytes", longest.len());
     assert!(longest.ends_with('\n'));
-    assert!(lease_end_line(7, 2, 40).starts_with("horsies child 7: the run lease ended 40 ms ago"));
+    assert!(
+        lease_end_line(7, 2, 40).starts_with("Perennial child 7: the run lease ended 40 ms ago")
+    );
 }
 
 /// The longest time from the end of a lease to the exit of the child that

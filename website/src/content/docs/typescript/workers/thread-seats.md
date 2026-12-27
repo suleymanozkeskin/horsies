@@ -7,7 +7,7 @@ tags: [typescript, execution, SHARED_ASYNC, SHARED_THREAD, ISOLATED, seats, chil
 
 # Execution Modes
 
-A task and a workflow declare `execution:` with one word. The word sets which child process group of a worker runs the work. See [Choosing an Execution Mode](/horsies/workers/execution-modes/) for the model. The model is the same in every client.
+A task and a workflow declare `execution:` with one word. The word sets which child process group of a worker runs the work. See [Choosing an Execution Mode](/perennial/workers/execution-modes/) for the model. The model is the same in every client.
 
 ## The Modes
 
@@ -27,14 +27,14 @@ A task and a workflow declare `execution:` with one word. The word sets which ch
 
 ## `SHARED_THREAD` on a Worker Thread
 
-A task with `execution: "SHARED_THREAD"` runs on a worker thread of a shared child process. `horsies check` and `Horsies.create` accept it; the worker profile needs a `sharedThread` group, or an `isolated` group to run it with more isolation. The worker thread loads the native addon in its own context: a body can call the pure functions of the package. A workflow that declares `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`.
+A task with `execution: "SHARED_THREAD"` runs on a worker thread of a shared child process. `perennial check` and `Perennial.create` accept it; the worker profile needs a `sharedThread` group, or an `isolated` group to run it with more isolation. The worker thread loads the native addon in its own context: a body can call the pure functions of the package. A workflow that declares `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`.
 
 `thread.ts`:
 
 <!-- ts-check: alone -->
 
 ```ts title="thread.ts"
-import { check, defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, SUPPORTED_EXECUTION_KINDS } from "horsies";
+import { check, defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, SUPPORTED_EXECUTION_KINDS } from "perennial-engine";
 
 console.log("supported:", SUPPORTED_EXECUTION_KINDS.join(", "));
 
@@ -92,14 +92,14 @@ A worker gives a run more isolation than it asked for, never less.
 - A worker with a group for the mode of a run claims the run into the seats of that group.
 - A worker with no `sharedAsync` group but with an `isolated` group claims shared runs into its isolated seats. Each such run is the only run in its child process at that time.
 - A run of an isolated task is never claimed into a shared seat.
-- `Horsies.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
+- `Perennial.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
 
 `placement.ts` creates the app of the program below with two workers:
 
 <!-- ts-check: alone -->
 
 ```ts title="placement.ts"
-import { Duration, Horsies, type Worker } from "horsies";
+import { Duration, Perennial, type Worker } from "perennial-engine";
 import { definitions } from "./tasks.ts";
 
 const database = { url: process.env["DATABASE_URL"] ?? "" };
@@ -110,7 +110,7 @@ const sharedOnly: Worker = {
 const isolatedOnly: Worker = { name: "isolated-only", isolated: { count: 2 } };
 
 for (const worker of [sharedOnly, isolatedOnly]) {
-  const created = Horsies.create(definitions, { database, worker });
+  const created = Perennial.create(definitions, { database, worker });
   if (created.kind === "OK") {
     console.log(`${worker.name}: accepted`);
     await created.value.close();
@@ -134,7 +134,7 @@ The program runs five runs one after the other against one worker with one share
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { defineTask, Definitions, Duration, h, implement, ok, Retention, type TaskResult } from "horsies";
+import { defineTask, Definitions, Duration, h, implement, ok, Retention, type TaskResult } from "perennial-engine";
 
 const pause = h.object({ seconds: h.float() });
 
@@ -171,10 +171,10 @@ export const definitions = Definitions({
 `app.ts`:
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 import { definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "modes-worker",
@@ -193,10 +193,10 @@ export const app = created.value;
 `producer.ts`:
 
 ```ts title="producer.ts"
-import { Duration, Horsies, type TaskDefinition } from "horsies";
+import { Duration, Perennial, type TaskDefinition } from "perennial-engine";
 import { definitions, fetchPage, fetchThenDie, render, slowFetch } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") {
   throw new Error(JSON.stringify(created.error.problems));
 }
@@ -234,7 +234,7 @@ try {
 }
 ```
 
-With the worker running (`horsies worker app.ts`), `bun producer.ts` prints:
+With the worker running (`perennial worker app.ts`), `bun producer.ts` prints:
 
 ```text
 render: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
@@ -253,14 +253,14 @@ slow_fetch: TASK_TIMEOUT
 | A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A run runs again only if its retry policy lists this code. Otherwise the run ends failed. |
 | An isolated body is still running at its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancelGrace` (5 seconds with `"LEAVE_TO_BODY"`). Then the worker kills the child process. |
 | An async body on a shared seat ends after its timeout | `TASK_TIMEOUT` | The body can read the stop request. |
-| An async body on a shared seat goes on after its timeout and its `cancelGrace` | `TASK_STUCK` | JavaScript cannot stop a running function. The worker kills the child when its other runs have ended, and after `maxDrainTime` at the latest. See [A Shared Async Body That Does Not Stop](/horsies/typescript/tasks/cancellation/#a-shared-async-body-that-does-not-stop). |
+| An async body on a shared seat goes on after its timeout and its `cancelGrace` | `TASK_STUCK` | JavaScript cannot stop a running function. The worker kills the child when its other runs have ended, and after `maxDrainTime` at the latest. See [A Shared Async Body That Does Not Stop](/perennial/typescript/tasks/cancellation/#a-shared-async-body-that-does-not-stop). |
 | A thread body is still running at its timeout | `TASK_TIMEOUT` or `TASK_STUCK` | A thread cannot be cancelled. The run ends `TASK_TIMEOUT` when its body returns. The child takes no new run, and the worker kills it when only stuck runs remain in it, or `maxDrainTime` later at the latest. A body that still runs then ends `TASK_STUCK`. |
 
-A retry of a lost run needs the code in the `on` list of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/).
+A retry of a lost run needs the code in the `on` list of its `Retry`. See [Retry Policy](/perennial/tasks/retry-policy/).
 
-After a crash, the next attempt of a shared task and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. An `isolated` group keeps every shared seat for the other runs. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
+After a crash, the next attempt of a shared task and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. An `isolated` group keeps every shared seat for the other runs. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs).
 
 ## Next Steps
 
-- [Worker Setup](/horsies/typescript/workers/worker-setup/)
-- [Defining Tasks](/horsies/typescript/tasks/defining-tasks/)
+- [Worker Setup](/perennial/typescript/workers/worker-setup/)
+- [Defining Tasks](/perennial/typescript/tasks/defining-tasks/)

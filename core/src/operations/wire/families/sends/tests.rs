@@ -117,7 +117,7 @@ async fn an_input_slot_that_is_not_json_is_refused_input_not_json_on_the_input()
 async fn an_engine_key_in_an_input_is_refused_input_refused_on_the_input() {
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
-    let input = b"{\"a\":{\"__horsies_kind\":1}}";
+    let input = b"{\"a\":{\"__perennial_kind\":1}}";
     let record = refused(
         call(
             &client,
@@ -151,12 +151,13 @@ async fn a_wire_send_with_the_forever_retention_answers_sent_in_the_forever_clas
     item["retention"] = json!({ "kind": "forever" });
     let (answer, _) = answered(call(&client, "send_task", send_args(item), input).await);
     let run = run_of(&answer["item"]);
-    let class: i16 =
-        sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
-            .bind(run)
-            .fetch_one(&fixture.pool)
-            .await
-            .expect("read the class of the run");
+    let class: i16 = sql::query_scalar(
+        "SELECT retention_class_id FROM perennial.perennial_task_runs WHERE id = $1",
+    )
+    .bind(run)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the class of the run");
     assert_eq!(class, fixture.forever_class);
 }
 
@@ -190,8 +191,8 @@ async fn a_keyed_wire_send_made_again_after_a_deploy_that_changed_its_defaults_i
     item["retention"] = Value::Null;
     let (first, _) = answered(call(&client, "send_task", send_args(item.clone()), input).await);
     for deploy in [
-        "UPDATE horsies.horsies_queues SET priority = priority + 1",
-        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+        "UPDATE perennial.perennial_queues SET priority = priority + 1",
+        "UPDATE perennial.perennial_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
     ] {
         let statement = sql::query(deploy);
         let statement = if deploy.contains("$1") {
@@ -220,7 +221,7 @@ async fn a_subsecond_key_window_in_microseconds_is_accepted_and_stored() {
     let run_id = run_of(&answer["item"]);
     let stored_micros: i64 = sql::query_scalar(
         "SELECT (EXTRACT(EPOCH FROM keep) * 1000000)::bigint \
-         FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
+         FROM perennial.perennial_idempotency_keys WHERE subject_id = $1",
     )
     .bind(run_id)
     .fetch_one(&fixture.pool)
@@ -244,7 +245,7 @@ async fn a_trace_carrier_is_read_from_its_raw_slot_and_stored_with_the_run() {
     });
     let (answer, _) = answered(call(&client, "send_task", args, &values).await);
     let stored: String =
-        sql::query_scalar("SELECT trace_carrier FROM horsies.horsies_task_runs WHERE id = $1")
+        sql::query_scalar("SELECT trace_carrier FROM perennial.perennial_task_runs WHERE id = $1")
             .bind(run_of(&answer["item"]))
             .fetch_one(&fixture.pool)
             .await
@@ -269,7 +270,7 @@ async fn a_send_with_a_trace_carrier_above_its_bound_is_stored_with_no_trace() {
     let (answer, _) = answered(call(&client, "send_task", args, &values).await);
     assert_eq!(answer["item"]["kind"], "sent");
     let stored: (Option<String>, Option<Uuid>) = sql::query_as(
-        "SELECT trace_carrier, trace_id FROM horsies.horsies_task_runs WHERE id = $1",
+        "SELECT trace_carrier, trace_id FROM perennial.perennial_task_runs WHERE id = $1",
     )
     .bind(run_of(&answer["item"]))
     .fetch_one(&fixture.pool)
@@ -291,7 +292,7 @@ async fn a_wire_send_batch_answers_one_sent_item_for_each_item_in_order() {
     for (index, item) in answers.iter().enumerate() {
         assert_eq!(item["kind"], "sent");
         let input: Vec<u8> =
-            sql::query_scalar("SELECT input FROM horsies.horsies_task_runs WHERE id = $1")
+            sql::query_scalar("SELECT input FROM perennial.perennial_task_runs WHERE id = $1")
                 .bind(run_of(item))
                 .fetch_one(&fixture.pool)
                 .await
@@ -326,7 +327,7 @@ async fn a_wire_send_batch_with_a_refused_item_names_the_item_and_its_check_and_
         let record = refused(call(&client, "send_task_batch", args, input).await);
         assert_batch_item_refused(&record, 1, code, field);
     }
-    let runs: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+    let runs: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
         .fetch_one(&fixture.pool)
         .await
         .expect("count the runs");
@@ -575,7 +576,7 @@ fn the_widest_legal_call_of_each_operation_fits_the_metadata_bound_of_the_wire()
 /// The priority and the attempts that a stored task run holds.
 async fn priority_and_attempts_of(fixture: &TaskSendFixture, run: Uuid) -> (i16, i16) {
     sql::query_as::<(i16, i16)>(
-        "SELECT priority, max_attempts FROM horsies.horsies_task_runs WHERE id = $1",
+        "SELECT priority, max_attempts FROM perennial.perennial_task_runs WHERE id = $1",
     )
     .bind(run)
     .fetch_one(&fixture.pool)
@@ -719,7 +720,7 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
     let caller_refused = client
         .build_caller::<SendTaskInCaller>(
             InCaller {
-                database: CallerDatabaseWire::Horsies,
+                database: CallerDatabaseWire::Engine,
                 call: missing_task,
             },
             CallForm::Async,
@@ -765,7 +766,7 @@ async fn a_rerun_keeps_the_retention_class_of_its_source() {
         let pool = &fixture.pool;
         async move {
             sql::query_scalar::<i16>(
-                "SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1",
+                "SELECT retention_class_id FROM perennial.perennial_task_runs WHERE id = $1",
             )
             .bind(run)
             .fetch_one(pool)
@@ -787,11 +788,11 @@ async fn a_rerun_after_a_deploy_has_the_queue_the_attempts_and_the_run_limit_tha
     let client = client_on(fixture.pool.url());
     let source = failed_task_run(&fixture).await;
     let _deployed = sql::query(
-        "UPDATE horsies.horsies_task_names t \
+        "UPDATE perennial.perennial_task_names t \
          SET queue_id = q.queue_id, options_id = o.options_id, \
              run_limit_id = l.run_limit_id, run_limit_scope = l.scope \
-         FROM horsies.horsies_queues q, horsies.horsies_task_names o, \
-              horsies.horsies_run_limits l \
+         FROM perennial.perennial_queues q, perennial.perennial_task_names o, \
+              perennial.perennial_run_limits l \
          WHERE t.name = 'plain_task' AND q.name = 'capped' AND o.name = $1 \
            AND l.name = 'wait_whole'",
     )
@@ -804,10 +805,10 @@ async fn a_rerun_after_a_deploy_has_the_queue_the_attempts_and_the_run_limit_tha
     let run = run_of(&answer);
     assert_eq!(priority_and_attempts_of(&fixture, run).await, (30, 3));
     let (queue, limit): (String, String) = sql::query_as(
-        "SELECT q.name, l.name FROM horsies.horsies_task_runs r \
-         JOIN horsies.horsies_claim_routes c ON c.route_id = r.route_id \
-         JOIN horsies.horsies_queues q ON q.queue_id = c.queue_id \
-         JOIN horsies.horsies_run_limits l ON l.run_limit_id = r.run_limit_id \
+        "SELECT q.name, l.name FROM perennial.perennial_task_runs r \
+         JOIN perennial.perennial_claim_routes c ON c.route_id = r.route_id \
+         JOIN perennial.perennial_queues q ON q.queue_id = c.queue_id \
+         JOIN perennial.perennial_run_limits l ON l.run_limit_id = r.run_limit_id \
          WHERE r.id = $1",
     )
     .bind(run)
@@ -829,7 +830,7 @@ async fn a_rerun_of_a_source_that_is_not_there_is_refused_as_a_run_that_may_stil
 
 async fn rerun_epoch_of(fixture: &TaskSendFixture, run: Uuid) -> Option<i32> {
     sql::query_scalar::<Option<i32>>(
-        "SELECT rerun_epoch FROM horsies.horsies_task_runs WHERE id = $1",
+        "SELECT rerun_epoch FROM perennial.perennial_task_runs WHERE id = $1",
     )
     .bind(run)
     .fetch_one(&fixture.pool)
@@ -973,7 +974,7 @@ async fn a_send_of_a_database_step_task_is_refused_task_not_queued_before_retent
 async fn a_send_with_no_retention_uses_the_registered_task_class_and_explicit_overrides_it() {
     let fixture = TaskSendFixture::new().await;
     sql::query(
-        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+        "UPDATE perennial.perennial_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
     )
     .bind(fixture.period_30d_class)
     .execute(&fixture.pool)
@@ -984,21 +985,23 @@ async fn a_send_with_no_retention_uses_the_registered_task_class_and_explicit_ov
     let mut item_default = task_item(whole(input));
     item_default["retention"] = Value::Null;
     let (answer, _) = answered(call(&client, "send_task", send_args(item_default), input).await);
-    let stored_default: i16 =
-        sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
-            .bind(run_of(&answer["item"]))
-            .fetch_one(&fixture.pool)
-            .await
-            .expect("read retention class");
+    let stored_default: i16 = sql::query_scalar(
+        "SELECT retention_class_id FROM perennial.perennial_task_runs WHERE id = $1",
+    )
+    .bind(run_of(&answer["item"]))
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read retention class");
     assert_eq!(stored_default, fixture.period_30d_class);
     let mut item_explicit = task_item(whole(input));
     item_explicit["retention"] = json!({ "kind": "forever" });
     let (answer, _) = answered(call(&client, "send_task", send_args(item_explicit), input).await);
-    let stored_explicit: i16 =
-        sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
-            .bind(run_of(&answer["item"]))
-            .fetch_one(&fixture.pool)
-            .await
-            .expect("read retention class");
+    let stored_explicit: i16 = sql::query_scalar(
+        "SELECT retention_class_id FROM perennial.perennial_task_runs WHERE id = $1",
+    )
+    .bind(run_of(&answer["item"]))
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read retention class");
     assert_eq!(stored_explicit, fixture.forever_class);
 }

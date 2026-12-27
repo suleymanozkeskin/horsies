@@ -36,7 +36,7 @@ use crate::core::defaults::RELAY_BATCH;
 use crate::db::{CorePool, IsolationLevel};
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{
-    apply_outbox_row_to_horsies, fetch_app_outbox_page, relay_same_db_commands, AppOutboxRow,
+    apply_outbox_row_to_perennial, fetch_app_outbox_page, relay_same_db_commands, AppOutboxRow,
     OutboxApplyOutcome, PassPosition, RelayPassReport,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
@@ -52,7 +52,7 @@ const APP_POOL_SIZE: u32 = 2;
 /// The rows that the test reads from the outbox.
 const OUTBOX_PAGE: usize = 10;
 
-/// One held call of a caller's transaction on the horsies database.
+/// One held call of a caller's transaction on the Perennial database.
 enum HeldCall<'a> {
     Start(&'a PreparedWorkflowStart),
     Signal(&'a PreparedSignal),
@@ -106,7 +106,7 @@ async fn relay_that_holds(h: &GraphTestHarness, command_id: Uuid) -> Holder {
     relay.begin().await;
     let locked = relay
         .query(
-            "SELECT 1 FROM horsies.horsies_caller_commands WHERE command_id = $1 FOR UPDATE",
+            "SELECT 1 FROM perennial.perennial_caller_commands WHERE command_id = $1 FOR UPDATE",
             &[&command_id],
         )
         .await;
@@ -126,7 +126,7 @@ async fn relay_pass(h: &GraphTestHarness) -> RelayPassReport {
 async fn queued_commands(observer: &Client) -> Vec<Uuid> {
     ids(
         observer,
-        "SELECT command_id FROM horsies.horsies_caller_commands \
+        "SELECT command_id FROM perennial.perennial_caller_commands \
          WHERE state = 1 ORDER BY queued_at, command_id",
     )
     .await
@@ -136,7 +136,7 @@ async fn queued_commands(observer: &Client) -> Vec<Uuid> {
 async fn arrived_signals(observer: &Client) -> Vec<Uuid> {
     ids(
         observer,
-        "SELECT request_id FROM horsies.horsies_workflow_run_signals ORDER BY signal_seq",
+        "SELECT request_id FROM perennial.perennial_workflow_run_signals ORDER BY signal_seq",
     )
     .await
 }
@@ -259,12 +259,12 @@ async fn a_signal_finds_the_run_that_another_relay_started_after_its_first_read(
     // The relay did not find the run and waits for its read of the outbox.
     let gate = Holder::connect(app_db.url()).await;
     gate.begin().await;
-    gate.batch("LOCK TABLE public.horsies_app_outbox IN ACCESS EXCLUSIVE MODE")
+    gate.batch("LOCK TABLE public.perennial_app_outbox IN ACCESS EXCLUSIVE MODE")
         .await;
     let log = StatementLog::Off;
     let source = (&app_pool, &outbox);
     let (applied, ()) = tokio::join!(
-        apply_outbox_row_to_horsies(&h.pool, source, log, None, None, &row),
+        apply_outbox_row_to_perennial(&h.pool, source, log, None, None, &row),
         async {
             let _relay = wait_until_blocked_by(&app_observer, gate.pid(), LockWait::Relation).await;
             let started = start_workflow(

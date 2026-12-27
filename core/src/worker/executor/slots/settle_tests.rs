@@ -270,7 +270,7 @@ fn a_seat_timeout_out_of_its_bounds_cannot_be_built() {
 /// The `ISOLATED` route of the `default` queue of the fixture.
 async fn isolated_route(fx: &TaskSendFixture) -> i32 {
     sql::query_scalar(
-        "SELECT route_id FROM horsies.horsies_claim_routes WHERE queue_id = $1 AND execution_mode = 1",
+        "SELECT route_id FROM perennial.perennial_claim_routes WHERE queue_id = $1 AND execution_mode = 1",
     )
     .bind(fx.ids.queues["default"])
     .fetch_one(&fx.pool)
@@ -300,8 +300,8 @@ async fn writer(fx: &TaskSendFixture) -> OutcomeWriter {
 /// The outcome and the error code of the end row of a task run.
 async fn end_row(fx: &TaskSendFixture, task_id: uuid::Uuid) -> (i16, Option<String>) {
     sql::query_as(
-        "SELECT e.outcome, c.code FROM horsies.horsies_task_run_ends e \
-         LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+        "SELECT e.outcome, c.code FROM perennial.perennial_task_run_ends e \
+         LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1",
     )
     .bind(task_id)
@@ -313,7 +313,7 @@ async fn end_row(fx: &TaskSendFixture, task_id: uuid::Uuid) -> (i16, Option<Stri
 /// The queue entry of a task run: state, attempt and route.
 async fn queue_entry(fx: &TaskSendFixture, task_id: uuid::Uuid) -> Option<(i16, i16, i32)> {
     sql::query_as(
-        "SELECT state, attempt, route_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        "SELECT state, attempt, route_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(task_id)
     .fetch_optional(&fx.pool)
@@ -324,8 +324,8 @@ async fn queue_entry(fx: &TaskSendFixture, task_id: uuid::Uuid) -> Option<(i16, 
 /// The superseded attempts of a task run: attempt and error code.
 async fn superseded(fx: &TaskSendFixture, task_id: uuid::Uuid) -> Vec<(i16, String)> {
     sql::query_as(
-        "SELECT s.attempt, c.code FROM horsies.horsies_task_run_superseded_attempts s \
-         JOIN horsies.horsies_error_codes c ON c.error_code_id = s.error_code_id \
+        "SELECT s.attempt, c.code FROM perennial.perennial_task_run_superseded_attempts s \
+         JOIN perennial.perennial_error_codes c ON c.error_code_id = s.error_code_id \
          WHERE s.task_run_id = $1 ORDER BY s.attempt",
     )
     .bind(task_id)
@@ -555,7 +555,7 @@ type ReleasedEntry = (
 async fn released_entry(fx: &TaskSendFixture, task_id: uuid::Uuid) -> ReleasedEntry {
     sql::query_as(
         "SELECT state, attempt, worker_id, claim_generation, begun_at IS NOT NULL, deadline \
-         FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+         FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(task_id)
     .fetch_one(&fx.pool)
@@ -595,10 +595,10 @@ async fn a_task_that_reached_no_child_goes_back_to_the_queue() {
             "state {state}"
         );
         let attempt_rows: i64 = sql::query_scalar(
-            "SELECT (SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1) \
-                  + (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
+            "SELECT (SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1) \
+                  + (SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts \
                      WHERE task_run_id = $1) \
-                  + (SELECT count(*) FROM horsies.horsies_attempt_drain_releases \
+                  + (SELECT count(*) FROM perennial.perennial_attempt_drain_releases \
                      WHERE task_run_id = $1)",
         )
         .bind(claimed.task_id)
@@ -637,8 +637,8 @@ async fn a_begun_first_attempt_that_reached_no_child_has_its_start_deadline_agai
     seed_codes(&fx).await;
     let claimed = make_claimed_task(&fx, 3, 1, None).await;
     let start_deadline: chrono::DateTime<chrono::Utc> = sql::query_scalar(
-        "UPDATE horsies.horsies_task_runs \
-         SET deadline = horsies.horsies_now() + interval '1 hour', deadline_scope = 1 \
+        "UPDATE perennial.perennial_task_runs \
+         SET deadline = perennial.perennial_now() + interval '1 hour', deadline_scope = 1 \
          WHERE id = $1 RETURNING deadline",
     )
     .bind(claimed.task_id)
@@ -666,9 +666,9 @@ async fn a_begun_task_that_a_stop_request_reached_before_a_child_ends_cancelled(
     seed_codes(&fx).await;
     let claimed = make_claimed_task(&fx, 3, 3, Some(&retrying("TASK_CANCELLED"))).await;
     let stop_requested = sql::query(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 5, stop_cause = 3, \
-             stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
+             stop_requested_at = greatest(perennial.perennial_clock_timestamp(), begun_at) \
          WHERE task_run_id = $1",
     )
     .bind(claimed.task_id)
@@ -738,7 +738,7 @@ async fn refuse_the_release_of(fx: &TaskSendFixture, run: uuid::Uuid) {
         .batch_execute(&format!(
             "CREATE FUNCTION public.refuse_the_release() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'the release is refused' USING ERRCODE = '42501'; END $$; \
-             CREATE TRIGGER refuse_one_release BEFORE UPDATE ON horsies.horsies_attempt_queue \
+             CREATE TRIGGER refuse_one_release BEFORE UPDATE ON perennial.perennial_attempt_queue \
              FOR EACH ROW WHEN (NEW.state = 1 AND NEW.task_run_id = '{run}') \
              EXECUTE FUNCTION public.refuse_the_release()"
         ))
@@ -816,7 +816,7 @@ async fn a_result_of_a_run_whose_claim_moved_on_is_refused_by_the_fence() {
 
     assert_eq!(settled, Settlement::NotHeld);
     let ends: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
     )
     .bind(stale.task_id)
     .fetch_one(&fx.pool)

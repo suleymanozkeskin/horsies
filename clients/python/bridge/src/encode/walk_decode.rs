@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime};
-use horsies_core::text_forms::{
+use perennial_core::text_forms::{
     ChangeTokenText, ChildProcessIncidentIdText, FeedPositionText, FeedPositionWithin,
     PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };
@@ -31,7 +31,7 @@ use super::text::decode_base64_to_pybytes;
 /// Check the time budget every N decoded items when a slice deadline is active.
 const STEP_CHECK_MASK: u32 = 3;
 
-/// Core wire bound on integer digits (matches `horsies_core` `MAX_INT_DIGITS`).
+/// Core wire bound on integer digits (matches `perennial_core` `MAX_INT_DIGITS`).
 const CORE_MAX_INT_DIGITS: usize = 4300;
 
 /// Read Python's active `sys.get_int_max_str_digits()`, capped at `CORE_MAX_INT_DIGITS`
@@ -150,7 +150,7 @@ pub(super) fn decode_slice_node(
 /// Holds zero Rust lock while touching Python objects: `step()` takes
 /// `DecodeState` out of the `Mutex<Option<_>>`, drops the lock, runs one slice,
 /// and puts it back only if `Paused`.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct DecodeStepper {
     state: Mutex<Option<DecodeState>>,
     helpers: Py<CodecHelpers>,
@@ -444,7 +444,7 @@ impl DecodeState {
             return WalkError::Failure(failure);
         }
         if let Ok(text) = std::str::from_utf8(bytes) {
-            if let Err(strict_err) = horsies_core::values::JsonText::parse(text) {
+            if let Err(strict_err) = perennial_core::values::JsonText::parse(text) {
                 return WalkError::Failure(WalkFailure::decode(FailureKind::BytesNotJson {
                     detail: strict_err.to_string(),
                 }));
@@ -1667,10 +1667,10 @@ impl DecodeState {
         let node_ref = &self.nodes[node_id];
         match node_ref {
             PlanNode::Never => {
-                // Matches `codec._read_never` -> raises `HorsiesDefect`.
+                // Matches `codec._read_never` -> raises `PerennialDefect`.
                 let exc = py
-                    .import("horsies._reasons")?
-                    .getattr("HorsiesDefect")?
+                    .import("perennial._reasons")?
+                    .getattr("PerennialDefect")?
                     .call1((
                         "codec.decode",
                         "cannot decode a value into Never (unreachable type)",
@@ -3869,7 +3869,7 @@ fn is_written_as_same_json(
     if decoded.as_ptr() == written_py.as_ptr() {
         return Ok(true);
     }
-    let mut out = super::blocks::OutputBlocks::new(horsies_core::values::STORED_VALUE_MAXIMUM);
+    let mut out = super::blocks::OutputBlocks::new(perennial_core::values::STORED_VALUE_MAXIMUM);
     match super::walk_encode::encode_any_into(py, helpers, decoded.bind(py), &mut out) {
         Ok(()) => {
             let bytes = out.into_bytes();
@@ -4035,7 +4035,7 @@ fn decode_py_value_node(
             )));
         }
     }
-    let mut out = super::blocks::OutputBlocks::new(horsies_core::values::STORED_VALUE_MAXIMUM);
+    let mut out = super::blocks::OutputBlocks::new(perennial_core::values::STORED_VALUE_MAXIMUM);
     match super::walk_encode::encode_json_native_into(py, parsed, &mut out, MAX_STORED_JSON_DEPTH) {
         Ok(()) => {}
         Err(WalkError::Failure(f)) => {

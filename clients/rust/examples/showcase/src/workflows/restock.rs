@@ -5,8 +5,8 @@
 
 use std::time::Duration;
 
-use horsies::Task;
-use horsies::{
+use perennial::Task;
+use perennial::{
     outcomes_of, AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, QuorumOf, RunDeadline,
 };
 
@@ -24,7 +24,7 @@ pub fn feed_node_id(supplier: &str) -> String {
 /// The restock workflow. Its output is the stock update.
 pub struct Restock;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for Restock {
     const NAME: &'static str = "restock";
     const VERSION: u16 = 1;

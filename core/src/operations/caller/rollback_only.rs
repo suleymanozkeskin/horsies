@@ -29,7 +29,7 @@ use crate::core::history::rerun::{
 };
 use crate::db::{TypedStatement, IN_FAILED_SQL_TRANSACTION};
 use crate::refusal::{
-    AbortNotConfirmed, DefectCause, DefectSubject, HorsiesDefect, RefusalSubject,
+    AbortNotConfirmed, DefectCause, DefectSubject, PerennialDefect, RefusalSubject,
 };
 
 /// The statement that fails on purpose. Its column has the name that
@@ -157,7 +157,7 @@ pub(crate) async fn end_failed_call<T: CallerTransaction>(
                 cause = ?unconfirmed,
                 "the caller transaction of a failed call is not confirmed as rollback only"
             );
-            HorsiesDefect {
+            PerennialDefect {
                 subject: DefectSubject::Call(subject.call),
                 cause: DefectCause::CallerTransactionNotAborted {
                     cause: unconfirmed.defect_cause(),

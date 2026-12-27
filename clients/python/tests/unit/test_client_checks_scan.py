@@ -13,12 +13,12 @@ from types import ModuleType
 
 import pytest
 
-import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd, outcomes_of
-from horsies._catalog.check_rules import CHECK_RULES
-from horsies._reasons import HorsiesDefect
-from horsies.core.client_checks.graph_check import check_graph_workflow
-from horsies.core.client_checks.durable_scan import scan_durable_body
+import perennial
+from perennial import AllOf, Execution, GraphBuilder, GraphEnd, outcomes_of
+from perennial._catalog.check_rules import CHECK_RULES
+from perennial._reasons import PerennialDefect
+from perennial.core.client_checks.graph_check import check_graph_workflow
+from perennial.core.client_checks.durable_scan import scan_durable_body
 
 _HEADER = '''
 import asyncio
@@ -29,15 +29,15 @@ import time
 import time as t
 from datetime import datetime as dt
 from time import time as seconds_now
-import horsies
-from horsies import Ok, Execution
+import perennial
+from perennial import Ok, Execution
 
-Q = horsies.Queue('scan_q', priority=1)
+Q = perennial.Queue('scan_q', priority=1)
 
 '''
 
 _GO_SIGNAL = '''
-class Go(horsies.Signal):
+class Go(perennial.Signal):
     n: int
 '''
 
@@ -57,9 +57,9 @@ def _load(tmp_path: Path, name: str, source: str) -> ModuleType:
 def _module_with_body(tmp_path: Path, name: str, body: str, imports: str = '') -> ModuleType:
     source = _HEADER + f'{imports}\n\n' + textwrap.dedent(
         f'''
-        @horsies.durable_function('{name}', version=1, execution=Execution.SHARED, queue=Q, deadline=None,
-                                  retention=horsies.Retention.days(1))
-        async def wf(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+        @perennial.durable_function('{name}', version=1, execution=Execution.SHARED, queue=Q, deadline=None,
+                                  retention=perennial.Retention.days(1))
+        async def wf(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
         '''
     ) + textwrap.indent(textwrap.dedent(body), '    ') + '    return Ok(x)\n'
     return _load(tmp_path, name, source)
@@ -102,7 +102,7 @@ _ONE_PATH_OF: dict[str, str] = {
     'psycopg2.*': 'psycopg2.connect',
     'sqlite3.*': 'sqlite3.connect',
     'sqlalchemy.*': 'sqlalchemy.create_engine',
-    'horsies.*': 'horsies.Ok',
+    'perennial.*': 'perennial.Ok',
 }
 """One path below each package that the rule table lists whole."""
 
@@ -288,9 +288,9 @@ from types import SimpleNamespace
 ran = []
 
 
-@horsies.task('scan_kept_step', execution=Execution.SHARED, queue=Q, timeout=datetime.timedelta(seconds=5),
-              retry=horsies.Retry.none(), retention=horsies.Retention.days(1))
-async def double(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int]:
+@perennial.task('scan_kept_step', execution=Execution.SHARED, queue=Q, timeout=datetime.timedelta(seconds=5),
+              retry=perennial.Retry.none(), retention=perennial.Retention.days(1))
+async def double(attempt: perennial.AsyncAttempt, x: int) -> perennial.TaskResult[int]:
     return Ok(x * 2)
 
 
@@ -393,7 +393,7 @@ def test_a_step_named_by_a_name_that_the_body_binds_is_not_the_task_of_the_modul
 
 def test_a_helper_that_the_body_defines_is_not_the_function_of_the_module_with_that_name(tmp_path: Path) -> None:
     body = """
-        async def add(context: horsies.AsyncWorkflowContext) -> None:
+        async def add(context: perennial.AsyncWorkflowContext) -> None:
             _ = await context.run_step(double, x)
         await add(ctx)
         """
@@ -513,13 +513,13 @@ def test_comprehensions_and_tuple_except_clauses_are_visited(tmp_path: Path, sta
 @pytest.mark.parametrize(
     ('members', 'code'),
     [
-        pytest.param("horsies.Named('a', Go.arrival()), horsies.Named('a', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_REPEATED', id='repeated'),
-        pytest.param("horsies.Named(f'a{x}', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_LITERAL', id='computed'),
-        pytest.param("horsies.Named('', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_EMPTY', id='empty'),
-        pytest.param("horsies.Named('2nd', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_digit_first'),
-        pytest.param("horsies.Named('end-request', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_hyphen'),
-        pytest.param("horsies.Named('_', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='an_underscore_alone'),
-        pytest.param("horsies.Named('prüfung', Go.arrival()), horsies.Named('b', horsies.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_letter_outside_ascii'),
+        pytest.param("perennial.Named('a', Go.arrival()), perennial.Named('a', perennial.EndRequest.arrival())", 'WAIT_MEMBER_NAME_REPEATED', id='repeated'),
+        pytest.param("perennial.Named(f'a{x}', Go.arrival()), perennial.Named('b', perennial.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_LITERAL', id='computed'),
+        pytest.param("perennial.Named('', Go.arrival()), perennial.Named('b', perennial.EndRequest.arrival())", 'WAIT_MEMBER_NAME_EMPTY', id='empty'),
+        pytest.param("perennial.Named('2nd', Go.arrival()), perennial.Named('b', perennial.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_digit_first'),
+        pytest.param("perennial.Named('end-request', Go.arrival()), perennial.Named('b', perennial.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_hyphen'),
+        pytest.param("perennial.Named('_', Go.arrival()), perennial.Named('b', perennial.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='an_underscore_alone'),
+        pytest.param("perennial.Named('prüfung', Go.arrival()), perennial.Named('b', perennial.EndRequest.arrival())", 'WAIT_MEMBER_NAME_NOT_IDENTIFIER', id='a_letter_outside_ascii'),
     ],
 )
 def test_the_name_of_a_wait_member_is_a_text_of_its_own_in_the_call(tmp_path: Path, members: str, code: str) -> None:
@@ -528,7 +528,7 @@ def test_the_name_of_a_wait_member_is_a_text_of_its_own_in_the_call(tmp_path: Pa
 
 
 def test_a_wait_of_nine_members_is_above_the_maximum_and_a_wait_of_eight_is_not(tmp_path: Path) -> None:
-    members = [f"horsies.Named('m{index}', Go.arrival())" for index in range(9)]
+    members = [f"perennial.Named('m{index}', Go.arrival())" for index in range(9)]
     nine = f"_ = await ctx.wait_first({', '.join(members)}, until=x)\n"
     eight = f"_ = await ctx.wait_first({', '.join(members[:8])}, until=x)\n"
     assert _codes(tmp_path, 'd2_nine_members', nine, _GO_SIGNAL) == ['WAIT_MEMBER_COUNT_ABOVE_MAXIMUM']
@@ -538,11 +538,11 @@ def test_a_wait_of_nine_members_is_above_the_maximum_and_a_wait_of_eight_is_not(
 @pytest.mark.parametrize(
     ('body', 'codes'),
     [
-        pytest.param("a = horsies.Named('a', Go.arrival())\nb = horsies.Named('a', Go.arrival())\n_ = await ctx.wait_first(a, b, until=x)\n", ['WAIT_MEMBER_NAME_REPEATED'], id='two_variables'),
-        pytest.param("a = horsies.Named('a', Go.arrival())\n_ = await ctx.wait_first(a, a, until=x)\n", ['WAIT_MEMBER_NAME_REPEATED'], id='one_variable_twice'),
-        pytest.param("from horsies import Named as N\n_ = await ctx.wait_first(N('a', Go.arrival()), N('a', Go.arrival()), until=x)\n", ['WAIT_MEMBER_NAME_REPEATED'], id='an_import_in_the_body'),
-        pytest.param("import horsies as h\n_ = await ctx.wait_first(h.Named('', Go.arrival()), h.Named('b', Go.arrival()), until=x)\n", ['WAIT_MEMBER_NAME_EMPTY'], id='a_module_import_in_the_body'),
-        pytest.param("a = horsies.Named('a', Go.arrival())\na = horsies.Named('b', Go.arrival())\n_ = await ctx.wait_first(a, horsies.Named('a', Go.arrival()), until=x)\n", [], id='a_variable_bound_twice_is_not_read'),
+        pytest.param("a = perennial.Named('a', Go.arrival())\nb = perennial.Named('a', Go.arrival())\n_ = await ctx.wait_first(a, b, until=x)\n", ['WAIT_MEMBER_NAME_REPEATED'], id='two_variables'),
+        pytest.param("a = perennial.Named('a', Go.arrival())\n_ = await ctx.wait_first(a, a, until=x)\n", ['WAIT_MEMBER_NAME_REPEATED'], id='one_variable_twice'),
+        pytest.param("from perennial import Named as N\n_ = await ctx.wait_first(N('a', Go.arrival()), N('a', Go.arrival()), until=x)\n", ['WAIT_MEMBER_NAME_REPEATED'], id='an_import_in_the_body'),
+        pytest.param("import perennial as h\n_ = await ctx.wait_first(h.Named('', Go.arrival()), h.Named('b', Go.arrival()), until=x)\n", ['WAIT_MEMBER_NAME_EMPTY'], id='a_module_import_in_the_body'),
+        pytest.param("a = perennial.Named('a', Go.arrival())\na = perennial.Named('b', Go.arrival())\n_ = await ctx.wait_first(a, perennial.Named('a', Go.arrival()), until=x)\n", [], id='a_variable_bound_twice_is_not_read'),
     ],
 )
 def test_a_member_is_read_through_its_variable_and_through_an_import_in_the_body(tmp_path: Path, body: str, codes: list[str]) -> None:
@@ -550,17 +550,17 @@ def test_a_member_is_read_through_its_variable_and_through_an_import_in_the_body
 
 
 def test_a_wait_whose_members_come_from_a_list_is_a_problem(tmp_path: Path) -> None:
-    body = "members = [horsies.Named('a', Go.arrival()), horsies.Named('b', Go.arrival())]\n_ = await ctx.wait_first(*members, until=x)\n"
+    body = "members = [perennial.Named('a', Go.arrival()), perennial.Named('b', Go.arrival())]\n_ = await ctx.wait_first(*members, until=x)\n"
     assert _codes(tmp_path, 'd2_starred', body, _GO_SIGNAL) == ['WAIT_MEMBER_LIST_NOT_LITERAL']
 
 
 def test_a_computed_name_of_a_member_that_a_variable_holds_is_found(tmp_path: Path) -> None:
-    body = "held = horsies.Named(str(x), Go.arrival())\n_ = await ctx.wait_first(held, horsies.Named('b', Go.arrival()), until=x)\n"
+    body = "held = perennial.Named(str(x), Go.arrival())\n_ = await ctx.wait_first(held, perennial.Named('b', Go.arrival()), until=x)\n"
     assert _codes(tmp_path, 'd2_held_name', body, _GO_SIGNAL) == ['WAIT_MEMBER_NAME_NOT_LITERAL']
 
 
 def test_one_name_in_two_waits_is_no_problem(tmp_path: Path) -> None:
-    wait = "_ = await ctx.wait_first(horsies.Named('a', Go.arrival()), horsies.Named('_b2', Go.arrival()), until=x)\n"
+    wait = "_ = await ctx.wait_first(perennial.Named('a', Go.arrival()), perennial.Named('_b2', Go.arrival()), until=x)\n"
     assert _codes(tmp_path, 'd2_two_waits', wait * 2, _GO_SIGNAL) == []
 
 
@@ -585,29 +585,29 @@ def test_the_walk_does_not_recurse_on_the_depth_of_the_tree(tmp_path: Path) -> N
     assert [str(problem['code']) for problem in problems] == ['DURABLE_BODY_READS_CLOCK']
 
 
-_Q = horsies.Queue('scan_graph_q', priority=1)
+_Q = perennial.Queue('scan_graph_q', priority=1)
 
 
-@horsies.task('scan_step', execution=Execution.SHARED, queue=_Q, timeout=timedelta(seconds=5), retry=horsies.Retry.none(), retention=horsies.Retention.days(1))
-async def _step(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int]:
+@perennial.task('scan_step', execution=Execution.SHARED, queue=_Q, timeout=timedelta(seconds=5), retry=perennial.Retry.none(), retention=perennial.Retention.days(1))
+async def _step(attempt: perennial.AsyncAttempt, x: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(x)
+    return perennial.Ok(x)
 
 
-def _graph(builder_name: str, builder: Callable[[GraphBuilder, int], GraphEnd[int]]) -> horsies.Graph[int, int]:
-    return horsies.graph(
+def _graph(builder_name: str, builder: Callable[[GraphBuilder, int], GraphEnd[int]]) -> perennial.Graph[int, int]:
+    return perennial.graph(
         builder_name,
         version=1,
         execution=Execution.SHARED,
         queue=_Q,
         deadline=timedelta(minutes=5),
-        retention=horsies.Retention.days(1),
+        retention=perennial.Retention.days(1),
         check_inputs=(1,),
     )(builder)
 
 
 def test_a_node_of_another_builder_is_named_by_its_typed_code() -> None:
-    foreign_builder = GraphBuilder(__import__('horsies.core.graph', fromlist=['GraphBuildState']).GraphBuildState())
+    foreign_builder = GraphBuilder(__import__('perennial.core.graph', fromlist=['GraphBuildState']).GraphBuildState())
     foreign_node = foreign_builder.task('foreign', _step, 1)
 
     def build(g: GraphBuilder, x: int) -> GraphEnd[int]:
@@ -621,7 +621,7 @@ def test_a_node_of_another_builder_is_named_by_its_typed_code() -> None:
 
 def test_a_defect_that_only_names_a_code_in_its_text_is_a_builder_error_not_that_code() -> None:
     def build(g: GraphBuilder, x: int) -> GraphEnd[int]:
-        raise HorsiesDefect('GraphBuilder', 'NODE_OF_ANOTHER_BUILDER: written in the text of a defect only')
+        raise PerennialDefect('GraphBuilder', 'NODE_OF_ANOTHER_BUILDER: written in the text of a defect only')
 
     _blueprints, problems = check_graph_workflow(_graph('d5_text', build), {})
     assert [str(problem['code']) for problem in problems] == ['GRAPH_BUILDER_RAISED_ON_CHECK_INPUT']

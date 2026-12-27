@@ -1,7 +1,7 @@
 //! Live PostgreSQL tests for child workflow lifecycle: bidirectional skip
 //! propagation across child nodes, child `WhenFull::Refuse` (`RUN_LIMIT_FULL`),
 //! child builder quarantine while parent waits + `unblock_workflow_run`, and
-//! atomic child-end inbox delivery in `horsies_end_workflow_run`.
+//! atomic child-end inbox delivery in `perennial_end_workflow_run`.
 
 use serde_json::json;
 
@@ -283,7 +283,7 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
         None,
     )
     .await;
-    // Child end wake-up calls `horsies_end_workflow_run` which MUST atomically write parent inbox kind=3 & arm parent!
+    // Child end wake-up calls `perennial_end_workflow_run` which MUST atomically write parent inbox kind=3 & arm parent!
     let (woke_id, _) = h.pump_one_wake_up(None).await.expect("child end wake-up");
     assert_eq!(woke_id, child_id);
     assert_eq!(
@@ -294,7 +294,7 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
     let client = crate::test_support::connect(h.db.url()).await;
     let inbox_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
+            "SELECT count(*) FROM perennial.perennial_workflow_run_inbox \
              WHERE workflow_run_id = $1 AND kind = 3 AND step_seq = 1 AND outcome_kind = 1",
             &[&root_id],
         )
@@ -303,11 +303,11 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
         .get(0);
     assert_eq!(
         inbox_count, 1,
-        "horsies_end_workflow_run must atomically deliver child-ended inbox item to parent"
+        "perennial_end_workflow_run must atomically deliver child-ended inbox item to parent"
     );
     let armed_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_wake_up_queue \
+            "SELECT count(*) FROM perennial.perennial_wake_up_queue \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&root_id],
         )
@@ -316,7 +316,7 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
         .get(0);
     assert_eq!(
         armed_count, 1,
-        "horsies_end_workflow_run must atomically arm parent wake-up"
+        "perennial_end_workflow_run must atomically arm parent wake-up"
     );
 
     // Final parent wake-up completes parent with child's output!
@@ -466,7 +466,7 @@ async fn the_expiry_of_a_child_run_delivers_to_its_parent_before_the_parent_wake
     let client = crate::test_support::connect(h.db.url()).await;
     let inbox: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
+            "SELECT count(*) FROM perennial.perennial_workflow_run_inbox \
              WHERE workflow_run_id = $1 AND kind = 3 AND step_seq = 1",
             &[&run],
         )
@@ -475,7 +475,7 @@ async fn the_expiry_of_a_child_run_delivers_to_its_parent_before_the_parent_wake
         .get(0);
     let armed: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_wake_up_queue \
+            "SELECT count(*) FROM perennial.perennial_wake_up_queue \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )
@@ -590,11 +590,11 @@ async fn a_failure_while_a_wake_up_starts_a_child_run_rolls_the_whole_wake_up_ba
     let client = crate::test_support::connect(graph.h.db.url()).await;
     client
         .batch_execute(
-            "CREATE FUNCTION horsies.refuse_a_run() RETURNS trigger LANGUAGE plpgsql AS $body$ \
+            "CREATE FUNCTION perennial.refuse_a_run() RETURNS trigger LANGUAGE plpgsql AS $body$ \
              BEGIN RAISE EXCEPTION 'run refused by the test' USING ERRCODE = 'XX000'; END \
              $body$; \
-             CREATE TRIGGER refuse_a_run BEFORE INSERT ON horsies.horsies_workflow_runs \
-             FOR EACH ROW EXECUTE FUNCTION horsies.refuse_a_run()",
+             CREATE TRIGGER refuse_a_run BEFORE INSERT ON perennial.perennial_workflow_runs \
+             FOR EACH ROW EXECUTE FUNCTION perennial.refuse_a_run()",
         )
         .await
         .expect("install the failure");
@@ -610,7 +610,10 @@ async fn a_failure_while_a_wake_up_starts_a_child_run_rolls_the_whole_wake_up_ba
     assert_eq!(child.state, WorkflowStepState::Pending);
     assert_eq!(child.child_workflow_run_id, None);
     let runs: i64 = client
-        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_workflow_runs",
+            &[],
+        )
         .await
         .expect("count the runs")
         .get(0);

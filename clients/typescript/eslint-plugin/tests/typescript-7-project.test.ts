@@ -14,7 +14,7 @@ import ts from "typescript";
 import tseslint from "typescript-eslint";
 
 import { lintConfig } from "../lint-config.ts";
-import horsies from "../src/index.ts";
+import perennial from "../src/index.ts";
 
 const packageFolder = fileURLToPath(new URL("../", import.meta.url));
 const fixtureFolder = fileURLToPath(new URL("fixtures/", import.meta.url));
@@ -98,13 +98,13 @@ describe("a project without type information", () => {
     const config = defineConfig({
       files: ["**/*.ts"],
       languageOptions: { parser: tseslint.parser },
-      plugins: { horsies },
-      rules: { "horsies/no-dropped-result": "error" },
+      plugins: { perennial },
+      rules: { "perennial/no-dropped-result": "error" },
     });
 
     assert.throws(
       () => linter.verify("export const count = 1;\n", config, "file.ts"),
-      { message: /^Error while loading rule 'horsies\/no-dropped-result': You have used a rule which requires type information/ },
+      { message: /^Error while loading rule 'perennial\/no-dropped-result': You have used a rule which requires type information/ },
     );
   });
 });

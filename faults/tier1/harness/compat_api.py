@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 
 from faults.tier1.harness import public_api
 from faults.tier1.harness.public_api import (
@@ -45,7 +45,7 @@ class Err:
 type ReadResult[T, E] = Ok | Err
 
 
-Succeeded = horsies.Completed
+Succeeded = perennial.Completed
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +61,7 @@ class TaskError:
         return self.code
 
 
-Failed = horsies.Err
+Failed = perennial.Err
 
 
 class ReadDatabaseError:
@@ -88,7 +88,7 @@ def is_err(value: object) -> bool:
 class TaskHandle:
     """Old-style handle view over one redesigned task run ref."""
 
-    def __init__(self, ref: horsies.TaskRunRef[Any, Any, Any]) -> None:
+    def __init__(self, ref: perennial.TaskRunRef[Any, Any, Any]) -> None:
         self.ref = ref
         self.task_id = public_api.db_uuid_of(ref)
 
@@ -100,14 +100,14 @@ class TaskHandle:
             max_wait=timedelta(milliseconds=max(1, wait_ms)),
         )
         match outcome:
-            case horsies.Completed(value=value):
+            case perennial.Completed(value=value):
                 return Ok(Succeeded(value))
-            case horsies.NotCompleted(reason=reason):
+            case perennial.NotCompleted(reason=reason):
                 return Ok(Failed(_task_error_of(reason)))
-            case horsies.StillOpen():
+            case perennial.StillOpen():
                 return Err(ReadWaitTimeout())
-            case horsies.NotRead(reason=reason):
-                if isinstance(reason, horsies.TransientError):
+            case perennial.NotRead(reason=reason):
+                if isinstance(reason, perennial.TransientError):
                     return Err(ReadDatabaseError())
                 return Err(ReadOtherError(reason))
             case _:
@@ -133,14 +133,14 @@ class WorkflowHandle:
             max_wait=timedelta(milliseconds=max(1, wait_ms)),
         )
         match outcome:
-            case horsies.Completed(value=value):
+            case perennial.Completed(value=value):
                 return Ok(Succeeded(value))
-            case horsies.NotCompleted(reason=reason):
+            case perennial.NotCompleted(reason=reason):
                 return Ok(Failed(_task_error_of(reason)))
-            case horsies.StillOpen():
+            case perennial.StillOpen():
                 return Err(ReadWaitTimeout())
-            case horsies.NotRead(reason=reason):
-                if isinstance(reason, horsies.TransientError):
+            case perennial.NotRead(reason=reason):
+                if isinstance(reason, perennial.TransientError):
                     return Err(ReadDatabaseError())
                 return Err(ReadOtherError(reason))
             case _:
@@ -159,13 +159,13 @@ def _task_error_of(reason: object) -> TaskError:
 
 def _send_outcome(outcome: object) -> Ok | Err:
     match outcome:
-        case horsies.Sent(run=run):
+        case perennial.Sent(run=run):
             return Ok(TaskHandle(run))
         case other:
             return Err(other)
 
 
-async def send_task(task: horsies.Task[Any, Any, Any], **payload: Any) -> Ok | Err:
+async def send_task(task: perennial.Task[Any, Any, Any], **payload: Any) -> Ok | Err:
     from faults.tier1.app import instance
 
     sent = await instance.app.send(task, payload)
@@ -177,7 +177,7 @@ async def start_graph(graph: Any, payload: object) -> Ok | Err:
 
     started = await instance.app.start(graph, payload)
     match started:
-        case horsies.Started(run=run):
+        case perennial.Started(run=run):
             return Ok(WorkflowHandle(run))
         case other:
             return Err(other)

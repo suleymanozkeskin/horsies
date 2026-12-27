@@ -125,7 +125,7 @@ ENV_NAME_PATTERN = re.compile(r'[A-Z_][A-Z0-9_]{0,63}')
 # bytes that ends in `_`: the longest generated name then stays inside
 # PostgreSQL's 63-byte identifier limit. The plan refuses such an entry
 # before a job runs.
-TEST_DATABASE_PREFIX_ENV = 'HORSIES_TEST_DATABASE_PREFIX'
+TEST_DATABASE_PREFIX_ENV = 'PERENNIAL_TEST_DATABASE_PREFIX'
 MAX_TEST_DATABASE_PREFIX_BYTES = 24
 TEST_DATABASE_PREFIX_PATTERN = re.compile(
     rf'[a-z][a-z0-9_]{{0,{MAX_TEST_DATABASE_PREFIX_BYTES - 2}}}_'

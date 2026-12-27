@@ -606,7 +606,7 @@ mod tests {
     /// A topology directory with one sibling list per CPU.
     fn topology(lists: &[(u32, &str)]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "horsies-topology-{}",
+            "perennial-topology-{}",
             uuid::Uuid::new_v4().simple()
         ));
         for (cpu, list) in lists {
@@ -736,8 +736,10 @@ mod tests {
 
         /// A listing that names only this thread.
         fn listing(&self) -> (WorkerThreads, PathBuf) {
-            let dir = std::env::temp_dir()
-                .join(format!("horsies-threads-{}", uuid::Uuid::new_v4().simple()));
+            let dir = std::env::temp_dir().join(format!(
+                "perennial-threads-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
             std::fs::create_dir_all(dir.join(self.thread_id.to_string())).unwrap();
             (WorkerThreads::listed_in(dir.clone()), dir)
         }
@@ -819,8 +821,10 @@ mod tests {
     #[test]
     fn every_listed_thread_gets_the_cpus() {
         let threads: Vec<OwnThread> = (0..3).map(|_| OwnThread::start()).collect();
-        let dir =
-            std::env::temp_dir().join(format!("horsies-threads-{}", uuid::Uuid::new_v4().simple()));
+        let dir = std::env::temp_dir().join(format!(
+            "perennial-threads-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         for thread in &threads {
             std::fs::create_dir_all(dir.join(thread.thread_id.to_string())).unwrap();
         }
@@ -842,8 +846,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_thread_that_ended_is_skipped() {
-        let dir =
-            std::env::temp_dir().join(format!("horsies-threads-{}", uuid::Uuid::new_v4().simple()));
+        let dir = std::env::temp_dir().join(format!(
+            "perennial-threads-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         // No thread has an id above the largest pid.
         std::fs::create_dir_all(dir.join(i32::MAX.to_string())).unwrap();
         let lowest = cpus(&[allowed_cpus().unwrap().lowest()]);

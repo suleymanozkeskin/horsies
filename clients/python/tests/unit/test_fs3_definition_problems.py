@@ -1,5 +1,5 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""What a definition and a setting refuse, and what a task records: the keywords of `horsies.task`, the retry codes of a
+"""What a definition and a setting refuse, and what a task records: the keywords of `perennial.task`, the retry codes of a
 task, the timeout of a task, the compiled form of an `async def` task, and a log format that does not exist."""
 
 from __future__ import annotations
@@ -9,9 +9,9 @@ from typing import Any, cast
 
 import pytest
 
-import horsies
-from horsies import Definitions, Execution, Ok, Retention, Retry, TaskResult
-from horsies.core import compile as compile_mod
+import perennial
+from perennial import Definitions, Execution, Ok, Retention, Retry, TaskResult
+from perennial.core import compile as compile_mod
 
 
 # SAFETY: `compile_app_definitions` gives a plain bridge dict whose `tasks` entry is a list of task dicts
@@ -23,20 +23,20 @@ def _compiled_tasks(compiled: dict[str, object]) -> list[dict[str, object]]:  # 
 LARGEST_TIMEOUT = timedelta(milliseconds=2**32 - 1)
 
 
-class _Declared(horsies.Error, code='FS3_DECLARED'):
+class _Declared(perennial.Error, code='FS3_DECLARED'):
     note: str
 
 
-class _Undeclared(horsies.Error, code='FS3_UNDECLARED'):
+class _Undeclared(perennial.Error, code='FS3_UNDECLARED'):
     note: str
 
 
-class _OtherUndeclared(horsies.Error, code='FS3_OTHER_UNDECLARED'):
+class _OtherUndeclared(perennial.Error, code='FS3_OTHER_UNDECLARED'):
     note: str
 
 
-def _task(name: str, **kwargs: Any) -> horsies.AnyTask:
-    options: dict[str, Any] = {  # SAFETY: the options of `horsies.task` are keyword arguments of different types; the cases override single options
+def _task(name: str, **kwargs: Any) -> perennial.AnyTask:
+    options: dict[str, Any] = {  # SAFETY: the options of `perennial.task` are keyword arguments of different types; the cases override single options
         'execution': Execution.SHARED,
         'timeout': timedelta(seconds=5),
         'cancel_grace': timedelta(seconds=1),
@@ -45,18 +45,18 @@ def _task(name: str, **kwargs: Any) -> horsies.AnyTask:
     }
     options.update(kwargs)
 
-    @horsies.task(name, **options)
-    async def body(attempt: horsies.AsyncAttempt, value: int) -> TaskResult[int, _Declared]:
+    @perennial.task(name, **options)
+    async def body(attempt: perennial.AsyncAttempt, value: int) -> TaskResult[int, _Declared]:
         _ = attempt
         return Ok(value)
 
     return body
 
 
-def _problems(task: horsies.AnyTask) -> list[horsies.ConfigProblem]:
-    checked = horsies.check(Definitions(tasks=(task,)))
-    assert isinstance(checked, horsies.Err), checked
-    assert isinstance(checked.error, horsies.InvalidConfig), checked
+def _problems(task: perennial.AnyTask) -> list[perennial.ConfigProblem]:
+    checked = perennial.check(Definitions(tasks=(task,)))
+    assert isinstance(checked, perennial.Err), checked
+    assert isinstance(checked.error, perennial.InvalidConfig), checked
     return list(checked.error.problems)
 
 
@@ -70,7 +70,7 @@ def _problems(task: horsies.AnyTask) -> list[horsies.ConfigProblem]:
         pytest.param({'queue_nam': 'default'}, id='misspelled-queue'),
     ],
 )
-def test_the_task_decorator_refuses_a_keyword_that_it_does_not_have_and_makes_no_task(keyword: dict[str, Any]) -> None:  # SAFETY: the parametrized case is the keyword arguments of `horsies.task`, of different types
+def test_the_task_decorator_refuses_a_keyword_that_it_does_not_have_and_makes_no_task(keyword: dict[str, Any]) -> None:  # SAFETY: the parametrized case is the keyword arguments of `perennial.task`, of different types
     name = next(iter(keyword))
     with pytest.raises(TypeError, match=f"unexpected keyword argument '{name}'"):
         _ = _task('fs3_unknown_keyword', **keyword)
@@ -90,8 +90,8 @@ def test_a_task_with_the_least_or_the_largest_timeout_passes_the_check_and_compi
     timeout: timedelta, micros: int
 ) -> None:
     task = _task('fs3_timeout_at_a_bound', timeout=timeout)
-    checked = horsies.check(Definitions(tasks=(task,)))
-    assert isinstance(checked, horsies.Ok), checked
+    checked = perennial.check(Definitions(tasks=(task,)))
+    assert isinstance(checked, perennial.Ok), checked
     compiled = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
     (entry,) = compiled['tasks']  # pyright: ignore[reportGeneralTypeIssues]  # SAFETY: `compile_app_definitions` gives a plain dict whose `tasks` entry is a list of dicts that the type does not declare
     assert entry['timeout_micros'] == micros  # pyright: ignore[reportIndexIssue]  # SAFETY: an entry of the compiled `tasks` list is a plain dict whose members the type does not declare
@@ -108,8 +108,8 @@ def test_a_task_with_the_least_or_the_largest_timeout_passes_the_check_and_compi
 )
 def test_a_task_with_a_timeout_outside_its_bounds_is_refused_by_the_check(timeout: timedelta) -> None:
     task = _task('fs3_timeout_out_of_bounds', timeout=timeout)
-    checked = horsies.check(Definitions(tasks=(task,)))
-    assert isinstance(checked, horsies.Err), checked
+    checked = perennial.check(Definitions(tasks=(task,)))
+    assert isinstance(checked, perennial.Err), checked
 
 
 # --- the compiled form of an async def task ---------------------------------------------------------------------------
@@ -129,29 +129,29 @@ def test_an_async_def_task_keeps_its_name_and_compiles_with_its_timeout_its_grac
 def test_an_isolated_task_compiles_the_cancel_grace_it_declares_whatever_its_stop_request_is() -> None:
     grace = timedelta(milliseconds=1500)
 
-    @horsies.task(
+    @perennial.task(
         'fs3_isolated_left',
         execution=Execution.ISOLATED,
         timeout=timedelta(seconds=5),
         cancel_grace=grace,
-        on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY,
+        on_stop_request=perennial.OnStopRequest.LEAVE_TO_BODY,
         retry=Retry.none(),
         retention=Retention.days(7),
     )
-    async def left(attempt: horsies.AsyncAttempt, value: int) -> TaskResult[int]:
+    async def left(attempt: perennial.AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
 
-    @horsies.task(
+    @perennial.task(
         'fs3_isolated_killed',
         execution=Execution.ISOLATED,
         timeout=timedelta(seconds=5),
         cancel_grace=grace,
-        on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
+        on_stop_request=perennial.OnStopRequest.KILL_AFTER_GRACE,
         retry=Retry.none(),
         retention=Retention.days(7),
     )
-    async def killed(attempt: horsies.AsyncAttempt, value: int) -> TaskResult[int]:
+    async def killed(attempt: perennial.AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
 
@@ -163,7 +163,7 @@ def test_an_isolated_task_compiles_the_cancel_grace_it_declares_whatever_its_sto
 
 def test_a_task_with_a_one_character_name_passes_the_check_and_compiles_under_that_name() -> None:
     task = _task('a')
-    assert isinstance(horsies.check(Definitions(tasks=(task,))), horsies.Ok)
+    assert isinstance(perennial.check(Definitions(tasks=(task,))), perennial.Ok)
     compiled = compile_mod.compile_app_definitions(Definitions(tasks=(task,)))
     assert [entry['name'] for entry in compiled['tasks']] == ['a']  # pyright: ignore[reportIndexIssue, reportGeneralTypeIssues]  # SAFETY: `compile_app_definitions` gives a plain dict whose `tasks` entry is a list of dicts that the type does not declare
 
@@ -177,7 +177,7 @@ def test_a_retry_on_an_error_that_the_task_does_not_declare_is_a_problem_that_na
         retry=Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(_Undeclared,)),
     )
     (problem,) = _problems(task)
-    assert problem.code is horsies.CheckProblemCode.RETRY_CODE_NOT_DECLARED_BY_TASK
+    assert problem.code is perennial.CheckProblemCode.RETRY_CODE_NOT_DECLARED_BY_TASK
     assert problem.subject.text == 'task fs3_retry_undeclared'
     assert 'FS3_UNDECLARED' in problem.detail
 
@@ -190,7 +190,7 @@ def test_each_retry_code_that_the_task_does_not_declare_is_its_own_problem_and_a
         ),
     )
     problems = _problems(task)
-    assert [p.code for p in problems] == [horsies.CheckProblemCode.RETRY_CODE_NOT_DECLARED_BY_TASK] * 2
+    assert [p.code for p in problems] == [perennial.CheckProblemCode.RETRY_CODE_NOT_DECLARED_BY_TASK] * 2
     # The API names no order of the problems of one task: the two codes are the two problems, each once.
     assert sorted(p.detail for p in problems) == [
         '`FS3_OTHER_UNDECLARED` is not an error code that the task declares',
@@ -209,12 +209,12 @@ def test_a_text_in_the_list_of_retry_codes_is_refused_with_an_error_that_names_t
 
 
 def test_a_log_format_that_is_not_a_member_of_the_closed_enum_is_refused() -> None:
-    telemetry = horsies.Telemetry(logs='XML')  # pyright: ignore[reportArgumentType]  # SAFETY: the test gives a text where the type wants a `LogFormat`, to see the refusal of the check
+    telemetry = perennial.Telemetry(logs='XML')  # pyright: ignore[reportArgumentType]  # SAFETY: the test gives a text where the type wants a `LogFormat`, to see the refusal of the check
     task = _task('fs3_log_format')
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         Definitions(tasks=(task,)),
-        database=horsies.Database(url='postgresql://postgres@127.0.0.1:55433/fs3_never_connected'),
+        database=perennial.Database(url='postgresql://postgres@127.0.0.1:55433/fs3_never_connected'),
         telemetry=telemetry,
     )
-    assert isinstance(created, horsies.Err), created
-    assert isinstance(created.error, horsies.InvalidConfig), created
+    assert isinstance(created, perennial.Err), created
+    assert isinstance(created.error, perennial.InvalidConfig), created

@@ -19,7 +19,7 @@ import {
   makeWorkerId,
   makeWorkerIdFromText,
   makeWorkflowRunIdFromUuid,
-} from "../../horsies/src/engine/ids.ts";
+} from "../../perennial/src/engine/ids.ts";
 import { ATTEMPT_COMMANDS, callOf, recordedAnswers, recordedRefusals, refusalRecords } from "../support/recorded_outcomes.ts";
 import type { Json } from "../support/neutral_outcomes.ts";
 import { appOver, CALLS, SampleFlow, SampleGraph, SampleTask } from "../support/wire_answer_calls.ts";
@@ -31,7 +31,7 @@ const WORKFLOW_RUN = makeWorkflowRunIdFromUuid(RUN_UUID);
 
 /** The kinds of the specification whose answer has a run: the member `run` or `runs`, or the answers of a batch. */
 function kindsWithARun(): ReadonlySet<string> {
-  const spec = readFileSync(path.resolve(import.meta.dirname, "../../../../spec/typescript/horsies.d.ts"), "utf8");
+  const spec = readFileSync(path.resolve(import.meta.dirname, "../../../../spec/typescript/perennial.d.ts"), "utf8");
 
   const kinds = spec.split(/^export interface /mu).flatMap((text) => {
     const [head = "", members = ""] = text.split(/\{\n/u, 2);

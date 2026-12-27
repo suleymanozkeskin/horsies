@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BuiltInCode, Execution, NoError,
     Retention, Retry, StopRequestAnswer, Task, TaskSpec, blocking,
 };
@@ -18,7 +18,7 @@ pub struct MillisInput {
 }
 
 pub struct SharedHealthcheck;
-#[horsies::task]
+#[perennial::task]
 impl Task for SharedHealthcheck {
     const NAME: &'static str = "e2e_shared_healthcheck";
     type Input = ();
@@ -36,7 +36,7 @@ impl Task for SharedHealthcheck {
 }
 
 pub struct ThreadHealthcheck;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for ThreadHealthcheck {
     const NAME: &'static str = "e2e_thread_healthcheck";
     type Input = ();
@@ -53,7 +53,7 @@ impl BlockingTask for ThreadHealthcheck {
 }
 
 pub struct SharedSleep;
-#[horsies::task]
+#[perennial::task]
 impl Task for SharedSleep {
     const NAME: &'static str = "e2e_shared_sleep";
     type Input = MillisInput;
@@ -74,7 +74,7 @@ impl Task for SharedSleep {
 }
 
 pub struct SharedHang;
-#[horsies::task]
+#[perennial::task]
 impl Task for SharedHang {
     const NAME: &'static str = "e2e_shared_hang";
     type Input = ();
@@ -93,7 +93,7 @@ impl Task for SharedHang {
 }
 
 pub struct SharedCooperative;
-#[horsies::task]
+#[perennial::task]
 impl Task for SharedCooperative {
     const NAME: &'static str = "e2e_shared_cooperative";
     type Input = ();
@@ -118,7 +118,7 @@ impl Task for SharedCooperative {
 }
 
 pub struct ThreadSleep;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for ThreadSleep {
     const NAME: &'static str = "e2e_thread_sleep";
     type Input = MillisInput;
@@ -141,7 +141,7 @@ impl BlockingTask for ThreadSleep {
 }
 
 pub struct ThreadHang;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for ThreadHang {
     const NAME: &'static str = "e2e_thread_hang";
     type Input = ();
@@ -159,7 +159,7 @@ impl BlockingTask for ThreadHang {
 }
 
 pub struct OutlivesDrain;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for OutlivesDrain {
     const NAME: &'static str = "e2e_outlives_drain";
     type Input = MillisInput;
@@ -181,7 +181,7 @@ impl BlockingTask for OutlivesDrain {
 }
 
 pub struct ThreadNeighbour;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for ThreadNeighbour {
     const NAME: &'static str = "e2e_thread_neighbour";
     type Input = crate::tasks::basic::TokenInput;
@@ -206,7 +206,7 @@ impl BlockingTask for ThreadNeighbour {
 }
 
 pub struct ThreadTimeoutRetry;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for ThreadTimeoutRetry {
     const NAME: &'static str = "e2e_thread_timeout_retry";
     type Input = crate::tasks::basic::TokenInput;

@@ -1,18 +1,18 @@
-// The checks of the unpacked tarballs that read files: the text of `horsies` and the addon file of each platform
+// The checks of the unpacked tarballs that read files: the text of `perennial-engine` and the addon file of each platform
 // package. Each check gives the list of its problems; an empty list passes.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { DEV_ADDON_PATH_VARIABLE } from "../../horsies/src/native/dev-addon.ts";
+import { DEV_ADDON_PATH_VARIABLE } from "../../perennial/src/native/dev-addon.ts";
 import { toolFailedText } from "./tools.ts";
 import { testOnlyNamesInBytes } from "./addon-exports.ts";
 import {
   binFileProblems,
   exportTargets,
   SKILL_FOLDER,
-  horsiesFileProblems,
-  horsiesManifestProblems,
+  perennialFileProblems,
+  perennialManifestProblems,
   lintFileProblems,
   lintManifestProblems,
   platformFileProblems,
@@ -29,26 +29,26 @@ export function unpackedManifest(packageDir: string): JsonObject {
   return JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as JsonObject;
 }
 
-/** The packed files of `horsies` whose text names the variable of the dev-only entry. Effects: reads the files. */
+/** The packed files of `perennial-engine` whose text names the variable of the dev-only entry. Effects: reads the files. */
 function filesNamingDevVariable(packageDir: string, files: readonly string[]): readonly string[] {
   return files.filter((file) => readFileSync(join(packageDir, file), "latin1").includes(DEV_ADDON_PATH_VARIABLE));
 }
 
-/** What the `horsies` tarball must hold and carry. */
-export type HorsiesExpectation = {
+/** What the `perennial-engine` tarball must hold and carry. */
+export type PerennialExpectation = {
   readonly version: string;
   readonly optionalDependencies: Readonly<Record<string, string>>;
   readonly skills: SkillFolder;
 };
 
-/** The problems of the unpacked `horsies` tarball. Effects: reads the files. */
-export function horsiesProblems(tarball: PackedTarball, packageDir: string, expected: HorsiesExpectation): readonly string[] {
+/** The problems of the unpacked `perennial-engine` tarball. Effects: reads the files. */
+export function perennialProblems(tarball: PackedTarball, packageDir: string, expected: PerennialExpectation): readonly string[] {
   const manifest = unpackedManifest(packageDir);
 
   return [
-    ...horsiesFileProblems(tarball.files, [...exportTargets(manifest["exports"]), ...exportTargets(manifest["imports"])], expected.skills),
+    ...perennialFileProblems(tarball.files, [...exportTargets(manifest["exports"]), ...exportTargets(manifest["imports"])], expected.skills),
     ...binFileProblems(tarball.files, manifest["bin"]),
-    ...horsiesManifestProblems(manifest, expected.version, expected.optionalDependencies),
+    ...perennialManifestProblems(manifest, expected.version, expected.optionalDependencies),
     ...filesNamingDevVariable(packageDir, tarball.files).map((file) => `${file} names ${DEV_ADDON_PATH_VARIABLE}`),
   ];
 }
@@ -110,8 +110,8 @@ export function lintProblems(tarball: PackedTarball, packageDir: string, version
   return [...lintFileProblems(tarball.files, exportTargets(manifest["exports"])), ...lintManifestProblems(manifest, version)];
 }
 
-/** The `horsies` tarball facts that the checks above verified, one log line. Pure. */
-export function horsiesFacts(tarball: PackedTarball): string {
+/** The `perennial-engine` tarball facts that the checks above verified, one log line. Pure. */
+export function perennialFacts(tarball: PackedTarball): string {
   const nodeFiles = tarball.files.filter((file) => file.endsWith(".node"));
   const skillFiles = tarball.files.filter((file) => file.startsWith(`${SKILL_FOLDER}/`));
   const present = (file: string): string => `${file} ${tarball.files.includes(file) ? "present" : "ABSENT"}`;

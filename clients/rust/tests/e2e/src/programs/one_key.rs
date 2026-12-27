@@ -8,7 +8,7 @@
 //! - `keyed_graph` (a graph, no limit) runs the unlimited task `prepare`, then `work` as its second node: the keyed
 //!   node starts in a slice after the build.
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
     GraphRunRef, GraphSpec, NoError, RunLimit, RunStop, StepError, Task, TaskCall, TaskRunRef,
@@ -60,7 +60,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct Work;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Work {
                 const NAME: &'static str = "lim04_work";
                 type Input = WorkIn;
@@ -86,7 +86,7 @@ macro_rules! async_program {
             }
 
             pub struct Prepare;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Prepare {
                 const NAME: &'static str = "lim04_prepare";
                 type Input = WorkIn;
@@ -110,7 +110,7 @@ macro_rules! async_program {
             }
 
             pub struct StepFlow;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for StepFlow {
                 const NAME: &'static str = "lim04_step_flow";
                 const VERSION: u16 = 1;
@@ -137,7 +137,7 @@ macro_rules! async_program {
             }
 
             pub struct SendFlow;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for SendFlow {
                 const NAME: &'static str = "lim04_send_flow";
                 const VERSION: u16 = 1;
@@ -164,7 +164,7 @@ macro_rules! async_program {
             }
 
             pub struct KeyedGraph;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for KeyedGraph {
                 const NAME: &'static str = "lim04_keyed_graph";
                 const VERSION: u16 = 1;

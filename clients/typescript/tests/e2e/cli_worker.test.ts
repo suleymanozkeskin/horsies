@@ -1,6 +1,6 @@
-// The `horsies worker <module>` command of the CLI in a real process: the first SIGINT or SIGTERM stops the worker and the
+// The `perennial worker <module>` command of the CLI in a real process: the first SIGINT or SIGTERM stops the worker and the
 // process exits with 0; a later signal does not end the stop again; a worker that cannot serve exits with 1 and its text;
-// an unknown command is a usage error with exit 64 (USAGE_INVALID). Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// an unknown command is a usage error with exit 64 (USAGE_INVALID). Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -11,8 +11,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 
-import { Definitions, Horsies } from "../../horsies/src/index.ts";
-import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive, workerModuleSource } from "../support/cli_worker.ts";
+import { Definitions, Perennial } from "../../perennial/src/index.ts";
+import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, PERENNIAL_INDEX_URL, spawnWorker, TS_ROOT, untilLive, workerModuleSource } from "../support/cli_worker.ts";
 import { adminDatabaseUrl, withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
@@ -52,7 +52,7 @@ async function passwordAskingServer(): Promise<{ readonly port: number; readonly
 describe("the worker command: stop signals", () => {
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     test(`the first ${signal} stops the worker, which writes its stop line and exits with 0; a later signal does not end the stop again`, { timeout: TEST_TIMEOUT_MS }, async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-signal-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-signal-"));
 
       try {
         await withTempDatabase("cli_signal", async (databaseUrl) => {
@@ -61,7 +61,7 @@ describe("the worker command: stop signals", () => {
           writeFileSync(modulePath, workerModuleSource(DEFAULT_TASKS_SOURCE), "utf8");
 
           const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl);
-          const client = Horsies.create(Definitions({}), { database: { url: databaseUrl } });
+          const client = Perennial.create(Definitions({}), { database: { url: databaseUrl } });
 
           assert.ok(client.kind === "OK");
 
@@ -91,7 +91,7 @@ describe("the worker command: stop signals", () => {
 
 describe("the worker command: a worker that cannot serve, and a usage error", () => {
   test("a worker whose database does not exist exits with 3 (DEPLOYMENT_PROBLEM) and writes its refusal", { timeout: TEST_TIMEOUT_MS }, async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-refused-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-refused-"));
 
     try {
       const modulePath = path.join(directory, "worker_module.ts");
@@ -100,13 +100,13 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
 
       const missing = new URL(adminDatabaseUrl());
 
-      missing.pathname = "/horsies_tsr_database_that_does_not_exist";
+      missing.pathname = "/perennial_tsr_database_that_does_not_exist";
 
       const worker = spawnWorker([BIN_PATH, "worker", modulePath], missing.href);
       const end = await endedWithin(worker.ended);
 
       assert.equal(end.code, 3, worker.stderr());
-      assert.match(worker.stderr(), /horsies worker refused \[DATABASE_DROPPED\]: /u);
+      assert.match(worker.stderr(), /perennial worker refused \[DATABASE_DROPPED\]: /u);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -114,7 +114,7 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
 
   // The test database trusts every login, so a server on a local socket asks for the password.
   test("a worker whose URL has no password, on a server that asks for one, exits with 3 (DEPLOYMENT_PROBLEM) and names the missing password", { timeout: TEST_TIMEOUT_MS }, async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-password-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-password-"));
     const server = await passwordAskingServer();
 
     try {
@@ -127,7 +127,7 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
       const end = await endedWithin(worker.ended);
 
       assert.equal(end.code, 3, worker.stderr());
-      assert.match(worker.stderr(), /horsies worker refused \[DATABASE_PASSWORD_MISSING\]: /u);
+      assert.match(worker.stderr(), /perennial worker refused \[DATABASE_PASSWORD_MISSING\]: /u);
       assert.match(worker.stderr(), /@127\.0\.0\.1:\d+\/jobs/u);
     } finally {
       await server.close();
@@ -136,7 +136,7 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
   });
 
   test("an unknown command with a module is a usage error with exit 64 (USAGE_INVALID)", { timeout: TEST_TIMEOUT_MS }, () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-usage-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-usage-"));
 
     try {
       const modulePath = path.join(directory, "empty_module.ts");
@@ -169,13 +169,13 @@ describe("the worker command: a worker that cannot serve, and a usage error", ()
 
 describe("the check command: problem subjects", () => {
   test("a problem prints its subject as text, never as an object", { timeout: TEST_TIMEOUT_MS }, () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-check-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-check-"));
 
     try {
       const modulePath = path.join(directory, "check_module.ts");
 
       const source = [
-        `import { Definitions, defineTask, Duration, h, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+        `import { Definitions, defineTask, Duration, h, implement, ok, Retention } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
         `const task = defineTask({ name: "cli_thread_task", input: h.none(), output: h.none(), execution: "SHARED_THREAD", timeout: Duration.milliseconds(500), retention: Retention.days(1) });`,
         `export const definitions = Definitions({ tasks: [implement(task, async () => ok(null))] });`,
         "",
@@ -201,7 +201,7 @@ describe("the check command: problem subjects", () => {
 
 describe("the worker command: a module that raises when it is imported", () => {
   test("exits with 6 (MODULE_IMPORT_FAILED), a code that no other cause of the worker uses", { timeout: TEST_TIMEOUT_MS }, async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-import-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-import-"));
 
     try {
       const modulePath = path.join(directory, "worker_module.ts");

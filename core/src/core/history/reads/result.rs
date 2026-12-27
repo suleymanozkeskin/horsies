@@ -9,7 +9,7 @@ use crate::core::value_codec::CodecRoot;
 
 use super::detail::{DecodedValue, LiveAttemptFacts, TaskRunAttemptEntry, TaskRunEndRecord};
 
-/// Result of reading a task run's stored input bytes from its `horsies_task_runs`
+/// Result of reading a task run's stored input bytes from its `perennial_task_runs`
 /// partition leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskInputRead {
@@ -22,13 +22,13 @@ pub struct TaskInputRead {
 /// Result of probing a task run's terminal end status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskEndRead {
-    /// The run is open: an entry of `horsies_attempt_queue`, or the task run of
+    /// The run is open: an entry of `perennial_attempt_queue`, or the task run of
     /// an inline or a database step, which runs inside a wake-up.
     Pending {
         retention_class_id: i16,
         state: LiveAttemptFacts,
     },
-    /// Run has a committed terminal end row in `horsies_task_run_ends`.
+    /// Run has a committed terminal end row in `perennial_task_run_ends`.
     Ended(Box<TaskRunEndRecord>),
 }
 

@@ -6,9 +6,9 @@ use std::fmt::Debug;
 use std::path::Path;
 use std::time::Duration;
 
-use horsies::{
-    AttemptEnd, AttemptEnded, AttemptFacts, BuiltInCode, Client, Definitions, HorsiesError,
-    PageRequest, Reason, RunFilter, RunRef, SendOutcome, SharedProcessSpec, TaskCall, TaskRunId,
+use perennial::{
+    AttemptEnd, AttemptEnded, AttemptFacts, BuiltInCode, Client, Definitions, PageRequest,
+    PerennialError, Reason, RunFilter, RunRef, SendOutcome, SharedProcessSpec, TaskCall, TaskRunId,
     TaskRunRef, TaskRunState, WaitAnswer, WakeUpEndCode, Worker, WorkerEntry, WorkerStateCode,
     WorkflowRef, WorkflowRunEvent,
 };
@@ -104,9 +104,9 @@ pub async fn send_task<In, T, E>(
     make_call: impl Fn() -> TaskCall<In, T, E>,
 ) -> TaskRunRef<In, T, E>
 where
-    In: horsies::Value,
-    T: horsies::Value,
-    E: HorsiesError,
+    In: perennial::Value,
+    T: perennial::Value,
+    E: PerennialError,
 {
     match crate::flt_helpers::send_task(app, make_call).await {
         SendOutcome::Sent(sent) => sent.run,
@@ -136,20 +136,20 @@ pub async fn attempts_of_run<In, T, E>(
         .collect()
 }
 
-/// The built-in code of an attempt that horsies ended.
+/// The built-in code of an attempt that Perennial ended.
 pub fn end_code(attempt: &AttemptEnded) -> BuiltInCode {
     match &attempt.end {
-        AttemptEnd::EndedByHorsies {
-            code: horsies::AttemptEndCode::BuiltIn(code),
+        AttemptEnd::EndedByEngine {
+            code: perennial::AttemptEndCode::BuiltIn(code),
             ..
         } => *code,
-        AttemptEnd::EndedByHorsies {
-            code: horsies::AttemptEndCode::DeadlinePassed(cause),
+        AttemptEnd::EndedByEngine {
+            code: perennial::AttemptEndCode::DeadlinePassed(cause),
             ..
         } => {
             panic!("the attempt ended with the deadline cause {cause:?}, not with a built-in code")
         }
-        other => panic!("the attempt ended with {other:?}, not by horsies"),
+        other => panic!("the attempt ended with {other:?}, not by Perennial"),
     }
 }
 
@@ -174,7 +174,7 @@ pub async fn wait_node_run_id<W: WorkflowRef>(
 pub async fn wait_completed<R>(app: &Client, run: &R, bound: Duration) -> R::Output
 where
     R: RunRef,
-    R::Error: HorsiesError + Debug,
+    R::Error: PerennialError + Debug,
     R::EndReason: Reason,
 {
     match app.wait(run, bound).await {
@@ -203,7 +203,7 @@ where
     R: RunRef,
     R::Output: Serialize,
     R::StateCode: Debug,
-    R::Error: HorsiesError,
+    R::Error: PerennialError,
     R::EndReason: Reason,
 {
     let expected_text = invariants::completed_text(expected);
@@ -215,7 +215,7 @@ where
 }
 
 /// The wake-up end codes of a run's history, in order.
-pub fn wake_up_codes_of(history: &[horsies::HistoryRow]) -> Vec<WakeUpEndCode> {
+pub fn wake_up_codes_of(history: &[perennial::HistoryRow]) -> Vec<WakeUpEndCode> {
     history
         .iter()
         .filter_map(|row| match row.event {
@@ -290,7 +290,7 @@ pub async fn stop_worker(app: &Client, worker: &mut WorkerProcess) {
 }
 
 /// The task names of the task runs that are in `state` now.
-pub async fn run_states(app: &Client, state: horsies::TaskRunOpenCode) -> Vec<String> {
+pub async fn run_states(app: &Client, state: perennial::TaskRunOpenCode) -> Vec<String> {
     let found = app
         .ops()
         .list_runs(
@@ -313,9 +313,9 @@ pub async fn run_states(app: &Client, state: horsies::TaskRunOpenCode) -> Vec<St
 }
 
 /// The task run wait check: the task run is open in `WAITING` now.
-pub fn task_waiting(state: &horsies::TaskRunFacts) -> bool {
+pub fn task_waiting(state: &perennial::TaskRunFacts) -> bool {
     matches!(
         &state.state,
-        TaskRunState::Open(open) if open.code == horsies::TaskRunOpenCode::Waiting
+        TaskRunState::Open(open) if open.code == perennial::TaskRunOpenCode::Waiting
     )
 }

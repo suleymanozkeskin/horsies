@@ -16,9 +16,9 @@ durable function gets its data directly from the `WorkflowContext`.
 ```rust
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, AnyOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec,
-    HorsiesError, NodeOutcome, NodeOutcomeValue, NoError, StepError, Task, TaskSpec, outcomes_of,
+    PerennialError, NodeOutcome, NodeOutcomeValue, NoError, StepError, Task, TaskSpec, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +34,7 @@ pub struct SizesInput {
 
 pub struct CheckStock;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CheckStock {
     const NAME: &'static str = "check_stock";
     type Input = Item;
@@ -50,15 +50,15 @@ impl Task for CheckStock {
     }
 }
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum SumError {
-    #[horsies(code = "SIZE_NOT_KNOWN")]
+    #[perennial(code = "SIZE_NOT_KNOWN")]
     SizeNotKnown,
 }
 
 pub struct SumSizes;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SumSizes {
     const NAME: &'static str = "sum_sizes";
     type Input = SizesInput;
@@ -86,7 +86,7 @@ impl Task for SumSizes {
 
 pub struct BasketTotals;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for BasketTotals {
     const NAME: &'static str = "basket_totals";
     const VERSION: u16 = 1;
@@ -119,8 +119,8 @@ impl Graph for BasketTotals {
 
 - Node methods: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.task_with_end_hooks(id, call, hooks)`, `g.child(id, call)`, `g.child_after(id, call, join)`, `g.child_with_end_hooks(id, call, hooks)`, `g.signal_wait(id, signal.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)` and `g.publish_as(&node, VALUE)`. Each `_after` form takes a `waits_for` join. `until` is a `Duration` or an instant.
 - A node without a join runs at once. A node whose join can never hold is skipped. A task node takes the start bound of its call (`NodeCall::start_by`). A `NodeCall` (`Task::node_call(input)`) also takes `.priority(..)`, `.queue(..)` and `.among(..)`. A child node takes a child call (`Flow::child_call(input)`) with `.deadline(..)`, `.priority(..)` and `.among(..)`. Neither has `delay` or `retention`: use `g.sleep`, and a node keeps the retention of its run.
-- `g.end(&node, join)` returns `GraphEnd<Output>`. The node is a `ValueNode`: a task, a child workflow or a signal wait. A sleep and a join have no value, so an `end` on one does not compile. Every sink node must be in the join (`SINK_NODE_NOT_IN_END_JOIN`). If the join cannot hold, each running attempt finishes and keeps its result, horsies cancels each waiting step and each open child workflow and skips every node that has not started, and the run ends `NotCompleted` with `EndJoinNotMet`.
-- `horsies::check` refuses a node that waits with `.ended(&node)` when the end join needs `node` to complete, directly or through the nodes after it (`ENDED_NODE_REQUIRED_BY_END_JOIN`): the run ends at a failure of `node`, and the waiting node never runs. Wait with `.completed(&node)`, or use an output and an end join that do not need `node`.
+- `g.end(&node, join)` returns `GraphEnd<Output>`. The node is a `ValueNode`: a task, a child workflow or a signal wait. A sleep and a join have no value, so an `end` on one does not compile. Every sink node must be in the join (`SINK_NODE_NOT_IN_END_JOIN`). If the join cannot hold, each running attempt finishes and keeps its result, Perennial cancels each waiting step and each open child workflow and skips every node that has not started, and the run ends `NotCompleted` with `EndJoinNotMet`.
+- `perennial::check` refuses a node that waits with `.ended(&node)` when the end join needs `node` to complete, directly or through the nodes after it (`ENDED_NODE_REQUIRED_BY_END_JOIN`): the run ends at a failure of `node`, and the waiting node never runs. Wait with `.completed(&node)`, or use an output and an end join that do not need `node`.
 
 ## Take a Dependency's Result
 
@@ -165,7 +165,7 @@ run:
 - `WorkflowContext` calls: `run_step`, `start_step`, `start_steps`, `run_inline_step`, `run_database_step`, `run_child`,
   `start_child`, `wait_all`, `wait_all_until`, `wait_first_list`, `wait_all_list`, `wait_all_or_signal`, `sleep`, `now`,
   `new_id`, `record`, `patch_applies`, `publish`, `reply`, `stop_steps`, `stop_steps_list`, `segment_steps_left` and `new_segment`.
-  See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/#steps-children-and-waits).
+  See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/#steps-children-and-waits).
 - A task hook input is `RunEndHookInput<In, T, E>` or `GraphRunEndHookInput<In, T>`, with `.run`, `.input`, `.end`
   and `.end_kind()`. A step hook input is `StepEndHookInput`, whose fields carry the step call, its input and its end.
 - A graph that an end hook starts takes a sample of the hook input as its check input:
@@ -176,4 +176,4 @@ run:
 Each task's input and output are its associated types; a workflow's are its `Input` and `Output`. A task call is made
 by the task type with `Task::node_call(input)` for a node; a step of a durable function takes `Task::step_call(input)`, and
 an inline step `Task::inline_call(input)`. See
-[Defining Tasks](/horsies/rust/tasks/defining-tasks/#define-a-task).
+[Defining Tasks](/perennial/rust/tasks/defining-tasks/#define-a-task).

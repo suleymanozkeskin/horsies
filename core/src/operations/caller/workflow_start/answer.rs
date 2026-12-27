@@ -26,7 +26,7 @@ use crate::workflow_engine::start_statement::StartLimitDisposition;
 /// Where a held call was written, and the record that `call_answer` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldCallAnswer {
-    /// Held in `horsies_caller_commands` on the horsies database. The relay
+    /// Held in `perennial_caller_commands` on the Perennial database. The relay
     /// applies it after the caller commits; `caller_transaction_xid` is the id
     /// of the caller's transaction, for the commit watch.
     SameDatabase {
@@ -49,7 +49,7 @@ pub struct WrittenStart {
 /// What a start in the caller's transaction answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerStartAnswer {
-    /// Unkeyed, on the horsies database: the run is written in the caller's
+    /// Unkeyed, on the Perennial database: the run is written in the caller's
     /// transaction. `notice_routes`: the route notices that the commit makes
     /// due.
     Written {
@@ -63,7 +63,7 @@ pub enum CallerStartAnswer {
 /// What a start batch in the caller's transaction answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerStartBatchAnswer {
-    /// Every item unkeyed, on the horsies database: the runs are written in the
+    /// Every item unkeyed, on the Perennial database: the runs are written in the
     /// caller's transaction, in item order.
     Written {
         starts: Vec<WrittenStart>,
@@ -75,7 +75,7 @@ pub enum CallerStartBatchAnswer {
 
 impl HeldCallAnswer {
     /// The answer with what the caller's transaction owes at its commit: the
-    /// relay notice of a row held on the horsies database (under the id of
+    /// relay notice of a row held on the Perennial database (under the id of
     /// the caller's transaction that the answer carries), nothing for an
     /// outbox row of a separate app database. Pure.
     pub(crate) fn with_owed_notices(self) -> CallerCommit<HeldCallAnswer> {

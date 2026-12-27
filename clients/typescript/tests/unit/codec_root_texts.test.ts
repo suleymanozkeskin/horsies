@@ -1,13 +1,13 @@
 // The four texts that the core gives for the root of a codec context, and a text of another kind. Needs the addon
-// (HORSIES_NATIVE_ADDON_PATH); no database is opened.
+// (PERENNIAL_NATIVE_ADDON_PATH); no database is opened.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { codecRootOfText } from "../../horsies/src/engine/codec_root.ts";
-import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid, taskRunIdToUuid, workflowRunIdToUuid } from "../../horsies/src/engine/ids.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { codecRootOfText } from "../../perennial/src/engine/codec_root.ts";
+import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid, taskRunIdToUuid, workflowRunIdToUuid } from "../../perennial/src/engine/ids.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 
 requireDevAddon();
 
@@ -46,7 +46,7 @@ describe("the root of a codec context", () => {
 
   for (const text of [`xx_${UUID}`, UUID, "", "wf_abc"]) {
     test(`is a defect for a text of no known kind: ${JSON.stringify(text)}`, () => {
-      assert.throws(() => codecRootOfText(text), (cause: unknown) => cause instanceof HorsiesDefect && cause.message.includes(JSON.stringify(text)));
+      assert.throws(() => codecRootOfText(text), (cause: unknown) => cause instanceof PerennialDefect && cause.message.includes(JSON.stringify(text)));
     });
   }
 });

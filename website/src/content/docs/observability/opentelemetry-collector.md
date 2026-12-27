@@ -1,7 +1,7 @@
 ---
 title: OpenTelemetry Collector
 section: shared
-summary: Send the worker and fleet metrics to an OpenTelemetry backend - the Collector config in deploy/otel-collector/ scrapes the Prometheus endpoints of horsies and exports OTLP.
+summary: Send the worker and fleet metrics to an OpenTelemetry backend - the Collector config in deploy/otel-collector/ scrapes the Prometheus endpoints of Perennial and exports OTLP.
 related: [metrics, fleet-collector, tracing, deployment]
 tags: [observability, opentelemetry, collector, otlp, metrics]
 ---
@@ -16,21 +16,21 @@ The core serves its metrics as Prometheus endpoints and pushes nothing. For an O
 
 | Job | Scrapes | Address in the file |
 |-----|---------|---------------------|
-| `horsies-worker` | The metrics endpoint of a worker: the metrics port of `Telemetry` | `localhost:9464` |
-| `horsies-fleet` | The fleet metrics: `GET <mount>/metrics` of the web UI | `127.0.0.1:9465` |
+| `perennial-worker` | The metrics endpoint of a worker: the metrics port of `Telemetry` | `localhost:9464` |
+| `perennial-fleet` | The fleet metrics: `GET <mount>/metrics` of the web UI | `127.0.0.1:9465` |
 
 Change the targets to fit your deployment:
 
-- The worker endpoint binds `localhost` only. The Collector must run on the same host as the worker, or in the same network namespace (a sidecar container). A target on the address of another host or of a pod cannot reach the endpoint. See [Metrics](/horsies/observability/metrics/).
+- The worker endpoint binds `localhost` only. The Collector must run on the same host as the worker, or in the same network namespace (a sidecar container). A target on the address of another host or of a pod cannot reach the endpoint. See [Metrics](/perennial/observability/metrics/).
 - `localhost` can resolve to `::1` first, and the worker then binds `::1`. So the target of a worker is `localhost:<port>`, not `127.0.0.1:<port>`.
 - The fleet job scrapes the path `/metrics` of its target. A web UI mounted at `/ops` serves the fleet metrics at `/ops/metrics`: add `metrics_path: /ops/metrics` to the job.
 
 ```yaml
 scrape_configs:
-  - job_name: horsies-worker
+  - job_name: perennial-worker
     static_configs:
       - targets: ['localhost:9464']
-  - job_name: horsies-fleet
+  - job_name: perennial-fleet
     metrics_path: /ops/metrics
     static_configs:
       - targets: ['ops.internal:8080']
@@ -50,7 +50,7 @@ docker run --rm --network host \
 | Part | Value |
 |------|-------|
 | Receiver `prometheus` | Static targets, scrape interval 15 s, timeout 10 s |
-| Receiver `prometheus/kubernetes` | Pod discovery of fleet collector pods by the label `app.kubernetes.io/component: horsies-metrics` and a container port named `metrics`. The worker endpoint binds `localhost`, so the worker is scraped by a Collector in its pod with the static receiver. |
+| Receiver `prometheus/kubernetes` | Pod discovery of fleet collector pods by the label `app.kubernetes.io/component: perennial-metrics` and a container port named `metrics`. The worker endpoint binds `localhost`, so the worker is scraped by a Collector in its pod with the static receiver. |
 | Processor `memory_limiter` | Refuses data while the Collector is above its memory limit (`limit_percentage: 80`, `spike_limit_percentage: 20`, checked each second), so a burst does not end the process |
 | Exporter `otlp_grpc` | OTLP over gRPC with TLS, to `${env:OTLP_ENDPOINT}` |
 
@@ -58,7 +58,7 @@ The file expands environment variables as `${env:NAME}`. Write `$$` for a `$` of
 
 ## Metric Names in OTLP
 
-The series keep their Prometheus names, for example `horsies_task_attempts_total` and `horsies_task_run_duration_seconds`: `trim_metric_suffixes` is off in the file. The OpenTelemetry name of each metric, for example `horsies.task.attempts`, is on the [Metric Reference](/horsies/observability/metric-reference/).
+The series keep their Prometheus names, for example `perennial_task_attempts_total` and `perennial_task_run_duration_seconds`: `trim_metric_suffixes` is off in the file. The OpenTelemetry name of each metric, for example `perennial.task.attempts`, is on the [Metric Reference](/perennial/observability/metric-reference/).
 
 ## Things to Avoid
 

@@ -15,7 +15,7 @@ import {
   defineGraph,
   defineTask,
   implement,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import {
   QUEUE_ATTRIBUTE,
   RESULT_ATTRIBUTE,
@@ -27,13 +27,13 @@ import {
   WORKFLOW_START_DURATION_BUCKET_BOUNDS_SECONDS,
   WORKFLOW_START_DURATION_NAME,
   WORKFLOW_STARTED_NAME,
-} from "../../horsies/src/_catalog/producer_metrics.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { createHorsiesApp } from "../../horsies/src/engine/app.ts";
-import type { NativeCoreClient, NativeWireReply } from "../../horsies/src/engine/bridge.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+} from "../../perennial/src/_catalog/producer_metrics.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { createPerennialApp } from "../../perennial/src/engine/app.ts";
+import type { NativeCoreClient, NativeWireReply } from "../../perennial/src/engine/bridge.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 
 requireDevAddon();
 
@@ -224,49 +224,49 @@ afterEach(() => {
 
 describe("producer metrics of the core catalog", () => {
   test("send and start record counters and duration histograms with catalog labels and outcomes", async () => {
-    const okApp = createHorsiesApp(fakeClient(sendReplayedReply()), DEFS, {});
+    const okApp = createPerennialApp(fakeClient(sendReplayedReply()), DEFS, {});
     const sent = await okApp.sendKeyed(Charge, 1, { key: Once.forever("k") });
 
     assert.equal(sent.kind, "ALREADY_SENT");
     assert.equal((await okApp.sendKeyed(Charge, 2, { key: Once.forever("k"), queue: Express })).kind, "ALREADY_SENT");
     assert.equal(((await okApp.send(Charge, "bad" as never)) as unknown as { readonly kind: string }).kind, "NOT_SENT");
 
-    const limitApp = createHorsiesApp(fakeClient(runLimitFullReply("SEND")), DEFS, {});
+    const limitApp = createPerennialApp(fakeClient(runLimitFullReply("SEND")), DEFS, {});
 
     assert.equal(((await limitApp.send(Charge, 4)) as unknown as { readonly kind: string }).kind, "NOT_SENT");
 
-    const conflictApp = createHorsiesApp(fakeClient(keyConflictReply("SEND")), DEFS, {});
+    const conflictApp = createPerennialApp(fakeClient(keyConflictReply("SEND")), DEFS, {});
 
     assert.equal(((await conflictApp.sendKeyed(Charge, 5, { key: Once.forever("k1") })) as unknown as { readonly kind: string }).kind, "KEY_CONFLICT");
 
-    const lostApp = createHorsiesApp(fakeClient(lostReply("SEND")), DEFS, {});
+    const lostApp = createPerennialApp(fakeClient(lostReply("SEND")), DEFS, {});
 
     assert.equal(((await lostApp.send(Charge, 6)) as unknown as { readonly kind: string }).kind, "MAYBE_SENT");
 
-    const batchApp = createHorsiesApp(fakeClient(sendBatchReplayedReply()), DEFS, {});
+    const batchApp = createPerennialApp(fakeClient(sendBatchReplayedReply()), DEFS, {});
 
     assert.equal((await batchApp.sendBatchKeyed(Charge, [{ input: 1, key: Once.forever("k") }])).kind, "KEYED_BATCH_SENT");
 
-    const startOkApp = createHorsiesApp(fakeClient(startReplayedReply()), DEFS, {});
+    const startOkApp = createPerennialApp(fakeClient(startReplayedReply()), DEFS, {});
 
     assert.equal((await startOkApp.startKeyed(Order, 1, { key: Once.forever("k") })).kind, "ALREADY_STARTED");
 
-    const startLimitApp = createHorsiesApp(fakeClient(runLimitFullReply("START")), DEFS, {});
+    const startLimitApp = createPerennialApp(fakeClient(runLimitFullReply("START")), DEFS, {});
 
     assert.equal(((await startLimitApp.start(Order, 2)) as unknown as { readonly kind: string }).kind, "NOT_STARTED");
 
-    const startLostApp = createHorsiesApp(fakeClient(lostReply("START")), DEFS, {});
+    const startLostApp = createPerennialApp(fakeClient(lostReply("START")), DEFS, {});
 
     assert.equal(((await startLostApp.start(Order, 3)) as unknown as { readonly kind: string }).kind, "MAYBE_STARTED");
 
-    const startBatchApp = createHorsiesApp(fakeClient(startBatchReplayedReply()), DEFS, {});
+    const startBatchApp = createPerennialApp(fakeClient(startBatchReplayedReply()), DEFS, {});
 
     assert.equal((await startBatchApp.startBatchKeyed(Order, [{ input: 1, key: Once.forever("k") }])).kind, "KEYED_BATCH_STARTED");
 
     const metrics = (await reader.collect()).resourceMetrics;
     const taskSent = findMetric(metrics, TASK_SENT_NAME);
 
-    assert.ok(taskSent !== undefined, "expected horsies.task.sent");
+    assert.ok(taskSent !== undefined, "expected perennial.task.sent");
     assert.equal(taskSent.descriptor.unit, "1");
 
     const sentCounts = new Map(taskSent.dataPoints.map((dp) => [attrKey(dp.attributes), dp.value]));
@@ -285,7 +285,7 @@ describe("producer metrics of the core catalog", () => {
 
     const taskDur = findMetric(metrics, TASK_SEND_DURATION_NAME);
 
-    assert.ok(taskDur !== undefined, "expected horsies.task.send.duration");
+    assert.ok(taskDur !== undefined, "expected perennial.task.send.duration");
     assert.equal(taskDur.descriptor.unit, "s");
 
     const durCounts = new Map(
@@ -308,7 +308,7 @@ describe("producer metrics of the core catalog", () => {
 
     const wfStarted = findMetric(metrics, WORKFLOW_STARTED_NAME);
 
-    assert.ok(wfStarted !== undefined, "expected horsies.workflow.started");
+    assert.ok(wfStarted !== undefined, "expected perennial.workflow.started");
     assert.equal(wfStarted.descriptor.unit, "1");
 
     const wfCounts = new Map(wfStarted.dataPoints.map((dp) => [attrKey(dp.attributes), dp.value]));
@@ -324,7 +324,7 @@ describe("producer metrics of the core catalog", () => {
 
     const wfDur = findMetric(metrics, WORKFLOW_START_DURATION_NAME);
 
-    assert.ok(wfDur !== undefined, "expected horsies.workflow.start.duration");
+    assert.ok(wfDur !== undefined, "expected perennial.workflow.start.duration");
     assert.equal(wfDur.descriptor.unit, "s");
 
     const wfDurCounts = new Map(

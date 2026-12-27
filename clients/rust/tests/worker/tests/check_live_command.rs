@@ -4,15 +4,15 @@
 use std::path::Path;
 use std::time::Duration;
 
-use horsies_test_support::database::url_with_query_parameter;
-use horsies_test_support::process::TestProcess;
-use horsies_test_worker::harness::Suite;
-use horsies_test_worker::instance::{DATABASE_URL_ENV, Instance, Profile};
+use perennial_test_support::database::url_with_query_parameter;
+use perennial_test_support::process::TestProcess;
+use perennial_test_worker::harness::Suite;
+use perennial_test_worker::instance::{DATABASE_URL_ENV, Instance, Profile};
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const CHECK_LIMIT: Duration = Duration::from_secs(60);
-const UNREACHABLE_DATABASE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/horsies";
+const UNREACHABLE_DATABASE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/perennial";
 
 struct CheckEnd {
     code: Option<i32>,

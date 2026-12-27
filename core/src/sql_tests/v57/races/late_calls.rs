@@ -110,7 +110,7 @@ fn refused(failure: &StatementFailure) -> SendEnd {
 
 /// Whether the run of `item` is stored.
 async fn is_stored(observer: &Client, item: &PreparedTaskSend) -> bool {
-    let sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1";
+    let sql = "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1";
     count(observer, sql, &[&item.task_run_id]).await == 1
 }
 
@@ -271,7 +271,7 @@ async fn a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing() {
     let fence = begun_attempt(&fx, &observer).await;
     let released: String = observer
         .query_one(
-            "SELECT horsies.horsies_release_begun_attempt($1, $2, $3)",
+            "SELECT perennial.perennial_release_begun_attempt($1, $2, $3)",
             &[
                 &fence.task_run_id,
                 &fence.worker_id,
@@ -300,7 +300,7 @@ async fn a_signal_to_a_run_does_not_wait_for_the_call_of_an_inline_step_of_that_
     call.begin().await;
     let held = call
         .query(
-            "SELECT state FROM horsies.horsies_wake_up_queue \
+            "SELECT state FROM perennial.perennial_wake_up_queue \
              WHERE workflow_run_id = $1 AND state = 2 FOR KEY SHARE",
             &[&run],
         )

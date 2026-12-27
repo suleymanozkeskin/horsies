@@ -7,7 +7,7 @@
 //! - [`markers`]: marker files between a task in a child and its test;
 //! - [`harness`]: the database, client, and worker/scheduler processes of one test.
 
-use horsies::{Client, InvalidConfig};
+use perennial::{Client, InvalidConfig};
 
 pub mod handlers;
 pub mod harness;

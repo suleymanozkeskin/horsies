@@ -15,10 +15,10 @@ trap 'rm -r "$folder"' EXIT
 zstd -q -d -c "$archive" | tar -C "$folder" -xf -
 cd "$(dirname "${BASH_SOURCE[0]}")/../../core"
 
-core_tests() { "$folder/horsies-core-tests" "$@"; }
+core_tests() { "$folder/perennial-core-tests" "$@"; }
 
 require_tests core_tests "$@"
-"$folder/horsies-core-tests" "$@" &
+"$folder/perennial-core-tests" "$@" &
 program=$!
 trap 'kill -TERM "$program" 2>/dev/null || true' TERM INT HUP
 status=0

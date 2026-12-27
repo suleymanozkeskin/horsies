@@ -1,19 +1,19 @@
-//! `CoreAttempt`: N-API wrapper around `horsies_core::client::AttemptHandle`
+//! `CoreAttempt`: N-API wrapper around `perennial_core::client::AttemptHandle`
 //! plus attempt facts and live stop-request state.
 
 use std::sync::Arc;
 
-use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
-use horsies_core::host::{
-    run_cancel_signal, run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
-    EndPathLatch, FencingToken, RunCancelSignal, RunStopRequest, TaskAttempt, TestRunPlace,
-};
-use horsies_core::operations::CallOrigin;
-use horsies_core::refusal::RunId;
-use horsies_core::testing::AttemptView;
 use napi::bindgen_prelude::{BigInt, Object, Uint8Array};
 use napi::Env;
 use napi_derive::napi;
+use perennial_core::client::{AttemptHandle, ClientFamily, HeldFence};
+use perennial_core::host::{
+    run_cancel_signal, run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
+    EndPathLatch, FencingToken, RunCancelSignal, RunStopRequest, TaskAttempt, TestRunPlace,
+};
+use perennial_core::operations::CallOrigin;
+use perennial_core::refusal::RunId;
+use perennial_core::testing::AttemptView;
 use serde_json::json;
 use tokio::sync::Notify;
 

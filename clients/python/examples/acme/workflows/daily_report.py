@@ -12,8 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd
+import perennial
+from perennial import AllOf, Execution, GraphBuilder, GraphEnd
 
 from .. import tuning
 from ..domain import AbandonedCartSweep
@@ -38,7 +38,7 @@ _CHECK_PARAMS: Final[DailyReportParams] = DailyReportParams(
 )
 
 
-@horsies.graph(
+@perennial.graph(
     'daily_report',
     version=1,
     execution=Execution.SHARED,

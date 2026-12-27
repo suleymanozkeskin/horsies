@@ -1,4 +1,4 @@
-//! acme-billing: an invoice and billing service on horsies. The HTTP handlers, the worker and
+//! acme-billing: an invoice and billing service on Perennial. The HTTP handlers, the worker and
 //! the tests use this library.
 
 // language rule: a test in tests/ reaches only a library target, so the modules live here, and

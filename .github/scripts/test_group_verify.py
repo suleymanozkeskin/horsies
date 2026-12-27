@@ -93,7 +93,7 @@ def test_a_test_that_passes_on_the_mutation_survives(repository: Path) -> None:
 
 
 def test_a_mutation_that_does_not_compile_is_not_caught(repository: Path) -> None:
-    command = f"{GUARD_TEST} || {{ echo 'error: could not compile `horsies-core` (lib test)'; exit 101; }}"
+    command = f"{GUARD_TEST} || {{ echo 'error: could not compile `perennial-core` (lib test)'; exit 101; }}"
     result = run(repository, make_check(command))
     assert result.outcome is Outcome.MUTANT_DID_NOT_COMPILE
 
@@ -424,17 +424,17 @@ def test_an_invalid_entry_fails_the_plan(
 
 def _with_database_prefix(prefix: str) -> str:
     """VALID_FILE with `env` setting the test database prefix to `prefix`."""
-    return VALID_FILE + f'env = {{ HORSIES_TEST_DATABASE_PREFIX = "{prefix}" }}\n'
+    return VALID_FILE + f'env = {{ PERENNIAL_TEST_DATABASE_PREFIX = "{prefix}" }}\n'
 
 
 @pytest.mark.parametrize(
     'prefix',
     [
-        'horsies_test_failedlater_',  # 25 bytes
-        'horsies_test',  # no `_` at the end
-        'Horsies_test_',  # an upper-case letter
-        '1horsies_test_',  # a digit first
-        'horsies-test_',  # a `-`
+        'perennial_test_failedlater_',  # 25 bytes
+        'perennial_test',  # no `_` at the end
+        'Perennial_test_',  # an upper-case letter
+        '1perennial_test_',  # a digit first
+        'perennial-test_',  # a `-`
         '',  # empty
     ],
 )
@@ -445,17 +445,17 @@ def test_a_test_database_prefix_outside_its_form_fails_the_plan(
     check_file.write_text(_with_database_prefix(prefix), encoding='utf-8')
     assert group_verify.command_plan(check_file) == 1
     printed = capsys.readouterr().out
-    assert f'entry 1 (guard-line): env HORSIES_TEST_DATABASE_PREFIX={prefix!r}' in printed
+    assert f'entry 1 (guard-line): env PERENNIAL_TEST_DATABASE_PREFIX={prefix!r}' in printed
 
 
 def test_a_test_database_prefix_of_24_bytes_plans(tmp_path: Path) -> None:
-    prefix = 'horsies_test_abcdefghij_'
+    prefix = 'perennial_test_abcdefgh_'
     assert len(prefix.encode('utf-8')) == group_verify.MAX_TEST_DATABASE_PREFIX_BYTES
     check_file = tmp_path / 'checks.toml'
     check_file.write_text(_with_database_prefix(prefix), encoding='utf-8')
     match group_verify.load_checks(check_file):
         case Ok(value=[check]):
-            assert check.env == {'HORSIES_TEST_DATABASE_PREFIX': prefix}
+            assert check.env == {'PERENNIAL_TEST_DATABASE_PREFIX': prefix}
         case other:
             pytest.fail(f'expected one planned check, got {other}')
 
@@ -1372,7 +1372,7 @@ def test_the_two_revert_check_files_select_no_job() -> None:
 
 
 def test_a_rust_client_path_selects_the_rust_jobs_and_crossclient() -> None:
-    assert _jobs_of('clients/rust/horsies/src/lib.rs').jobs == (
+    assert _jobs_of('clients/rust/perennial/src/lib.rs').jobs == (
         'static-checks',
         'rust-client',
         'rust-e2e',
@@ -1383,7 +1383,7 @@ def test_a_rust_client_path_selects_the_rust_jobs_and_crossclient() -> None:
 
 
 def test_a_python_client_path_selects_the_python_jobs() -> None:
-    assert _jobs_of('clients/python/horsies/app.py').jobs == (
+    assert _jobs_of('clients/python/perennial/app.py').jobs == (
         'static-checks',
         'python-wheel',
         'python',
@@ -1400,7 +1400,7 @@ def test_a_python_bridge_path_also_selects_rust_core() -> None:
 
 
 def test_a_typescript_client_path_selects_the_typescript_jobs() -> None:
-    assert _jobs_of('clients/typescript/horsies/src/index.ts').jobs == (
+    assert _jobs_of('clients/typescript/perennial/src/index.ts').jobs == (
         'static-checks',
         'python-wheel',
         'typescript-addon',
@@ -2314,7 +2314,7 @@ def test_fault_plan_needs_faketime_for_libfaketime_files(tmp_path: Path) -> None
 # ---------------------------------------------------------------- stale functions
 
 OLD_FUNCTION_SQL = (
-    'CREATE OR REPLACE FUNCTION horsies.f(a int) RETURNS int AS $body$\n'
+    'CREATE OR REPLACE FUNCTION perennial.f(a int) RETURNS int AS $body$\n'
     '  SELECT a + 1;\n$body$ LANGUAGE sql;\n'
     'CREATE TABLE t (note text);\n'
 )
@@ -2362,7 +2362,7 @@ def test_a_function_renamed_and_created_again_is_refused(tmp_path: Path) -> None
         tmp_path,
         {
             '1_a.sql': OLD_FUNCTION_SQL,
-            '2_b.sql': 'ALTER FUNCTION horsies.f(int) RENAME TO g;\n',
+            '2_b.sql': 'ALTER FUNCTION perennial.f(int) RENAME TO g;\n',
             '3_c.sql': 'CREATE FUNCTION g(a int) RETURNS int AS $x$ SELECT 0; $x$ LANGUAGE sql;\n',
         },
     )
@@ -2457,7 +2457,7 @@ def test_a_function_dropped_in_its_own_migration_is_accepted(tmp_path: Path) -> 
 def test_a_drop_in_a_target_list_is_read_by_name(tmp_path: Path) -> None:
     helper = (
         'CREATE FUNCTION h(a int) RETURNS int AS $h$ SELECT a + 1; $h$ LANGUAGE sql;\n'
-        'DROP FUNCTION IF EXISTS other(numeric(10, 2), text), horsies.H(int) CASCADE;\n'
+        'DROP FUNCTION IF EXISTS other(numeric(10, 2), text), perennial.H(int) CASCADE;\n'
     )
     root = migration_repository(
         tmp_path, {'1_a.sql': helper, '2_b.sql': LATER_HELPER_SQL}

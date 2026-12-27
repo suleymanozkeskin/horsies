@@ -6,7 +6,7 @@
 //!   on the same database finds the lock taken and is refused
 //!   ([`GuardRefusal::InUse`]). The server releases the lock when the
 //!   holder's session ends, so a runtime that died leaves no lock.
-//! - The state of the schema `horsies` ([`SchemaState`]) decides what the
+//! - The state of the schema `perennial` ([`SchemaState`]) decides what the
 //!   runtime does with the database: a schema with at least one relation
 //!   and without the marker comment ([`TEST_SCHEMA_MARKER`]) is a production
 //!   schema and is refused ([`GuardRefusal::IsProduction`]); a marked
@@ -27,7 +27,7 @@ use tokio_postgres::Row;
 
 use super::clock::TEST_SCHEMA_MARKER;
 use super::connection::DirectConnection;
-use crate::db::{ConnectPlan, LockSession, LockStatement, SessionLockFailure, HORSIES_SCHEMA};
+use crate::db::{ConnectPlan, LockSession, LockStatement, SessionLockFailure, PERENNIAL_SCHEMA};
 
 /// The statement that tries the runtime lock of a database. The key is
 /// the hash of a fixed text, so it never meets the keys of the engine.
@@ -46,7 +46,7 @@ impl LockStatement for RuntimeLockStatement {
     type Answer = LockAnswer;
 
     fn sql(&self) -> &'static str {
-        "SELECT pg_try_advisory_lock(hashtextextended('horsies_test_runtime', 0)) AS taken"
+        "SELECT pg_try_advisory_lock(hashtextextended('perennial_test_runtime', 0)) AS taken"
     }
 
     fn parameters(&self) -> Vec<&(dyn ToSql + Sync)> {
@@ -64,10 +64,10 @@ impl LockStatement for RuntimeLockStatement {
     }
 }
 
-/// What the database holds of the schema `horsies`.
+/// What the database holds of the schema `perennial`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SchemaState {
-    /// No schema `horsies`.
+    /// No schema `perennial`.
     Absent,
     /// The schema exists and holds no relation.
     Empty,
@@ -82,7 +82,7 @@ pub(crate) enum SchemaState {
 pub enum GuardRefusal {
     /// The database holds a production schema.
     #[error(
-        "the database holds a production schema `{HORSIES_SCHEMA}` (its comment is not \
+        "the database holds a production schema `{PERENNIAL_SCHEMA}` (its comment is not \
          `{TEST_SCHEMA_MARKER}`): a test runtime never touches it"
     )]
     IsProduction,
@@ -119,7 +119,7 @@ fn failed(step: &'static str, failure: &SessionLockFailure) -> GuardRefusal {
     }
 }
 
-/// The state of the schema `horsies` in the database of `connection`.
+/// The state of the schema `perennial` in the database of `connection`.
 ///
 /// Errors: [`GuardRefusal::Failed`].
 pub(crate) async fn read_schema_state(
@@ -134,7 +134,7 @@ pub(crate) async fn read_schema_state(
                          FROM pg_namespace n WHERE n.nspname = $1), false) AS marked, \
                EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                        WHERE n.nspname = $1) AS has_relations",
-            &[&HORSIES_SCHEMA, &TEST_SCHEMA_MARKER],
+            &[&PERENNIAL_SCHEMA, &TEST_SCHEMA_MARKER],
         )
         .await
         .map_err(|error| GuardRefusal::Failed {

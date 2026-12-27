@@ -3,25 +3,25 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { childMarkerAtEnd, takeChildMarker } from "../../horsies/src/engine/child_process_state.ts";
+import { childMarkerAtEnd, takeChildMarker } from "../../perennial/src/engine/child_process_state.ts";
 
 describe("takeChildMarker", () => {
   test("a marker at the end that names the parent is taken out of the arguments", () => {
-    const argv = ["bun", "app.ts", "--mine", "--horsies-child", "7", "4242"];
+    const argv = ["bun", "app.ts", "--mine", "--perennial-child", "7", "4242"];
 
     assert.deepEqual(takeChildMarker(argv, 4242), { socketFd: 7, workerPid: 4242 });
     assert.deepEqual(argv, ["bun", "app.ts", "--mine"]);
   });
 
   test("a marker that names another parent stays in the arguments", () => {
-    const argv = ["bun", "app.ts", "--horsies-child", "7", "4242"];
+    const argv = ["bun", "app.ts", "--perennial-child", "7", "4242"];
 
     assert.equal(takeChildMarker(argv, 1), undefined);
-    assert.deepEqual(argv, ["bun", "app.ts", "--horsies-child", "7", "4242"]);
+    assert.deepEqual(argv, ["bun", "app.ts", "--perennial-child", "7", "4242"]);
   });
 
   test("arguments with no complete marker at the end are not a child", () => {
-    for (const argv of [["bun", "app.ts"], ["bun", "--horsies-child", "7"], ["bun", "--horsies-child", "x", "4242"], ["bun", "--horsies-child", "7", "0"], ["bun", "--horsies-child", "7", "4242", "extra"]]) {
+    for (const argv of [["bun", "app.ts"], ["bun", "--perennial-child", "7"], ["bun", "--perennial-child", "x", "4242"], ["bun", "--perennial-child", "7", "0"], ["bun", "--perennial-child", "7", "4242", "extra"]]) {
       assert.equal(childMarkerAtEnd(argv), undefined, argv.join(" "));
     }
   });

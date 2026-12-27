@@ -14,13 +14,13 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, BoundedWaitAnswer, BuiltInCode, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, Graph,
-    GraphBuilder, GraphCall, GraphEnd, GraphRunEndHookInput, GraphRunRef, GraphSpec, HorsiesError,
-    MatchKeyRequired, NoError, Queue, Reason, Retry, RunEndHookInput, RunLimit, RunStop, Signal,
-    StartBy, StepEnd, StepEndHookInput, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec,
-    WhenFull, Worker, WorkflowContext,
+    GraphBuilder, GraphCall, GraphEnd, GraphRunEndHookInput, GraphRunRef, GraphSpec,
+    MatchKeyRequired, NoError, PerennialError, Queue, Reason, Retry, RunEndHookInput, RunLimit,
+    RunStop, Signal, StartBy, StepEnd, StepEndHookInput, StepError, StopRequestAnswer, Task,
+    TaskRunRef, TaskSpec, WhenFull, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -102,9 +102,9 @@ pub struct HookDone {
     pub hook: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum LabelRefused {
-    #[horsies(code = "LABEL_REFUSED")]
+    #[perennial(code = "LABEL_REFUSED")]
     LabelRefused { order_id: String },
 }
 
@@ -116,53 +116,58 @@ pub struct Release {
 pub const RELEASE: Signal<Release, Infallible, MatchKeyRequired> =
     Signal::new("release", 2).match_key_required();
 
-pub fn end_kind_text(kind: horsies::RunEndKind) -> &'static str {
+pub fn end_kind_text(kind: perennial::RunEndKind) -> &'static str {
     match kind {
-        horsies::RunEndKind::Completed => "COMPLETED",
-        horsies::RunEndKind::Failed => "FAILED",
-        horsies::RunEndKind::Cancelled => "CANCELLED",
-        horsies::RunEndKind::DeadlinePassed => "DEADLINE_PASSED",
+        perennial::RunEndKind::Completed => "COMPLETED",
+        perennial::RunEndKind::Failed => "FAILED",
+        perennial::RunEndKind::Cancelled => "CANCELLED",
+        perennial::RunEndKind::DeadlinePassed => "DEADLINE_PASSED",
     }
 }
 
-pub fn hook_key(run: &horsies::WorkflowRunId, order_id: &str, end_kind: &str, tag: &str) -> String {
+pub fn hook_key(
+    run: &perennial::WorkflowRunId,
+    order_id: &str,
+    end_kind: &str,
+    tag: &str,
+) -> String {
     format!("{run}|{order_id}|{end_kind}|{tag}")
 }
 
 pub fn graph_outcome_tag(
-    end: &Result<Dispatched, StepError<NoError, horsies::sets::GraphRunEndReason>>,
+    end: &Result<Dispatched, StepError<NoError, perennial::sets::GraphRunEndReason>>,
 ) -> &'static str {
     match end {
         Ok(_) => "completed",
         Err(StepError::Failed(never)) => match *never {},
         Err(StepError::NotCompleted(failure)) => match failure.reason {
-            horsies::sets::GraphRunEndReason::EndJoinNotMet(_) => "join_not_met",
-            horsies::sets::GraphRunEndReason::Cancelled(_) => "cancelled",
-            horsies::sets::GraphRunEndReason::BuiltInFailure(_)
-            | horsies::sets::GraphRunEndReason::FailedOutcomeReturned(_)
-            | horsies::sets::GraphRunEndReason::DeadlinePassed(_) => "not_completed",
+            perennial::sets::GraphRunEndReason::EndJoinNotMet(_) => "join_not_met",
+            perennial::sets::GraphRunEndReason::Cancelled(_) => "cancelled",
+            perennial::sets::GraphRunEndReason::BuiltInFailure(_)
+            | perennial::sets::GraphRunEndReason::FailedOutcomeReturned(_)
+            | perennial::sets::GraphRunEndReason::DeadlinePassed(_) => "not_completed",
         },
     }
 }
 
 pub fn order_outcome_tag(
-    end: &Result<Receipt, StepError<NoError, horsies::sets::DurableRunEndReason>>,
+    end: &Result<Receipt, StepError<NoError, perennial::sets::DurableRunEndReason>>,
 ) -> &'static str {
     match end {
         Ok(_) => "completed",
         Err(StepError::Failed(never)) => match *never {},
         Err(StepError::NotCompleted(failure)) => match failure.reason {
-            horsies::sets::DurableRunEndReason::Cancelled(_) => "cancelled",
-            horsies::sets::DurableRunEndReason::DeadlinePassed(_) => "deadline_passed",
-            horsies::sets::DurableRunEndReason::BuiltInFailure(_)
-            | horsies::sets::DurableRunEndReason::FailedOutcomeReturned(_) => "not_completed",
+            perennial::sets::DurableRunEndReason::Cancelled(_) => "cancelled",
+            perennial::sets::DurableRunEndReason::DeadlinePassed(_) => "deadline_passed",
+            perennial::sets::DurableRunEndReason::BuiltInFailure(_)
+            | perennial::sets::DurableRunEndReason::FailedOutcomeReturned(_) => "not_completed",
         },
     }
 }
 
 /// The cause code of a run that did not complete, or its outcome tag for another end.
 pub fn order_outcome_cause(
-    end: &Result<Receipt, StepError<NoError, horsies::sets::DurableRunEndReason>>,
+    end: &Result<Receipt, StepError<NoError, perennial::sets::DurableRunEndReason>>,
 ) -> String {
     match end {
         Err(StepError::NotCompleted(failure)) => Reason::code(&failure.reason).to_string(),
@@ -177,8 +182,8 @@ pub fn step_outcome_tag<T, E, N: Reason>(end: &StepEnd<T, E, N>, declared: &'sta
         StepEnd::Ended(Err(StepError::Failed(_))) => declared.to_owned(),
         StepEnd::Ended(Err(StepError::NotCompleted(failure))) => {
             let code = Reason::code(&failure.reason);
-            if code == horsies::ReasonCode::CancelledByOperator
-                || code == horsies::ReasonCode::CancelledByWorkflowEnding
+            if code == perennial::ReasonCode::CancelledByOperator
+                || code == perennial::ReasonCode::CancelledByWorkflowEnding
             {
                 "cancelled".to_owned()
             } else if code.to_string().starts_with("DEADLINE_PASSED") {
@@ -190,13 +195,13 @@ pub fn step_outcome_tag<T, E, N: Reason>(end: &StepEnd<T, E, N>, declared: &'sta
     }
 }
 
-pub fn step_end_kind_text(kind: horsies::StepEndKind) -> &'static str {
+pub fn step_end_kind_text(kind: perennial::StepEndKind) -> &'static str {
     match kind {
-        horsies::StepEndKind::Completed => "COMPLETED",
-        horsies::StepEndKind::Failed => "FAILED",
-        horsies::StepEndKind::Cancelled => "CANCELLED",
-        horsies::StepEndKind::DeadlinePassed => "DEADLINE_PASSED",
-        horsies::StepEndKind::ChildKeptRunning => "CHILD_KEPT_RUNNING",
+        perennial::StepEndKind::Completed => "COMPLETED",
+        perennial::StepEndKind::Failed => "FAILED",
+        perennial::StepEndKind::Cancelled => "CANCELLED",
+        perennial::StepEndKind::DeadlinePassed => "DEADLINE_PASSED",
+        perennial::StepEndKind::ChildKeptRunning => "CHILD_KEPT_RUNNING",
     }
 }
 
@@ -205,7 +210,7 @@ macro_rules! step_hook_task {
     ($execution:expr, $struct:ident, $name:literal, $input:ty, $output:ty, $effect:literal, $hook:literal) => {
         pub struct $struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = StepEndHookInput<$input, $output, NoError>;
@@ -239,7 +244,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct LabelTask;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for LabelTask {
                 const NAME: &'static str = "hok01_label";
                 type Input = ShipIn;
@@ -296,7 +301,7 @@ macro_rules! async_program {
             );
 
             pub struct PackTask;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for PackTask {
                 const NAME: &'static str = "hok01_pack";
                 type Input = OrderIn;
@@ -334,7 +339,7 @@ macro_rules! async_program {
             }
 
             pub struct LateLabelTask;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for LateLabelTask {
                 const NAME: &'static str = "hok01_late_label";
                 type Input = ShipIn;
@@ -357,7 +362,7 @@ macro_rules! async_program {
             }
 
             pub struct BoomLabelTask;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for BoomLabelTask {
                 const NAME: &'static str = "hok01_boom_label";
                 type Input = ShipIn;
@@ -406,7 +411,7 @@ macro_rules! async_program {
             );
 
             pub struct LateGraph;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for LateGraph {
                 const NAME: &'static str = "hok01_late_graph";
                 const VERSION: u16 = 1;
@@ -436,7 +441,7 @@ macro_rules! async_program {
             }
 
             pub struct BoomGraph;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for BoomGraph {
                 const NAME: &'static str = "hok01_boom_graph";
                 const VERSION: u16 = 1;
@@ -465,7 +470,7 @@ macro_rules! async_program {
             }
 
             pub struct NotifyGraphEnd;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for NotifyGraphEnd {
                 const NAME: &'static str = "hok01_notify_graph_end";
                 type Input = GraphRunEndHookInput<ShipIn, Dispatched>;
@@ -498,7 +503,7 @@ macro_rules! async_program {
             }
 
             pub struct NotifyLabel;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for NotifyLabel {
                 const NAME: &'static str = "hok01_notify_label";
                 type Input = StepEndHookInput<ShipIn, Labelled, LabelRefused>;
@@ -526,7 +531,7 @@ macro_rules! async_program {
             }
 
             pub struct NotifyCharge;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for NotifyCharge {
                 const NAME: &'static str = "hok01_notify_charge";
                 type Input = StepEndHookInput<ChargeIn, Charged, NoError>;
@@ -556,7 +561,7 @@ macro_rules! async_program {
             }
 
             pub struct SlowHook;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for SlowHook {
                 const NAME: &'static str = "hok01_slow_hook";
                 type Input = RunEndHookInput<OrderIn, Receipt, NoError>;
@@ -586,7 +591,7 @@ macro_rules! async_program {
             }
 
             pub struct AuditStep;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for AuditStep {
                 const NAME: &'static str = "hok01_audit_step";
                 type Input = AuditIn;
@@ -614,7 +619,7 @@ macro_rules! async_program {
             }
 
             pub struct AuditTrail;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for AuditTrail {
                 const NAME: &'static str = "hok01_audit_trail";
                 const VERSION: u16 = 1;
@@ -645,7 +650,7 @@ macro_rules! async_program {
             }
 
             pub struct OrderFlow;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for OrderFlow {
                 const NAME: &'static str = "hok01_order_flow";
                 const VERSION: u16 = 1;
@@ -698,7 +703,7 @@ macro_rules! async_program {
             }
 
             pub struct Shipment;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for Shipment {
                 const NAME: &'static str = "hok01_shipment";
                 const VERSION: u16 = 1;
@@ -853,35 +858,35 @@ pub type NotifyChargeRef =
 pub type SlowHookRef = TaskRunRef<RunEndHookInput<OrderIn, Receipt, NoError>, HookDone, NoError>;
 pub type AuditStepRef = TaskRunRef<AuditIn, Audited, NoError>;
 
-pub fn shipment_ref(id: horsies::WorkflowRunId) -> ShipmentRef {
+pub fn shipment_ref(id: perennial::WorkflowRunId) -> ShipmentRef {
     isolated::Shipment::ref_of(id)
 }
 
-pub fn order_flow_ref(id: horsies::WorkflowRunId) -> OrderFlowRef {
+pub fn order_flow_ref(id: perennial::WorkflowRunId) -> OrderFlowRef {
     isolated::OrderFlow::ref_of(id)
 }
 
-pub fn audit_trail_ref(id: horsies::WorkflowRunId) -> AuditTrailRef {
+pub fn audit_trail_ref(id: perennial::WorkflowRunId) -> AuditTrailRef {
     isolated::AuditTrail::ref_of(id)
 }
 
-pub fn label_task_ref(id: horsies::TaskRunId) -> LabelTaskRef {
+pub fn label_task_ref(id: perennial::TaskRunId) -> LabelTaskRef {
     isolated::LabelTask::ref_of(id)
 }
 
-pub fn dispatch_task_ref(id: horsies::TaskRunId) -> DispatchTaskRef {
+pub fn dispatch_task_ref(id: perennial::TaskRunId) -> DispatchTaskRef {
     isolated::DispatchTask::ref_of(id)
 }
 
-pub fn charge_task_ref(id: horsies::TaskRunId) -> ChargeTaskRef {
+pub fn charge_task_ref(id: perennial::TaskRunId) -> ChargeTaskRef {
     isolated::ChargeTask::ref_of(id)
 }
 
-pub fn notify_graph_end_ref(id: horsies::TaskRunId) -> NotifyGraphEndRef {
+pub fn notify_graph_end_ref(id: perennial::TaskRunId) -> NotifyGraphEndRef {
     isolated::NotifyGraphEnd::ref_of(id)
 }
 
-pub fn notify_label_ref(id: horsies::TaskRunId) -> NotifyLabelRef {
+pub fn notify_label_ref(id: perennial::TaskRunId) -> NotifyLabelRef {
     isolated::NotifyLabel::ref_of(id)
 }
 
@@ -890,50 +895,50 @@ pub type NotifyShipRef = TaskRunRef<StepEndHookInput<ShipIn, Labelled, NoError>,
 
 pub type LateLabelTaskRef = TaskRunRef<ShipIn, Labelled, NoError>;
 
-pub fn late_label_task_ref(id: horsies::TaskRunId) -> LateLabelTaskRef {
+pub fn late_label_task_ref(id: perennial::TaskRunId) -> LateLabelTaskRef {
     isolated::LateLabelTask::ref_of(id)
 }
 
-pub fn notify_pack_ref(id: horsies::TaskRunId) -> NotifyPackRef {
+pub fn notify_pack_ref(id: perennial::TaskRunId) -> NotifyPackRef {
     isolated::NotifyPack::ref_of(id)
 }
 
-pub fn notify_late_ref(id: horsies::TaskRunId) -> NotifyShipRef {
+pub fn notify_late_ref(id: perennial::TaskRunId) -> NotifyShipRef {
     isolated::NotifyLate::ref_of(id)
 }
 
-pub fn notify_boom_ref(id: horsies::TaskRunId) -> NotifyShipRef {
+pub fn notify_boom_ref(id: perennial::TaskRunId) -> NotifyShipRef {
     isolated::NotifyBoom::ref_of(id)
 }
 
-pub fn notify_charge_ref(id: horsies::TaskRunId) -> NotifyChargeRef {
+pub fn notify_charge_ref(id: perennial::TaskRunId) -> NotifyChargeRef {
     isolated::NotifyCharge::ref_of(id)
 }
 
-pub fn slow_hook_ref(id: horsies::TaskRunId) -> SlowHookRef {
+pub fn slow_hook_ref(id: perennial::TaskRunId) -> SlowHookRef {
     isolated::SlowHook::ref_of(id)
 }
 
-pub fn audit_step_ref(id: horsies::TaskRunId) -> AuditStepRef {
+pub fn audit_step_ref(id: perennial::TaskRunId) -> AuditStepRef {
     isolated::AuditStep::ref_of(id)
 }
 
-pub fn label_task_definition() -> horsies::DefinitionRef<LabelTaskRef> {
+pub fn label_task_definition() -> perennial::DefinitionRef<LabelTaskRef> {
     isolated::LabelTask::definition()
 }
 
-pub fn shipment_definition() -> horsies::DefinitionRef<ShipmentRef> {
+pub fn shipment_definition() -> perennial::DefinitionRef<ShipmentRef> {
     isolated::Shipment::definition()
 }
 
-pub fn order_flow_definition() -> horsies::DefinitionRef<OrderFlowRef> {
+pub fn order_flow_definition() -> perennial::DefinitionRef<OrderFlowRef> {
     isolated::OrderFlow::definition()
 }
 
-pub fn audit_trail_definition() -> horsies::DefinitionRef<AuditTrailRef> {
+pub fn audit_trail_definition() -> perennial::DefinitionRef<AuditTrailRef> {
     isolated::AuditTrail::definition()
 }
 
-pub fn notify_graph_end_definition() -> horsies::DefinitionRef<NotifyGraphEndRef> {
+pub fn notify_graph_end_definition() -> perennial::DefinitionRef<NotifyGraphEndRef> {
     isolated::NotifyGraphEnd::definition()
 }

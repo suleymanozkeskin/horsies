@@ -1,10 +1,10 @@
 //! The core state of one process: the runtime, the process id stamp, the
 //! stop rule and the panic hook.
 //!
-//! - Importing `horsies._core` starts nothing: no runtime, no thread, no
+//! - Importing `perennial._core` starts nothing: no runtime, no thread, no
 //!   connection.
 //! - The first operation starts the core's runtime of the process
-//!   (`horsies_core::process_runtime`, shaped here: two workers, the log
+//!   (`perennial_core::process_runtime`, shaped here: two workers, the log
 //!   dispatch on each thread) and the log forwarder thread, and stamps them
 //!   with the process id. The core's pools and listener drive their
 //!   connections on that runtime. The callback thread starts later, at the
@@ -33,7 +33,7 @@ use std::num::NonZeroUsize;
 use std::panic::PanicHookInfo;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 
-use horsies_core::process_runtime::{
+use perennial_core::process_runtime::{
     process_runtime, process_runtime_status, shape_process_runtime, ProcessRuntime,
     ProcessRuntimeRefusal, ProcessRuntimeStatus, RuntimeShape, ShapeOutcome, ThreadStart,
 };
@@ -52,7 +52,7 @@ pub const PRODUCER_RUNTIME_WORKER_THREADS: usize = 2;
 pub const MAX_BLOCKING_THREADS: usize = 16;
 
 /// Name of the runtime worker threads.
-pub const RUNTIME_THREAD_NAME: &str = "horsies-core";
+pub const RUNTIME_THREAD_NAME: &str = "perennial-core";
 
 /// How long an aborting worker process waits for the log forwarder to hand
 /// the records in the channel to Python `logging`. A full channel is 8,192
@@ -166,7 +166,7 @@ impl Core {
     pub fn stop(&self, report: PanicReport) {
         let _write_failure_ignored = writeln!(
             std::io::stderr(),
-            "horsies: the core stopped in process {}: panic in {}: {}",
+            "perennial: the core stopped in process {}: panic in {}: {}",
             self.pid,
             report.subject,
             report.cause
@@ -312,7 +312,7 @@ fn abort_after_background_panic(report: &PanicReport) -> ! {
     let pid = std::process::id();
     let _write_failure_ignored = writeln!(
         std::io::stderr(),
-        "horsies: panic in core background task {} in worker process {pid}: {}; the process \
+        "perennial: panic in core background task {} in worker process {pid}: {}; the process \
          aborts",
         report.subject,
         report.cause
@@ -343,7 +343,7 @@ fn flush_log_before_abort(core: &Core, report: &PanicReport) {
     };
     let _write_failure_ignored = writeln!(
         std::io::stderr(),
-        "horsies: {unsent} did not reach Python logging before the abort"
+        "perennial: {unsent} did not reach Python logging before the abort"
     );
 }
 
@@ -355,7 +355,7 @@ fn stop_after_background_panic(report: PanicReport) {
         None => {
             let _write_failure_ignored = writeln!(
                 std::io::stderr(),
-                "horsies: panic in {} before the core started: {}",
+                "perennial: panic in {} before the core started: {}",
                 report.subject,
                 report.cause
             );
@@ -485,7 +485,7 @@ mod tests {
     /// The child test to run, set in the environment of a child process. The
     /// panic rule and the core are per process, so the tests that set them
     /// run in a child process of the test binary.
-    const CHILD_TEST_ENV: &str = "HORSIES_PROCESS_CORE_CHILD_TEST";
+    const CHILD_TEST_ENV: &str = "PERENNIAL_PROCESS_CORE_CHILD_TEST";
 
     /// The abort signal number on Linux and macOS.
     const SIGABRT: i32 = 6;
@@ -568,7 +568,7 @@ logging.basicConfig(stream=sys.stderr, level=logging.INFO, format='LOG %(name)s 
         assert_eq!(output.status.signal(), Some(SIGABRT), "{stderr}");
         assert!(
             stderr.contains(
-                "horsies: panic in core background task thread rule-test-task in worker process"
+                "perennial: panic in core background task thread rule-test-task in worker process"
             ),
             "{stderr}"
         );
@@ -579,7 +579,7 @@ logging.basicConfig(stream=sys.stderr, level=logging.INFO, format='LOG %(name)s 
             .unwrap_or_else(|| panic!("expected a LOG record in stderr:\n{stderr}"));
         assert!(
             last_record.starts_with(&format!(
-                "LOG horsies.bridge ERROR panic in core background task thread rule-test-task: \
+                "LOG perennial.bridge ERROR panic in core background task thread rule-test-task: \
                  {PLANNED_PANIC}"
             )),
             "{stderr}"

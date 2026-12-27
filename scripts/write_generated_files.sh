@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs every program that writes a generated file of the repository, in the order in which they read each other's output.
 #
-#   HORSIES_TEST_DATABASE_URL=postgresql://... scripts/write_generated_files.sh
+#   PERENNIAL_TEST_DATABASE_URL=postgresql://... scripts/write_generated_files.sh
 #
 # After it, `git diff` shows the generated files that were stale. A tree whose files are current stays as it is. The job
 # write-generated-files of .github/workflows/tests.yml runs it on a branch and gives the difference as a patch.
@@ -11,7 +11,7 @@
 # Exit status: nonzero at the first program that fails. The files that were written before it stay.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-: "${HORSIES_TEST_DATABASE_URL:?the URL of a test server}"
+: "${PERENNIAL_TEST_DATABASE_URL:?the URL of a test server}"
 
 part() { # <what is written> <command> [arguments]
   local what="$1" began=$SECONDS output status=0
@@ -34,7 +34,7 @@ into_file() { # <file> <command> [arguments]
   "$@" >"$draft" && cat "$draft" >"$file" && rm -f "$draft"
 }
 # One selection of crates and features for all tests that write, so they are built once.
-CORE_TESTS=(cargo test --locked -p horsies-core -p horsies --features "horsies/tokio-postgres,horsies/sqlx,horsies-core/web,horsies-core/metrics-endpoint")
+CORE_TESTS=(cargo test --locked -p perennial-core -p perennial-engine --features "perennial-engine/tokio-postgres,perennial-engine/sqlx,perennial-core/web,perennial-core/metrics-endpoint")
 PYTHON="$PWD/clients/python/.venv/bin/python"
 
 # The model gives the code sets, the stubs of the specification and what the clients take from them.
@@ -51,26 +51,26 @@ for script in gen_code_sets gen_mirror gen_blocking; do
   part "the Rust client: $script" in_folder clients/rust python3 -I "scripts/$script.py"
 done
 for script in gen_outcome_types gen_app_calls gen_context_calls gen_init; do
-  part "the Python client: $script" python3 "clients/python/tools/$script.py" spec/python/horsies clients/python/horsies
+  part "the Python client: $script" python3 "clients/python/tools/$script.py" spec/python/perennial clients/python/perennial
 done
 part "the texts of the Python client" python3 clients/python/tools/doc_texts.py --write
 
 # The core gives the catalogs and its recorded answers.
 part "(build)" "${CORE_TESTS[@]}" --lib --test core_integration --no-run
-part "the catalogs of the Python client" cargo run --locked -p horsies-codegen -- write clients/python/horsies
-part "the catalogs of the TypeScript client" cargo run --locked -p horsies-typescript-codegen -- write clients/typescript/horsies
+part "the catalogs of the Python client" cargo run --locked -p perennial-codegen -- write clients/python/perennial
+part "the catalogs of the TypeScript client" cargo run --locked -p perennial-typescript-codegen -- write clients/typescript/perennial
 part "the wire answers and the refusals" "${CORE_TESTS[@]}" --lib -- --ignored write_the_fixtures_of_the_wire_answers
 part "the event fixtures" "${CORE_TESTS[@]}" --lib -- --ignored write_the_event_fixtures_of_the_contract_version
-part "the contract of the web pages" env HORSIES_UPDATE_PAGE_CONTRACT=1 "${CORE_TESTS[@]}" --lib -- web::page_contract_tests::the_page_holds
-part "the public surface of the core" env HORSIES_UPDATE_PUBLIC_SURFACE=1 "${CORE_TESTS[@]}" --test core_integration -- public_surface::
-part "the snapshot of the metric catalog" env HORSIES_UPDATE_METRIC_CATALOG=1 "${CORE_TESTS[@]}" --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
+part "the contract of the web pages" env PERENNIAL_UPDATE_PAGE_CONTRACT=1 "${CORE_TESTS[@]}" --lib -- web::page_contract_tests::the_page_holds
+part "the public surface of the core" env PERENNIAL_UPDATE_PUBLIC_SURFACE=1 "${CORE_TESTS[@]}" --test core_integration -- public_surface::
+part "the snapshot of the metric catalog" env PERENNIAL_UPDATE_METRIC_CATALOG=1 "${CORE_TESTS[@]}" --lib -- telemetry::catalog::tests::the_catalog_is_its_snapshot
 part "the inventory of the numeric constants" into_file crossclient/bounds_core_inventory.tsv python3 -I crossclient/list_rust_constants.py
 
-contract_database="horsies_contract_$$"
-contract_url="$(python3 -I -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit(p._replace(path="/" + sys.argv[2])))' "$HORSIES_TEST_DATABASE_URL" "$contract_database")"
-part "(a database for the contract)" psql "$HORSIES_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $contract_database"
-trap 'psql "$HORSIES_TEST_DATABASE_URL" -qc "DROP DATABASE IF EXISTS $contract_database"' EXIT
-part "the contract snapshot" env HORSIES_CONTRACT_DATABASE_URL="$contract_url" cargo run --locked -q -p horsies-contract-check --bin horsies-contract-snapshot -- generate --output core/contract/contract.snapshot
+contract_database="perennial_contract_$$"
+contract_url="$(python3 -I -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit(p._replace(path="/" + sys.argv[2])))' "$PERENNIAL_TEST_DATABASE_URL" "$contract_database")"
+part "(a database for the contract)" psql "$PERENNIAL_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $contract_database"
+trap 'psql "$PERENNIAL_TEST_DATABASE_URL" -qc "DROP DATABASE IF EXISTS $contract_database"' EXIT
+part "the contract snapshot" env PERENNIAL_CONTRACT_DATABASE_URL="$contract_url" cargo run --locked -q -p perennial-contract-check --bin perennial-contract-snapshot -- generate --output core/contract/contract.snapshot
 
 part "(the packages of the web UI)" in_folder webui bun install --frozen-lockfile
 part "the build of the web UI" in_folder webui bun run build

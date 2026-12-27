@@ -16,7 +16,7 @@
 
 use crate::broker::error::BrokerError;
 use crate::host::call_name::{ContextCallName, RefusalOfCall};
-use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
+use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 use crate::workflow_engine::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, DurableSuspendSignal, HeldRunNotActive,
     InvalidDurableCall, MoveDifference,
@@ -273,7 +273,7 @@ pub fn settle_by_seal(
             Some(detail) => Err(DurableBodyError::Quarantine(detail)),
             None => Err(DurableBodyError::Suspend(signal)),
         },
-        (HostBodyEnd::Suspended, BodySeal::Open) => HorsiesDefect {
+        (HostBodyEnd::Suspended, BodySeal::Open) => PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::DurableContext),
             cause: DefectCause::SuspendTokenWithoutSuspend,
         }

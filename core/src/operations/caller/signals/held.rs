@@ -2,8 +2,8 @@
 //!
 //! A signal takes the receiving run's lock, so it never runs in the caller's
 //! transaction: the call writes one row with the typed payload, and the relay
-//! applies it after the caller commits. On the horsies database the row is
-//! held in `horsies_caller_commands` (kind 2); on a separate app database it
+//! applies it after the caller commits. On the Perennial database the row is
+//! held in `perennial_caller_commands` (kind 2); on a separate app database it
 //! is an outbox row. Both writes are statements on the caller's transaction
 //! ([`CallerRun`]). Neither commits, rolls back or begins a transaction.
 
@@ -48,7 +48,7 @@ static RESOLVE_WORKFLOW_RANGE: TypedStatement = TypedStatement::new(
         "SELECT u.item_index, c.family, c.kind, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, workflow_run_id) \
-     LEFT JOIN horsies.horsies_retention_classes c ON c.retention_class_id = u.retention_class_id \
+     LEFT JOIN perennial.perennial_retention_classes c ON c.retention_class_id = u.retention_class_id \
      LEFT JOIN ",
         range_of_id!("u.retention_class_id", "u.workflow_run_id"),
         " \
@@ -85,7 +85,7 @@ static RESOLVE_WORKFLOW_CLASS_RANGES: TypedStatement = TypedStatement::new(
     "signal_held_resolve_class_ranges",
     concat!(
         "SELECT c.retention_class_id, c.kind, p.range_id \
-     FROM horsies.horsies_retention_classes c \
+     FROM perennial.perennial_retention_classes c \
      LEFT JOIN ",
         range_of_id!("c.retention_class_id", "$1"),
         " \
@@ -112,11 +112,11 @@ const CLASS_RANGE_COLUMNS: &[CallerColumn] = &[
 ];
 
 /// The retention class kind code of a period class, and of a forever class,
-/// in `horsies_retention_classes.kind`.
+/// in `perennial_retention_classes.kind`.
 const KIND_PERIOD: i16 = 1;
 const KIND_FOREVER: i16 = 2;
 
-/// A signal held on the horsies database: the call that `call_answer` reads
+/// A signal held on the Perennial database: the call that `call_answer` reads
 /// later and the id of the caller's transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldSignal {
@@ -402,14 +402,14 @@ fn held_statement_error(error: OutboxError) -> SignalCallerError {
     }
 }
 
-/// Holds `prepared` in the caller's open transaction on the horsies database
+/// Holds `prepared` in the caller's open transaction on the Perennial database
 /// (caller command kind 2; the command id is the signal's request id). The
 /// call admits the id range of its command id in the receiving run's class,
 /// so `call_answer` can tell a call that never committed.
 ///
 /// Writes one row on the caller's transaction and reads two statements before
 /// it. Never commits and never rolls back. Errors: [`SignalCallerError`].
-pub async fn hold_signal_on_horsies<T: CallerTransaction>(
+pub async fn hold_signal_on_perennial<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignal,

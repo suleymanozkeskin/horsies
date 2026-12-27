@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 use crate::harness::{WORKER_BOOT_BOUND, WorkerRef, Workers};
 use crate::mix::kill_child;
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts as AttemptRead, Client, Config, Database, KeyedStartOutcome,
     PageRequest, Reason, RunFilter, RunSummary, StartOutcome, TaskRunState, WakeUpEndCode,
     WorkerEntry, WorkerStateCode, WorkflowRunEvent,
 };
-use horsies_program_test_support::database::ScratchDatabase;
+use perennial_program_test_support::database::ScratchDatabase;
 use serde_json::{Value, json};
 
 use crate::generated::case_model::{Case, EventKind, RootStart, Run, canonical_run};
@@ -127,7 +127,7 @@ impl LiveFailure {
 }
 
 fn worker_binary() -> PathBuf {
-    if let Some(path) = std::env::var_os("HORSIES_GEN_WORKER")
+    if let Some(path) = std::env::var_os("PERENNIAL_GEN_WORKER")
         && !path.is_empty()
     {
         return PathBuf::from(path);
@@ -174,9 +174,10 @@ async fn start_worker(
     app: &Client,
 ) -> Result<WorkerRef, LiveFailure> {
     let binary = worker_binary();
-    let mut env: Vec<(&str, &str)> = vec![("HORSIES_GEN_MODE", mode_text), ("RUST_BACKTRACE", "1")];
+    let mut env: Vec<(&str, &str)> =
+        vec![("PERENNIAL_GEN_MODE", mode_text), ("RUST_BACKTRACE", "1")];
     if hold_text != "[]" {
-        env.push(("HORSIES_GEN_HOLD", hold_text));
+        env.push(("PERENNIAL_GEN_HOLD", hold_text));
     }
     let handle = workers
         .start_program(name, &binary, &[], &env)
@@ -190,8 +191,8 @@ async fn start_worker(
     Ok(handle)
 }
 
-fn root_key(case: &Case) -> horsies::Once {
-    horsies::Once::keep(
+fn root_key(case: &Case) -> perennial::Once {
+    perennial::Once::keep(
         format!("gen-root-{}", case.seed),
         Duration::from_secs(3600 * crate::generated::driver::KEY_KEEP_LONG_UNITS),
     )
@@ -354,7 +355,7 @@ async fn open_task_runs(app: &Client) -> Result<Vec<String>, LiveFailure> {
                 continue;
             };
             if let TaskRunState::Open(open) = &row.state
-                && open.code != horsies::TaskRunOpenCode::WaitsForWorkflowRun
+                && open.code != perennial::TaskRunOpenCode::WaitsForWorkflowRun
             {
                 found.push(format!("{} {:?}", row.name, open.code));
             }
@@ -387,9 +388,9 @@ async fn in_flight_task_runs(app: &Client) -> Result<usize, LiveFailure> {
         if let TaskRunState::Open(open) = &row.state
             && matches!(
                 open.code,
-                horsies::TaskRunOpenCode::Claimed
-                    | horsies::TaskRunOpenCode::Running
-                    | horsies::TaskRunOpenCode::Cancelling
+                perennial::TaskRunOpenCode::Claimed
+                    | perennial::TaskRunOpenCode::Running
+                    | perennial::TaskRunOpenCode::Cancelling
             )
         {
             count += 1;
@@ -553,7 +554,7 @@ fn ended_at_of(end: &AttemptEnd) -> DateTime<Utc> {
     match end {
         AttemptEnd::Completed { ended_at }
         | AttemptEnd::Failed { ended_at, .. }
-        | AttemptEnd::EndedByHorsies { ended_at, .. }
+        | AttemptEnd::EndedByEngine { ended_at, .. }
         | AttemptEnd::Cancelled { ended_at, .. } => *ended_at,
     }
 }
@@ -936,7 +937,7 @@ pub async fn run_live_case(case: &Case, plan_json: &Value) -> Result<Value, Stri
     let app = Client::create(definitions, config)
         .map_err(|invalid| format!("invalid config: {invalid}"))?;
     let logs = std::env::temp_dir().join(format!(
-        "horsies-genrs-live-{}-{}",
+        "perennial-genrs-live-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -3,7 +3,7 @@
 //! - [`Refusal`]: a refused call: its class ([`RefusalKind`]), its subject and
 //!   its detail. The code and the retry condition are facts of the class.
 //! - [`RefusalCode`]: the flat catalog of every code, equal to the v9 catalog.
-//! - [`HorsiesDefect`]: a programmer defect or a failure that no catalog names.
+//! - [`PerennialDefect`]: a programmer defect or a failure that no catalog names.
 //!   It is raised, never returned.
 //! - [`convert`]: the conversion of a core error into a [`Failure`], one
 //!   exhaustive [`RefusalOf`] implementation for each error type.
@@ -38,7 +38,7 @@ pub use code::RefusalCode;
 pub use convert::{Failure, RefusalOf};
 pub use defect::{
     defect_of_panic, AbortNotConfirmed, ContractDefect, CoreComponent, DefectCause,
-    DefectCauseCode, DefectSubject, HorsiesDefect, StoredWhat, UnclassifiedSqlState, WirePath,
+    DefectCauseCode, DefectSubject, PerennialDefect, StoredWhat, UnclassifiedSqlState, WirePath,
 };
 pub use ids::{
     BatchIndex, BatchIndexRefused, BoundedRunIds, KeyText, KeyTextRefused, NonEmptyRunIds, RunId,

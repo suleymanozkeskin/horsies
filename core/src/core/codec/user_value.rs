@@ -1,7 +1,7 @@
 //! The rules for a JSON value that user code builds: a task input value, a result value, the `data` of a task
 //! error (Python `core/codec/typed.py`, `_scan_reserved_keys` `:1597-1626`; `core/codec/json_value.py:54-75`).
 //!
-//! - No key that only the engine writes, at any depth: a key that starts with `__h_` or `__horsies_`, and the
+//! - No key that only the engine writes, at any depth: a key that starts with `__h_` or `__perennial_`, and the
 //!   built-in code tag `__builtin_task_code__`. Only the `error_code` of a stored error holds that tag.
 //! - At most [`MAX_VALUE_JSON_DEPTH`] levels of arrays and objects. A stored text may have
 //!   [`MAX_JSON_DEPTH`] levels, so the engine has room for the envelopes that it puts around a value.
@@ -11,7 +11,7 @@ use super::object_members::object_members;
 use super::strict_read::{text_shape, TextShape, MAX_INT_DIGITS, MAX_JSON_DEPTH};
 
 /// Key prefixes that only the engine writes (Python `_RESERVED_KEY_PREFIXES`, `core/codec/typed.py:152`).
-pub const ENGINE_KEY_PREFIXES: [&str; 2] = ["__h_", "__horsies_"];
+pub const ENGINE_KEY_PREFIXES: [&str; 2] = ["__h_", "__perennial_"];
 
 /// The tag key of a built-in error code (Python `_RESERVED_DISCRIMINATOR`, `core/codec/typed.py:153`).
 pub const BUILTIN_CODE_KEY: &str = "__builtin_task_code__";
@@ -344,7 +344,7 @@ mod tests {
             "__h_task_result__",
             "__h_taskresult_envelope__",
             "__h_x",
-            "__horsies_workflow_ctx__",
+            "__perennial_workflow_ctx__",
             "__builtin_task_code__",
         ] {
             let top = json!({ key: 1 });

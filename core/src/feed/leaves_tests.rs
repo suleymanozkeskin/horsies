@@ -72,8 +72,8 @@ async fn a_leaf_drops_after_keep_when_every_reader_passed_it_or_its_maximum_lag_
     );
     writer
         .batch_execute(
-            "UPDATE horsies.horsies_feed_readers SET position = 11 WHERE name = 'fast'; \
-             UPDATE horsies.horsies_feed_events SET sequenced_at = sequenced_at - interval '2 minutes'",
+            "UPDATE perennial.perennial_feed_readers SET position = 11 WHERE name = 'fast'; \
+             UPDATE perennial.perennial_feed_events SET sequenced_at = sequenced_at - interval '2 minutes'",
         )
         .await
         .expect("the fast reader passes the leaf and the groups age past the slow reader's lag");

@@ -3,18 +3,18 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, Reason, ReasonCode, SendOutcome,
     WaitAnswer, WaitError, WorkerEntry, WorkerId,
 };
-use horsies_e2e::flt_helpers::{
+use perennial_e2e::flt_helpers::{
     DEATH_WATCH_BOUND, RECOVERY_SPAN_OF_PROFILE, check_fresh_read, send_task,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::invariants::{self, body_key, effect_set};
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::recovery_bound::{self as program, BOUND_STAGE, Label};
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::invariants::{self, body_key, effect_set};
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::recovery_bound::{self as program, BOUND_STAGE, Label};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const LABEL: &str = "T";
@@ -140,10 +140,10 @@ async fn flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_and_a_
     );
     match &facts[0] {
         AttemptFacts::Ended(ended) => match &ended.end {
-            AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+            AttemptEnd::EndedByEngine { code, ended_by, .. } => {
                 assert_eq!(
                     *code,
-                    horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+                    perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                     "{ended:?}"
                 );
                 assert_eq!(*ended_by, EndedBy::Recovery, "{ended:?}");

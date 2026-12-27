@@ -3,8 +3,8 @@
 import asyncio
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Cancelled,
     Completed,
     DeadlinePassed,
@@ -27,7 +27,7 @@ from .tasks import send_welcome_email
 WAIT_LIMIT = timedelta(seconds=10)
 
 
-async def send_and_wait(app: AsyncHorsies) -> None:
+async def send_and_wait(app: AsyncPerennial) -> None:
     email = WelcomeEmailInput(user_name="Ada Lovelace", email="ada@example.test")
     match await app.send(send_welcome_email, email):
         case Sent(run):
@@ -63,7 +63,7 @@ async def main() -> None:
             async with app:
                 await send_and_wait(app)
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 if __name__ == "__main__":

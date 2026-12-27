@@ -72,7 +72,7 @@ async fn steps_of(fx: &DurableFixture, run: Uuid) -> Vec<StepFacts> {
     fx.db
         .client()
         .query(
-            "SELECT step_seq, state, ended_rank, xmin::text FROM horsies.horsies_workflow_run_steps \
+            "SELECT step_seq, state, ended_rank, xmin::text FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
@@ -89,9 +89,9 @@ async fn open_facts(fx: &DurableFixture, run: Uuid) -> (i64, i32, i32) {
         .db
         .client()
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
+            "SELECT (SELECT count(*) FROM perennial.perennial_workflow_run_inbox \
                      WHERE workflow_run_id = $1), open_steps, next_ended_rank \
-             FROM horsies.horsies_workflow_runs WHERE id = $1",
+             FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await

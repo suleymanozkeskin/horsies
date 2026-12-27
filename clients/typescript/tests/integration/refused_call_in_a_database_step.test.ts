@@ -23,7 +23,7 @@ import {
   ok,
   type CallerTransaction,
   ignore,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -188,7 +188,7 @@ async function withRuntime(body: (rt: TestRuntime, pg: Client) => Promise<void>)
 /** The rows that the step stored, and the count of the runs that its calls made. */
 async function storedOf(pg: Client): Promise<{ readonly rows: readonly unknown[]; readonly runs: number }> {
   const rows = await pg.query("SELECT id FROM app_orders ORDER BY id");
-  const runs = await pg.query("SELECT count(*) AS n FROM horsies.horsies_task_runs WHERE workflow_run_id IS NULL");
+  const runs = await pg.query("SELECT count(*) AS n FROM perennial.perennial_task_runs WHERE workflow_run_id IS NULL");
 
   return { rows: rows.rows.map((row) => row.id), runs: Number(runs.rows[0]?.n) };
 }
@@ -232,7 +232,7 @@ describe("a failure in the transaction of a database step", () => {
 
       assert.equal(ended.value, "returned");
       assert.deepEqual(await storedOf(pg), { rows: ["hurried"], runs: 1 });
-      assert.deepEqual(await lateStatement, { kind: "REFUSED_BY_HORSIES", code: "NO_OPEN_STEP" });
+      assert.deepEqual(await lateStatement, { kind: "REFUSED_BY_ENGINE", code: "NO_OPEN_STEP" });
       ignore(await hurriedSend);
     });
   });

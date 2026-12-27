@@ -231,17 +231,17 @@ async fn record_failures(observer: &Client, run: Uuid) -> Vec<String> {
             "SELECT s1.state IS NOT NULL AND s1.state >= 4 AS first_ended, \
                     s1.ended_rank AS first_rank, \
                     s2.state IS NOT NULL AS second_exists, \
-                    (SELECT count(*) FROM horsies.horsies_workflow_run_inbox i \
+                    (SELECT count(*) FROM perennial.perennial_workflow_run_inbox i \
                      WHERE i.workflow_run_id = r.id AND i.kind = 1) AS ends_in_the_inbox, \
-                    (SELECT count(*)::int4 FROM horsies.horsies_workflow_run_steps o \
+                    (SELECT count(*)::int4 FROM perennial.perennial_workflow_run_steps o \
                      WHERE o.workflow_run_id = r.id AND o.state = 3) AS open_rows, \
-                    (SELECT coalesce(max(o.ended_rank), 0) FROM horsies.horsies_workflow_run_steps o \
+                    (SELECT coalesce(max(o.ended_rank), 0) FROM perennial.perennial_workflow_run_steps o \
                      WHERE o.workflow_run_id = r.id) AS last_rank, \
                     r.open_steps, r.next_ended_rank \
-             FROM horsies.horsies_workflow_runs r \
-             LEFT JOIN horsies.horsies_workflow_run_steps s1 \
+             FROM perennial.perennial_workflow_runs r \
+             LEFT JOIN perennial.perennial_workflow_run_steps s1 \
                ON s1.workflow_run_id = r.id AND s1.step_seq = 1 \
-             LEFT JOIN horsies.horsies_workflow_run_steps s2 \
+             LEFT JOIN perennial.perennial_workflow_run_steps s2 \
                ON s2.workflow_run_id = r.id AND s2.step_seq = 2 \
              WHERE r.id = $1",
             &[&run],

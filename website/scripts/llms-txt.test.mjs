@@ -27,7 +27,7 @@ const PAGES = new Map([
 
 /** @param {string} text */
 function lines(text) {
-	return text.split('\n').filter((line) => line.startsWith('- ') && line.includes(' -> /horsies/') || line.startsWith('#'));
+	return text.split('\n').filter((line) => line.startsWith('- ') && line.includes(' -> /perennial/') || line.startsWith('#'));
 }
 
 describe('buildFiles', () => {
@@ -38,30 +38,30 @@ describe('buildFiles', () => {
 		expect(lines(outcome.files.get('llms.txt') ?? '').filter((line) => !line.startsWith('# ') && !line.startsWith('## Read') && !line.startsWith('## Agent'))).toEqual([
 			'## Shared: Behaviour',
 			'### Concepts',
-			'- Alpha -- The alpha page. -> /horsies/concepts/a/',
-			'- Questions -> /horsies/questions/',
+			'- Alpha -- The alpha page. -> /perennial/concepts/a/',
+			'- Questions -> /perennial/questions/',
 			'## Python API',
 			'### Tasks',
-			'- Beta -- The beta page. -> /horsies/tasks/b/',
+			'- Beta -- The beta page. -> /perennial/tasks/b/',
 			'## Rust API',
-			'- Overview -- The Rust overview. -> /horsies/rust/',
+			'- Overview -- The Rust overview. -> /perennial/rust/',
 			'## TypeScript API',
-			'- Overview -- The TypeScript overview. -> /horsies/typescript/',
+			'- Overview -- The TypeScript overview. -> /perennial/typescript/',
 		]);
 	});
 
 	test('the Rust file holds the shared group and the Rust group only', () => {
 		const text = outcome.files.get('rust/llms.txt') ?? '';
 		expect(text).toContain('## Shared: Behaviour');
-		expect(text).toContain('/horsies/rust/');
+		expect(text).toContain('/perennial/rust/');
 		expect(text).not.toContain('## Python API');
-		expect(text).not.toContain('/horsies/typescript/');
+		expect(text).not.toContain('/perennial/typescript/');
 	});
 
 	test('the TypeScript file holds the shared group and the TypeScript group only', () => {
 		const text = outcome.files.get('typescript/llms.txt') ?? '';
-		expect(text).toContain('/horsies/typescript/');
-		expect(text).not.toContain('/horsies/rust/');
+		expect(text).toContain('/perennial/typescript/');
+		expect(text).not.toContain('/perennial/rust/');
 	});
 
 	test('the output is the same on a second build', () => {

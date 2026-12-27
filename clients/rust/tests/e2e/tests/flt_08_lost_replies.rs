@@ -3,16 +3,16 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     CallName, Client, CrashPoint, DurableFunction, DurableRunRef, Graph, GraphRunRef,
     KeyedSendOutcome, KeyedSignalOutcome, KeyedStartOutcome, NoError, Once, PageRequest, Reason,
     RetryCondition, RunFilter, RunId, Schedule, ScheduleCreateOutcome, SchedulePattern,
     SendOutcome, SignalDelivery, SignalOutcome, StartOutcome, Task, TestRuntime, TestSettings,
     WaitAnswer, WorkflowRunEvent, WorkflowRunId, sets::TestRuntimeReason,
 };
-use horsies_e2e::harness::Scenario;
-use horsies_e2e::invariants::{self, body_key, effect_set};
-use horsies_e2e::programs::lost_replies::{self as program, Done, Label, NUDGE};
+use perennial_e2e::harness::Scenario;
+use perennial_e2e::invariants::{self, body_key, effect_set};
+use perennial_e2e::programs::lost_replies::{self as program, Done, Label, NUDGE};
 
 const IDLE_STEPS: u32 = 2_000;
 const DRIVE_ROUNDS: usize = 6;
@@ -53,11 +53,11 @@ impl AnyWorkflow {
     async fn check_completed(&self, app: &Client, expected: &str) {
         match self {
             AnyWorkflow::Durable(run) => {
-                invariants::check_workflow_end(app, run, horsies::RunEndKind::Completed, expected)
+                invariants::check_workflow_end(app, run, perennial::RunEndKind::Completed, expected)
                     .await
             }
             AnyWorkflow::Graph(run) => {
-                invariants::check_workflow_end(app, run, horsies::RunEndKind::Completed, expected)
+                invariants::check_workflow_end(app, run, perennial::RunEndKind::Completed, expected)
                     .await
             }
         }
@@ -119,7 +119,7 @@ async fn listed_workflow_runs(app: &Client) -> BTreeSet<String> {
     let mut runs = BTreeSet::new();
     for filter in [
         RunFilter::from(RunFilter::open_workflow_runs()),
-        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).into(),
+        RunFilter::ended_workflow_runs(perennial::ChildRuns::Included).into(),
     ] {
         let found = app
             .ops()
@@ -131,7 +131,7 @@ async fn listed_workflow_runs(app: &Client) -> BTreeSet<String> {
     runs
 }
 
-fn task_key(id: &horsies::TaskRunId) -> String {
+fn task_key(id: &perennial::TaskRunId) -> String {
     format!("{:?}", RunId::Task(id.clone()))
 }
 
@@ -139,14 +139,14 @@ fn workflow_key(id: &WorkflowRunId) -> String {
     format!("{:?}", RunId::Workflow(id.clone()))
 }
 
-fn started_event_count(events: &[horsies::HistoryRow]) -> usize {
+fn started_event_count(events: &[perennial::HistoryRow]) -> usize {
     events
         .iter()
         .filter(|row| matches!(row.event, WorkflowRunEvent::Started { .. }))
         .count()
 }
 
-fn events_of<F: Fn(&WorkflowRunEvent) -> bool>(events: &[horsies::HistoryRow], test: F) -> usize {
+fn events_of<F: Fn(&WorkflowRunEvent) -> bool>(events: &[perennial::HistoryRow], test: F) -> usize {
     events.iter().filter(|row| test(&row.event)).count()
 }
 
@@ -163,7 +163,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
         TestSettings::new(width),
         async |rt| -> Result<(), TestRuntimeReason> {
             let app = rt.app();
-            let mut task_ids: Vec<horsies::TaskRunId> = Vec::new();
+            let mut task_ids: Vec<perennial::TaskRunId> = Vec::new();
             let mut workflow_runs: Vec<AnyWorkflow> = Vec::new();
 
             let collector = match app.start(program::collector_call(label("collector"))).await {
@@ -198,7 +198,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 ])
                 .await
             {
-                horsies::BatchSendOutcome::BatchSent(batch) => batch,
+                perennial::BatchSendOutcome::BatchSent(batch) => batch,
                 other => panic!("send batch: {other:?}"),
             };
             // guarantee: P8-11
@@ -251,7 +251,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 ])
                 .await
             {
-                horsies::BatchStartOutcome::BatchStarted(batch) => batch,
+                perennial::BatchStartOutcome::BatchStarted(batch) => batch,
                 other => panic!("start batch: {other:?}"),
             };
             // guarantee: S4

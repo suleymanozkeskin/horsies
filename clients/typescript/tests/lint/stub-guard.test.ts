@@ -5,13 +5,13 @@ import { fileURLToPath } from "node:url";
 
 // No stub in library code: a marker of unfinished work in a hand-written file of the client package fails this test.
 //
-// The files of `horsies/src/_catalog/` are left out: `horsies-typescript-codegen` writes them, and the tests of the generator
+// The files of `perennial/src/_catalog/` are left out: `perennial-typescript-codegen` writes them, and the tests of the generator
 // guard its output. The tests are not in the package.
 //
 // Each allowed marker names the file, the marker and the count of lines, with the reason. The count must match, so a
 // removed marker fails this test until its entry is removed too.
 
-const sourceFolder = fileURLToPath(new URL("../../horsies/src/", import.meta.url));
+const sourceFolder = fileURLToPath(new URL("../../perennial/src/", import.meta.url));
 const generatedFolderName = "_catalog";
 
 /** One regular expression per marker. All match without regard to case. */

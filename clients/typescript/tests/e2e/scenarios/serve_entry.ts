@@ -1,8 +1,8 @@
-// The user program of the scenario workers: `horsies worker` imports this module and serves the app of the locator in
-// HORSIES_SCENARIO_APP (`<program>:<mode>`). The TypeScript scenario port supports the seat modes `isolated`,
+// The user program of the scenario workers: `perennial worker` imports this module and serves the app of the locator in
+// PERENNIAL_SCENARIO_APP (`<program>:<mode>`). The TypeScript scenario port supports the seat modes `isolated`,
 // `shared_async` and `shared_thread`; a workflow with SHARED_THREAD wake-ups is refused by the client check.
 
-import { configureLogging, Horsies, type AppDatabase, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../horsies/src/index.ts";
+import { configureLogging, Perennial, type AppDatabase, type Definitions, type Scheduler, type Telemetry, type Worker } from "../../../perennial/src/index.ts";
 
 import { program as batchImportProgram, workerName as batchImportWorkerName, workerProfile as batchImportWorkerProfile } from "./programs/batch_import.ts";
 import { program as intakeProgram, workerName as intakeWorkerName, workerProfile as intakeWorkerProfile } from "./programs/intake.ts";
@@ -151,7 +151,7 @@ interface Built {
   readonly definitions: Definitions;
   readonly worker?: Worker;
   readonly scheduler?: Scheduler;
-  readonly setup?: (app: Horsies) => void;
+  readonly setup?: (app: Perennial) => void;
   readonly telemetry?: Telemetry;
   readonly appDatabases?: readonly AppDatabase[];
 }
@@ -195,7 +195,7 @@ function parseLocator(locator: string): { readonly name: string; readonly mode: 
     || (modeLabel !== "isolated" && modeLabel !== "shared_async" && modeLabel !== "shared_thread")
   ) {
     throw new Error(
-      `HORSIES_SCENARIO_APP must be <program>:isolated, <program>:shared_async or <program>:shared_thread, got ${JSON.stringify(locator)}`,
+      `PERENNIAL_SCENARIO_APP must be <program>:isolated, <program>:shared_async or <program>:shared_thread, got ${JSON.stringify(locator)}`,
     );
   }
 
@@ -217,7 +217,7 @@ function build(locator: string): Built {
   let profile: WorkerProfileOptions;
   let workerName: string;
   let scheduler: Scheduler | undefined;
-  let setup: ((app: Horsies) => void) | undefined;
+  let setup: ((app: Perennial) => void) | undefined;
   let telemetry: Telemetry | undefined;
   let appDatabases: readonly AppDatabase[] | undefined;
 
@@ -1356,7 +1356,7 @@ function build(locator: string): Built {
   };
 }
 
-const locator = process.env["HORSIES_SCENARIO_APP"] ?? "";
+const locator = process.env["PERENNIAL_SCENARIO_APP"] ?? "";
 const built = build(locator);
 
 export const definitions = built.definitions;
@@ -1367,7 +1367,7 @@ const databaseUrl = scenarioName === "deploy_check"
   ? (process.env[DEPLOY_CHECK_URL_VARIABLE] ?? "")
   : (process.env["DATABASE_URL"] ?? "");
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: databaseUrl },
   ...(built.worker === undefined ? {} : { worker: built.worker }),
   ...(built.scheduler === undefined ? {} : { scheduler: built.scheduler }),

@@ -228,8 +228,8 @@ async fn roll_back_with_a_session_lock(steps: &CorePool, at_the_rollback: Sessio
 /// The mode and the list of the permit returns that a transaction owes.
 static READ_OWED_RETURNS: TypedStatement = TypedStatement::new(
     "test_read_owed_returns",
-    "SELECT current_setting('horsies.permit_returns') AS mode, \
-            current_setting('horsies.permit_returns_owed') AS owed",
+    "SELECT current_setting('perennial.permit_returns') AS mode, \
+            current_setting('perennial.permit_returns_owed') AS owed",
     &[],
 );
 
@@ -253,7 +253,7 @@ async fn the_script_after_the_body_keeps_the_permit_returns_that_the_step_owes()
     let _owed = tx
         .execute_unnamed(
             "test_owe_a_return",
-            "SELECT set_config('horsies.permit_returns_owed', '1:2:3,', true)",
+            "SELECT set_config('perennial.permit_returns_owed', '1:2:3,', true)",
             &[],
             &[],
             deadline,

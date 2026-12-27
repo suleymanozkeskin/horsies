@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, HorsiesError, OnStopRequest,
-    PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskSpec,
+use perennial::blocking;
+use perennial::{
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, OnStopRequest,
+    PROCESS_LOSS_CODES, PerennialError, Queue, Retention, Retry, Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,25 +19,25 @@ pub const FAST_FLEET_QUEUE: Queue = Queue::new("iot.fast_telemetry", 10);
 pub const NATIVE_SIGNING_QUEUE: Queue = Queue::new("iot.native_signing", 30);
 pub const DELTA_COMPRESS_QUEUE: Queue = Queue::new("iot.delta_compress", 40);
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum TelemetryError {
-    #[horsies(code = "GATEWAY_UNAVAILABLE")]
+    #[perennial(code = "GATEWAY_UNAVAILABLE")]
     GatewayUnavailable { message: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum SigningError {
-    #[horsies(code = "HSM_UNAVAILABLE")]
+    #[perennial(code = "HSM_UNAVAILABLE")]
     HsmUnavailable { message: String },
-    #[horsies(code = "INVALID_FIRMWARE_IMAGE")]
+    #[perennial(code = "INVALID_FIRMWARE_IMAGE")]
     InvalidFirmwareImage { detail: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum DeltaError {
-    #[horsies(code = "STORAGE_UNAVAILABLE")]
+    #[perennial(code = "STORAGE_UNAVAILABLE")]
     StorageUnavailable { message: String },
-    #[horsies(code = "INVALID_FIRMWARE_IMAGE")]
+    #[perennial(code = "INVALID_FIRMWARE_IMAGE")]
     InvalidFirmwareImage { detail: String },
 }
 
@@ -74,7 +74,7 @@ fn delta_error(err: FleetClientError) -> DeltaError {
 /// Fast I/O-bound fleet task running on shared async seats.
 pub struct SendTelemetryPing;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SendTelemetryPing {
     const NAME: &'static str = "iot.send_telemetry_ping";
     type Input = TelemetryPingInput;
@@ -115,7 +115,7 @@ impl Task for SendTelemetryPing {
 /// retry unless the policy opts into it.
 pub struct SignFirmwareNative;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for SignFirmwareNative {
     const NAME: &'static str = "iot.sign_firmware_native";
     type Input = FirmwareSignInput;
@@ -150,7 +150,7 @@ impl BlockingTask for SignFirmwareNative {
 /// newly sent runs use the isolated route declared here.
 pub struct CompressFirmwareDelta;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CompressFirmwareDelta {
     const NAME: &'static str = "iot.compress_firmware_delta";
     type Input = DeltaCompressInput;

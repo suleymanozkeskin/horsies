@@ -422,7 +422,7 @@ async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps
         .expect("write newer w1 snapshot");
     assert_eq!(persisted_ts, t_new);
 
-    // Worker 2 snapshot with NULL optional metrics and default horsies_now() timestamp.
+    // Worker 2 snapshot with NULL optional metrics and default perennial_now() timestamp.
     let w2_snap = WorkerStateSnapshot {
         worker_id: w2.worker_id,
         snapshot_at: None,

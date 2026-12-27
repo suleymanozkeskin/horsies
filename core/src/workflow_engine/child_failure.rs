@@ -52,7 +52,7 @@ pub(crate) const fn child_ended_with_its_parent(child_state: i16, parent_state: 
 /// from the cause of its ending event. Reads only.
 ///
 /// - A stored error (only a failed child stores one: CHECK
-///   `horsies_workflow_runs_outcome_by_state`) is the failure as stored.
+///   `perennial_workflow_runs_outcome_by_state`) is the failure as stored.
 /// - A cancelled or expired child, and a child failed by a fail command,
 ///   take the cause of their ending event as the code.
 ///
@@ -65,7 +65,7 @@ pub(crate) const fn child_ended_with_its_parent(child_state: i16, parent_state: 
 /// not decode, a child whose leaves the parent's transaction cannot find
 /// (the parent read its row there), and a child failed by its own end with no
 /// stored error (its end stores its error: CHECK
-/// `horsies_workflow_runs_outcome_by_state` and `horsies_end_workflow_run`).
+/// `perennial_workflow_runs_outcome_by_state` and `perennial_end_workflow_run`).
 pub(crate) async fn child_run_failure_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,

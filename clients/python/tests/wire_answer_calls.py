@@ -16,103 +16,103 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Final, Literal, Never, Protocol, cast
 from zoneinfo import ZoneInfo
 
-import horsies
-from horsies.core.caller_tx import AsyncDriverRunner
-from horsies.core.held_calls import HeldApply, HeldVerb, held_call_of
+import perennial
+from perennial.core.caller_tx import AsyncDriverRunner
+from perennial.core.held_calls import HeldApply, HeldVerb, held_call_of
 from tests.wire_answer_samples import WireReplyBytes
 
-QUEUE: Final = horsies.Queue('sample_queue', priority=1)
-PRICE: Final = horsies.PublishedValue('sample_price', int)
+QUEUE: Final = perennial.Queue('sample_queue', priority=1)
+PRICE: Final = perennial.PublishedValue('sample_price', int)
 
 
-class SampleError(horsies.Error, code='SAMPLE_ERROR'):
+class SampleError(perennial.Error, code='SAMPLE_ERROR'):
     why: str
 
 
-@horsies.signal('sample_signal', buffer_limit=4)
+@perennial.signal('sample_signal', buffer_limit=4)
 @dataclass(frozen=True)
-class SampleSignal(horsies.Signal[Never]):
+class SampleSignal(perennial.Signal[Never]):
     n: int
 
 
-@horsies.signal('sample_question', buffer_limit=4)
+@perennial.signal('sample_question', buffer_limit=4)
 @dataclass(frozen=True)
-class SampleQuestion(horsies.Signal[int]):
+class SampleQuestion(perennial.Signal[int]):
     n: int
 
 
-@horsies.task(
+@perennial.task(
     'sample_task',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=QUEUE,
     timeout=timedelta(seconds=10),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
     published=(PRICE,),
 )
-async def sample_task(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int, SampleError]:
+async def sample_task(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int, SampleError]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'sample_flow',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=QUEUE,
     deadline=timedelta(hours=1),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     signals=(SampleSignal, SampleQuestion),
     published=(PRICE,),
 )
-async def sample_flow(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int, SampleError]:
+async def sample_flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int, SampleError]:
     _ = ctx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.graph(
+@perennial.graph(
     'sample_graph',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=QUEUE,
     deadline=timedelta(hours=1),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     check_inputs=(1,),
     signals=(SampleSignal,),
     published=(PRICE,),
 )
-def sample_graph(g: horsies.GraphBuilder, value: int) -> horsies.GraphEnd[int]:
+def sample_graph(g: perennial.GraphBuilder, value: int) -> perennial.GraphEnd[int]:
     node = g.task('node', sample_task, value)
-    return g.end(output=node, completes_when=horsies.AllOf(node))
+    return g.end(output=node, completes_when=perennial.AllOf(node))
 
 
-DEFINITIONS: Final = horsies.Definitions(tasks=(sample_task,), workflows=(sample_flow, sample_graph))
+DEFINITIONS: Final = perennial.Definitions(tasks=(sample_task,), workflows=(sample_flow, sample_graph))
 
 TASK_UUID: Final = uuid.UUID('0192f6b0-0000-7000-8000-0000000000a1')
 WORKFLOW_UUID: Final = uuid.UUID('0192f6b0-0000-7000-8000-0000000000b1')
-_TASK_ID: Final = horsies.TaskRunId(TASK_UUID)
-_WORKFLOW_ID: Final = horsies.WorkflowRunId(WORKFLOW_UUID)
+_TASK_ID: Final = perennial.TaskRunId(TASK_UUID)
+_WORKFLOW_ID: Final = perennial.WorkflowRunId(WORKFLOW_UUID)
 TASK_RUN: Final = sample_task.ref(_TASK_ID)
 FLOW_RUN: Final = sample_flow.ref(_WORKFLOW_ID)
 GRAPH_RUN: Final = sample_graph.ref(_WORKFLOW_ID)
-_TASK_BY_ID: Final = horsies.TaskRunRef.of_id(_TASK_ID)
-_WORKFLOW_RUNS: Final[dict[str, horsies.AnyWorkflowRunRef]] = {
+_TASK_BY_ID: Final = perennial.TaskRunRef.of_id(_TASK_ID)
+_WORKFLOW_RUNS: Final[dict[str, perennial.AnyWorkflowRunRef]] = {
     'durable': FLOW_RUN,
     'graph': GRAPH_RUN,
-    'durable by id': horsies.DurableRunRef.of_id(_WORKFLOW_ID),
-    'graph by id': horsies.GraphRunRef.of_id(_WORKFLOW_ID),
+    'durable by id': perennial.DurableRunRef.of_id(_WORKFLOW_ID),
+    'graph by id': perennial.GraphRunRef.of_id(_WORKFLOW_ID),
 }
 
 _NOW: Final = datetime(2026, 12, 22, tzinfo=timezone.utc)
 _WAIT: Final = timedelta(seconds=1)
-_KEY: Final = horsies.Once('sample key', keep=timedelta(minutes=1))
-_TOKEN: Final = horsies.ChangeToken('sample token')
-_CURSOR: Final = horsies.PageCursor('sample cursor')
-_POSITION: Final = horsies.FeedPosition('EVENT', 1, 9)
-_STOP: Final = horsies.RunningSteps.STOP_RUNNING_STEPS
-AWAITED_REPLY: Final = horsies.SignalAwaitingReply[int](
-    _WORKFLOW_ID, horsies.SignalDelivery.DELIVERED, None, 1, int, 1, uuid.UUID('0192f6b0-0000-7000-8000-0000000000c1')
+_KEY: Final = perennial.Once('sample key', keep=timedelta(minutes=1))
+_TOKEN: Final = perennial.ChangeToken('sample token')
+_CURSOR: Final = perennial.PageCursor('sample cursor')
+_POSITION: Final = perennial.FeedPosition('EVENT', 1, 9)
+_STOP: Final = perennial.RunningSteps.STOP_RUNNING_STEPS
+AWAITED_REPLY: Final = perennial.SignalAwaitingReply[int](
+    _WORKFLOW_ID, perennial.SignalDelivery.DELIVERED, None, 1, int, 1, uuid.UUID('0192f6b0-0000-7000-8000-0000000000c1')
 )
 
 
@@ -140,23 +140,23 @@ class CoreStandIn:
 class Surface:
     """The app, its no-wait form and the two caller transactions over one core stand-in."""
 
-    app: horsies.AsyncHorsies
-    no_wait: horsies.AsyncNoWaitApp
-    tx: horsies.AsyncCallerTransaction[Any]
-    outbox: horsies.AsyncOutboxTransaction[Any]
+    app: perennial.AsyncPerennial
+    no_wait: perennial.AsyncNoWaitApp
+    tx: perennial.AsyncCallerTransaction[Any]
+    outbox: perennial.AsyncOutboxTransaction[Any]
 
 
 def surface_over(core: CoreStandIn) -> Surface:
     # SAFETY: the calls of the app use only the two run methods of the core client, which the stand-in has
     client = cast('Any', core)
-    database = horsies.Database(url='postgresql://postgres@127.0.0.1:1/never_used')
+    database = perennial.Database(url='postgresql://postgres@127.0.0.1:1/never_used')
     # SAFETY: a connection of no known driver: the calls of the stand-in never reach it
     connection = cast('Any', object())
     return Surface(
-        app=horsies.AsyncHorsies(client, DEFINITIONS, database, None, None),
-        no_wait=horsies.AsyncNoWaitApp(client),
-        tx=horsies.AsyncCallerTransaction(client, connection),
-        outbox=horsies.AsyncOutboxTransaction(client, connection, database='sample_app_database'),
+        app=perennial.AsyncPerennial(client, DEFINITIONS, database, None, None),
+        no_wait=perennial.AsyncNoWaitApp(client),
+        tx=perennial.AsyncCallerTransaction(client, connection),
+        outbox=perennial.AsyncOutboxTransaction(client, connection, database='sample_app_database'),
     )
 
 
@@ -178,13 +178,13 @@ def outcome_on[A](runner: asyncio.Runner, call: Awaitable[A]) -> A:
     return runner.get_loop().run_until_complete(cast('Coroutine[object, None, A]', call))
 
 
-def _schedule(app: horsies.AsyncHorsies, *, change: bool) -> Awaitable[object]:
+def _schedule(app: perennial.AsyncPerennial, *, change: bool) -> Awaitable[object]:
     call = app.schedules.change if change else app.schedules.create
     return call(
         'sample_schedule',
         sample_task,
         1,
-        pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+        pattern=perennial.SchedulePattern.daily(hour=3, minute=0),
         timezone=ZoneInfo('UTC'),
         catch_up=1,
         reason='r',
@@ -210,15 +210,15 @@ _HELD_VERBS: Final[dict[str, HeldVerb]] = {
 """The held verbs by the name that the spec gives their answer (`[held_answer.<name>]`)."""
 
 
-def _held(verb: HeldVerb) -> horsies.HeldCall:
+def _held(verb: HeldVerb) -> perennial.HeldCall:
     """The held call of `verb`, as the call that held it gave it."""
     of_task = verb.name.startswith('TASK')
     run_ids = (TASK_UUID,) if of_task else (WORKFLOW_UUID,)
 
-    def ref(run: uuid.UUID) -> horsies.AnyRunRef:
+    def ref(run: uuid.UUID) -> perennial.AnyRunRef:
         if of_task:
-            return sample_task.ref(horsies.TaskRunId(run))
-        return sample_flow.ref(horsies.WorkflowRunId(run))
+            return sample_task.ref(perennial.TaskRunId(run))
+        return sample_flow.ref(perennial.WorkflowRunId(run))
 
     reply_type = int if verb in (HeldVerb.SIGNAL, HeldVerb.SIGNAL_OR_START) else Never
     return held_call_of(verb, 'sample held text', HeldApply(verb, ref, run_ids, reply_type))
@@ -228,30 +228,30 @@ class _HeldCall(Protocol):
     """One call that both databases hold, as `Call` is one of the app."""
 
     def __call__(
-        self, calls: horsies.AsyncCallsAfterCommit | horsies.AsyncOutboxCallsAfterCommit, /
+        self, calls: perennial.AsyncCallsAfterCommit | perennial.AsyncOutboxCallsAfterCommit, /
     ) -> Awaitable[object]: ...
 
 
 class _UnkeyedCall(Protocol):
-    """One call that a transaction on the horsies database writes, and that an app database holds."""
+    """One call that a transaction on the Perennial database writes, and that an app database holds."""
 
-    def __call__(self, calls: horsies.AsyncCallsNow | horsies.AsyncOutboxCallsAfterCommit, /) -> Awaitable[object]: ...
+    def __call__(self, calls: perennial.AsyncCallsNow | perennial.AsyncOutboxCallsAfterCommit, /) -> Awaitable[object]: ...
 
 
-def _rerun_of(run: horsies.AnyWorkflowRunRef) -> _UnkeyedCall:
+def _rerun_of(run: perennial.AnyWorkflowRunRef) -> _UnkeyedCall:
     return lambda calls: calls.rerun(run, reason='r')
 
 
-def _keyed_rerun_of(run: horsies.AnyWorkflowRunRef) -> _HeldCall:
+def _keyed_rerun_of(run: perennial.AnyWorkflowRunRef) -> _HeldCall:
     return lambda calls: calls.rerun_keyed(run, reason='r', key=_KEY)
 
 
 def _in_transaction(*, now: Mapping[str, _UnkeyedCall], after_commit: Mapping[str, _HeldCall]) -> dict[str, Call]:
-    """Each call in a caller transaction on the horsies database, and in one on an app database. `now`: the calls of
+    """Each call in a caller transaction on the Perennial database, and in one on an app database. `now`: the calls of
     `tx.now`, which an app database has in `tx.after_commit`."""
 
     def written(name: str, call: _UnkeyedCall) -> dict[str, Call]:
-        # The spec has one rerun for each kind of run in a transaction on the horsies database, and one for both on an
+        # The spec has one rerun for each kind of run in a transaction on the Perennial database, and one for both on an
         # app database.
         on_outbox = name.replace('rerun.task', 'rerun').replace('rerun.workflow', 'rerun')
         return {
@@ -271,7 +271,7 @@ def _in_transaction(*, now: Mapping[str, _UnkeyedCall], after_commit: Mapping[st
 
 
 def _repeat_of(
-    lost_call: Call, call: horsies.CallName, runs: Literal['task', 'workflow'], *, keyed: bool = False
+    lost_call: Call, call: perennial.CallName, runs: Literal['task', 'workflow'], *, keyed: bool = False
 ) -> Call:
     """`app.repeat` of the `Maybe...` that `lost_call` gives when its reply is lost."""
     run_id = TASK_UUID if runs == 'task' else WORKFLOW_UUID
@@ -284,7 +284,7 @@ def _repeat_of(
         'why': {'kind': 'REPLY_LOST'},
         'lost_call': {
             'call': call.value,
-            'new_runs': [] if call is horsies.CallName.SIGNAL else [{'kind': runs, 'id': str(run_id)}],
+            'new_runs': [] if call is perennial.CallName.SIGNAL else [{'kind': runs, 'id': str(run_id)}],
             'text': 'sample lost call',
             'keying': 'KEYED' if keyed else 'UNKEYED',
         },
@@ -299,7 +299,7 @@ def _repeat_of(
     return repeat
 
 
-def _call_answer_of(held: horsies.HeldCall) -> Call:
+def _call_answer_of(held: perennial.HeldCall) -> Call:
     def call(surface: Surface) -> Awaitable[object]:
         # SAFETY: `held` is a held call of one of the verbs, and `held_answer` has one overload for each verb
         held_answer = cast('Callable[[object], Awaitable[object]]', surface.app.held_answer)
@@ -314,8 +314,8 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         'app.send_keyed': lambda s: s.app.send_keyed(sample_task, 1, key=_KEY),
     },
     'send_task_batch': {
-        'app.send_batch': lambda s: s.app.send_batch(sample_task, (horsies.SendItem(1),)),
-        'app.send_batch_keyed': lambda s: s.app.send_batch_keyed(sample_task, (horsies.KeyedSendItem(1, key=_KEY),)),
+        'app.send_batch': lambda s: s.app.send_batch(sample_task, (perennial.SendItem(1),)),
+        'app.send_batch_keyed': lambda s: s.app.send_batch_keyed(sample_task, (perennial.KeyedSendItem(1, key=_KEY),)),
     },
     'rerun_task_run': {
         'app.rerun.task': lambda s: s.app.rerun(TASK_RUN, reason='r'),
@@ -326,8 +326,8 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         'app.start_keyed': lambda s: s.app.start_keyed(sample_graph, 1, key=_KEY),
     },
     'start_workflow_batch': {
-        'app.start_batch': lambda s: s.app.start_batch(sample_flow, (horsies.StartItem(1),)),
-        'app.start_batch_keyed': lambda s: s.app.start_batch_keyed(sample_graph, (horsies.KeyedStartItem(1, key=_KEY),)),
+        'app.start_batch': lambda s: s.app.start_batch(sample_flow, (perennial.StartItem(1),)),
+        'app.start_batch_keyed': lambda s: s.app.start_batch_keyed(sample_graph, (perennial.KeyedStartItem(1, key=_KEY),)),
     },
     'rerun_workflow_run': {
         'app.rerun.workflow': lambda s: s.app.rerun(FLOW_RUN, reason='r'),
@@ -348,9 +348,9 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         after_commit={'send_keyed': lambda calls: calls.send_keyed(sample_task, 1, key=_KEY)},
     ),
     'send_task_batch_in_caller': _in_transaction(
-        now={'send_batch': lambda calls: calls.send_batch(sample_task, (horsies.SendItem(1),))},
+        now={'send_batch': lambda calls: calls.send_batch(sample_task, (perennial.SendItem(1),))},
         after_commit={
-            'send_batch_keyed': lambda calls: calls.send_batch_keyed(sample_task, (horsies.KeyedSendItem(1, key=_KEY),))
+            'send_batch_keyed': lambda calls: calls.send_batch_keyed(sample_task, (perennial.KeyedSendItem(1, key=_KEY),))
         },
     ),
     'rerun_task_run_in_caller': _in_transaction(
@@ -375,15 +375,15 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
     ),
     'start_workflow_batch_in_caller': _in_transaction(
         now={
-            'start_batch': lambda calls: calls.start_batch(sample_flow, (horsies.StartItem(1),)),
-            'start_batch (graph)': lambda calls: calls.start_batch(sample_graph, (horsies.StartItem(1),)),
+            'start_batch': lambda calls: calls.start_batch(sample_flow, (perennial.StartItem(1),)),
+            'start_batch (graph)': lambda calls: calls.start_batch(sample_graph, (perennial.StartItem(1),)),
         },
         after_commit={
             'start_batch_keyed': lambda calls: calls.start_batch_keyed(
-                sample_flow, (horsies.KeyedStartItem(1, key=_KEY),)
+                sample_flow, (perennial.KeyedStartItem(1, key=_KEY),)
             ),
             'start_batch_keyed (graph)': lambda calls: calls.start_batch_keyed(
-                sample_graph, (horsies.KeyedStartItem(1, key=_KEY),)
+                sample_graph, (perennial.KeyedStartItem(1, key=_KEY),)
             ),
         },
     ),
@@ -402,57 +402,57 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         },
     ),
     'repeat': {
-        'app.repeat.send': _repeat_of(lambda s: s.app.send(sample_task, 1), horsies.CallName.SEND, 'task'),
+        'app.repeat.send': _repeat_of(lambda s: s.app.send(sample_task, 1), perennial.CallName.SEND, 'task'),
         'app.repeat.send_batch': _repeat_of(
-            lambda s: s.app.send_batch(sample_task, (horsies.SendItem(1),)), horsies.CallName.SEND_BATCH, 'task'
+            lambda s: s.app.send_batch(sample_task, (perennial.SendItem(1),)), perennial.CallName.SEND_BATCH, 'task'
         ),
-        'app.repeat.start': _repeat_of(lambda s: s.app.start(sample_flow, 1), horsies.CallName.START, 'workflow'),
+        'app.repeat.start': _repeat_of(lambda s: s.app.start(sample_flow, 1), perennial.CallName.START, 'workflow'),
         'app.repeat.start_batch': _repeat_of(
-            lambda s: s.app.start_batch(sample_flow, (horsies.StartItem(1),)), horsies.CallName.START_BATCH, 'workflow'
+            lambda s: s.app.start_batch(sample_flow, (perennial.StartItem(1),)), perennial.CallName.START_BATCH, 'workflow'
         ),
         'app.repeat.signal': _repeat_of(
-            lambda s: s.app.signal(FLOW_RUN, SampleQuestion(1)), horsies.CallName.SIGNAL, 'workflow'
+            lambda s: s.app.signal(FLOW_RUN, SampleQuestion(1)), perennial.CallName.SIGNAL, 'workflow'
         ),
         'app.repeat.signal_or_start': _repeat_of(
             lambda s: s.app.signal_or_start(sample_flow, 1, SampleQuestion(1), key=_KEY),
-            horsies.CallName.SIGNAL_OR_START,
+            perennial.CallName.SIGNAL_OR_START,
             'workflow',
         ),
         'app.repeat.rerun_task': _repeat_of(
-            lambda s: s.app.rerun(TASK_RUN, reason='r'), horsies.CallName.RERUN, 'task'
+            lambda s: s.app.rerun(TASK_RUN, reason='r'), perennial.CallName.RERUN, 'task'
         ),
         'app.repeat.rerun_workflow': _repeat_of(
-            lambda s: s.app.rerun(FLOW_RUN, reason='r'), horsies.CallName.RERUN, 'workflow'
+            lambda s: s.app.rerun(FLOW_RUN, reason='r'), perennial.CallName.RERUN, 'workflow'
         ),
         'app.repeat.keyed_send': _repeat_of(
-            lambda s: s.app.send_keyed(sample_task, 1, key=_KEY), horsies.CallName.SEND, 'task', keyed=True
+            lambda s: s.app.send_keyed(sample_task, 1, key=_KEY), perennial.CallName.SEND, 'task', keyed=True
         ),
         'app.repeat.keyed_send_batch': _repeat_of(
-            lambda s: s.app.send_batch_keyed(sample_task, (horsies.KeyedSendItem(1, key=_KEY),)),
-            horsies.CallName.SEND_BATCH,
+            lambda s: s.app.send_batch_keyed(sample_task, (perennial.KeyedSendItem(1, key=_KEY),)),
+            perennial.CallName.SEND_BATCH,
             'task',
             keyed=True,
         ),
         'app.repeat.keyed_start': _repeat_of(
-            lambda s: s.app.start_keyed(sample_flow, 1, key=_KEY), horsies.CallName.START, 'workflow', keyed=True
+            lambda s: s.app.start_keyed(sample_flow, 1, key=_KEY), perennial.CallName.START, 'workflow', keyed=True
         ),
         'app.repeat.keyed_start_batch': _repeat_of(
-            lambda s: s.app.start_batch_keyed(sample_flow, (horsies.KeyedStartItem(1, key=_KEY),)),
-            horsies.CallName.START_BATCH,
+            lambda s: s.app.start_batch_keyed(sample_flow, (perennial.KeyedStartItem(1, key=_KEY),)),
+            perennial.CallName.START_BATCH,
             'workflow',
             keyed=True,
         ),
         'app.repeat.keyed_signal': _repeat_of(
             lambda s: s.app.signal(FLOW_RUN, SampleQuestion(1), dedup_key='d'),
-            horsies.CallName.SIGNAL,
+            perennial.CallName.SIGNAL,
             'workflow',
             keyed=True,
         ),
         'app.repeat.keyed_rerun_task': _repeat_of(
-            lambda s: s.app.rerun_keyed(TASK_RUN, reason='r', key=_KEY), horsies.CallName.RERUN, 'task', keyed=True
+            lambda s: s.app.rerun_keyed(TASK_RUN, reason='r', key=_KEY), perennial.CallName.RERUN, 'task', keyed=True
         ),
         'app.repeat.keyed_rerun_workflow': _repeat_of(
-            lambda s: s.app.rerun_keyed(FLOW_RUN, reason='r', key=_KEY), horsies.CallName.RERUN, 'workflow', keyed=True
+            lambda s: s.app.rerun_keyed(FLOW_RUN, reason='r', key=_KEY), perennial.CallName.RERUN, 'workflow', keyed=True
         ),
     },
     'read_task_state': {'app.state.task': lambda s: s.app.state(TASK_RUN)},
@@ -505,9 +505,9 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
     'wait_reply': {'app.wait_reply': lambda s: s.app.wait_reply(AWAITED_REPLY, max_wait=_WAIT)},
     'wait_output': {'app.wait_output': lambda s: s.app.wait_output(TASK_RUN, max_wait=_WAIT)},
     'cancel_task_run': {
-        'app.cancel.task': lambda s: s.app.cancel(TASK_RUN, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='r'),
+        'app.cancel.task': lambda s: s.app.cancel(TASK_RUN, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='r'),
         'no_wait_app.cancel.task': lambda s: s.no_wait.cancel(
-            TASK_RUN, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='r'
+            TASK_RUN, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='r'
         ),
     },
     'cancel_workflow_run': {
@@ -523,9 +523,9 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
         'no_wait_app.resume': lambda s: s.no_wait.resume(FLOW_RUN, reason='r'),
     },
     'unblock_workflow_run': {
-        'app.unblock': lambda s: s.app.unblock(FLOW_RUN, quarantine=horsies.QuarantineId(1), reason='r'),
+        'app.unblock': lambda s: s.app.unblock(FLOW_RUN, quarantine=perennial.QuarantineId(1), reason='r'),
         'no_wait_app.unblock': lambda s: s.no_wait.unblock(
-            FLOW_RUN, quarantine=horsies.QuarantineId(1), reason='r'
+            FLOW_RUN, quarantine=perennial.QuarantineId(1), reason='r'
         ),
     },
     'fail_workflow_run': {
@@ -558,15 +558,15 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
     'list_limit_runs': {'limits.list_runs': lambda s: s.app.limits.list_runs('sample_limit', page_size=5)},
     'register_feed_reader': {
         'feed.register': lambda s: s.app.feed.register(
-            'sample_reader', start=horsies.FeedStart.NOW, max_lag=timedelta(minutes=5)
+            'sample_reader', start=perennial.FeedStart.NOW, max_lag=timedelta(minutes=5)
         )
     },
     'unregister_feed_reader': {'feed.unregister': lambda s: s.app.feed.unregister('sample_reader')},
     'read_feed': {'feed.acknowledge_and_read': lambda s: s.app.feed.acknowledge_and_read('sample_reader', acknowledge_to=_POSITION, max_wait=_WAIT)},
     'read_feed_position': {'feed.current_position': lambda s: s.app.feed.current_position()},
-    'list_runs': {'ops.list_runs': lambda s: s.app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=5)},
+    'list_runs': {'ops.list_runs': lambda s: s.app.ops.list_runs(perennial.RunFilter.open_task_runs(), page_size=5)},
     'read_health': {'ops.health': lambda s: s.app.ops.health()},
-    'drain_worker': {'ops.drain_worker': lambda s: s.app.ops.drain_worker(horsies.WorkerId(1), reason='r')},
+    'drain_worker': {'ops.drain_worker': lambda s: s.app.ops.drain_worker(perennial.WorkerId(1), reason='r')},
     'read_registered_workflow': {'ops.registered_workflow': lambda s: s.app.ops.registered_workflow('sample_flow')},
     'read_database_time': {'ops.database_time': lambda s: s.app.ops.database_time()},
     'replay_test': {'ops.replay_test': lambda s: s.app.ops.replay_test(max_runs=5)},

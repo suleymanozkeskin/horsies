@@ -8,8 +8,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
-import { DurableRunRef, Duration, Horsies } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
+import { DurableRunRef, Duration, Perennial } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { RESUME_SIGNAL, SIGNAL_BY_ID_WORKFLOW, SIGNAL_WAIT_DEFINITIONS, STARTING_WORKFLOW, WAITING_WORKFLOW } from "../support/signal_wait_definitions.ts";
 
@@ -19,10 +19,10 @@ function workerScript(): string {
   const definitionsUrl = pathToFileURL(path.join(TS_ROOT, "tests/support/signal_wait_definitions.ts")).href;
 
   return [
-    `import { Duration, Horsies } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Duration, Perennial } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `import { SIGNAL_WAIT_DEFINITIONS as definitions } from ${JSON.stringify(definitionsUrl)};`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: { name: "signal-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, workflows: { wakeUpCrashLimit: 3 }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,
     `});`,
     `if (created.kind !== "OK") { process.stderr.write(JSON.stringify(created.error.problems)); process.exit(2); }`,
@@ -33,8 +33,8 @@ function workerScript(): string {
   ].join("\n");
 }
 
-async function withSignalWorker(label: string, body: (client: Horsies) => Promise<void>): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-refid-"));
+async function withSignalWorker(label: string, body: (client: Perennial) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-refid-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -43,7 +43,7 @@ async function withSignalWorker(label: string, body: (client: Horsies) => Promis
       writeFileSync(scriptPath, workerScript(), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl);
-      const created = Horsies.create(SIGNAL_WAIT_DEFINITIONS, { database: { url: databaseUrl } });
+      const created = Perennial.create(SIGNAL_WAIT_DEFINITIONS, { database: { url: databaseUrl } });
 
       assert.ok(created.kind === "OK");
 

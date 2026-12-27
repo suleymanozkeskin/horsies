@@ -11,7 +11,7 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   defineDurableFunction,
   definePublishedValue,
@@ -19,10 +19,10 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import type { AnyDurableRunRef } from "../../horsies/src/api/types.ts";
-import type { CodecContext, TaskRunId, ValueCodec } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import type { AnyDurableRunRef } from "../../perennial/src/api/types.ts";
+import type { CodecContext, TaskRunId, ValueCodec } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -58,7 +58,7 @@ const CODEC_SOURCE = [
 ].join("\n");
 
 const WORKER_SOURCE = [
-  `import { ChangeOf, Definitions, Duration, Horsies, Retention, TaskRunId, defineDurableFunction, definePublishedValue, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+  `import { ChangeOf, Definitions, Duration, Perennial, Retention, TaskRunId, defineDurableFunction, definePublishedValue, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
   DEFINITIONS_SOURCE,
   CODEC_SOURCE,
   `const definitions = Definitions({`,
@@ -78,8 +78,8 @@ const WORKER_SOURCE = [
   `    }),`,
   `  ],`,
   `});`,
-  `const created = Horsies.create(definitions, {`,
-  `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+  `const created = Perennial.create(definitions, {`,
+  `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
   `  valueCodec: codec,`,
   `  worker: { name: "codec-root-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) }, workflows: { wakeUpCrashLimit: 3 }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,
   `});`,
@@ -151,7 +151,7 @@ const codec: ValueCodec = {
 };
 
 /** The id of the task run that the first step of `run` made. */
-async function runOfFirstStep(client: Horsies, run: AnyDurableRunRef): Promise<TaskRunId> {
+async function runOfFirstStep(client: Perennial, run: AnyDurableRunRef): Promise<TaskRunId> {
   const steps = assertOk(await client.steps(run, { pageSize: 1 }));
   const first = steps.items[0];
 
@@ -163,7 +163,7 @@ async function runOfFirstStep(client: Horsies, run: AnyDurableRunRef): Promise<T
 
 describe("a durable function that reads a value of a step of another workflow run through a value codec", () => {
   test("the wait on the value, the wait on the end and the read decode it for the root of its own tree", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-codec-root-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-codec-root-"));
 
     try {
       await withTempDatabase("codec_root", async (databaseUrl) => {
@@ -172,7 +172,7 @@ describe("a durable function that reads a value of a step of another workflow ru
         writeFileSync(script, WORKER_SOURCE, "utf8");
 
         const worker = spawnWorker([script], databaseUrl);
-        const client = assertOk(Horsies.create(CLIENT_DEFINITIONS, { database: { url: databaseUrl }, valueCodec: codec }));
+        const client = assertOk(Perennial.create(CLIENT_DEFINITIONS, { database: { url: databaseUrl }, valueCodec: codec }));
 
         try {
           await untilLive(client, worker.stderr);

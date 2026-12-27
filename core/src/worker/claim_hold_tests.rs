@@ -221,7 +221,7 @@ fn runs_of(attempts: &[ClaimedAheadAttempt]) -> Vec<Uuid> {
 async fn entry_state(client: &tokio_postgres::Client, run: Uuid) -> i16 {
     client
         .query_one(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&run],
         )
         .await
@@ -285,13 +285,13 @@ async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_wit
     // allow a rerun epoch outside its CHECK
     crate::test_support::broken_rows::lift_checks(
         &client,
-        "horsies_task_runs",
-        &["horsies_task_runs_rerun_pair"],
+        "perennial_task_runs",
+        &["perennial_task_runs_rerun_pair"],
     )
     .await;
     let marked = client
         .execute(
-            "UPDATE horsies.horsies_task_runs SET rerun_epoch = 0 WHERE id = $1",
+            "UPDATE perennial.perennial_task_runs SET rerun_epoch = 0 WHERE id = $1",
             &[&unreadable],
         )
         .await
@@ -307,7 +307,7 @@ async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_wit
     assert_eq!(entry_state(&client, good).await, BEGUN);
     let ended_by: i16 = client
         .query_one(
-            "SELECT ended_by FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT ended_by FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
             &[&unreadable],
         )
         .await
@@ -326,7 +326,7 @@ async fn refuse_the_begin_of(client: &tokio_postgres::Client, run: Uuid, sqlstat
             "DROP FUNCTION IF EXISTS public.refuse_the_begin CASCADE; \
              CREATE FUNCTION public.refuse_the_begin() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'the begin is refused' USING ERRCODE = '{sqlstate}'; END $$; \
-             CREATE TRIGGER refuse_one_begin BEFORE UPDATE ON horsies.horsies_attempt_queue \
+             CREATE TRIGGER refuse_one_begin BEFORE UPDATE ON perennial.perennial_attempt_queue \
              FOR EACH ROW WHEN (NEW.state = {BEGUN} AND NEW.task_run_id = '{run}') \
              EXECUTE FUNCTION public.refuse_the_begin()"
         ))
@@ -586,7 +586,7 @@ async fn session_that_locks(url: &str, run: Uuid) -> tokio_postgres::Client {
     session.batch_execute("BEGIN").await.expect("begin");
     let _locked = session
         .query_one(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
             &[&WORKFLOW_RUN_ADVISORY_LOCK_NS, &run],
         )
         .await
@@ -723,7 +723,7 @@ async fn a_confirmation_whose_begin_is_refused_is_not_sent_again_and_counts_noth
         assert_eq!(entry_state(&client, run).await, CLAIMED, "{sqlstate}");
         let failed_begins: i16 = client
             .query_one(
-                "SELECT failed_begins FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                "SELECT failed_begins FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
                 &[&run],
             )
             .await
@@ -777,9 +777,9 @@ async fn a_claim_skips_the_run_of_an_attempt_that_the_worker_holds_for_a_seat() 
     assert_eq!(runs_of(&held.claimed_ahead), vec![run]);
     assert_eq!(entry_state(&client, run).await, CLAIMED);
     let lease_ended = sql::query(
-        "UPDATE horsies.horsies_attempt_queue \
-         SET claimed_at = horsies.horsies_now() - interval '10 seconds', \
-             lease_until = horsies.horsies_now() - interval '1 second' \
+        "UPDATE perennial.perennial_attempt_queue \
+         SET claimed_at = perennial.perennial_now() - interval '10 seconds', \
+             lease_until = perennial.perennial_now() - interval '1 second' \
          WHERE task_run_id = $1",
     )
     .bind(run)
@@ -847,7 +847,7 @@ async fn an_end_before_launch_that_waits_for_a_lock_holds_back_no_task_claimed_w
     let readable = sent(&fx.core, "plain_task", class).await;
     let holder = crate::test_support::connect(fx.pool.url()).await;
     holder
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_task_run_ends IN SHARE MODE")
+        .batch_execute("BEGIN; LOCK TABLE perennial.perennial_task_run_ends IN SHARE MODE")
         .await
         .expect("lock the table of the ends");
 
@@ -890,8 +890,8 @@ async fn an_end_before_launch_that_waits_for_a_lock_holds_back_no_task_claimed_w
 async fn end_of(fx: &TaskSendFixture, run: Uuid) -> Option<(i16, String, i16, i16)> {
     sql::query_as(
         "SELECT e.outcome, c.code, e.ended_by, e.ended_how \
-         FROM horsies.horsies_task_run_ends e \
-         JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+         FROM perennial.perennial_task_run_ends e \
+         JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1",
     )
     .bind(run)
@@ -904,7 +904,7 @@ async fn end_of(fx: &TaskSendFixture, run: Uuid) -> Option<(i16, String, i16, i1
 /// which has no worker that registers them.
 async fn registered_code(fx: &TaskSendFixture, code: BuiltInCode) {
     let _registered = sql::query(
-        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+        "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
          VALUES (7300, $1) ON CONFLICT (code) DO NOTHING",
     )
     .bind(code.as_str())

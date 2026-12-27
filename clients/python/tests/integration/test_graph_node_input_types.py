@@ -10,7 +10,7 @@ from typing import cast
 
 import pytest
 
-import horsies
+import perennial
 from tests.flow_support import open_runtime, run_idle, run_state_of, start_graph
 from tests.task_support import WEEK, shared_graph, shared_task
 
@@ -29,26 +29,26 @@ class Box:
 
 
 @shared_task('node_input_types_pack', retention=WEEK)
-async def pack(attempt: horsies.AsyncAttempt, box: Box) -> horsies.TaskResult[int]:
+async def pack(attempt: perennial.AsyncAttempt, box: Box) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(box.count)
+    return perennial.Ok(box.count)
 
 
 @shared_graph('node_input_types_inner', check_input=Box(count=1), retention=WEEK)
-def inner(g: horsies.GraphBuilder, box: Box) -> horsies.GraphEnd[int]:
+def inner(g: perennial.GraphBuilder, box: Box) -> perennial.GraphEnd[int]:
     only = g.task('only', pack, box)
-    return g.end(output=only, completes_when=horsies.AllOf(only))
+    return g.end(output=only, completes_when=perennial.AllOf(only))
 
 
 @shared_graph('node_input_types_outer', check_input=Boxes(counts=(1,)), retention=WEEK)
-def outer(g: horsies.GraphBuilder, boxes: Boxes) -> horsies.GraphEnd[int]:
+def outer(g: perennial.GraphBuilder, boxes: Boxes) -> perennial.GraphEnd[int]:
     # SAFETY: with no box the builder gives a text for the count. The types refuse it, and the build must refuse it too.
     count = boxes.counts[0] if boxes.counts else cast('int', 'none')
     only = g.child('first', inner, Box(count=count)) if boxes.is_child else g.task('first', pack, Box(count=count))
-    return g.end(output=only, completes_when=horsies.AllOf(only))
+    return g.end(output=only, completes_when=perennial.AllOf(only))
 
 
-_DEFINITIONS = horsies.Definitions(tasks=(pack,), workflows=(inner, outer))
+_DEFINITIONS = perennial.Definitions(tasks=(pack,), workflows=(inner, outer))
 
 
 @pytest.mark.parametrize(
@@ -63,8 +63,8 @@ async def test_a_node_input_of_another_type_holds_the_run_at_its_build_and_names
         run = await start_graph(runtime, outer, Boxes(counts=(), is_child=is_child))
         await run_idle(runtime)
         state = await run_state_of(runtime, run)
-    assert isinstance(state, horsies.WorkflowRunQuarantined), state
-    assert state.quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, state.quarantine
+    assert isinstance(state, perennial.WorkflowRunQuarantined), state
+    assert state.quarantine.reason is perennial.QuarantineReason.WORKFLOW_CODE_RAISED, state.quarantine
     assert "the input of the node 'first' does not fit " + target in state.quarantine.detail, state.quarantine
 
 
@@ -74,4 +74,4 @@ async def test_a_node_input_of_the_declared_type_builds_and_runs(db_url: str) ->
         run = await start_graph(runtime, outer, Boxes(counts=(3,)))
         await run_idle(runtime)
         ended = await runtime.app.wait(run, max_wait=_SHORT)
-    assert ended == horsies.Completed(3)
+    assert ended == perennial.Completed(3)

@@ -1,4 +1,4 @@
-// What `horsies get-docs --output DIR` does with the files that are already at DIR: it never deletes a file that it
+// What `perennial get-docs --output DIR` does with the files that are already at DIR: it never deletes a file that it
 // did not write. The command runs with a stand-in for git, curl and tar: no network. The case table is shared with the
 // Python client.
 
@@ -8,10 +8,10 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import { type GetDocsDeps, runGetDocs } from "../../../horsies/src/tools/docs-command.ts";
-import { assembleOutput, type DocsCopy, treeCopyErrorText } from "../../../horsies/src/tools/docs-tree.ts";
-import { DOCS_REPO_PATH, type ToolCall } from "../../../horsies/src/tools/docs.ts";
-import { err, ok } from "../../../horsies/src/tools/result.ts";
+import { type GetDocsDeps, runGetDocs } from "../../../perennial/src/tools/docs-command.ts";
+import { assembleOutput, type DocsCopy, treeCopyErrorText } from "../../../perennial/src/tools/docs-tree.ts";
+import { DOCS_REPO_PATH, type ToolCall } from "../../../perennial/src/tools/docs.ts";
+import { err, ok } from "../../../perennial/src/tools/result.ts";
 
 type EntryBefore =
   | { readonly file: string; readonly text: string }
@@ -28,17 +28,17 @@ const TABLE = new URL("../../../../../crossclient/fixtures/get_docs/output_folde
 const { cases } = JSON.parse(readFileSync(TABLE, "utf8")) as { readonly cases: readonly FolderCase[] };
 
 const PAGE = "---\nsection: shared\n---\nthe new errors page\n";
-const NEW_COPY = { ".horsies-get-docs": "file: v0.9.0\ntasks/errors.md\n", tasks: "folder", "tasks/errors.md": `file: ${PAGE}` };
+const NEW_COPY = { ".perennial-get-docs": "file: v0.9.0\ntasks/errors.md\n", tasks: "folder", "tasks/errors.md": `file: ${PAGE}` };
 
 const EARLIER_COPY: readonly EntryBefore[] = [
-  { file: "docs/.horsies-get-docs", text: "v0.8.9\ntasks/errors.md\n" },
+  { file: "docs/.perennial-get-docs", text: "v0.8.9\ntasks/errors.md\n" },
   { file: "docs/tasks/errors.md", text: "old errors" },
 ];
 
 const folders: string[] = [];
 
 function newFolder(): string {
-  const folder = realpathSync(mkdtempSync(join(tmpdir(), "horsies-get-docs-test-")));
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "perennial-get-docs-test-")));
 
   folders.push(folder);
 
@@ -94,7 +94,7 @@ function runWith(output: string, runTool: GetDocsDeps["runTool"]): { readonly co
   const stderr: string[] = [];
   const packageFolder = newFolder();
 
-  writeFileSync(join(packageFolder, "package.json"), JSON.stringify({ name: "horsies", version: "0.9.0" }));
+  writeFileSync(join(packageFolder, "package.json"), JSON.stringify({ name: "perennial-engine", version: "0.9.0" }));
 
   const code = runGetDocs(["--output", output], {
     output: { writeOut: () => undefined, writeError: (line) => void stderr.push(line) },

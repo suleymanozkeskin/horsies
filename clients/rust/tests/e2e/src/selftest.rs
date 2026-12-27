@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
-use horsies::{BuiltInCode, EndedBy, Origin, RunId, WakeUpEndCode};
+use perennial::{BuiltInCode, EndedBy, Origin, RunId, WakeUpEndCode};
 
 use crate::harness::{
     RangeOutcome, Scenario, WorkerExit, try_wait_until, wait_until, when_range_open,
@@ -39,8 +39,8 @@ fn span(number: u32, claimed: u32, began: u32, ended: u32, end: SpanEnd) -> Atte
 }
 
 fn lost(ended_by: EndedBy) -> SpanEnd {
-    SpanEnd::EndedByHorsies {
-        code: horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+    SpanEnd::EndedByEngine {
+        code: perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
         ended_by,
     }
 }
@@ -453,8 +453,8 @@ fn a_retry_after_a_recovery_loss_on_the_same_worker_fails() {
 
 /// An attempt on worker 1 that recovery ended with `code`, and the next one on the same worker.
 fn retried_on_the_same_worker(code: BuiltInCode) -> [AttemptSpan; 2] {
-    let end = SpanEnd::EndedByHorsies {
-        code: horsies::AttemptEndCode::BuiltIn(code),
+    let end = SpanEnd::EndedByEngine {
+        code: perennial::AttemptEndCode::BuiltIn(code),
         ended_by: EndedBy::Recovery,
     };
     [span(1, 0, 1, 5, end), span(2, 6, 7, 9, SpanEnd::Completed)]
@@ -595,7 +595,7 @@ fn the_wake_up_ends_split_into_progress_and_loss_as_the_catalog_says() {
 
 #[test]
 fn two_origins_are_the_same_only_when_every_field_is_the_same() {
-    let run = |text: &str| match text.parse::<horsies::WorkflowRunId>() {
+    let run = |text: &str| match text.parse::<perennial::WorkflowRunId>() {
         Ok(id) => RunId::Workflow(id),
         Err(error) => panic!("{text}: {error}"),
     };
@@ -620,7 +620,7 @@ fn plain_workers(scenario: &Scenario, folder: &Path) -> crate::harness::Workers 
 
 fn folder(label: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
-        "horsies-e2e-selftest-{}-{label}",
+        "perennial-e2e-selftest-{}-{label}",
         std::process::id()
     ));
     std::fs::create_dir_all(&path).expect("a log folder");
@@ -767,7 +767,7 @@ fn the_recovery_bounds_follow_from_the_named_liveness_constants() {
 #[test]
 fn the_loss_codes_of_the_scenarios_are_the_process_loss_codes_and_the_child_crash() {
     use crate::programs::common::LOSS_CODES;
-    for code in horsies::PROCESS_LOSS_CODES {
+    for code in perennial::PROCESS_LOSS_CODES {
         assert!(
             LOSS_CODES.contains(code),
             "{code:?} is a process loss code that the scenarios do not retry"
@@ -783,7 +783,7 @@ fn the_loss_codes_of_the_scenarios_are_the_process_loss_codes_and_the_child_cras
         LOSS_CODES.len(),
         "a loss code is listed twice"
     );
-    assert_eq!(LOSS_CODES.len(), horsies::PROCESS_LOSS_CODES.len() + 1);
+    assert_eq!(LOSS_CODES.len(), perennial::PROCESS_LOSS_CODES.len() + 1);
 }
 
 #[tokio::test]

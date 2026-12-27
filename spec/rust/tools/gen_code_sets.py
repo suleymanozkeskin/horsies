@@ -1,4 +1,4 @@
-"""Generate horsies/src/code_sets.rs: the exact code types and the reason sets of the API specification, from the model.
+"""Generate perennial/src/code_sets.rs: the exact code types and the reason sets of the API specification, from the model.
 
 Input: the model (tools/model.py reads model/*.toml) and model/forms-rust.toml (the split forms). Output, in one file:
 - `ReasonCode`: one variant per distinct code text over the ReasonCode catalog and the coded catalogs (flat; no
@@ -26,7 +26,7 @@ from pathlib import Path
 
 RUST_DIR = Path(__file__).resolve().parent.parent
 API_DIR = RUST_DIR.parent
-TARGET = RUST_DIR / "horsies" / "src" / "code_sets.rs"
+TARGET = RUST_DIR / "perennial" / "src" / "code_sets.rs"
 sys.path.insert(0, str(API_DIR / "tools"))
 import model as model_module  # noqa: E402
 import set_names  # noqa: E402
@@ -424,7 +424,7 @@ def render_flat(name: str, doc: str, codes: list[str]) -> list[str]:
 
 
 def render_exports(code_sets: dict[str, CodeSet], reason_sets: list[ReasonSet]) -> list[str]:
-    """The two public parts of the module: what the root exports (the flat catalogs), and what `horsies::sets` exports
+    """The two public parts of the module: what the root exports (the flat catalogs), and what `perennial::sets` exports
     (the exact sets, `[sets_module]` in model/set-names.toml)."""
     table = set_names.load()
     names = {*code_sets, *(group.name for group in reason_sets), *FLAT_ENUMS}
@@ -432,7 +432,7 @@ def render_exports(code_sets: dict[str, CodeSet], reason_sets: list[ReasonSet]) 
     lines: list[str] = []
     for module, doc, members in (
         ("in_root", "What the root of the crate exports.", sorted(names - set(in_sets))),
-        ("in_sets", "What `horsies::sets` exports: the exact codes and reasons of each call.", in_sets),
+        ("in_sets", "What `perennial::sets` exports: the exact codes and reasons of each call.", in_sets),
     ):
         lines += ["", f"/// {doc}", f"pub mod {module} {{", "    pub use super::{", *wrap(members, "        "), "    };", "}"]
     return lines

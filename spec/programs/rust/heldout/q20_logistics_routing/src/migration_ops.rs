@@ -1,4 +1,4 @@
-use horsies::{
+use perennial::{
     Client, DurableFunction, DurableRunRef, EncodedError, EncodedValue, PageRequest,
     QuarantineReason, Reason, VersionMoveOutcome, WorkflowRunEvent, WorkflowRunId,
     WorkflowRunState,
@@ -92,7 +92,7 @@ pub async fn inspect_quarantined_run(
     })
 }
 
-/// Asks to move an open v1 run to v2. horsies checks the move by replay at the next wake-up; a record that does not
+/// Asks to move an open v1 run to v2. Perennial checks the move by replay at the next wake-up; a record that does not
 /// match v2 refuses the move with a diff, and the run stays as it was.
 pub async fn request_move_to_v2(
     app: &Client,

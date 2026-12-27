@@ -15,7 +15,7 @@ macro_rules! async_effect_task {
     ) => {
         pub struct $struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = $input;
@@ -43,7 +43,7 @@ macro_rules! blocking_effect_task {
     ) => {
         pub struct $struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl BlockingTask for $struct {
             const NAME: &'static str = $name;
             type Input = $input;
@@ -177,7 +177,7 @@ pub mod worker_batch;
 pub mod worker_facts;
 pub mod worker_lifecycle;
 
-use horsies::{Client, Config, Database, InvalidConfig};
+use perennial::{Client, Config, Database, InvalidConfig};
 
 use crate::selection::{Program, Selection};
 

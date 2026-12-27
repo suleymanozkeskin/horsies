@@ -9,7 +9,7 @@ Before releasing any memory-allocation gate, each independent row verifies:
    ``memory.max``, ``memory.swap.max == 0``, and ``memory.oom.group == 0`` (a
    cgroup v1 host or missing ``memory.events`` returns ``NOT_EXERCISED``).
 2. No other worker container is running in the Compose project (Docker ps) and
-   no other worker holds a live advisory lock in ``horsies_worker_liveness``
+   no other worker holds a live advisory lock in ``perennial_worker_liveness``
    (PostgreSQL) so an uncapped worker can never claim the rogue task.
 
 Two independent ``@pytest.mark.fault_row`` tests each emit their own ``RowRecord``:
@@ -113,7 +113,7 @@ from faults.tier1.tests.conftest import (
 
 L6_SERVICE: Final = 'worker-oom'
 L6_SESSION_APP_NAME: Final = 'fault_worker_oom_session'
-L6_WORKER_PROCESS_NAME: Final = 'horsies-worker'
+L6_WORKER_PROCESS_NAME: Final = 'perennial-worker'
 L6_WORKER_APP_NAMES: Final[tuple[str, ...]] = ('fault_worker_oom', L6_SESSION_APP_NAME)
 L6_ALLOWED_RUNNING_SERVICES: Final[frozenset[str]] = frozenset(
     {'postgres', 'toxiproxy', 'runner', L6_SERVICE},

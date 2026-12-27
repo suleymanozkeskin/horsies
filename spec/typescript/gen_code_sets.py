@@ -13,7 +13,7 @@ CATALOG = HERE.parent / "model" / "catalog.toml"
 SURFACE = HERE / "sets.d.ts"
 HEADER = "// The exact code sets of each call"
 
-# The suffix of each code-set alias: the same names as the Python projection (`python/horsies/_codes.pyi`).
+# The suffix of each code-set alias: the same names as the Python projection (`python/perennial/_codes.pyi`).
 CLASS_ALIAS = {
     "TransientError": ("Transient", "TransientError"),
     "DeployError": ("Deploy", "DeployError"),

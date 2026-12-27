@@ -10,61 +10,61 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import horsies
-from horsies._reasons import (
+import perennial
+from perennial._reasons import (
     CallName,
-    HorsiesDefect,
+    PerennialDefect,
     LostReply,
     ReasonSubject,
     ReplyLost,
     RetryCondition,
 )
-from horsies.core.outcome_map import WriteVerb, failed_write
-from horsies.core.refusals import CallAgainWire, LostWriteWire
+from perennial.core.outcome_map import WriteVerb, failed_write
+from perennial.core.refusals import CallAgainWire, LostWriteWire
 from tests.flow_support import Num, ok_task
 from tests.give_up_bounds import LOST_REPLY_GIVE_UP, REPAIR_GIVE_UP
 
-_LIMIT = horsies.RunLimit('lr_limit', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
-_QUEUE = horsies.Queue('lr_queue', priority=10)
+_LIMIT = perennial.RunLimit('lr_limit', initial_max_open=1, when_full=perennial.WhenFull.REFUSE)
+_QUEUE = perennial.Queue('lr_queue', priority=10)
 
 
-@horsies.signal('lr_ping', buffer_limit=10)
+@perennial.signal('lr_ping', buffer_limit=10)
 @dataclass(frozen=True)
-class _Ping(horsies.Signal[Never]):
+class _Ping(perennial.Signal[Never]):
     value: int
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'lr_wf',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=5),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     signals=(_Ping,),
 )
-async def _wf(ctx: horsies.AsyncWorkflowContext, data: Num) -> horsies.WorkflowResult[int]:
+async def _wf(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:
     _ = data
     got = await ctx.wait(_Ping.arrival(), until=timedelta(minutes=1))
-    if isinstance(got, horsies.SignalReceived):
-        return horsies.Ok(got.payload.value)
-    return horsies.Ok(0)
+    if isinstance(got, perennial.SignalReceived):
+        return perennial.Ok(got.payload.value)
+    return perennial.Ok(0)
 
 
-@horsies.task(
+@perennial.task(
     'lr_queue_task',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=10),
     cancel_grace=timedelta(seconds=1),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     queue=_QUEUE,
     run_limit=_LIMIT,
 )
-async def _lr_task(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+async def _lr_task(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value.n)
+    return perennial.Ok(value.n)
 
 
-_DEFS = horsies.Definitions(tasks=(ok_task, _lr_task), workflows=(_wf,))
+_DEFS = perennial.Definitions(tasks=(ok_task, _lr_task), workflows=(_wf,))
 
 
 def _subject(call: CallName) -> ReasonSubject:
@@ -116,7 +116,7 @@ def test_mismatched_lost_reply_retry_is_a_defect_with_subject_and_cause(
     verb: WriteVerb,
     bad_refusal: CallAgainWire | LostWriteWire,
 ) -> None:
-    with pytest.raises(HorsiesDefect) as raised:
+    with pytest.raises(PerennialDefect) as raised:
         failed_write(bad_refusal, verb, decoder=lambda r: r)
     assert verb.value in str(raised.value), raised.value
     assert 'retry' in str(raised.value), raised.value
@@ -125,142 +125,142 @@ def test_mismatched_lost_reply_retry_is_a_defect_with_subject_and_cause(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url: str) -> None:
-    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=LOST_REPLY_GIVE_UP)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(_DEFS, url=db_url, give_up_after=LOST_REPLY_GIVE_UP)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         sent = await rt.app.send(ok_task, Num(n=1))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
 
-        rt.lose_reply_until_give_up(horsies.CallName.CANCEL_RUN)
-        cancelled = await rt.app.cancel(sent.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='lost cancel')
-        assert isinstance(cancelled, horsies.MaybeApplied), cancelled
+        rt.lose_reply_until_give_up(perennial.CallName.CANCEL_RUN)
+        cancelled = await rt.app.cancel(sent.run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='lost cancel')
+        assert isinstance(cancelled, perennial.MaybeApplied), cancelled
         assert isinstance(cancelled.reason, LostReply)
         assert cancelled.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE, cancelled
 
-        rt.lose_reply_until_give_up(horsies.CallName.PAUSE_QUEUE)
+        rt.lose_reply_until_give_up(perennial.CallName.PAUSE_QUEUE)
         paused = await rt.app.queues.pause(_QUEUE.name, reason='lost pause')
-        assert isinstance(paused, horsies.MaybeApplied), paused
+        assert isinstance(paused, perennial.MaybeApplied), paused
         assert paused.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE, paused
 
-        rt.lose_reply_until_give_up(horsies.CallName.SET_MAX_OPEN)
+        rt.lose_reply_until_give_up(perennial.CallName.SET_MAX_OPEN)
         max_open = await rt.app.limits.set_max_open('lr_limit', max_open=2, reason='lost limit')
-        assert isinstance(max_open, horsies.MaybeApplied), max_open
+        assert isinstance(max_open, perennial.MaybeApplied), max_open
         assert max_open.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE, max_open
 
-        rt.lose_reply_until_give_up(horsies.CallName.CREATE_SCHEDULE)
+        rt.lose_reply_until_give_up(perennial.CallName.CREATE_SCHEDULE)
         sched = await rt.app.schedules.create(
             'lr_sched',
             ok_task,
             Num(n=1),
-            pattern=horsies.SchedulePattern.hourly(minute=0),
+            pattern=perennial.SchedulePattern.hourly(minute=0),
             timezone=ZoneInfo('UTC'),
             catch_up=1,
             reason='lost create',
         )
-        assert isinstance(sched, horsies.MaybeScheduleCreated), sched
+        assert isinstance(sched, perennial.MaybeScheduleCreated), sched
         assert sched.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE, sched
 
         created_sched = await rt.app.schedules.create(
             'lr_sched_fire',
             ok_task,
             Num(n=1),
-            pattern=horsies.SchedulePattern.hourly(minute=0),
+            pattern=perennial.SchedulePattern.hourly(minute=0),
             timezone=ZoneInfo('UTC'),
             catch_up=1,
             reason='for fire',
         )
-        assert isinstance(created_sched, horsies.ScheduleCreated), created_sched
+        assert isinstance(created_sched, perennial.ScheduleCreated), created_sched
 
-        rt.lose_reply_until_give_up(horsies.CallName.FIRE_SCHEDULE)
+        rt.lose_reply_until_give_up(perennial.CallName.FIRE_SCHEDULE)
         fired = await rt.app.schedules.fire(
             'lr_sched_fire',
             fire_time=datetime.now(UTC).replace(minute=0, second=0, microsecond=0),
             reason='lost fire',
         )
-        assert isinstance(fired, horsies.MaybeFired), fired
+        assert isinstance(fired, perennial.MaybeFired), fired
         assert fired.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE, fired
 
-        rt.lose_reply_until_give_up(horsies.CallName.REGISTER_FEED_READER)
-        reg = await rt.app.feed.register('lr_reader', start=horsies.FeedStart.NOW, max_lag=timedelta(minutes=5))
-        assert isinstance(reg, horsies.MaybeReaderRegistered), reg
+        rt.lose_reply_until_give_up(perennial.CallName.REGISTER_FEED_READER)
+        reg = await rt.app.feed.register('lr_reader', start=perennial.FeedStart.NOW, max_lag=timedelta(minutes=5))
+        assert isinstance(reg, perennial.MaybeReaderRegistered), reg
         assert reg.reason.retry is RetryCondition.SAME_CALL_AGAIN, reg
 
-        registered = await rt.app.feed.register('lr_reader_live', start=horsies.FeedStart.NOW, max_lag=timedelta(minutes=5))
-        assert isinstance(registered, horsies.ReaderRegistered), registered
+        registered = await rt.app.feed.register('lr_reader_live', start=perennial.FeedStart.NOW, max_lag=timedelta(minutes=5))
+        assert isinstance(registered, perennial.ReaderRegistered), registered
 
-        rt.lose_reply_until_give_up(horsies.CallName.READ_FEED)
+        rt.lose_reply_until_give_up(perennial.CallName.READ_FEED)
         read = await rt.app.feed.acknowledge_and_read('lr_reader_live', acknowledge_to=registered.position, max_wait=timedelta(milliseconds=100))
-        assert isinstance(read, horsies.MaybeAcknowledged), read
+        assert isinstance(read, perennial.MaybeAcknowledged), read
         assert read.reason.retry is RetryCondition.SAME_CALL_AGAIN, read
 
-        rt.lose_reply_until_give_up(horsies.CallName.UNREGISTER_FEED_READER)
+        rt.lose_reply_until_give_up(perennial.CallName.UNREGISTER_FEED_READER)
         unreg = await rt.app.feed.unregister('lr_reader_live')
-        assert isinstance(unreg, horsies.MaybeReaderRemoved), unreg
+        assert isinstance(unreg, perennial.MaybeReaderRemoved), unreg
         assert unreg.reason.retry is RetryCondition.SAME_CALL_AGAIN, unreg
 
         started = await rt.app.start(_wf, Num(n=1))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
 
-        rt.lose_reply_until_give_up(horsies.CallName.SIGNAL)
+        rt.lose_reply_until_give_up(perennial.CallName.SIGNAL)
         sig_unkeyed = await rt.app.signal(started.run, _Ping(value=1))
-        assert isinstance(sig_unkeyed, horsies.MaybeSignaled), sig_unkeyed
+        assert isinstance(sig_unkeyed, perennial.MaybeSignaled), sig_unkeyed
         assert sig_unkeyed.reason.retry is RetryCondition.ONLY_AS_REPEAT, sig_unkeyed
 
-        rt.lose_reply_until_give_up(horsies.CallName.SIGNAL)
+        rt.lose_reply_until_give_up(perennial.CallName.SIGNAL)
         sig_keyed = await rt.app.signal(started.run, _Ping(value=2), dedup_key='lr-dedup-1')
-        assert isinstance(sig_keyed, horsies.MaybeKeyedSignaled), sig_keyed
+        assert isinstance(sig_keyed, perennial.MaybeKeyedSignaled), sig_keyed
         assert sig_keyed.reason.retry is RetryCondition.SAME_CALL_AGAIN, sig_keyed
 
-        rt.lose_reply_until_give_up(horsies.CallName.SIGNAL_OR_START)
+        rt.lose_reply_until_give_up(perennial.CallName.SIGNAL_OR_START)
         sos = await rt.app.signal_or_start(
             _wf,
             Num(n=1),
             _Ping(value=4),
-            key=horsies.Once.forever('lr-sos'),
+            key=perennial.Once.forever('lr-sos'),
             dedup_key='lr-sos-dedup',
         )
-        assert isinstance(sos, horsies.MaybeSignaledOrStarted), sos
+        assert isinstance(sos, perennial.MaybeSignaledOrStarted), sos
         assert sos.reason.retry is RetryCondition.SAME_CALL_AGAIN, sos
 
 
-async def _idle(rt: horsies.TestRuntime) -> None:
+async def _idle(rt: perennial.TestRuntime) -> None:
     ran = await rt.run_until_idle(max_items=200)
-    assert isinstance(ran, horsies.Ok), ran
+    assert isinstance(ran, perennial.Ok), ran
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_lost_keyed_rerun_names_its_run_and_the_same_call_again_answers_that_run(db_url: str) -> None:
-    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=REPAIR_GIVE_UP)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(_DEFS, url=db_url, give_up_after=REPAIR_GIVE_UP)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         sent = await rt.app.send(_lr_task, Num(n=1))
         started = await rt.app.start(_wf, Num(n=1))
-        assert isinstance(sent, horsies.Sent) and isinstance(started, horsies.Started), (sent, started)
+        assert isinstance(sent, perennial.Sent) and isinstance(started, perennial.Started), (sent, started)
         for cancelled in (
-            await rt.app.cancel(sent.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='a source to rerun'),
+            await rt.app.cancel(sent.run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='a source to rerun'),
             await rt.app.cancel(
-                started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='a source to rerun'
+                started.run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='a source to rerun'
             ),
         ):
-            assert isinstance(cancelled, horsies.Applied), cancelled
+            assert isinstance(cancelled, perennial.Applied), cancelled
         await _idle(rt)
 
         for source in (sent.run, started.run):
-            key = horsies.Once('lr-until-give-up', keep=timedelta(days=1))
-            rt.lose_reply_until_give_up(horsies.CallName.RERUN)
+            key = perennial.Once('lr-until-give-up', keep=timedelta(days=1))
+            rt.lose_reply_until_give_up(perennial.CallName.RERUN)
             lost = await rt.app.rerun_keyed(source, reason='again', key=key)
-            assert isinstance(lost, horsies.MaybeKeyedRerun), lost
+            assert isinstance(lost, perennial.MaybeKeyedRerun), lost
             assert lost.reason.retry is RetryCondition.SAME_CALL_AGAIN, lost
             again = await rt.app.rerun_keyed(source, reason='again', key=key)
-            assert isinstance(again, horsies.AlreadyRerun), again
+            assert isinstance(again, perennial.AlreadyRerun), again
             assert again.run.id == lost.run.id, (again, lost)
 
             # The run of the task ends here, so the run limit has a place for the next rerun, and only one: the call
             # that loses its reply once finds the run that it made.
             await _idle(rt)
-            rt.lose_next_reply(horsies.CallName.RERUN)
+            rt.lose_next_reply(perennial.CallName.RERUN)
             repaired = await rt.app.rerun_keyed(
-                source, reason='again', key=horsies.Once('lr-once', keep=timedelta(days=1))
+                source, reason='again', key=perennial.Once('lr-once', keep=timedelta(days=1))
             )
-            assert isinstance(repaired, horsies.Rerun), repaired
+            assert isinstance(repaired, perennial.Rerun), repaired

@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { openAddonFile, platformPackageName } from "../../horsies/src/native/addon-file.ts";
+import { openAddonFile, platformPackageName } from "../../perennial/src/native/addon-file.ts";
 import {
   DEV_ADDON_PATH_VARIABLE,
   devAddonPath,
@@ -15,13 +15,13 @@ import {
   devLoadOf,
   loadDevAddon,
   requireDevAddon,
-} from "../../horsies/src/native/dev-addon.ts";
-import { BUILD_TEXT } from "../../horsies/src/native/build_text.ts";
-import type { AddonLoad } from "../../horsies/src/native/load.ts";
-import { linuxLibc, loadedFrom, nativePlatform } from "../../horsies/src/native/load.ts";
-import { openPlatformPackage } from "../../horsies/src/native/platform-open/node.ts";
+} from "../../perennial/src/native/dev-addon.ts";
+import { BUILD_TEXT } from "../../perennial/src/native/build_text.ts";
+import type { AddonLoad } from "../../perennial/src/native/load.ts";
+import { linuxLibc, loadedFrom, nativePlatform } from "../../perennial/src/native/load.ts";
+import { openPlatformPackage } from "../../perennial/src/native/platform-open/node.ts";
 
-const LOAD_MODULE_URL = pathToFileURL(new URL("../../horsies/src/native/load.ts", import.meta.url).pathname).href;
+const LOAD_MODULE_URL = pathToFileURL(new URL("../../perennial/src/native/load.ts", import.meta.url).pathname).href;
 
 const read = (text: string) => ({ kind: "read", text }) as const;
 const mapLine = (file: string) => `7f0000000000-7f0000100000 r-xp 00000000 08:01 1234 ${file}`;
@@ -48,8 +48,8 @@ describe("the platform of a host", () => {
   });
 
   it("names the platform package with the napi package name and the platform", () => {
-    assert.equal(platformPackageName("darwin-arm64"), "@horsies/native-darwin-arm64");
-    assert.equal(platformPackageName("linux-x64-musl"), "@horsies/native-linux-x64-musl");
+    assert.equal(platformPackageName("darwin-arm64"), "perennial-engine-darwin-arm64");
+    assert.equal(platformPackageName("linux-x64-musl"), "perennial-engine-linux-x64-musl");
   });
 });
 
@@ -90,7 +90,7 @@ describe("the open of an addon file", () => {
   });
 
   it("is loadFailed for an addon of another build and for an addon with no build text, with a cause that names both", () => {
-    const source = { kind: "platformPackage", packageName: "@horsies/native-linux-x64-gnu" } as const;
+    const source = { kind: "platformPackage", packageName: "perennial-engine-linux-x64-gnu" } as const;
     const another = loadedFrom(source, { kind: "opened", exports: { buildText: () => "0.9.0 of another source" } });
     const none = loadedFrom(source, { kind: "opened", exports: {} });
 
@@ -100,17 +100,17 @@ describe("the open of an addon file", () => {
   });
 
   it("fails for a file that does not exist, with a cause that names the path", () => {
-    const opened = openAddonFile("/no/such/dir/horsies.node");
+    const opened = openAddonFile("/no/such/dir/perennial.node");
 
     assert.equal(opened.kind, "openFailed");
-    assert.match(opened.kind === "openFailed" ? opened.cause : "", /\/no\/such\/dir\/horsies\.node/);
+    assert.match(opened.kind === "openFailed" ? opened.cause : "", /\/no\/such\/dir\/perennial\.node/);
   });
 
   it("fails for a platform package that is not installed, with a cause that names the package", () => {
     const opened = openPlatformPackage("linux-arm64-musl");
 
     assert.equal(opened.kind, "openFailed");
-    assert.match(opened.kind === "openFailed" ? opened.cause : "", /@horsies\/native-linux-arm64-musl/);
+    assert.match(opened.kind === "openFailed" ? opened.cause : "", /perennial-engine-linux-arm64-musl/);
   });
 });
 
@@ -129,7 +129,7 @@ describe("the dev addon path", () => {
 
   it("names the variable in the text of an unset variable and of a relative path, and the path and cause of a failed load", () => {
     assert.match(devLoadFailureText({ kind: "pathNotSet" }), new RegExp(DEV_ADDON_PATH_VARIABLE));
-    assert.match(devLoadFailureText({ kind: "pathNotAbsolute", path: "x.node" }), /HORSIES_NATIVE_ADDON_PATH must be an absolute path; it is "x\.node"/);
+    assert.match(devLoadFailureText({ kind: "pathNotAbsolute", path: "x.node" }), /PERENNIAL_NATIVE_ADDON_PATH must be an absolute path; it is "x\.node"/);
     assert.equal(devLoadFailureText({ kind: "loadFailed", path: "/x.node", cause: "boom" }), "the dev addon did not load from /x.node: boom");
     assert.equal(devLoadFailureText({ kind: "outsideMainThread", threadId: 3 }), "the dev addon loads only on the main thread; this is thread 3");
   });
@@ -139,7 +139,7 @@ describe("the dev addon path", () => {
     const loaded: AddonLoad = { kind: "loaded", exports: {}, source: same };
     const failed: AddonLoad = { kind: "loadFailed", source: same, cause: "no" };
     const otherBuild: AddonLoad = { kind: "loaded", exports: {}, source: { kind: "devBuild", path: "/y.node" } };
-    const platformPackage: AddonLoad = { kind: "loadFailed", source: { kind: "platformPackage", packageName: "@horsies/native-darwin-arm64" }, cause: "no" };
+    const platformPackage: AddonLoad = { kind: "loadFailed", source: { kind: "platformPackage", packageName: "perennial-engine-darwin-arm64" }, cause: "no" };
 
     assert.deepEqual(devLoadOf("/x.node", loaded), { kind: "loaded", exports: {}, path: "/x.node" });
     assert.deepEqual(devLoadOf("/x.node", failed), { kind: "loadFailed", path: "/x.node", cause: "no" });
@@ -153,9 +153,9 @@ describe("the dev addon path", () => {
   });
 
   it("names the source of a kept load that is not the dev build", () => {
-    const kept: AddonLoad = { kind: "loaded", exports: {}, source: { kind: "platformPackage", packageName: "@horsies/native-darwin-arm64" } };
+    const kept: AddonLoad = { kind: "loaded", exports: {}, source: { kind: "platformPackage", packageName: "perennial-engine-darwin-arm64" } };
 
-    assert.match(devLoadFailureText({ kind: "otherLoadKept", kept }), /@horsies\/native-darwin-arm64/);
+    assert.match(devLoadFailureText({ kind: "otherLoadKept", kept }), /perennial-engine-darwin-arm64/);
     assert.match(devLoadFailureText({ kind: "otherLoadKept", kept: { kind: "platformUnsupported", host: "win32-x64" } }), /win32-x64/);
   });
 });

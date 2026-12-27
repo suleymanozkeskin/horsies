@@ -1,7 +1,7 @@
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     Definitions,
@@ -58,28 +58,28 @@ SEAT_LEADER_LIMIT = RunLimit(
 RELEASE_PROGRESS = PublishedValue("release_progress", ReleaseProgress)
 
 
-class TicketBackendDownError(horsies.Error, code="TICKET_BACKEND_DOWN"):
+class TicketBackendDownError(perennial.Error, code="TICKET_BACKEND_DOWN"):
     detail: str
 
 
-class TicketSoldOutError(horsies.Error, code="TICKET_SOLD_OUT"):
+class TicketSoldOutError(perennial.Error, code="TICKET_SOLD_OUT"):
     seat_section: str
 
 
-class SeatStoreDownError(horsies.Error, code="SEAT_STORE_DOWN"):
+class SeatStoreDownError(perennial.Error, code="SEAT_STORE_DOWN"):
     detail: str
 
 
-class ReleaseMailDownError(horsies.Error, code="RELEASE_MAIL_DOWN"):
+class ReleaseMailDownError(perennial.Error, code="RELEASE_MAIL_DOWN"):
     detail: str
 
 
-class StaleLeaderFencedError(horsies.Error, code="STALE_LEADER_FENCED"):
+class StaleLeaderFencedError(perennial.Error, code="STALE_LEADER_FENCED"):
     sent_token: int
     current_leader_token: int
 
 
-class LeaderClaimLostError(horsies.Error, code="LEADER_CLAIM_LOST"):
+class LeaderClaimLostError(perennial.Error, code="LEADER_CLAIM_LOST"):
     detail: str
 
 
@@ -103,7 +103,7 @@ LEADER_RETRY = Retry.exponential(
 )
 
 
-@horsies.task(
+@perennial.task(
     "fulfill_ticket_sale",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -146,7 +146,7 @@ def _stop_error(attempt: AsyncAttempt) -> LeaderClaimLostError | SeatStoreDownEr
             return None
 
 
-@horsies.task(
+@perennial.task(
     "seat_and_release_leader",
     execution=Execution.ISOLATED,
     timeout=timedelta(minutes=10),
@@ -189,7 +189,7 @@ async def seat_and_release_leader(
             case SeatStoreUnavailable(detail=detail):
                 return Err(SeatStoreDownError(detail=detail))
 
-        # No outcome: a failed progress write is recorded by horsies, and the leader goes on.
+        # No outcome: a failed progress write is recorded by Perennial, and the leader goes on.
         await attempt.publish(
             RELEASE_PROGRESS,
             ReleaseProgress(

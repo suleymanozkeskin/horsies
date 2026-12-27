@@ -3,7 +3,7 @@
 //!
 //! Each pass executes strictly in the worker parent before any frame is sent to
 //! a child process:
-//! 1. Claim due attempts from `horsies_attempt_queue` via [`claim_attempts`].
+//! 1. Claim due attempts from `perennial_attempt_queue` via [`claim_attempts`].
 //! 2. Release any attempt whose `task_name_id` has no body registered on this
 //!    worker (`NO_BODY_RELEASE_DELAY_SECS`, zero attempt charged) so the caller
 //!    records it in [`crate::worker::claim_skips::LearnedSkips`]. A run keeps the
@@ -12,7 +12,7 @@
 //!    `ISOLATED` route of its queue, which the isolated children of this worker
 //!    serve; on a worker with no isolated child it is released as an attempt
 //!    with no body ([`Hosting`]).
-//! 3. Read `horsies_task_runs` input bytes and options from exact leaf tables
+//! 3. Read `perennial_task_runs` input bytes and options from exact leaf tables
 //!    via [`read_task_run_inputs`] and decode with [`ValueCodec`] BEFORE `begin`:
 //!    - Codec refusal (`CodecMissingForEncodedValue` / `CodecPanicked`): do NOT
 //!      begin; release unstarted with backoff delay so zero attempt is charged.
@@ -534,7 +534,7 @@ impl DroppedClaimCause {
         }
     }
 
-    /// The value of the `reason` label of `horsies.task.claims.released`, and
+    /// The value of the `reason` label of `perennial.task.claims.released`, and
     /// the name that the log line of the drop carries.
     pub const fn reason(self) -> ClaimReleaseReason {
         match self {
@@ -1015,7 +1015,7 @@ impl ClaimPass<'_> {
                 continue;
             };
             let subject = format!("task run {}", claim.claimed.task_run_id);
-            let breach = ContractBreach::row_missing(subject, "horsies_task_runs");
+            let breach = ContractBreach::row_missing(subject, "perennial_task_runs");
             self.count_unreadable(claim, &breach.to_string(), outcome)
                 .await;
         }

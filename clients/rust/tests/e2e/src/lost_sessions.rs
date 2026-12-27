@@ -25,14 +25,14 @@ pub struct HeldWrites {
 }
 
 impl HeldWrites {
-    /// Each write of `horsies.<table>` waits from here on.
+    /// Each write of `perennial.<table>` waits from here on.
     pub async fn hold(url: &str, table: &str) -> HeldWrites {
         let holder = connect(url).await;
         // The scenario database ends a session that idles in a transaction; this session does so on purpose.
         let lock = format!(
             "BEGIN; \
              SET LOCAL idle_in_transaction_session_timeout = '0'; \
-             LOCK TABLE horsies.{table} IN SHARE MODE"
+             LOCK TABLE perennial.{table} IN SHARE MODE"
         );
         if let Err(error) = holder.batch_execute(&lock).await {
             panic!("hold the writes of {table}: {error}");

@@ -11,9 +11,9 @@ import { compareDocTexts, type Difference, docTexts } from "../support/doc_texts
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
-const SPEC_ENTRY = path.resolve(TS_ROOT, "../../spec/typescript/horsies.d.ts");
-const CLIENT_ENTRY = path.join(TS_ROOT, "horsies/src/index.ts");
-const VALUES = path.join(TS_ROOT, "horsies/src/api/values.ts");
+const SPEC_ENTRY = path.resolve(TS_ROOT, "../../spec/typescript/perennial.d.ts");
+const CLIENT_ENTRY = path.join(TS_ROOT, "perennial/src/index.ts");
+const VALUES = path.join(TS_ROOT, "perennial/src/api/values.ts");
 
 // Engine tuning: the check compared 1,163 texts when this value was set. The margin lets a few public names go
 // without a change here; a check that compares nothing, or only a part of the client, fails.
@@ -54,7 +54,7 @@ describe("doc texts of the client", () => {
     assert.ok(compared >= MINIMUM_COMPARED_TEXTS, `only ${compared} texts were compared`);
   });
 
-  it("every public name of horsies/sets carries the text of the spec", { timeout: TEST_LIMIT_MS }, () => {
+  it("every public name of perennial-engine/sets carries the text of the spec", { timeout: TEST_LIMIT_MS }, () => {
     const specSets = docTexts(ts, path.join(path.dirname(SPEC_ENTRY), "sets.d.ts"), OPTIONS);
     const { compared, differences } = compareDocTexts(specSets, docTexts(ts, path.join(path.dirname(CLIENT_ENTRY), "sets.ts"), OPTIONS));
     assert.deepEqual(differences.map((item) => `${item.name}: ${item.what}`), []);

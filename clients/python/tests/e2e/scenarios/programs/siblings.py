@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -44,7 +44,7 @@ ISOLATED_PROCESSES: Final = 1
 SEATS_PER_SHARED_PROCESS: Final = 8
 """Room for the step that holds the turn at its gate and for the wake-ups of the graph and of its three child runs."""
 TURNS_LIMIT_NAME: Final = 'grf02_turns'
-TURNS: Final = horsies.RunLimit(TURNS_LIMIT_NAME, initial_max_open=1, when_full=horsies.WhenFull.WAIT)
+TURNS: Final = perennial.RunLimit(TURNS_LIMIT_NAME, initial_max_open=1, when_full=perennial.WhenFull.WAIT)
 
 DECLARED: Final = (
     'flow_first', 'task_first', 'joined', 'timer', 'graph_middle', 'signal', 'task_last', 'flow_last',
@@ -54,9 +54,9 @@ LIMITED: Final = ('flow_first', 'task_first', 'graph_middle', 'task_last', 'flow
 """The siblings that make a run, in the order of their declaration: each asks for the place of `grf02_turns`."""
 
 
-@horsies.signal('grf02_go', buffer_limit=1)
+@perennial.signal('grf02_go', buffer_limit=1)
 @dataclass(frozen=True)
-class Go(horsies.Signal):
+class Go(perennial.Signal):
     note: str
 
 
@@ -72,17 +72,17 @@ class Turn:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    open_gate: horsies.Task[SiblingsIn, SiblingsIn, Any]
-    take_turn: horsies.Task[Turn, Turn, Any]
-    hold_turn: horsies.Task[Turn, Turn, Any]
-    turn_flow: horsies.DurableFunction[Turn, Turn, Any]
-    turn_graph: horsies.Graph[Turn, Turn]
-    siblings: horsies.Graph[SiblingsIn, Turn]
+    definitions: perennial.Definitions
+    open_gate: perennial.Task[SiblingsIn, SiblingsIn, Any]
+    take_turn: perennial.Task[Turn, Turn, Any]
+    hold_turn: perennial.Task[Turn, Turn, Any]
+    turn_flow: perennial.DurableFunction[Turn, Turn, Any]
+    turn_graph: perennial.Graph[Turn, Turn]
+    siblings: perennial.Graph[SiblingsIn, Turn]
 
     def definition_of(
         self, node: str
-    ) -> horsies.Task[Turn, Turn, Any] | horsies.DurableFunction[Turn, Turn, Any] | horsies.Graph[Turn, Turn]:
+    ) -> perennial.Task[Turn, Turn, Any] | perennial.DurableFunction[Turn, Turn, Any] | perennial.Graph[Turn, Turn]:
         """The definition of the run that the sibling `node` makes."""
         match node:
             case 'task_first' | 'task_last':
@@ -99,53 +99,53 @@ class Program:
 def program() -> Program:
     execution = Mode.SHARED_ASYNC.execution
 
-    @horsies.task('grf02_open_gate', execution=execution, timeout=GATED_BODY_TIMEOUT)
-    async def open_gate(attempt: horsies.AsyncAttempt, value: SiblingsIn) -> horsies.TaskResult[SiblingsIn]:
+    @perennial.task('grf02_open_gate', execution=execution, timeout=GATED_BODY_TIMEOUT)
+    async def open_gate(attempt: perennial.AsyncAttempt, value: SiblingsIn) -> perennial.TaskResult[SiblingsIn]:
         await ledger.record_start_async('gate', value.label, facts_of(attempt))
         closed = await ledger.wait_gate_async(READY_GATE)
         if closed is not None:
             raise RuntimeError(f'the gate {closed.gate} was never opened')
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
-    @horsies.task('grf02_take_turn', execution=execution, timeout=BODY_TIMEOUT, run_limit=TURNS)
-    async def take_turn(attempt: horsies.AsyncAttempt, value: Turn) -> horsies.TaskResult[Turn]:
+    @perennial.task('grf02_take_turn', execution=execution, timeout=BODY_TIMEOUT, run_limit=TURNS)
+    async def take_turn(attempt: perennial.AsyncAttempt, value: Turn) -> perennial.TaskResult[Turn]:
         await ledger.record_start_async('turn', value.node, facts_of(attempt))
         await ledger.apply_effect_async('turn', value.node, facts_of(attempt))
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
-    @horsies.task('grf02_hold_turn', execution=execution, timeout=GATED_BODY_TIMEOUT)
-    async def hold_turn(attempt: horsies.AsyncAttempt, value: Turn) -> horsies.TaskResult[Turn]:
+    @perennial.task('grf02_hold_turn', execution=execution, timeout=GATED_BODY_TIMEOUT)
+    async def hold_turn(attempt: perennial.AsyncAttempt, value: Turn) -> perennial.TaskResult[Turn]:
         await ledger.record_start_async('turn', value.node, facts_of(attempt))
         closed = await ledger.wait_gate_async(TURNS_GATE)
         if closed is not None:
             raise RuntimeError(f'{value.node}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('turn', value.node, facts_of(attempt))
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'grf02_turn_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, run_limit=TURNS
     )
-    async def turn_flow(ctx: horsies.AsyncWorkflowContext, value: Turn) -> horsies.WorkflowResult[Turn]:
+    async def turn_flow(ctx: perennial.AsyncWorkflowContext, value: Turn) -> perennial.WorkflowResult[Turn]:
         match await ctx.run_step(hold_turn, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.graph(
+    @perennial.graph(
         'grf02_turn_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, run_limit=TURNS,
         check_inputs=(Turn(node='check'),),
     )
-    def turn_graph(g: horsies.GraphBuilder, value: Turn) -> horsies.GraphEnd[Turn]:
+    def turn_graph(g: perennial.GraphBuilder, value: Turn) -> perennial.GraphEnd[Turn]:
         held = g.task('held', hold_turn, value)
-        return g.end(output=held, completes_when=horsies.AllOf(held))
+        return g.end(output=held, completes_when=perennial.AllOf(held))
 
-    @horsies.graph(
+    @perennial.graph(
         'grf02_siblings', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,),
         check_inputs=(SiblingsIn(label='check'),),
     )
-    def siblings(g: horsies.GraphBuilder, value: SiblingsIn) -> horsies.GraphEnd[Turn]:
-        ready = horsies.AllOf(g.task('gate', open_gate, value))
+    def siblings(g: perennial.GraphBuilder, value: SiblingsIn) -> perennial.GraphEnd[Turn]:
+        ready = perennial.AllOf(g.task('gate', open_gate, value))
         flow_first = g.child('flow_first', turn_flow, Turn(node='flow_first'), waits_for=ready)
         task_first = g.task('task_first', take_turn, Turn(node='task_first'), waits_for=ready)
         joined = g.join('joined', ready)
@@ -156,12 +156,12 @@ def program() -> Program:
         flow_last = g.child('flow_last', turn_flow, Turn(node='flow_last'), waits_for=ready)
         return g.end(
             output=flow_last,
-            completes_when=horsies.AllOf(
+            completes_when=perennial.AllOf(
                 flow_first, task_first, joined, timer, graph_middle, signal, task_last, flow_last
             ),
         )
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(open_gate, take_turn, hold_turn), workflows=(turn_flow, turn_graph, siblings)
     )
     return Program(
@@ -170,7 +170,7 @@ def program() -> Program:
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == f'app_{Mode.SHARED_ASYNC.value}':
         worker = mixed_worker('grf02-siblings', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
         return worker_app(program().definitions, worker)

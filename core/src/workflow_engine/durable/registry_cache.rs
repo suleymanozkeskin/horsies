@@ -31,7 +31,7 @@ use crate::operations::wire::families::sends::values::{RetentionDays, RetentionW
 
 static LOOKUP_PERIOD_CLASS: TypedStatement = TypedStatement::new(
     "durable_cache_lookup_period_class",
-    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
      WHERE family = $1 AND kind = $2 AND period_days = $3",
     &[
         ParameterType::Int2,
@@ -42,22 +42,22 @@ static LOOKUP_PERIOD_CLASS: TypedStatement = TypedStatement::new(
 
 static LOOKUP_FOREVER_CLASS: TypedStatement = TypedStatement::new(
     "durable_cache_lookup_forever_class",
-    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
      WHERE family = $1 AND kind = $2",
     &[ParameterType::Int2, ParameterType::Int2],
 );
 
 static LOOKUP_TASK_DEFAULT_CLASS: TypedStatement = TypedStatement::new(
     "durable_cache_lookup_task_default_class",
-    "SELECT kind, retention_class_id FROM horsies.horsies_task_names WHERE name = $1",
+    "SELECT kind, retention_class_id FROM perennial.perennial_task_names WHERE name = $1",
     &[ParameterType::Text],
 );
 
 static LOOKUP_WORKFLOW_VERSION_CLASS: TypedStatement = TypedStatement::new(
     "durable_cache_lookup_wf_version_class",
     "SELECT v.retention_class_id \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_versions v \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = v.workflow_id \
      WHERE wf.name = $1 AND v.version = $2",
     &[ParameterType::Text, ParameterType::Int2],
 );
@@ -65,8 +65,8 @@ static LOOKUP_WORKFLOW_VERSION_CLASS: TypedStatement = TypedStatement::new(
 static LOOKUP_WORKFLOW_LATEST_CLASS: TypedStatement = TypedStatement::new(
     "durable_cache_lookup_wf_latest_class",
     "SELECT v.retention_class_id \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_versions v \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = v.workflow_id \
      WHERE wf.name = $1 \
      ORDER BY v.version DESC LIMIT 1",
     &[ParameterType::Text],
@@ -74,7 +74,7 @@ static LOOKUP_WORKFLOW_LATEST_CLASS: TypedStatement = TypedStatement::new(
 
 static LOOKUP_CLASS_BY_ID: TypedStatement = TypedStatement::new(
     "durable_cache_lookup_class_by_id",
-    "SELECT family, kind, period_days FROM horsies.horsies_retention_classes \
+    "SELECT family, kind, period_days FROM perennial.perennial_retention_classes \
      WHERE retention_class_id = $1",
     &[ParameterType::Int2],
 );
@@ -82,8 +82,8 @@ static LOOKUP_CLASS_BY_ID: TypedStatement = TypedStatement::new(
 static LOOKUP_TASK_VALUE_NAME: TypedStatement = TypedStatement::new(
     "durable_cache_lookup_task_value_name",
     "SELECT vn.value_name_id \
-     FROM horsies.horsies_value_names vn \
-     JOIN horsies.horsies_task_names t ON t.task_name_id = vn.task_name_id \
+     FROM perennial.perennial_value_names vn \
+     JOIN perennial.perennial_task_names t ON t.task_name_id = vn.task_name_id \
      WHERE vn.owner_kind = 1 AND t.name = $1 AND vn.name = $2",
     &[ParameterType::Text, ParameterType::Text],
 );
@@ -91,8 +91,8 @@ static LOOKUP_TASK_VALUE_NAME: TypedStatement = TypedStatement::new(
 static LOOKUP_WORKFLOW_VALUE_NAME: TypedStatement = TypedStatement::new(
     "durable_cache_lookup_workflow_value_name",
     "SELECT vn.value_name_id \
-     FROM horsies.horsies_value_names vn \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = vn.workflow_id \
+     FROM perennial.perennial_value_names vn \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = vn.workflow_id \
      WHERE vn.owner_kind = 2 AND wf.name = $1 AND vn.name = $2",
     &[ParameterType::Text, ParameterType::Text],
 );

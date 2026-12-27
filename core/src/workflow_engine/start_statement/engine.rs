@@ -69,8 +69,8 @@ static REPLAYED_OWN_START_OUTCOME: TypedStatement = TypedStatement::new(
     "SELECT w.workflow_version_id, wv.version, w.form, w.deadline, \
             w.answer_due_at, w.answer_route_id, w.run_limit_id, \
             w.answer_limit_kind, w.answer_limit_wait_seq, w.answer_limit_arrives_at \
-     FROM horsies.horsies_workflow_runs w \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+     FROM perennial.perennial_workflow_runs w \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
      WHERE w.id = $1 AND w.retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
@@ -641,7 +641,7 @@ impl EngineRun {
                     "workflow run {}, which its key names,",
                     item.workflow_run_id
                 ),
-                "horsies_workflow_runs",
+                "perennial_workflow_runs",
             )
             .into());
         };
@@ -918,7 +918,7 @@ impl EngineRun {
         limit_key_digest: Uuid,
     ) -> StartWorkflowError {
         // The version row names the limit of every limited workflow (foreign
-        // key to `horsies_run_limits`, whose name is NOT NULL).
+        // key to `perennial_run_limits`, whose name is NOT NULL).
         let Some(limit_name) = meta.run_limit_name.clone() else {
             let limit = format!(
                 "run limit {run_limit_id} of workflow start item {}",

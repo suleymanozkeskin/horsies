@@ -19,7 +19,7 @@ from typing import Any, Final
 
 import psycopg
 
-import horsies
+import perennial
 from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
@@ -107,14 +107,14 @@ class Report:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    open_survey: horsies.Task[SurveyIn, Opened, Any]
-    list_sites: horsies.Task[Region, Sites, Any]
-    visit_site: horsies.Task[SiteRef, Visited, Any]
-    file_report: horsies.Task[ReportIn, Report, Any]
-    survey: horsies.Graph[SurveyIn, Report]
-    visit_sites: horsies.Graph[VisitsIn, Report]
-    report_sites: horsies.DurableFunction[ReportIn, Report, Any]
+    definitions: perennial.Definitions
+    open_survey: perennial.Task[SurveyIn, Opened, Any]
+    list_sites: perennial.Task[Region, Sites, Any]
+    visit_site: perennial.Task[SiteRef, Visited, Any]
+    file_report: perennial.Task[ReportIn, Report, Any]
+    survey: perennial.Graph[SurveyIn, Report]
+    visit_sites: perennial.Graph[VisitsIn, Report]
+    report_sites: perennial.DurableFunction[ReportIn, Report, Any]
 
 
 def install_sites(url: str) -> None:
@@ -141,77 +141,77 @@ async def _read_sites(region: str) -> tuple[str, ...]:
 def program() -> Program:
     execution = Mode.SHARED_ASYNC.execution
 
-    @horsies.task('cmp02_list_sites', execution=execution, timeout=GATED_BODY_TIMEOUT)
-    async def list_sites(attempt: horsies.AsyncAttempt, value: Region) -> horsies.TaskResult[Sites]:
+    @perennial.task('cmp02_list_sites', execution=execution, timeout=GATED_BODY_TIMEOUT)
+    async def list_sites(attempt: perennial.AsyncAttempt, value: Region) -> perennial.TaskResult[Sites]:
         key = f'{value.survey_id}:{value.name}'
         await ledger.record_start_async('list_sites', key, facts_of(attempt))
         closed = await ledger.wait_gate_async(SITES_GATE)
         if closed is not None:
             raise RuntimeError(f'list_sites {key}: the gate {closed.gate} was never opened')
-        return horsies.Ok(Sites(names=await _read_sites(value.name)))
+        return perennial.Ok(Sites(names=await _read_sites(value.name)))
 
-    @horsies.task('cmp02_visit_site', execution=execution, timeout=BODY_TIMEOUT)
-    async def visit_site(attempt: horsies.AsyncAttempt, value: SiteRef) -> horsies.TaskResult[Visited]:
+    @perennial.task('cmp02_visit_site', execution=execution, timeout=BODY_TIMEOUT)
+    async def visit_site(attempt: perennial.AsyncAttempt, value: SiteRef) -> perennial.TaskResult[Visited]:
         key = f'{value.survey_id}:{value.site}'
         await ledger.record_start_async('visit_site', key, facts_of(attempt))
         await ledger.apply_effect_async('visit_site', key, facts_of(attempt))
-        return horsies.Ok(Visited(site=value.site))
+        return perennial.Ok(Visited(site=value.site))
 
-    @horsies.task('cmp02_file_report', execution=execution, timeout=BODY_TIMEOUT)
-    async def file_report(attempt: horsies.AsyncAttempt, value: ReportIn) -> horsies.TaskResult[Report]:
+    @perennial.task('cmp02_file_report', execution=execution, timeout=BODY_TIMEOUT)
+    async def file_report(attempt: perennial.AsyncAttempt, value: ReportIn) -> perennial.TaskResult[Report]:
         await ledger.record_start_async('file_report', value.survey_id, facts_of(attempt))
         await ledger.apply_effect_async('file_report', value.survey_id, facts_of(attempt))
         read_here = Lineage(origin=repr(attempt.origin), root_origin=repr(attempt.root_origin))
-        return horsies.Ok(Report(sites=value.sites.names, read_by=(*value.read_by, read_here)))
+        return perennial.Ok(Report(sites=value.sites.names, read_by=(*value.read_by, read_here)))
 
-    @horsies.durable_function('cmp02_report_sites', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def report_sites(ctx: horsies.AsyncWorkflowContext, value: ReportIn) -> horsies.WorkflowResult[Report]:
+    @perennial.durable_function('cmp02_report_sites', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def report_sites(ctx: perennial.AsyncWorkflowContext, value: ReportIn) -> perennial.WorkflowResult[Report]:
         read_here = Lineage(origin=repr(ctx.origin()), root_origin=repr(ctx.root_origin()))
         filed = await ctx.run_step(
             file_report, ReportIn(survey_id=value.survey_id, sites=value.sites, read_by=(*value.read_by, read_here))
         )
         match filed:
-            case horsies.Completed(report):
-                return horsies.Ok(report)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(report):
+                return perennial.Ok(report)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp02_visit_sites', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(VisitsIn(survey_id='check', visit=Sites(names=('a',)), report=Sites(names=('b',))),),
     )
-    def visit_sites(g: horsies.GraphBuilder, value: VisitsIn) -> horsies.GraphEnd[Report]:
+    def visit_sites(g: perennial.GraphBuilder, value: VisitsIn) -> perennial.GraphEnd[Report]:
         visits = [
             g.task(f'visit_{site}', visit_site, SiteRef(survey_id=value.survey_id, site=site)) for site in value.visit.names
         ]
         read_here = Lineage(origin=repr(g.origin()), root_origin=repr(g.root_origin()))
         report = g.child(
             'report', report_sites, ReportIn(survey_id=value.survey_id, sites=value.report, read_by=(read_here,)),
-            waits_for=horsies.AllOf(*visits),
+            waits_for=perennial.AllOf(*visits),
         )
-        return g.end(output=report, completes_when=horsies.AllOf(report))
+        return g.end(output=report, completes_when=perennial.AllOf(report))
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp02_survey', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(SurveyIn(survey_id='check'),),
     )
-    def survey(g: horsies.GraphBuilder, value: SurveyIn) -> horsies.GraphEnd[Report]:
+    def survey(g: perennial.GraphBuilder, value: SurveyIn) -> perennial.GraphEnd[Report]:
         north = g.task('north', list_sites, Region(survey_id=value.survey_id, name='north'))
         south = g.task('south', list_sites, Region(survey_id=value.survey_id, name='south'))
         visits = g.child(
             'visits', visit_sites, VisitsIn(survey_id=value.survey_id, visit=north.value(), report=south.value()),
-            waits_for=horsies.AllOf(north, south),
+            waits_for=perennial.AllOf(north, south),
         )
-        return g.end(output=visits, completes_when=horsies.AllOf(visits))
+        return g.end(output=visits, completes_when=perennial.AllOf(visits))
 
-    @horsies.task('cmp02_open_survey', execution=execution, timeout=BODY_TIMEOUT)
-    async def open_survey(attempt: horsies.AsyncAttempt, value: SurveyIn) -> horsies.TaskResult[Opened]:
+    @perennial.task('cmp02_open_survey', execution=execution, timeout=BODY_TIMEOUT)
+    async def open_survey(attempt: perennial.AsyncAttempt, value: SurveyIn) -> perennial.TaskResult[Opened]:
         started = await attempt.app.start(survey, value)
-        if not isinstance(started, horsies.Started):
+        if not isinstance(started, perennial.Started):
             raise RuntimeError(f'open_survey {value.survey_id}: the survey did not start: {started!r}')
-        return horsies.Ok(Opened(survey_run=started.run.id.to_text()))
+        return perennial.Ok(Opened(survey_run=started.run.id.to_text()))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(open_survey, list_sites, visit_site, file_report), workflows=(survey, visit_sites, report_sites)
     )
     return Program(
@@ -220,7 +220,7 @@ def program() -> Program:
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == f'app_{Mode.SHARED_ASYNC.value}':
         worker = mixed_worker('cmp02-survey', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
         return worker_app(program().definitions, worker)

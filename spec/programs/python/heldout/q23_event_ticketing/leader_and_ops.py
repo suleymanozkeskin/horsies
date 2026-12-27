@@ -1,15 +1,15 @@
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AlreadyInTargetState,
     AlreadyRerun,
     AlreadySent,
     AlreadyStarted,
     Applied,
     AsyncAttempt,
-    AsyncHorsies,
+    AsyncPerennial,
     AttemptEnded,
-    AttemptEndedByHorsies,
+    AttemptEndedByEngine,
     BatchSent,
     BatchStarted,
     BuiltInCode,
@@ -97,7 +97,7 @@ MAX_STEPS = 100
 
 
 async def start_release_leader(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     batch: ReleaseBatchInput,
 ) -> ReleaseLeaderStart:
     key = Once(f"release:{batch.event_id}:{batch.release_wave_id}", keep=LEADER_KEY_KEEP)
@@ -115,7 +115,7 @@ async def start_release_leader(
 
 
 async def pause_sales_queue(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     *,
     reason: str,
 ) -> CommandRepeatOutcome:
@@ -134,7 +134,7 @@ async def pause_sales_queue(
 
 
 async def repeat_saved_lost_write(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     saved_lost_token: str,
 ) -> CommandRepeatOutcome:
     """Repeats a saved write. The answer is that of the first call if it committed; a write with a key can also answer the
@@ -310,7 +310,7 @@ async def test_lost_reply_and_leader_fencing_recovery(test_db_url: str) -> None:
             case Found(attempts):
                 assert len(attempts) >= 2
                 match attempts[0]:
-                    case AttemptEnded(end=AttemptEndedByHorsies(code=code, ended_by=ended_by)):
+                    case AttemptEnded(end=AttemptEndedByEngine(code=code, ended_by=ended_by)):
                         assert code is BuiltInCode.ATTEMPT_LOST_WITH_WORKER
                         assert ended_by is EndedBy.RECOVERY
                     case first_end:

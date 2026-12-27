@@ -19,8 +19,8 @@ import {
   TaskRunRef,
   TestRuntime,
   WorkflowRunId,
-} from "../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
+} from "../../perennial/src/index.ts";
+import { getAddon, unwrapSync } from "../../perennial/src/engine/bridge.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const SIGNAL = defineSignal({ name: "ref_resume", payload: h.object({ note: h.string() }), bufferLimit: 4 });
@@ -174,7 +174,7 @@ describe("a run ref made from an id alone carries no made-up name or version", (
         assert.equal(wfRerun.kind, "RERUN", JSON.stringify(wfRerun));
         assert.equal(taskRerun.kind, "RERUN", JSON.stringify(taskRerun));
 
-        // Inside caller transaction on horsies db (unkeyed inline + keyed held).
+        // Inside caller transaction on Perennial db (unkeyed inline + keyed held).
         await pg.query("BEGIN");
 
         const txWf = await rt.app.inTransaction(pg, (tx) => tx.now.rerun(wfById, { reason: "tx-wf" }));

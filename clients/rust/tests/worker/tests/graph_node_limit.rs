@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec,
     NoError, Retention, RunDeadline, Task, TaskSpec, check,
 };
@@ -10,7 +10,7 @@ use horsies::{
 const GRAPH_NODE_LIMIT: usize = 10_000;
 
 struct LimitStep;
-#[horsies::task]
+#[perennial::task]
 impl Task for LimitStep {
     const NAME: &'static str = "rust_graph_node_limit_step";
     type Input = i64;
@@ -25,7 +25,7 @@ impl Task for LimitStep {
 }
 
 struct TooManyNodesGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for TooManyNodesGraph {
     const NAME: &'static str = "rust_graph_over_node_limit";
     const VERSION: u16 = 1;
@@ -53,7 +53,7 @@ fn more_nodes_than_the_limit_are_refused() {
     assert!(
         err.problems
             .iter()
-            .any(|p| p.code == horsies::CheckProblemCode::GraphTooManyNodes),
+            .any(|p| p.code == perennial::CheckProblemCode::GraphTooManyNodes),
         "expected GRAPH_TOO_MANY_NODES, got {err:?}"
     );
 }

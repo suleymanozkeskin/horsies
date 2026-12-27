@@ -52,7 +52,7 @@ use crate::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadli
 static ADMIT_RANGES_OF_RUNS: TypedStatement = TypedStatement::new(
     "call_ranges_admit_ranges_of_runs",
     concat!(
-        "SELECT horsies.horsies_id_range_admit(coalesce(array_agg(p.range_id), '{}')) AS not_open \
+        "SELECT perennial.perennial_id_range_admit(coalesce(array_agg(p.range_id), '{}')) AS not_open \
      FROM unnest($1::smallint[], $2::uuid[]) AS run(retention_class_id, run_id) \
      JOIN ",
         range_of_id!("run.retention_class_id", "run.run_id"),
@@ -68,12 +68,12 @@ static OPEN_CLOSED_RANGES: TypedStatement = TypedStatement::new(
     "call_ranges_open_closed_ranges",
     "WITH closed AS MATERIALIZED ( \
          SELECT p.range_id \
-         FROM horsies.horsies_partition_ranges p \
+         FROM perennial.perennial_partition_ranges p \
          WHERE p.range_id = ANY($1::integer[]) AND p.state = 2 AND p.purged_at IS NULL \
          ORDER BY p.range_id \
          FOR UPDATE \
      ) \
-     UPDATE horsies.horsies_partition_ranges p \
+     UPDATE perennial.perennial_partition_ranges p \
      SET state = 1, closed_at = NULL \
      FROM closed \
      WHERE p.range_id = closed.range_id \

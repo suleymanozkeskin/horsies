@@ -14,23 +14,23 @@ from datetime import timedelta
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e import call_kind_apps as apps
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
 from tests.extension.test_extension_bridge_invariants import _run_py
 from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 
 PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
-UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
+UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/perennial_closed?connect_timeout=1'
 LOCATOR = 'tests.e2e.call_kind_apps:cck_app'
 BAD_PRIORITY_LOCATOR = 'tests.e2e.call_kind_apps:cck_bad_priority_app'
 
 
-async def _until_visible(app: horsies.AsyncHorsies, *, seconds: float = 30) -> None:
+async def _until_visible(app: perennial.AsyncPerennial, *, seconds: float = 30) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         health = await app.ops.health()
-        if isinstance(health, horsies.Found) and len(health.value.workers) >= 1:
+        if isinstance(health, perennial.Found) and len(health.value.workers) >= 1:
             await asyncio.sleep(1.0)
             return
         await asyncio.sleep(0.2)
@@ -38,15 +38,15 @@ async def _until_visible(app: horsies.AsyncHorsies, *, seconds: float = 30) -> N
 
 
 async def _sent[In, T, E](
-    app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], value: In
-) -> horsies.TaskRunRef[In, T, E]:
+    app: perennial.AsyncPerennial, task: perennial.Task[In, T, E], value: In
+) -> perennial.TaskRunRef[In, T, E]:
     deadline = time.monotonic() + 20
     while True:
         sent = await app.send(task, value)
-        if isinstance(sent, horsies.Sent):
+        if isinstance(sent, perennial.Sent):
             return sent.run
         reason = sent.reason
-        opening = isinstance(reason, horsies.TransientError) and reason.code is horsies.TransientCode.ID_RANGE_NOT_OPEN
+        opening = isinstance(reason, perennial.TransientError) and reason.code is perennial.TransientCode.ID_RANGE_NOT_OPEN
         assert opening and time.monotonic() < deadline, sent
         await asyncio.sleep(0.2)
 
@@ -54,17 +54,17 @@ async def _sent[In, T, E](
 _CANCEL_SCRIPT = """
 import asyncio, time
 from datetime import timedelta
-import horsies
+import perennial
 from tests.e2e import call_kind_apps as apps
 
 async def main():
-    created = horsies.AsyncHorsies.create(apps.CCK_DEFS, database=horsies.Database(url={url!r}))
-    assert isinstance(created, horsies.Ok), created
+    created = perennial.AsyncPerennial.create(apps.CCK_DEFS, database=perennial.Database(url={url!r}))
+    assert isinstance(created, perennial.Ok), created
     app = created.value
     deadline = time.monotonic() + 20
     while True:
         sent = await app.send(apps.hold, 4.0)
-        if isinstance(sent, horsies.Sent):
+        if isinstance(sent, perennial.Sent):
             break
         assert time.monotonic() < deadline, sent
         await asyncio.sleep(0.2)
@@ -82,7 +82,7 @@ async def main():
         except asyncio.CancelledError:
             pass
     print('READS_CANCELLED_IN', round(time.monotonic() - started, 2), flush=True)
-    key = horsies.Once('cck-cancelled-write', keep=timedelta(minutes=5))
+    key = perennial.Once('cck-cancelled-write', keep=timedelta(minutes=5))
     write = asyncio.create_task(app.send_keyed(apps.quick_highest, 40, key=key))
     await asyncio.sleep(0)
     write.cancel()
@@ -93,7 +93,7 @@ async def main():
     keyed = None
     for _ in range(100):
         found = await app.run_for_key(apps.quick_highest, 'cck-cancelled-write')
-        if isinstance(found, horsies.Found):
+        if isinstance(found, perennial.Found):
             keyed = found.value.run
             break
         await asyncio.sleep(0.2)
@@ -129,10 +129,10 @@ async def test_on_a_live_worker_a_cancelled_wait_is_dropped_and_a_cancelled_keye
     assert 'in flight' not in proc.stderr, proc.stderr
 
 
-def _subject_of(outcome: object) -> horsies.ReasonSubject:  # SAFETY: the outcome of any call of the app, each call with its own outcome type
+def _subject_of(outcome: object) -> perennial.ReasonSubject:  # SAFETY: the outcome of any call of the app, each call with its own outcome type
     reason = getattr(outcome, 'reason', None)
-    assert isinstance(reason, horsies.TransientError), outcome
-    assert reason.code is horsies.TransientCode.DATABASE_UNREACHABLE, outcome
+    assert isinstance(reason, perennial.TransientError), outcome
+    assert reason.code is perennial.TransientCode.DATABASE_UNREACHABLE, outcome
     return reason.subject
 
 
@@ -146,17 +146,17 @@ async def test_on_a_live_worker_the_calls_of_an_app_whose_database_does_not_answ
             await _until_visible(live)
             run = await _sent(live, apps.quick_lowest, 6)
             end = await live.wait(run, max_wait=timedelta(seconds=30))
-            assert isinstance(end, horsies.Completed) and end.value == 7, end
-            created = horsies.AsyncHorsies.create(
-                apps.CCK_DEFS, database=horsies.Database(url=UNREACHABLE_URL), give_up_after=CLOSED_PORT_GIVE_UP
+            assert isinstance(end, perennial.Completed) and end.value == 7, end
+            created = perennial.AsyncPerennial.create(
+                apps.CCK_DEFS, database=perennial.Database(url=UNREACHABLE_URL), give_up_after=CLOSED_PORT_GIVE_UP
             )
-            assert isinstance(created, horsies.Ok), created
+            assert isinstance(created, perennial.Ok), created
             async with created.value as dark:
                 answers = {
                     'state': await dark.state(run),
                     'attempts': await dark.attempts(run),
                     'wait': await dark.wait(run, max_wait=timedelta(seconds=2)),
-                    'cancel': await dark.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='x'),
+                    'cancel': await dark.cancel(run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='x'),
                     'rerun': await dark.rerun(run, reason='again'),
                     'send': await dark.send(apps.quick_highest, 1),
                     'queue_state': await dark.queues.state('cck_lowest'),
@@ -166,11 +166,11 @@ async def test_on_a_live_worker_the_calls_of_an_app_whose_database_does_not_answ
     for name in ('state', 'attempts', 'wait', 'cancel', 'rerun'):
         assert _subject_of(answers[name]).target == run.id, (name, answers[name])
     named = _subject_of(answers['send']).target
-    assert named == horsies.NamedTarget(horsies.NameKind.TASK, 'cck_quick_highest'), named
+    assert named == perennial.NamedTarget(perennial.NameKind.TASK, 'cck_quick_highest'), named
     for name in ('queue_state', 'queue_pause'):
         target = _subject_of(answers[name]).target
-        assert target == horsies.NamedTarget(horsies.NameKind.QUEUE, 'cck_lowest'), (name, target)
-    assert isinstance(after, horsies.Found), after
+        assert target == perennial.NamedTarget(perennial.NameKind.QUEUE, 'cck_lowest'), (name, target)
+    assert isinstance(after, perennial.Found), after
 
 
 @pytest.mark.e2e
@@ -180,28 +180,28 @@ async def test_a_queue_priority_outside_1_to_100_is_one_problem_with_and_without
     db_url: str, priority: int
 ) -> None:
     definitions = apps.definitions_with_queue_priority(priority)
-    producer_only = horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=UNREACHABLE_URL))
-    with_worker = horsies.AsyncHorsies.create(
+    producer_only = perennial.AsyncPerennial.create(definitions, database=perennial.Database(url=UNREACHABLE_URL))
+    with_worker = perennial.AsyncPerennial.create(
         definitions,
-        database=horsies.Database(url=UNREACHABLE_URL),
-        worker=horsies.Worker('cck-refused', isolated=horsies.IsolatedProcesses(count=1)),
+        database=perennial.Database(url=UNREACHABLE_URL),
+        worker=perennial.Worker('cck-refused', isolated=perennial.IsolatedProcesses(count=1)),
     )
     # The check of the core owns the bound of a priority of any width (spec: 1..100); a worker serves the queues of the
     # definitions and holds no copy of a priority, so the cause is one problem of the queue with or without a worker.
     queue_problem = (
-        horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+        perennial.CheckProblemCode.VALUE_OUT_OF_BOUND,
         'queue cck_probe',
         f'`priority` is {priority}; the bound is 1..=100',
     )
     for created in (producer_only, with_worker):
-        assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+        assert isinstance(created, perennial.Err) and isinstance(created.error, perennial.InvalidConfig), created
         problems = created.error.problems
         assert [(p.code, p.subject.text, p.detail) for p in problems] == [queue_problem], problems
-    env = dict(os.environ, DATABASE_URL=db_url, HORSIES_APP_LOCATOR=BAD_PRIORITY_LOCATOR, CCK_PRIORITY=str(priority))
+    env = dict(os.environ, DATABASE_URL=db_url, PERENNIAL_APP_LOCATOR=BAD_PRIORITY_LOCATOR, CCK_PRIORITY=str(priority))
     env['PYTHONPATH'] = str(PY_ROOT)
     refused = await asyncio.to_thread(
         subprocess.run,
-        [sys.executable, '-m', 'horsies.core.cli', 'worker', BAD_PRIORITY_LOCATOR],
+        [sys.executable, '-m', 'perennial.core.cli', 'worker', BAD_PRIORITY_LOCATOR],
         cwd=str(PY_ROOT),
         env=env,
         capture_output=True,

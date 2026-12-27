@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -58,7 +58,7 @@ function expectedStepKinds(options: SupervisorOptions): H.StepKind[] {
 }
 
 async function checkCancelledByReads(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   cause: H.CancelCause,
 ): Promise<void> {
@@ -87,14 +87,14 @@ async function checkCancelledByReads(
 }
 
 async function countEvents<K extends H.WorkflowRunEvent["kind"]>(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   kind: K,
 ): Promise<number> {
   return invariants.eventsOf(await invariants.history(app, run), kind).length;
 }
 
-async function waitForCheckpoint(app: H.Horsies, url: string, root: invariants.AnyWorkflowRunRef): Promise<void> {
+async function waitForCheckpoint(app: H.Perennial, url: string, root: invariants.AnyWorkflowRunRef): Promise<void> {
   await harness.waitUntil(
     async () => {
       if ((await ledger.bodyStarts(url, "checkpoint")).some((start) => start.key === LABEL)) {
@@ -114,7 +114,7 @@ async function waitForCheckpoint(app: H.Horsies, url: string, root: invariants.A
 }
 
 async function waitForStarts(
-  app: H.Horsies,
+  app: H.Perennial,
   root: invariants.AnyWorkflowRunRef,
   url: string,
   body: string,
@@ -530,9 +530,9 @@ describe("CTL-06 a fleet supervisor commands other runs through recorded calls",
         await waitForCheckpoint(app, url, root);
         await helpers.waitBodyKeys(url, "hold", [LISTENER]);
         // The end request is the only signal that is written from here on.
-        await whileWritesWait(url, "horsies_workflow_run_signals", async (holderPid) => {
+        await whileWritesWait(url, "perennial_workflow_run_signals", async (holderPid) => {
           await ledger.openGate(url, `checkpoint:${LABEL}`);
-          await endWaitingSession(url, { statement: "horsies_workflow_run_signals", behind: holderPid });
+          await endWaitingSession(url, { statement: "perennial_workflow_run_signals", behind: holderPid });
         });
 
         const end = await helpers.waitForEnd(app, root, { bound: harness.STEP_BOUND });

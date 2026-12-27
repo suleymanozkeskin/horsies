@@ -19,8 +19,8 @@ import {
   Queue,
   Retention,
   Retry,
-} from "../../horsies/src/index.ts";
-import type { JsonValue } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { JsonValue } from "../../perennial/src/index.ts";
 
 export const ALL_KINDS = h.object({
   safe: h.int(),

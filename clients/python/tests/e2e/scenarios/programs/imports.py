@@ -18,7 +18,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
@@ -47,9 +47,9 @@ class Imported:
     label: str
 
 
-@horsies.signal('sig05_nudge', buffer_limit=4)
+@perennial.signal('sig05_nudge', buffer_limit=4)
 @dataclass(frozen=True)
-class Nudge(horsies.Signal):
+class Nudge(perennial.Signal):
     note: str
 
 
@@ -65,16 +65,16 @@ def child_label(job: str, role: str) -> str:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    import_job: horsies.DurableFunction[ImportIn, Imported, Any]
-    child_durable: horsies.DurableFunction[Label, Done, Any]
-    child_graph: horsies.Graph[Label, Done]
-    child_step: horsies.Task[Label, Done, Any]
-    flush: horsies.Task[Label, Done, Any]
-    signal_child: horsies.DurableFunction[Label, ChildSignalOut, Any]
-    signal_parent: horsies.DurableFunction[Label, ChildSignalOut, Any]
+    definitions: perennial.Definitions
+    import_job: perennial.DurableFunction[ImportIn, Imported, Any]
+    child_durable: perennial.DurableFunction[Label, Done, Any]
+    child_graph: perennial.Graph[Label, Done]
+    child_step: perennial.Task[Label, Done, Any]
+    flush: perennial.Task[Label, Done, Any]
+    signal_child: perennial.DurableFunction[Label, ChildSignalOut, Any]
+    signal_parent: perennial.DurableFunction[Label, ChildSignalOut, Any]
 
-    def child_definition(self, form: ChildForm) -> horsies.DurableFunction[Label, Done, object] | horsies.Graph[Label, Done]:
+    def child_definition(self, form: ChildForm) -> perennial.DurableFunction[Label, Done, object] | perennial.Graph[Label, Done]:
         match form:
             case ChildForm.DURABLE:
                 return self.child_durable
@@ -87,120 +87,120 @@ def program(mode: Mode) -> Program:
     execution = mode.execution
     child_step = gated_task('sig05_child_step', 'child', mode)
 
-    @horsies.task('sig05_flush', execution=execution, timeout=BODY_TIMEOUT)
-    async def flush(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('sig05_flush', execution=execution, timeout=BODY_TIMEOUT)
+    async def flush(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('flush', value.label, facts_of(attempt))
         await ledger.apply_effect_async('flush', value.label, facts_of(attempt))
-        return horsies.Ok(Done(stage='flush', label=value.label))
+        return perennial.Ok(Done(stage='flush', label=value.label))
 
-    @horsies.graph(
+    @perennial.graph(
         'sig05_child_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Label(label='check'),),
     )
-    def child_graph(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+    def child_graph(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         step = g.task('child', child_step, value)
-        return g.end(output=step, completes_when=horsies.AllOf(step))
+        return g.end(output=step, completes_when=perennial.AllOf(step))
 
-    @horsies.durable_function('sig05_child_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def child_durable(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+    @perennial.durable_function('sig05_child_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def child_durable(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
         match await ctx.run_step(child_step, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
             case _:
                 raise AssertionError(f'child durable {value.label}: the child step gave an unexpected outcome')
 
-    @horsies.durable_function('sig05_import_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def import_job(ctx: horsies.AsyncWorkflowContext, value: ImportIn) -> horsies.WorkflowResult[Imported, Any]:
+    @perennial.durable_function('sig05_import_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def import_job(ctx: perennial.AsyncWorkflowContext, value: ImportIn) -> perennial.WorkflowResult[Imported, Any]:
         cancel_input = Label(label=child_label(value.label, 'cancel'))
         keep_input = Label(label=child_label(value.label, 'keep'))
         waited_input = Label(label=child_label(value.label, 'waited'))
         match value.child_form:
             case ChildForm.DURABLE:
-                await ctx.start_child(child_durable, cancel_input, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
-                await ctx.start_child(child_durable, keep_input, when_parent_ends=horsies.ChildAtParentEnd.KEEP_RUNNING)
+                await ctx.start_child(child_durable, cancel_input, when_parent_ends=perennial.ChildAtParentEnd.CANCEL)
+                await ctx.start_child(child_durable, keep_input, when_parent_ends=perennial.ChildAtParentEnd.KEEP_RUNNING)
                 if value.accepting:
                     waited = await ctx.start_child(
-                        child_durable, waited_input, when_parent_ends=horsies.ChildAtParentEnd.CANCEL
+                        child_durable, waited_input, when_parent_ends=perennial.ChildAtParentEnd.CANCEL
                     )
                     match await ctx.wait_first(
-                        horsies.Named('end_request', horsies.EndRequest.arrival()),
-                        horsies.Named('child', waited),
+                        perennial.Named('end_request', perennial.EndRequest.arrival()),
+                        perennial.Named('child', waited),
                         until=ACCEPT_WINDOW,
                     ):
-                        case horsies.First('end_request', requested):
+                        case perennial.First('end_request', requested):
                             match await ctx.run_step(flush, Label(label=value.label)):
-                                case horsies.Completed():
+                                case perennial.Completed():
                                     return requested.end_run_cancelled()
-                                case horsies.NotCompleted() as failure:
+                                case perennial.NotCompleted() as failure:
                                     return failure
-                        case horsies.First('child', horsies.Completed()):
-                            return horsies.Ok(Imported(label=value.label))
-                        case horsies.First('child', horsies.NotCompleted() as failure):
+                        case perennial.First('child', perennial.Completed()):
+                            return perennial.Ok(Imported(label=value.label))
+                        case perennial.First('child', perennial.NotCompleted() as failure):
                             return failure
-                        case horsies.TimeReached():
+                        case perennial.TimeReached():
                             raise RuntimeError(f'{value.label}: neither an end request nor the child came')
                         case _:
                             raise AssertionError(f'{value.label}: wait_first gave an unexpected outcome')
                 else:
                     match await ctx.run_child(child_durable, waited_input):
-                        case horsies.Completed():
-                            return horsies.Ok(Imported(label=value.label))
-                        case horsies.NotCompleted() as failure:
+                        case perennial.Completed():
+                            return perennial.Ok(Imported(label=value.label))
+                        case perennial.NotCompleted() as failure:
                             return failure
                         case _:
                             raise AssertionError(f'{value.label}: the waited durable child gave an unexpected outcome')
             case ChildForm.GRAPH:
-                await ctx.start_child(child_graph, cancel_input, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
-                await ctx.start_child(child_graph, keep_input, when_parent_ends=horsies.ChildAtParentEnd.KEEP_RUNNING)
+                await ctx.start_child(child_graph, cancel_input, when_parent_ends=perennial.ChildAtParentEnd.CANCEL)
+                await ctx.start_child(child_graph, keep_input, when_parent_ends=perennial.ChildAtParentEnd.KEEP_RUNNING)
                 match await ctx.run_child(child_graph, waited_input):
-                    case horsies.Completed():
-                        return horsies.Ok(Imported(label=value.label))
-                    case horsies.NotCompleted() as failure:
+                    case perennial.Completed():
+                        return perennial.Ok(Imported(label=value.label))
+                    case perennial.NotCompleted() as failure:
                         return failure
                     case _:
                         raise AssertionError(f'{value.label}: the waited graph child gave an unexpected outcome')
-        return horsies.Ok(Imported(label=value.label))
+        return perennial.Ok(Imported(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'sig05_signal_child', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
     )
-    async def signal_child(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[ChildSignalOut, Any]:
+    async def signal_child(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[ChildSignalOut, Any]:
         match await ctx.wait(Nudge.arrival(), until=ACCEPT_WINDOW):
-            case horsies.SignalReceived(payload=Nudge(note=note)):
-                return horsies.Ok(ChildSignalOut(note=note))
-            case horsies.TimeReached():
+            case perennial.SignalReceived(payload=Nudge(note=note)):
+                return perennial.Ok(ChildSignalOut(note=note))
+            case perennial.TimeReached():
                 raise RuntimeError(f'{value.label}: no signal came to the child')
             case _:
                 raise AssertionError(f'{value.label}: wait_first gave an unexpected outcome')
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'sig05_signal_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
     )
-    async def signal_parent(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[ChildSignalOut, Any]:
-        pending = await ctx.start_child(signal_child, value, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+    async def signal_parent(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[ChildSignalOut, Any]:
+        pending = await ctx.start_child(signal_child, value, when_parent_ends=perennial.ChildAtParentEnd.CANCEL)
         match await ctx.wait(Nudge.arrival(), until=ACCEPT_WINDOW):
-            case horsies.SignalReceived(payload=Nudge(note=note)):
+            case perennial.SignalReceived(payload=Nudge(note=note)):
                 pass
-            case horsies.TimeReached():
+            case perennial.TimeReached():
                 raise RuntimeError(f'{value.label}: no signal came to the parent')
             case _:
                 raise AssertionError(f'{value.label}: wait_first gave an unexpected outcome')
         match await ctx.signal(pending.run, Nudge(note=f'forwarded:{note}')):
-            case horsies.Signaled():
+            case perennial.Signaled():
                 pass
-            case horsies.NotSignaled() as failure:
+            case perennial.NotSignaled() as failure:
                 return failure
         match await ctx.wait_all(pending):
-            case (horsies.Completed(child_out),):
-                return horsies.Ok(child_out)
-            case (horsies.NotCompleted() as failure,):
+            case (perennial.Completed(child_out),):
+                return perennial.Ok(child_out)
+            case (perennial.NotCompleted() as failure,):
                 return failure
             case _:
                 raise AssertionError(f'{value.label}: wait_all gave an unexpected outcome')
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(child_step, flush), workflows=(import_job, child_durable, child_graph, signal_child, signal_parent)
     )
     return Program(
@@ -210,12 +210,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'sig05-{mode.value}', isolated=10, shared_seats=10)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':
             return _app(mode)

@@ -21,9 +21,9 @@ from datetime import timedelta
 from enum import Enum
 from typing import Final, Never
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     MAX_DRAIN_TIME,
@@ -99,39 +99,39 @@ def seat_here() -> Seat:
     return Seat(pid=os.getpid(), thread=threading.get_ident(), loop=loop_of_this_thread())
 
 
-def _recorded(outcome: horsies.Ok[Seat] | horsies.Err[horsies.InvalidCall[horsies.sets.RecordedValueInvalid]]) -> Seat:
+def _recorded(outcome: perennial.Ok[Seat] | perennial.Err[perennial.InvalidCall[perennial.sets.RecordedValueInvalid]]) -> Seat:
     match outcome:
-        case horsies.Ok(seat):
+        case perennial.Ok(seat):
             return seat
-        case horsies.Err() as refused:
+        case perennial.Err() as refused:
             raise AssertionError(f'the seat was not recorded: {refused}')
 
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    tell_seats: Mapping[Mode, horsies.DurableFunction[SeatIn, SeatsOfWakeUps, Never]]
-    block_a_seat: horsies.DurableFunction[SeatIn, Seat, Never]
-    stand_still: horsies.Task[SeatIn, Stood, Never]
+    definitions: perennial.Definitions
+    tell_seats: Mapping[Mode, perennial.DurableFunction[SeatIn, SeatsOfWakeUps, Never]]
+    block_a_seat: perennial.DurableFunction[SeatIn, Seat, Never]
+    stand_still: perennial.Task[SeatIn, Stood, Never]
 
 
-def _tell_seats(mode: Mode) -> horsies.DurableFunction[SeatIn, SeatsOfWakeUps, Never]:
+def _tell_seats(mode: Mode) -> perennial.DurableFunction[SeatIn, SeatsOfWakeUps, Never]:
     name = f'wake_up_seats_tell_{mode.value}'
     if mode.blocking:
 
-        @horsies.durable_function(name, version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-        def tell_blocking(ctx: horsies.WorkflowContext, value: SeatIn) -> horsies.WorkflowResult[SeatsOfWakeUps]:
+        @perennial.durable_function(name, version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        def tell_blocking(ctx: perennial.WorkflowContext, value: SeatIn) -> perennial.WorkflowResult[SeatsOfWakeUps]:
             first = _recorded(ctx.record(seat_here))
             ctx.sleep(SLEEP)
-            return horsies.Ok(SeatsOfWakeUps(first=first, second=_recorded(ctx.record(seat_here))))
+            return perennial.Ok(SeatsOfWakeUps(first=first, second=_recorded(ctx.record(seat_here))))
 
         return tell_blocking
 
-    @horsies.durable_function(name, version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-    async def tell_async(ctx: horsies.AsyncWorkflowContext, value: SeatIn) -> horsies.WorkflowResult[SeatsOfWakeUps]:
+    @perennial.durable_function(name, version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    async def tell_async(ctx: perennial.AsyncWorkflowContext, value: SeatIn) -> perennial.WorkflowResult[SeatsOfWakeUps]:
         first = _recorded(await ctx.record(seat_here))
         await ctx.sleep(SLEEP)
-        return horsies.Ok(SeatsOfWakeUps(first=first, second=_recorded(await ctx.record(seat_here))))
+        return perennial.Ok(SeatsOfWakeUps(first=first, second=_recorded(await ctx.record(seat_here))))
 
     return tell_async
 
@@ -140,45 +140,45 @@ def _tell_seats(mode: Mode) -> horsies.DurableFunction[SeatIn, SeatsOfWakeUps, N
 def program() -> Program:
     tell_seats = {mode: _tell_seats(mode) for mode in Mode}
 
-    @horsies.task('wake_up_seats_stand_still', execution=horsies.Execution.SHARED, timeout=STAND_STILL_TIMEOUT)
-    def stand_still(attempt: horsies.Attempt, value: SeatIn) -> horsies.TaskResult[Stood]:
+    @perennial.task('wake_up_seats_stand_still', execution=perennial.Execution.SHARED, timeout=STAND_STILL_TIMEOUT)
+    def stand_still(attempt: perennial.Attempt, value: SeatIn) -> perennial.TaskResult[Stood]:
         ledger.record_start('stand_still', value.key, facts_of(attempt))
         closed = ledger.wait_gate(STAND_STILL_GATE)
         if closed is not None:
             raise RuntimeError(f'stand_still {value.key}: the gate {closed.gate} was never opened')
         ledger.apply_effect('stand_still', value.key, facts_of(attempt))
-        return horsies.Ok(Stood(key=value.key))
+        return perennial.Ok(Stood(key=value.key))
 
-    @horsies.durable_function(
-        'wake_up_seats_block_a_seat', version=1, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE
+    @perennial.durable_function(
+        'wake_up_seats_block_a_seat', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE
     )
-    def block_a_seat(ctx: horsies.WorkflowContext, value: SeatIn) -> horsies.WorkflowResult[Seat]:
+    def block_a_seat(ctx: perennial.WorkflowContext, value: SeatIn) -> perennial.WorkflowResult[Seat]:
         seat = _recorded(ctx.record(seat_here))
         match ctx.run_inline_step(stand_still, value):
-            case horsies.Completed():
-                return horsies.Ok(seat)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed():
+                return perennial.Ok(seat)
+            case perennial.NotCompleted() as failure:
                 return failure
 
     return Program(
-        definitions=horsies.Definitions(tasks=(stand_still,), workflows=(*tell_seats.values(), block_a_seat)),
+        definitions=perennial.Definitions(tasks=(stand_still,), workflows=(*tell_seats.values(), block_a_seat)),
         tell_seats=tell_seats, block_a_seat=block_a_seat, stand_still=stand_still,
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_mixed':
-            worker = horsies.Worker(
+            worker = perennial.Worker(
                 'wake-up-seats-mixed',
-                isolated=horsies.IsolatedProcesses(count=ISOLATED_CHILDREN),
-                shared_async=horsies.SharedAsyncProcesses(
+                isolated=perennial.IsolatedProcesses(count=ISOLATED_CHILDREN),
+                shared_async=perennial.SharedAsyncProcesses(
                     count=1, seats_per_process=SHARED_SEATS, max_drain_time=MAX_DRAIN_TIME
                 ),
-                shared_thread=horsies.SharedThreadProcesses(
+                shared_thread=perennial.SharedThreadProcesses(
                     count=1, seats_per_process=SHARED_SEATS, max_drain_time=MAX_DRAIN_TIME
                 ),
-                workflows=horsies.WorkflowPolicy(
+                workflows=perennial.WorkflowPolicy(
                     wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, wake_up_time_limit=WAKE_UP_TIME_LIMIT
                 ),
                 shutdown_wait_limit=SHUTDOWN_WAIT_LIMIT,

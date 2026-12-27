@@ -1,12 +1,12 @@
 // A program gets back each value that it gives, for random nested schemas. The Python twin is
-// `clients/python/tests/unit/test_random_unions.py`, and the Rust twin `clients/rust/horsies/src/random_value_tests.rs`.
+// `clients/python/tests/unit/test_random_unions.py`, and the Rust twin `clients/rust/perennial/src/random_value_tests.rs`.
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
-import { Instant, h } from "../../horsies/src/index.ts";
-import { decodeSchemaBytes, encodeSchemaBytes } from "../../horsies/src/engine/schema.ts";
-import type { Schema } from "../../horsies/src/engine/types.ts";
+import { Instant, h } from "../../perennial/src/index.ts";
+import { decodeSchemaBytes, encodeSchemaBytes } from "../../perennial/src/engine/schema.ts";
+import type { Schema } from "../../perennial/src/engine/types.ts";
 
 /** Fixed: the test tries the same schemas at each run, so a failure repeats. */
 const SEED = 20_261_223;

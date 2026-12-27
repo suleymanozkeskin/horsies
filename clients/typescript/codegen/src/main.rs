@@ -1,5 +1,5 @@
-//! `horsies-typescript-codegen`: renders the TypeScript modules of the
-//! `horsies` npm package that come from horsies-core.
+//! `perennial-typescript-codegen`: renders the TypeScript modules of the
+//! `perennial` npm package that come from perennial-core.
 //!
 //! The modules go to `src/_catalog/` of the package folder, except
 //! `src/engine/reason_codes.ts` (see [`reason_codes`]). Each one starts
@@ -11,12 +11,12 @@
 //! Usage:
 //!
 //! ```text
-//! horsies-typescript-codegen write <package-dir>   write the files
-//! horsies-typescript-codegen check <package-dir>   compare; exit 1 when a file is stale
+//! perennial-typescript-codegen write <package-dir>   write the files
+//! perennial-typescript-codegen check <package-dir>   compare; exit 1 when a file is stale
 //! ```
 //!
 //! `<package-dir>` is the folder of the npm package
-//! (`clients/typescript/horsies`). CI runs `check` and fails on a stale file.
+//! (`clients/typescript/perennial`). CI runs `check` and fails on a stale file.
 
 mod catalogs;
 mod check_rules;
@@ -51,7 +51,7 @@ const EXIT_FILE_ERROR: u8 = 3;
 /// The `package.json` of the package folder gives no package version.
 const EXIT_PACKAGE_VERSION: u8 = 4;
 
-const USAGE: &str = "usage: horsies-typescript-codegen (write | check) <package-dir>";
+const USAGE: &str = "usage: perennial-typescript-codegen (write | check) <package-dir>";
 
 /// One run of the tool.
 #[derive(Debug, PartialEq, Eq)]
@@ -136,7 +136,7 @@ fn main() -> ExitCode {
             }) => {
                 report(&format!(
                     "generated files are stale; run \
-                     `cargo run -p horsies-typescript-codegen -- write {}`\n\
+                     `cargo run -p perennial-typescript-codegen -- write {}`\n\
                      differing: {differing:?}\nmissing: {missing:?}\nextra: {extra:?}",
                     package_dir.display()
                 ));
@@ -167,9 +167,9 @@ mod tests {
     #[test]
     fn write_takes_a_package_folder() {
         assert_eq!(
-            parse_arguments(arguments(&["write", "clients/typescript/horsies"])),
+            parse_arguments(arguments(&["write", "clients/typescript/perennial"])),
             Ok(Command::Write {
-                package_dir: PathBuf::from("clients/typescript/horsies")
+                package_dir: PathBuf::from("clients/typescript/perennial")
             })
         );
     }
@@ -177,9 +177,9 @@ mod tests {
     #[test]
     fn check_takes_a_package_folder() {
         assert_eq!(
-            parse_arguments(arguments(&["check", "clients/typescript/horsies"])),
+            parse_arguments(arguments(&["check", "clients/typescript/perennial"])),
             Ok(Command::Check {
-                package_dir: PathBuf::from("clients/typescript/horsies")
+                package_dir: PathBuf::from("clients/typescript/perennial")
             })
         );
     }
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn another_word_is_an_unknown_command() {
         assert_eq!(
-            parse_arguments(arguments(&["render", "horsies"])),
+            parse_arguments(arguments(&["render", "perennial"])),
             Err(UsageError::UnknownCommand("render".to_owned()))
         );
     }
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn a_third_argument_is_refused() {
         assert_eq!(
-            parse_arguments(arguments(&["write", "horsies", "more"])),
+            parse_arguments(arguments(&["write", "perennial", "more"])),
             Err(UsageError::ExtraArguments)
         );
     }

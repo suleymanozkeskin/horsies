@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, Retention, Task,
     TaskSpec, blocking,
 };
@@ -17,7 +17,7 @@ pub struct RecoveryStepInput {
 }
 
 pub struct RecoveryHealthcheck;
-#[horsies::task]
+#[perennial::task]
 impl Task for RecoveryHealthcheck {
     const NAME: &'static str = "e2e_recovery_healthcheck";
     type Input = ();
@@ -35,7 +35,7 @@ impl Task for RecoveryHealthcheck {
 }
 
 pub struct RecoveryWfStep;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for RecoveryWfStep {
     const NAME: &'static str = "e2e_recovery_wf_step";
     type Input = RecoveryStepInput;

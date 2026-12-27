@@ -1,6 +1,6 @@
 // Outcome views, node values and bound-input digests in the JSON forms of the Python model (`views.py`).
 
-import { BuiltInCode, CancelCause } from "../../../horsies/src/_catalog/catalog.ts";
+import { BuiltInCode, CancelCause } from "../../../perennial/src/_catalog/catalog.ts";
 
 import { canonicalJson } from "./json.ts";
 import type { JsonObject, JsonValue } from "./json.ts";

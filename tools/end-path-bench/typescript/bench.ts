@@ -32,23 +32,23 @@ import { isMainThread } from "node:worker_threads";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Instant,
   defineTask,
   h,
   implement,
   ok,
-} from "../../../clients/typescript/horsies/src/index.ts";
+} from "../../../clients/typescript/perennial/src/index.ts";
 import type {
   FeedEvent,
-  Horsies as HorsiesApp,
+  Perennial as PerennialApp,
   Instant as InstantValue,
   Schema,
   TaskDefinition,
   TaskImplementation,
   Worker,
-} from "../../../clients/typescript/horsies/src/index.ts";
-import { loadAddon } from "../../../clients/typescript/horsies/src/native/load.ts";
+} from "../../../clients/typescript/perennial/src/index.ts";
+import { loadAddon } from "../../../clients/typescript/perennial/src/native/load.ts";
 
 const OUT = process.env["BENCH_OUT"] ?? "/out";
 const MODE = process.env["BENCH_MODE"] ?? "async";
@@ -607,18 +607,18 @@ function workerConfig(mode: BenchMode): Worker {
   }
 }
 
-function buildApp(mode: BenchMode, withWorker: boolean): HorsiesApp {
+function buildApp(mode: BenchMode, withWorker: boolean): PerennialApp {
   const tasksForMode = [...TASKS.values()].filter((entry) => entry.mode === mode).map((entry) => entry.impl);
   const defs = Definitions({ tasks: tasksForMode });
   const url = process.env["BENCH_DB_URL"] ?? "postgresql://postgres@end-path-bench-pg:5432/bench_ts";
-  const created = Horsies.create(defs, {
+  const created = Perennial.create(defs, {
     database: { url },
     ...(withWorker ? { worker: workerConfig(mode) } : {}),
     telemetry: { logs: "JSON" },
   });
 
   if (created.kind !== "OK") {
-    process.stderr.write(`bench: Horsies.create refused: ${JSON.stringify(created.error)}\n`);
+    process.stderr.write(`bench: Perennial.create refused: ${JSON.stringify(created.error)}\n`);
     process.exit(1);
   }
 
@@ -632,7 +632,7 @@ function appendEvent(line: Record<string, unknown>): void {
   );
 }
 
-function installNoticeHandler(app: HorsiesApp): void {
+function installNoticeHandler(app: PerennialApp): void {
   app.ops.onNotice((event: FeedEvent) => {
     switch (event.kind) {
       case "TASK_RUN_ENDED_EVENT": {
@@ -733,7 +733,7 @@ async function installSchema(): Promise<number> {
     return 1;
   }
 
-  const installOut = fs.mkdtempSync(path.join(os.tmpdir(), "horsies-bench-install-"));
+  const installOut = fs.mkdtempSync(path.join(os.tmpdir(), "perennial-bench-install-"));
   const child = spawn(process.execPath, [scriptPath, "worker", "--profile", mode], {
     stdio: "inherit",
     env: { ...process.env, BENCH_OUT: installOut, BENCH_VALUES: "[]" },

@@ -9,7 +9,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError,
     Retention, RunStop, Schedule, SchedulePattern, ScheduleSet, Signal, Task, TaskSpec,
     WorkflowContext,
@@ -32,7 +32,7 @@ const PING_OF_8: Signal<String, Infallible> = Signal::new(SIGNAL_NAME, 8);
 const PING_OF_16: Signal<String, Infallible> = Signal::new(SIGNAL_NAME, 16);
 
 pub struct NamedTwiceFirst;
-#[horsies::task]
+#[perennial::task]
 impl Task for NamedTwiceFirst {
     const NAME: &'static str = NAMED_TWICE;
     type Input = ();
@@ -49,7 +49,7 @@ impl Task for NamedTwiceFirst {
 }
 
 pub struct NamedTwiceSecond;
-#[horsies::task]
+#[perennial::task]
 impl Task for NamedTwiceSecond {
     const NAME: &'static str = NAMED_TWICE;
     type Input = ();
@@ -66,7 +66,7 @@ impl Task for NamedTwiceSecond {
 }
 
 pub struct SignalLimitsV1;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SignalLimitsV1 {
     const NAME: &'static str = SIGNAL_LIMITS_WORKFLOW;
     const VERSION: u16 = 1;
@@ -85,7 +85,7 @@ impl DurableFunction for SignalLimitsV1 {
 }
 
 pub struct SignalLimitsV2;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SignalLimitsV2 {
     const NAME: &'static str = SIGNAL_LIMITS_WORKFLOW;
     const VERSION: u16 = 2;

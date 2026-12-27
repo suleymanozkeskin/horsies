@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use horsies::Task;
-use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
+use perennial::Task;
+use perennial::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::AbandonedCartSweep;
 use crate::tasks::analytics::{
@@ -19,7 +19,7 @@ pub const WINDOW: &str = "CHECK";
 /// The daily report workflow. Its output is the sweep.
 pub struct DailyReport;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for DailyReport {
     const NAME: &'static str = "daily_report";
     const VERSION: u16 = 1;

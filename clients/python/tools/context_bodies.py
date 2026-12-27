@@ -29,17 +29,17 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Never, assert_never, cast, final, overload
 from uuid import UUID
 
-import horsies._core as _core
-from horsies._catalog import wire_context as wc
-from horsies._outcome_support import track_if_failed
-from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
-from horsies._unfinished import Unfinished
-from horsies._reasons import CallName, HorsiesDefect, InvalidCall
-from horsies._outcomes import NoStopRequest, StopRequested
-from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId, workflow_form_of
-from horsies.core.codec_failures import AboveStoredMaximum
-from horsies.core.declared_members import encode_as_declared
-from horsies.core.durable import (
+import perennial._core as _core
+from perennial._catalog import wire_context as wc
+from perennial._outcome_support import track_if_failed
+from perennial._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
+from perennial._unfinished import Unfinished
+from perennial._reasons import CallName, PerennialDefect, InvalidCall
+from perennial._outcomes import NoStopRequest, StopRequested
+from perennial._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId, workflow_form_of
+from perennial.core.codec_failures import AboveStoredMaximum
+from perennial.core.declared_members import encode_as_declared
+from perennial.core.durable import (
     LENGTH_MICROSECONDS_MAXIMUM,
     DurableContextEngine,
     decode_publish_answer,
@@ -54,10 +54,10 @@ from horsies.core.durable import (
     forget_refused_starts,
     list_refused_start,
 )
-from horsies.core.events_conv import decode_origin_dict
-from horsies.core.exception_text import exception_message
-from horsies.core.refusals import WireRefusal
-from horsies.core.wire_sends import (
+from perennial.core.events_conv import decode_origin_dict
+from perennial.core.exception_text import exception_message
+from perennial.core.refusals import WireRefusal
+from perennial.core.wire_sends import (
     build_attempt_publish_call,
     build_attempt_read_published_call,
     build_write_output_call,
@@ -65,16 +65,16 @@ from horsies.core.wire_sends import (
     decode_attempt_read_published_reply,
     decode_write_output_reply,
 )
-from horsies.core.text_refusal import text_refusal
+from perennial.core.text_refusal import text_refusal
 
 def _attempt_task_uuid(core_attempt: _core.CoreAttempt) -> UUID:
     text = core_attempt.task_run_id
     if text is None:
-        raise HorsiesDefect('attempt.run_id', 'core fact missing: this attempt names no task run')
+        raise PerennialDefect('attempt.run_id', 'core fact missing: this attempt names no task run')
     try:
         return UUID(text)
     except ValueError as err:
-        raise HorsiesDefect('attempt.run_id', f'the core gave the task run id {text!r}, which is not a UUID') from err
+        raise PerennialDefect('attempt.run_id', f'the core gave the task run id {text!r}, which is not a UUID') from err
 
 
 def _attempt_retention_class(core_attempt: _core.CoreAttempt, call: str) -> int:
@@ -82,7 +82,7 @@ def _attempt_retention_class(core_attempt: _core.CoreAttempt, call: str) -> int:
     not try classes to find one."""
     value = core_attempt.retention_class_id
     if value is None or value < 1:
-        raise HorsiesDefect(call, 'core fact missing: this attempt names no retention class of its claim')
+        raise PerennialDefect(call, 'core fact missing: this attempt names no retention class of its claim')
     return value
 
 
@@ -93,7 +93,7 @@ def _raise_refused_progress(refusal: WireRefusal | None, call: str) -> None:
     is such a defect: an argument outside its bounds, or a value over its registered size limit. It raises here.
     """
     if refusal is not None:
-        raise HorsiesDefect(call, f'the core refused the call: {refusal!r}')
+        raise PerennialDefect(call, f'the core refused the call: {refusal!r}')
 
 
 def _parse_stop_request(core_attempt: _core.CoreAttempt) -> StopRequested | NoStopRequest:
@@ -114,7 +114,7 @@ def _stop_requested_of(raw_cause: str, micros: int) -> StopRequested:
             try:
                 cause = StopCause(raw_cause)
             except ValueError as err:
-                raise HorsiesDefect('attempt.stop_request', f'the core named the stop cause {raw_cause!r}') from err
+                raise PerennialDefect('attempt.stop_request', f'the core named the stop cause {raw_cause!r}') from err
     return StopRequested(cause=cause, requested_at=datetime.fromtimestamp(micros / 1_000_000, tz=timezone.utc))
 
 
@@ -270,7 +270,7 @@ def _dedup_digest_of_received(received: SignalReceived[Any]) -> uuid.UUID:
     """The dedup digest of a received signal. The core names one for every signal it delivers; none is a defect."""
     digest = received._dedup_digest
     if digest is None:
-        raise HorsiesDefect('ctx.reply', 'core fact missing: the received signal carries no dedup digest')
+        raise PerennialDefect('ctx.reply', 'core fact missing: the received signal carries no dedup digest')
     return digest'''
 
 RUNTIME_NAMES: frozenset[str] = frozenset(
@@ -313,7 +313,7 @@ _origin: Origin | None
 _root_origin: Origin | None
 
 def __init__(self, core_attempt: _core.CoreAttempt) -> None:
-    from horsies._app import AsyncNoWaitApp
+    from perennial._app import AsyncNoWaitApp
 
     self._core = core_attempt
     self._output = AsyncOutputWriter(core_attempt)
@@ -344,13 +344,13 @@ BODIES[(_ATT, 'output')] = 'return self._output'
 BODIES[(_ATT, 'operation_key')] = '''\
 key = self._core.operation_key
 if key is None:
-    raise HorsiesDefect('attempt.operation_key', 'core fact missing: this attempt names no operation key')
+    raise PerennialDefect('attempt.operation_key', 'core fact missing: this attempt names no operation key')
 return key
 '''
 BODIES[(_ATT, 'fencing_token')] = '''\
 token = self._core.fencing_token
 if token is None:
-    raise HorsiesDefect('attempt.fencing_token', 'core fact missing: an attempt that has no fencing token')
+    raise PerennialDefect('attempt.fencing_token', 'core fact missing: an attempt that has no fencing token')
 return token
 '''
 BODIES[(_ATT, 'app')] = 'return self._app'
@@ -358,18 +358,18 @@ BODIES[(_ATT, 'run_id')] = 'return self._run'
 BODIES[(_ATT, 'number')] = '''\
 number = self._core.attempt
 if number is None:
-    raise HorsiesDefect('attempt.number', 'core fact missing: this attempt names no attempt number')
+    raise PerennialDefect('attempt.number', 'core fact missing: this attempt names no attempt number')
 return number
 '''
 BODIES[(_ATT, 'worker')] = 'return self._worker'
 BODIES[(_ATT, 'origin')] = '''\
 if self._origin is None:
-    raise HorsiesDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+    raise PerennialDefect('attempt.origin', 'core fact missing: this attempt names no origin')
 return self._origin
 '''
 BODIES[(_ATT, 'root_origin')] = '''\
 if self._root_origin is None:
-    raise HorsiesDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+    raise PerennialDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
 return self._root_origin
 '''
 BODIES[(_ATT, 'stop_request')] = 'return _parse_stop_request(self._core)'
@@ -378,7 +378,7 @@ BODIES[(_ATT, 'publish')] = '''\
 retention_class = _attempt_retention_class(self._core, 'attempt.publish')
 built = build_attempt_publish_call(self._run._uuid, retention_class, published, value)
 if isinstance(built, InvalidCall):
-    raise HorsiesDefect('attempt.publish', f'the publish call is invalid: {built.code.value} (field {built.field})')
+    raise PerennialDefect('attempt.publish', f'the publish call is invalid: {built.code.value} (field {built.field})')
 answered, ans_meta, ans_values = await self._core.run_wire_async(built[0], built[1])
 _raise_refused_progress(decode_attempt_publish_reply(answered, ans_meta, ans_values), 'attempt.publish')
 '''
@@ -423,7 +423,7 @@ BODIES[(_CTX, 'run_database_step')] = _step(
     named_as='ctx.run_database_step',
 )
 BODIES[(_CTX, 'start_step')] = '''\
-from horsies._context import Pending
+from perennial._context import Pending
 
 meta, values = self._eng.encode_start_step(task, input, start_by, priority, end_hooks, among)
 
@@ -441,7 +441,7 @@ def decode(m: bytes, v: bytes) -> Pending[StepOutcome[In, T]]:
 return await self._eng._call_async(meta, values, decode, call=CallName.SEND)
 '''.replace('StepOutcome[In, T]', 'StepOutcome[T, E]')
 BODIES[(_CTX, 'start_steps')] = '''\
-from horsies._context import Pending
+from perennial._context import Pending
 
 def decode(m: bytes, v: bytes) -> tuple[Pending[StepOutcome[T, E]], ...]:
     return tuple(
@@ -495,7 +495,7 @@ async def start_child(
     end_hooks: Sequence[EndHook] = (),
     among: Sequence[DurableFunction[Any, Any, Any] | Graph[Any, Any]] | None = None,
 ) -> Any:
-    from horsies._context import ChildPending
+    from perennial._context import ChildPending
 
     meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, priority, end_hooks, among)
 
@@ -503,7 +503,7 @@ async def start_child(
         ans = wc.decode_ctx_start_child_answer(m, v)
         child_id = ans.child_workflow_run_id
         if child_id is None:
-            raise HorsiesDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
+            raise PerennialDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
         return ChildPending(
             run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
             step_seq=ans.step_seq,
@@ -807,7 +807,7 @@ if isinstance(encoded, Err) and not isinstance(encoded.error, AboveStoredMaximum
     await self._eng._call_async(
         f_meta, f_values, wc.decode_ctx_record_finish_answer, call=CallName.START, invalid_as=Err
     )
-    raise HorsiesDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
+    raise PerennialDefect('ctx.record', f'the computed value cannot be encoded: {encoded.error.message}')
 f_meta, f_values = wc.encode_ctx_record_finish(
     wc.CtxRecordFinishReq(
         slot=slot,
@@ -857,7 +857,7 @@ async def cancel(
         return track_if_failed(NotApplied(refused), CallName.CANCEL_RUN.value)
     if isinstance(run, TaskRunRef):
         if scope is None:
-            raise HorsiesDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
+            raise PerennialDefect('ctx.cancel', 'a task run is cancelled with `scope=`')
         wire_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
             'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
         )
@@ -884,7 +884,7 @@ async def cancel(
             invalid_as=NotApplied,
         )
     if running_steps is None:
-        raise HorsiesDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
+        raise PerennialDefect('ctx.cancel', 'a workflow run is cancelled with `running_steps=`')
     meta, values = _encode_cmd_wf(
         run, wc.CtxCommandWorkflowRunReqActionCancel(running_steps=_running_steps_ctx(running_steps)), reason
     )

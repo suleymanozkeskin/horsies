@@ -1,4 +1,4 @@
-# The promises of horsies 0.9.0. One source of promise ids, areas and texts.
+# The promises of Perennial 0.9.0. One source of promise ids, areas and texts.
 # Status is released, planned or retired. A retired promise states its reason.
 
 [[promises]]
@@ -297,7 +297,7 @@ promise = "check_live reports a removed signal that an open run awaits."
 id = "C21"
 area = "Claim and run"
 status = "released"
-promise = "A paused worker can run an attempt next to its retry. horsies refuses its late writes to its own tables, not to your systems."
+promise = "A paused worker can run an attempt next to its retry. Perennial refuses its late writes to its own tables, not to your systems."
 
 [[promises]]
 id = "C21p"
@@ -363,7 +363,7 @@ promise = "The replay test runs on a bounded sample or on all live runs, by opti
 id = "C29p"
 area = "Check and replay test"
 status = "retired"
-promise = "`horsies upgrade` reads the stored builder keys of pending child nodes and tells how to register a builder under the old key."
+promise = "`perennial upgrade` reads the stored builder keys of pending child nodes and tells how to register a builder under the old key."
 reason = "The upgrade command from 0.8.2 was retired. 0.9.0 is a clean break with no migration from 0.8.2."
 
 [[promises]]
@@ -1133,7 +1133,7 @@ promise = "A builder failure never fails a node; it quarantines the run before t
 id = "G12"
 area = "Graph workflows"
 status = "released"
-promise = "The output of a graph run is the value of its output node. `horsies check` refuses an output node that the end of the graph does not require (`OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`)."
+promise = "The output of a graph run is the value of its output node. `perennial check` refuses an output node that the end of the graph does not require (`OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`)."
 
 [[promises]]
 id = "G12p"
@@ -1169,7 +1169,7 @@ promise = "Every graph comes from a registered, typed builder (`@app.graph_workf
 id = "G15"
 area = "Graph workflows"
 status = "released"
-promise = "A workflow spec holds at most 10,000 nodes (`HRS-038`)."
+promise = "A workflow spec holds at most 10,000 nodes (`WORKFLOW_TOO_MANY_NODES`)."
 
 [[promises]]
 id = "G15p"
@@ -1274,7 +1274,7 @@ promise = "A graph is built once at its first wake-up and frozen."
 id = "G25"
 area = "Graph workflows"
 status = "released"
-promise = "The task run of a workflow step has an id that the engine mints, and no request fingerprint (`horsies_task_runs_request_by_origin`)."
+promise = "The task run of a workflow step has an id that the engine mints, and no request fingerprint (`perennial_task_runs_request_by_origin`)."
 
 [[promises]]
 id = "H1"
@@ -1373,7 +1373,7 @@ promise = "A raised exception becomes BuiltInFailure(UNHANDLED_EXCEPTION)."
 id = "K2"
 area = "Contracts and check"
 status = "released"
-promise = "A declared error code that is malformed, repeated or built-in is refused at definition (`HRS-102`, `HRS-112`, `HRS-113`, `HRS-212`)."
+promise = "A declared error code that is malformed, repeated or built-in is refused at definition (`TASK_INVALID_OPTIONS`, `TASK_INVALID_ERROR_CODE`, `TASK_DUPLICATE_ERROR_CODE`, `CHECK_RESERVED_CODE_COLLISION`)."
 
 [[promises]]
 id = "K3"
@@ -1403,13 +1403,13 @@ promise = "A wrong value at workflow start is refused at its path."
 id = "K7"
 area = "Contracts and check"
 status = "released"
-promise = "`horsies check` imports tasks, runs the `@horsies.graph` builders on their `check_inputs` and validates every graph, queue and retry policy. It needs no worker and no database."
+promise = "`perennial check` imports tasks, runs the `@perennial.graph` builders on their `check_inputs` and validates every graph, queue and retry policy. It needs no worker and no database."
 
 [[promises]]
 id = "K8"
 area = "Contracts and check"
 status = "released"
-promise = "Decorated builders get a full check. Undecorated builder detection (`HRS-030`) is best effort."
+promise = "Decorated builders get a full check. Undecorated builder detection (`WORKFLOW_CHECK_UNDECORATED_BUILDER`) is best effort."
 
 [[promises]]
 id = "K9"
@@ -1421,7 +1421,7 @@ promise = "check_live reports deploy problems with open runs."
 id = "K10"
 area = "Contracts and check"
 status = "released"
-promise = "A problem is reported with a stable `HRS` code, the source line and a suggested fix."
+promise = "A problem is reported with a stable code, the source line and a suggested fix."
 
 [[promises]]
 id = "K11"
@@ -1571,7 +1571,7 @@ promise = "Feed events carry ids, codes and times, never user data."
 id = "O02p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "The app declares each database as `SameAsHorsiesDatabase()` or `SeparateDatabase(url, schema, relay_wake)`."
+promise = "The app declares each database as `SameAsEngineDatabase()` or `SeparateDatabase(url, schema, relay_wake)`."
 
 [[promises]]
 id = "O2"
@@ -1583,7 +1583,7 @@ promise = "The feed is densely ordered by commit."
 id = "O03p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "Horsies compares the installation ids of its own database and the app database through both connections at install_outbox, in check --live and at worker boot. A contradiction refuses the start. An app database that does not answer refuses no start: the worker serves all its other work, and a relay that listens polls until its LISTEN works, which the health report and check --live show. A LISTEN URL that delivers no notice refuses the start. There is no URL comparison."
+promise = "Perennial compares the installation ids of its own database and the app database through both connections at install_outbox, in check --live and at worker boot. A contradiction refuses the start. An app database that does not answer refuses no start: the worker serves all its other work, and a relay that listens polls until its LISTEN works, which the health report and check --live show. A LISTEN URL that delivers no notice refuses the start. There is no URL comparison."
 
 [[promises]]
 id = "O3"
@@ -1595,7 +1595,7 @@ promise = "A notice handler fault never changes a task outcome."
 id = "O04p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "ops.install_outbox(database) installs the table horsies_app_outbox, its index and its owner table in the declared schema of a separate app database; it is idempotent. The outbox then belongs to the horsies installation of the call: the install, the worker start and the relay of another installation are refused with APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION, and check --live reports it."
+promise = "ops.install_outbox(database) installs the table perennial_app_outbox, its index and its owner table in the declared schema of a separate app database; it is idempotent. The outbox then belongs to the Perennial installation of the call: the install, the worker start and the relay of another installation are refused with APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION, and check --live reports it."
 
 [[promises]]
 id = "O4"
@@ -1674,7 +1674,7 @@ id = "O10p"
 area = "Outbox and database steps"
 status = "retired"
 promise = "A crash between the app commit and the journal write does not run the body again. The next turn finds the outcome and records it."
-reason = "A database step runs only on the horsies database; its writes and its end commit in one transaction, so there is no separate app-database commit, slot or reconciliation."
+reason = "A database step runs only on the Perennial database; its writes and its end commit in one transaction, so there is no separate app-database commit, slot or reconciliation."
 
 [[promises]]
 id = "O11"
@@ -1711,7 +1711,7 @@ promise = "An unreachable database is never reported as a known schema state (`U
 id = "O13p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "With `SameAsHorsiesDatabase()`, the residual limit does not exist. A lost claim rolls back the whole transaction."
+promise = "With `SameAsEngineDatabase()`, the residual limit does not exist. A lost claim rolls back the whole transaction."
 
 [[promises]]
 id = "O14"
@@ -1789,13 +1789,13 @@ promise = "A worker refuses LISTEN behind a transaction pooler."
 id = "O21p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "Outbox calls reach horsies within the relay bound."
+promise = "Outbox calls reach Perennial within the relay bound."
 
 [[promises]]
 id = "O22p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "On the horsies database, a new run with no key is visible at commit and held calls apply after it."
+promise = "On the Perennial database, a new run with no key is visible at commit and held calls apply after it."
 
 [[promises]]
 id = "P1"
@@ -1892,7 +1892,7 @@ promise = "A caller transaction writes only uncontested rows; contested calls ar
 id = "P8-4"
 area = "Architecture"
 status = "planned"
-promise = "Partition maintenance never queues locks behind hot horsies statements."
+promise = "Partition maintenance never queues locks behind hot Perennial statements."
 
 [[promises]]
 id = "P8-5"
@@ -2442,7 +2442,7 @@ promise = "Even a crash is traceable."
 id = "RR5"
 area = "README rules"
 status = "released"
-promise = "No retry while the earlier attempt can still write to horsies."
+promise = "No retry while the earlier attempt can still write to Perennial."
 
 [[promises]]
 id = "RR6"
@@ -2797,7 +2797,7 @@ promise = "A reconstructed handle reports status, nodes and results of a sub-wor
 id = "W13"
 area = "Child workflows"
 status = "released"
-promise = "`horsies check` reports `HRS-036`, `HRS-037` for a nesting that cannot end or a self-nesting with no `waits_for`."
+promise = "`perennial check` reports `WORKFLOW_SUBWORKFLOW_DEPTH_LIMIT`, `WORKFLOW_SUBWORKFLOW_SELF_NESTING` for a nesting that cannot end or a self-nesting with no `waits_for`."
 
 [[promises]]
 id = "X01p"
@@ -2926,7 +2926,7 @@ reason = "The action model was retired; the output parameter is declared by the 
 id = "X11"
 area = "Execution modes"
 status = "released"
-promise = "A child never changes its mode. A profile sets the number of children of each mode. A claim limit above worker capacity is refused (`HRS-218`)."
+promise = "A child never changes its mode. A profile sets the number of children of each mode. A claim limit above worker capacity is refused (`CONFIG_INVALID_WORKER_PROFILE`)."
 
 [[promises]]
 id = "X11p"

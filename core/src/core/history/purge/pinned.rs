@@ -40,11 +40,11 @@ static READ_PINNED_RANGES: TypedStatement = TypedStatement::new(
     "purge_read_pinned_ranges",
     concat!(
         "SELECT p.range_id, p.retention_class_id, p.lower_id, p.upper_id, p.state, c.family \
-         FROM horsies.horsies_partition_ranges p \
-         JOIN horsies.horsies_retention_classes c \
+         FROM perennial.perennial_partition_ranges p \
+         JOIN perennial.perennial_retention_classes c \
            ON c.retention_class_id = p.retention_class_id \
          WHERE c.kind = 1 AND p.state IN (1, 5) \
-           AND horsies.horsies_now() >= horsies.horsies_uuid_time(p.upper_id) + ",
+           AND perennial.perennial_now() >= perennial.perennial_uuid_time(p.upper_id) + ",
         sql_days!("c.period_days"),
         " ORDER BY p.range_id",
     ),
@@ -56,15 +56,15 @@ static READ_LEAF_HORIZON: TypedStatement = TypedStatement::new(
     "purge_read_leaf_horizon",
     concat!(
         "SELECT c.retention_class_id, c.family, c.kind, \
-                count(p.range_id) FILTER (WHERE horsies.horsies_uuid_time(p.lower_id) > horsies.horsies_now()) \
+                count(p.range_id) FILTER (WHERE perennial.perennial_uuid_time(p.lower_id) > perennial.perennial_now()) \
                     AS ranges_ahead, \
                 CASE WHEN c.kind = 2 AND c.family = 1 THEN ",
         sql_missing_class_partitions!("$1", "c.retention_class_id"),
         " WHEN c.kind = 2 THEN ",
         sql_missing_class_partitions!("$2", "c.retention_class_id"),
         " ELSE 0 END AS missing_partitions \
-         FROM horsies.horsies_retention_classes c \
-         LEFT JOIN horsies.horsies_partition_ranges p \
+         FROM perennial.perennial_retention_classes c \
+         LEFT JOIN perennial.perennial_partition_ranges p \
            ON p.retention_class_id = c.retention_class_id AND p.state = 1 \
          GROUP BY c.retention_class_id, c.family, c.kind \
          ORDER BY c.retention_class_id",
@@ -186,12 +186,12 @@ async fn oldest_open_run_of(
         RetentionFamily::Workflow => {
             let leaf = period_leaf_name(WORKFLOW_RUNS_TABLE, class, lower_date)?;
             format!(
-                "SELECT id AS oldest FROM horsies.{leaf} WHERE ended_at IS NULL \
+                "SELECT id AS oldest FROM perennial.{leaf} WHERE ended_at IS NULL \
                  ORDER BY id LIMIT 1"
             )
         }
         RetentionFamily::Task => "SELECT task_run_id AS oldest \
-             FROM horsies.horsies_attempt_queue \
+             FROM perennial.perennial_attempt_queue \
              WHERE task_run_id >= $1 AND task_run_id < $2 AND retention_class_id = $3 \
              ORDER BY task_run_id LIMIT 1"
             .to_owned(),

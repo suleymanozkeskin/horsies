@@ -11,10 +11,10 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Cap, Definitions, Execution,
-    HorsiesError, PublishedReadAnswer, PublishedValue, Queue, Retry, Task, TaskCall, TaskRunRef,
+    PerennialError, PublishedReadAnswer, PublishedValue, Queue, Retry, Task, TaskCall, TaskRunRef,
     TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
@@ -75,11 +75,11 @@ pub struct Held {
     pub r#ref: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum CaptureError {
-    #[horsies(code = "TSK01_GATEWAY_BUSY")]
+    #[perennial(code = "TSK01_GATEWAY_BUSY")]
     GatewayBusy { attempt: u32 },
-    #[horsies(code = "TSK01_CARD_DECLINED")]
+    #[perennial(code = "TSK01_CARD_DECLINED")]
     CardDeclined { attempt: u32 },
 }
 
@@ -176,7 +176,7 @@ macro_rules! async_program {
             }
 
             pub struct Capture;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Capture {
                 const NAME: &'static str = "tsk01_capture";
                 type Input = CaptureIn;
@@ -198,7 +198,7 @@ macro_rules! async_program {
             }
 
             pub struct CaptureJitter;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for CaptureJitter {
                 const NAME: &'static str = "tsk01_capture_jitter";
                 type Input = CaptureIn;
@@ -220,7 +220,7 @@ macro_rules! async_program {
             }
 
             pub struct CaptureCapped;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for CaptureCapped {
                 const NAME: &'static str = "tsk01_capture_capped";
                 type Input = CaptureIn;
@@ -242,7 +242,7 @@ macro_rules! async_program {
             }
 
             pub struct CaptureCappedJitter;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for CaptureCappedJitter {
                 const NAME: &'static str = "tsk01_capture_capped_jitter";
                 type Input = CaptureIn;
@@ -264,12 +264,12 @@ macro_rules! async_program {
             }
 
             pub struct Stream;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Stream {
                 const NAME: &'static str = "tsk01_stream";
                 type Input = HoldIn;
                 type Output = Held;
-                type Error = horsies::NoError;
+                type Error = perennial::NoError;
 
                 fn spec() -> TaskSpec<Self> {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
@@ -278,7 +278,7 @@ macro_rules! async_program {
                 async fn run(
                     attempt: Attempt,
                     input: HoldIn,
-                ) -> Result<Held, AttemptStop<horsies::NoError>> {
+                ) -> Result<Held, AttemptStop<perennial::NoError>> {
                     attempt
                         .output()
                         .write(&chunk_text(attempt.number(), 1))
@@ -294,7 +294,7 @@ macro_rules! async_program {
             }
 
             pub struct CaptureWide;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for CaptureWide {
                 const NAME: &'static str = "tsk01_capture_wide";
                 type Input = CaptureIn;
@@ -342,12 +342,12 @@ macro_rules! async_program {
             }
 
             pub struct Hold;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Hold {
                 const NAME: &'static str = "tsk01_hold";
                 type Input = HoldIn;
                 type Output = Held;
-                type Error = horsies::NoError;
+                type Error = perennial::NoError;
 
                 fn spec() -> TaskSpec<Self> {
                     TaskSpec::new($execution, GATED_BODY_TIMEOUT)
@@ -356,7 +356,7 @@ macro_rules! async_program {
                 async fn run(
                     attempt: Attempt,
                     input: HoldIn,
-                ) -> Result<Held, AttemptStop<horsies::NoError>> {
+                ) -> Result<Held, AttemptStop<perennial::NoError>> {
                     start_only("hold", &input.r#ref, &attempt).await;
                     wait_at_gate("hold", &input.r#ref, HOLD_GATE).await;
                     Ok(Held { r#ref: input.r#ref })
@@ -364,12 +364,12 @@ macro_rules! async_program {
             }
 
             pub struct SlowHold;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for SlowHold {
                 const NAME: &'static str = "tsk01_slow_hold";
                 type Input = HoldIn;
                 type Output = Held;
-                type Error = horsies::NoError;
+                type Error = perennial::NoError;
 
                 fn spec() -> TaskSpec<Self> {
                     TaskSpec::new($execution, BODY_TIMEOUT_LONG).queue(CAPPED)
@@ -378,7 +378,7 @@ macro_rules! async_program {
                 async fn run(
                     attempt: Attempt,
                     input: HoldIn,
-                ) -> Result<Held, AttemptStop<horsies::NoError>> {
+                ) -> Result<Held, AttemptStop<perennial::NoError>> {
                     start_only("slow_hold", &input.r#ref, &attempt).await;
                     tokio::time::sleep(SLOW_FOR).await;
                     Ok(Held { r#ref: input.r#ref })
@@ -386,12 +386,12 @@ macro_rules! async_program {
             }
 
             pub struct LateCapture;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for LateCapture {
                 const NAME: &'static str = "tsk01_late_capture";
                 type Input = HoldIn;
                 type Output = Held;
-                type Error = horsies::NoError;
+                type Error = perennial::NoError;
 
                 fn spec() -> TaskSpec<Self> {
                     TaskSpec::new($execution, BODY_TIMEOUT_LONG).queue(CAPPED)
@@ -400,7 +400,7 @@ macro_rules! async_program {
                 async fn run(
                     attempt: Attempt,
                     input: HoldIn,
-                ) -> Result<Held, AttemptStop<horsies::NoError>> {
+                ) -> Result<Held, AttemptStop<perennial::NoError>> {
                     start_only("late_capture", &input.r#ref, &attempt).await;
                     apply("late_capture", &input.r#ref, &attempt).await;
                     Ok(Held { r#ref: input.r#ref })
@@ -428,13 +428,13 @@ macro_rules! async_program {
             ) -> TaskCall<CaptureIn, Captured, CaptureError> {
                 CaptureWide::call(input)
             }
-            pub fn hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+            pub fn hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
                 Hold::call(input)
             }
-            pub fn slow_hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+            pub fn slow_hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
                 SlowHold::call(input)
             }
-            pub fn late_capture_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+            pub fn late_capture_call(input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
                 LateCapture::call(input)
             }
             pub fn capture_jitter_call(
@@ -452,7 +452,7 @@ macro_rules! async_program {
             ) -> TaskCall<CaptureIn, Captured, CaptureError> {
                 CaptureCappedJitter::call(input)
             }
-            pub fn stream_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+            pub fn stream_call(input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
                 Stream::call(input)
             }
         }
@@ -463,7 +463,7 @@ pub mod shared_thread {
     use super::*;
 
     pub struct Capture;
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Capture {
         const NAME: &'static str = "tsk01_capture";
         type Input = CaptureIn;
@@ -509,7 +509,7 @@ pub mod shared_thread {
     }
 
     pub struct CaptureWide;
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for CaptureWide {
         const NAME: &'static str = "tsk01_capture_wide";
         type Input = CaptureIn;
@@ -552,12 +552,12 @@ pub mod shared_thread {
     }
 
     pub struct Hold;
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Hold {
         const NAME: &'static str = "tsk01_hold";
         type Input = HoldIn;
         type Output = Held;
-        type Error = horsies::NoError;
+        type Error = perennial::NoError;
 
         fn spec() -> BlockingTaskSpec<Self> {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
@@ -566,7 +566,7 @@ pub mod shared_thread {
         fn run(
             attempt: blocking::Attempt,
             input: HoldIn,
-        ) -> Result<Held, AttemptStop<horsies::NoError>> {
+        ) -> Result<Held, AttemptStop<perennial::NoError>> {
             start_only_blocking("hold", &input.r#ref, &attempt);
             wait_at_gate_blocking("hold", &input.r#ref, HOLD_GATE);
             Ok(Held { r#ref: input.r#ref })
@@ -574,12 +574,12 @@ pub mod shared_thread {
     }
 
     pub struct SlowHold;
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for SlowHold {
         const NAME: &'static str = "tsk01_slow_hold";
         type Input = HoldIn;
         type Output = Held;
-        type Error = horsies::NoError;
+        type Error = perennial::NoError;
 
         fn spec() -> BlockingTaskSpec<Self> {
             BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT_LONG).queue(CAPPED)
@@ -588,7 +588,7 @@ pub mod shared_thread {
         fn run(
             attempt: blocking::Attempt,
             input: HoldIn,
-        ) -> Result<Held, AttemptStop<horsies::NoError>> {
+        ) -> Result<Held, AttemptStop<perennial::NoError>> {
             start_only_blocking("slow_hold", &input.r#ref, &attempt);
             std::thread::sleep(SLOW_FOR);
             Ok(Held { r#ref: input.r#ref })
@@ -596,12 +596,12 @@ pub mod shared_thread {
     }
 
     pub struct LateCapture;
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for LateCapture {
         const NAME: &'static str = "tsk01_late_capture";
         type Input = HoldIn;
         type Output = Held;
-        type Error = horsies::NoError;
+        type Error = perennial::NoError;
 
         fn spec() -> BlockingTaskSpec<Self> {
             BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT_LONG).queue(CAPPED)
@@ -610,7 +610,7 @@ pub mod shared_thread {
         fn run(
             attempt: blocking::Attempt,
             input: HoldIn,
-        ) -> Result<Held, AttemptStop<horsies::NoError>> {
+        ) -> Result<Held, AttemptStop<perennial::NoError>> {
             start_only_blocking("late_capture", &input.r#ref, &attempt);
             apply_blocking("late_capture", &input.r#ref, &attempt);
             Ok(Held { r#ref: input.r#ref })
@@ -618,12 +618,12 @@ pub mod shared_thread {
     }
 
     pub struct Stream;
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Stream {
         const NAME: &'static str = "tsk01_stream";
         type Input = HoldIn;
         type Output = Held;
-        type Error = horsies::NoError;
+        type Error = perennial::NoError;
 
         fn spec() -> BlockingTaskSpec<Self> {
             BlockingTaskSpec::new(Execution::Shared, GATED_BODY_TIMEOUT)
@@ -632,7 +632,7 @@ pub mod shared_thread {
         fn run(
             attempt: blocking::Attempt,
             input: HoldIn,
-        ) -> Result<Held, AttemptStop<horsies::NoError>> {
+        ) -> Result<Held, AttemptStop<perennial::NoError>> {
             attempt.output().write(&chunk_text(attempt.number(), 1));
             start_only_blocking("stream", &input.r#ref, &attempt);
             wait_at_gate_blocking("stream", &input.r#ref, STREAM_GATE);
@@ -657,16 +657,16 @@ pub mod shared_thread {
     pub fn capture_wide_call(input: CaptureIn) -> TaskCall<CaptureIn, Captured, CaptureError> {
         CaptureWide::call(input)
     }
-    pub fn hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+    pub fn hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
         Hold::call(input)
     }
-    pub fn slow_hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+    pub fn slow_hold_call(input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
         SlowHold::call(input)
     }
-    pub fn late_capture_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+    pub fn late_capture_call(input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
         LateCapture::call(input)
     }
-    pub fn stream_call(input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+    pub fn stream_call(input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
         Stream::call(input)
     }
 }
@@ -709,7 +709,7 @@ pub fn capture_wide_call(
     }
 }
 
-pub fn hold_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+pub fn hold_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
     match mode {
         Mode::Isolated => isolated::hold_call(input),
         Mode::SharedAsync => shared_async::hold_call(input),
@@ -717,7 +717,7 @@ pub fn hold_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, horsies::N
     }
 }
 
-pub fn slow_hold_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+pub fn slow_hold_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
     match mode {
         Mode::Isolated => isolated::slow_hold_call(input),
         Mode::SharedAsync => shared_async::slow_hold_call(input),
@@ -725,7 +725,7 @@ pub fn slow_hold_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, horsi
     }
 }
 
-pub fn late_capture_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+pub fn late_capture_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
     match mode {
         Mode::Isolated => isolated::late_capture_call(input),
         Mode::SharedAsync => shared_async::late_capture_call(input),
@@ -733,7 +733,7 @@ pub fn late_capture_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, ho
     }
 }
 
-pub fn stream_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, horsies::NoError> {
+pub fn stream_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, perennial::NoError> {
     match mode {
         Mode::Isolated => isolated::stream_call(input),
         Mode::SharedAsync => shared_async::stream_call(input),
@@ -742,24 +742,24 @@ pub fn stream_call(mode: Mode, input: HoldIn) -> TaskCall<HoldIn, Held, horsies:
 }
 
 pub type CaptureRef = TaskRunRef<CaptureIn, Captured, CaptureError>;
-pub type HoldRef = TaskRunRef<HoldIn, Held, horsies::NoError>;
+pub type HoldRef = TaskRunRef<HoldIn, Held, perennial::NoError>;
 
-pub fn capture_ref(id: horsies::TaskRunId) -> CaptureRef {
+pub fn capture_ref(id: perennial::TaskRunId) -> CaptureRef {
     isolated::Capture::ref_of(id)
 }
 
-pub fn capture_wide_ref(id: horsies::TaskRunId) -> CaptureRef {
+pub fn capture_wide_ref(id: perennial::TaskRunId) -> CaptureRef {
     isolated::CaptureWide::ref_of(id)
 }
 
-pub fn hold_ref(id: horsies::TaskRunId) -> HoldRef {
+pub fn hold_ref(id: perennial::TaskRunId) -> HoldRef {
     isolated::Hold::ref_of(id)
 }
 
-pub fn slow_hold_ref(id: horsies::TaskRunId) -> HoldRef {
+pub fn slow_hold_ref(id: perennial::TaskRunId) -> HoldRef {
     isolated::SlowHold::ref_of(id)
 }
 
-pub fn late_capture_ref(id: horsies::TaskRunId) -> HoldRef {
+pub fn late_capture_ref(id: perennial::TaskRunId) -> HoldRef {
     isolated::LateCapture::ref_of(id)
 }

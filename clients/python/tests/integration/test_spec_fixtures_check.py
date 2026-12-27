@@ -1,11 +1,11 @@
-"""`horsies.check` on the frozen v10 fixtures: the intentional definition defects and the one finding, by code."""
+"""`perennial.check` on the frozen v10 fixtures: the intentional definition defects and the one finding, by code."""
 
 from __future__ import annotations
 
 import importlib
 import sys
 
-import horsies
+import perennial
 
 from tests.spec_paths import SPEC_ROOT
 
@@ -19,12 +19,12 @@ def test_check_finds_the_two_intentional_defects_and_the_unread_stop_request_of_
     if _SPEC_PY_TESTS_DIR not in sys.path:
         sys.path.insert(0, _SPEC_PY_TESTS_DIR)
     fixtures = importlib.import_module('fixtures')
-    checked = horsies.check(fixtures.DEFINITIONS)
-    assert isinstance(checked, horsies.Err)
-    assert isinstance(checked.error, horsies.InvalidConfig)
+    checked = perennial.check(fixtures.DEFINITIONS)
+    assert isinstance(checked, perennial.Err)
+    assert isinstance(checked.error, perennial.InvalidConfig)
     codes = {problem.code for problem in checked.error.problems}
     assert codes == {
-        horsies.CheckProblemCode.NODE_VALUE_USED_OUTSIDE_INPUT,
-        horsies.CheckProblemCode.END_HOOK_INPUT_TYPE_MISMATCH,
-        horsies.CheckProblemCode.STOP_REQUEST_NOT_READ,
+        perennial.CheckProblemCode.NODE_VALUE_USED_OUTSIDE_INPUT,
+        perennial.CheckProblemCode.END_HOOK_INPUT_TYPE_MISMATCH,
+        perennial.CheckProblemCode.STOP_REQUEST_NOT_READ,
     }

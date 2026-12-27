@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from psycopg import AsyncConnection
 
-from horsies import (
+from perennial import (
     AlreadySent,
     Completed,
     EveryAttempt,
@@ -117,7 +117,7 @@ match create_api_app(os.environ["DATABASE_URL"]):
     case Ok(created):
         app = created
     case Err(InvalidConfig(problems=problems)):
-        raise SystemExit(f"invalid horsies config of the HTTP app: {problems}")
+        raise SystemExit(f"invalid Perennial config of the HTTP app: {problems}")
 
 
 def reply_for(reason: Reason) -> Reply:

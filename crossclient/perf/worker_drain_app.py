@@ -1,4 +1,4 @@
-"""The app module that ``horsies worker`` loads in the ``claim-finish`` scenario
+"""The app module that ``perennial worker`` loads in the ``claim-finish`` scenario
 at levels without tracing (``off``, ``metrics``, ``scraped``).
 
 The worker process and each of its children import this module

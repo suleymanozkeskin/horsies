@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -25,7 +25,7 @@ const EXPECTED_E: AfterOut = { chainId: CHAIN, cCode: LOST, dCode: LOST };
 const EXPECTED_F: Finished = { chainId: CHAIN, seen: EXPECTED_E };
 
 async function taskRun(
-  app: H.Horsies,
+  app: H.Perennial,
   root: H.GraphRunRef<{ readonly chainId: string }, Finished>,
   nodeId: string,
   definition: H.TaskDefinition<any, any, never>,
@@ -36,7 +36,7 @@ async function taskRun(
 }
 
 async function waitStepRun(
-  app: H.Horsies,
+  app: H.Perennial,
   root: H.GraphRunRef<{ readonly chainId: string }, Finished>,
   nodeId: string,
   definition: unknown,

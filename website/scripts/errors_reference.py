@@ -1,7 +1,7 @@
 """Generates, or checks, website/src/content/docs/tasks/errors.md from the enums of the Python client.
 
-The codes of the page come from the closed enums of `horsies._reasons` and
-`horsies._app.CheckProblemCode`, so the page cannot name a code that the client
+The codes of the page come from the closed enums of `perennial._reasons` and
+`perennial._app.CheckProblemCode`, so the page cannot name a code that the client
 does not have, and it cannot lack one that the client has.
 
 Run with the Python of the client (no `uv run`: it would build the extension):
@@ -33,8 +33,8 @@ from typing import Final
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY / 'clients' / 'python'))
 
-from horsies import _app  # noqa: E402  (the client of this checkout, not an installed one)
-from horsies import _reasons as r  # noqa: E402
+from perennial import _app  # noqa: E402  (the client of this checkout, not an installed one)
+from perennial import _reasons as r  # noqa: E402
 
 PAGE: Final[Path] = REPOSITORY / 'website' / 'src' / 'content' / 'docs' / 'tasks' / 'errors.md'
 REASONS: Final[Path] = REPOSITORY / 'spec' / 'model' / 'reasons.toml'
@@ -58,16 +58,16 @@ BUILT_IN = {
     "UNHANDLED_EXCEPTION": "The body raised an exception that it did not catch.",
     "RETURN_TYPE_MISMATCH": "The body returned a value that does not fit the declared output or error types.",
     "RETURN_NOT_A_TASK_RESULT": "The body returned a value that is not a `TaskResult`.",
-    "RESULT_DOES_NOT_READ_BACK": "The returned value, or the data of a returned error, reads back from its stored form as another value. Nothing is stored. The message names the class and the field. See [A Value Reads Back Equal](/horsies/tasks/defining-tasks/#a-value-reads-back-equal).",
+    "RESULT_DOES_NOT_READ_BACK": "The returned value, or the data of a returned error, reads back from its stored form as another value. Nothing is stored. The message names the class and the field. See [A Value Reads Back Equal](/perennial/tasks/defining-tasks/#a-value-reads-back-equal).",
     "RETURN_VALUE_NOT_STORABLE": "The body returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value: a float that is not finite, a lone surrogate, a repeated or a reserved key, or more than 200 levels. The message names the fault.",
     "RETURN_TEXT_NOT_JSON": "The body ran, but the text that the client writer gave for the returned value is not valid JSON. The retry policy can name this code: each new attempt runs the body again.",
     "STORED_INPUT_UNREADABLE": "The stored input is not valid JSON, or it could not be decoded into the input type. The body did not run, and no policy can retry it: each attempt reads the same input.",
     "TASK_RUN_RECORD_UNREADABLE": "The stored record of the task run (its row, its options, its input, or the row of an earlier attempt) could not be read or used. When the record fails at claim or begin, no attempt begins; when stored options are unusable in the child, the attempt fails before task code runs. The message names the broken part.",
-    "TASK_RUN_BEGIN_REFUSED": "The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/horsies/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses).",
+    "TASK_RUN_BEGIN_REFUSED": "The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/perennial/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses).",
     "RESULT_TOO_LARGE": "The result, or the data of a returned error, is over the size limit of a stored value, or over the limit of a frame between the child process and the worker (1 GiB). The message names the error. No retry policy can name this code, because the same body returns the same size again. The limit of a stored value is the one that the last worker start registered. A worker that still runs with a higher limit keeps its own until it stops.",
     "TASK_TIMEOUT": "The attempt ran longer than the `timeout` of the task.",
     "TASK_STUCK": "The body did not stop after its cancel rounds, and its child process was killed. The task is blamed.",
-    "TASK_STUCK_AFTER_RETURN": "The body returned, and the work of horsies after the return (the encode and the send of the result) made no progress for its time window, so the worker killed the child process. The result is lost. `TIMEOUT_CODES` does not hold this code, because the body did not run out of time.",
+    "TASK_STUCK_AFTER_RETURN": "The body returned, and the work of Perennial after the return (the encode and the send of the result) made no progress for its time window, so the worker killed the child process. The result is lost. `TIMEOUT_CODES` does not hold this code, because the body did not run out of time.",
     "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT": "An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step.",
     "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE": "The end of an inline step was not written, because a database call of its wake-up failed.",
     "STEP_TRANSACTION_ABORTED": "The body of a database step went on after a refused call or a failed statement of its transaction, so its writes could only roll back.",
@@ -127,26 +127,26 @@ QUARANTINE = {
     "WORKFLOW_CODE_RAISED": "The durable body or the graph builder raised an exception, or a `ctx` call was refused for a cause that a deploy can clear (for example, a step deadline of zero length). The detail names the code of the refusal.",
     "JOURNAL_MISMATCH": "A replay met a call that differs from the record: another kind, name or order. The detail has both calls.",
     "STEP_INPUT_CHANGED": "A replay met a step whose input differs from the recorded input. The detail names the changed fields.",
-    "WAKE_UP_CRASH_LIMIT_REACHED": "The count of failed wake-ups of the run reached `wake_up_crash_limit`, and the last one was a crash of its child process alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. A worker with a lower limit also gives this reason when it begins a wake-up of a run whose count is at its limit already, whatever counted before. A refused statement and a stored row that breaks its contract count too. A stop, a lost worker and a database failure that can clear (such as 40P01 or 40001) do not count. A wake-up that ran well sets the count to 0. See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit).",
+    "WAKE_UP_CRASH_LIMIT_REACHED": "The count of failed wake-ups of the run reached `wake_up_crash_limit`, and the last one was a crash of its child process alone, a blocked event loop, the wake-up time limit in the code of the run, or a body that did not stop. A worker with a lower limit also gives this reason when it begins a wake-up of a run whose count is at its limit already, whatever counted before. A refused statement and a stored row that breaks its contract count too. A stop, a lost worker and a database failure that can clear (such as 40P01 or 40001) do not count. A wake-up that ran well sets the count to 0. See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit).",
     "STEP_NOT_IN_DEFINITIONS": "A step or a child call names a target that is not registered, that the version does not list (the targets that its body names, plus `other_targets`), or that the `among` of the call does not list. No step was written.",
     "SENT_RUN_NOT_IN_DEFINITIONS": "A `send`, `start` or `signal_or_start` of the body names a task or a workflow version that is not registered. No run was made.",
     "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read of the body names a run of a definition that `other_targets` of the version does not list.",
     "SEGMENT_FULL": "The segment reached `max_steps_per_segment`.",
-    "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value; or a row that horsies keeps for the run breaks its contract. A value that does not decode quarantines the run at once, at every limit. A row that breaks its contract quarantines the run in the wake-up that reaches `wake_up_crash_limit`; before that, the run tries again. The detail names the record and the cause.",
+    "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value; or a row that Perennial keeps for the run breaks its contract. A value that does not decode quarantines the run at once, at every limit. A row that breaks its contract quarantines the run in the wake-up that reaches `wake_up_crash_limit`; before that, the run tries again. The detail names the record and the cause.",
     "GRAPH_BUILD_REFUSED": "The graph that the builder made was refused: it breaks a rule of a graph.",
     "WAKE_UP_END_NOT_RECORDED": "A wake-up ended and its end was not recorded.",
     "END_HOOK_TARGET_NOT_IN_DEFINITIONS": "An end hook names a target that the worker does not have.",
     "NEW_SEGMENT_VERSION_NOT_REGISTERED": "`ctx.new_segment` names a version that is not registered.",
     "DURABLE_SUSPEND_SWALLOWED": "A durable body went on after its suspend began (for example, a call on the context after an `except` that caught the suspend).",
     "STEP_START_DEPLOYMENT_PROBLEM": "A step met a cause of the deployment, and its call recorded nothing. The detail has the number of the step, the call and the `DeployError` code. Repair the cause, then unblock the run.",
-    "DATABASE_STATEMENT_REFUSED": "The database refused a statement of horsies for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. Before that, the run tries again. A failure that can clear, such as a deadlock (40P01) or a serialization failure (40001), does not count. The detail names the statement, the SQLSTATE and the text of the server.",
+    "DATABASE_STATEMENT_REFUSED": "The database refused a statement of Perennial for this run, for a cause that stays, in the wake-up that reached `wake_up_crash_limit`. Before that, the run tries again. A failure that can clear, such as a deadlock (40P01) or a serialization failure (40001), does not count. The detail names the statement, the SQLSTATE and the text of the server.",
     "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL": "`ctx.new_segment` names a version whose code has no wait for a signal that waits in the buffer of the run. The detail names the signal.",
     "NEW_SEGMENT_CHANGES_RUN_LIMIT": "`ctx.new_segment` names a version with another run limit than the version of the run. A run keeps its limit place.",
     "RETURN_TYPE_MISMATCH": "The function returned a value that does not fit its declared output or error types. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RETURN_NOT_A_TASK_RESULT": "The function returned a value that is no result of a workflow. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RETURN_VALUE_NOT_STORABLE": "The function returned a value, or the data of a declared error, of the declared type that breaks a rule of a stored value, such as a float that is not finite. The recorded steps stay: a corrected build and an unblock complete the run.",
     "RETURN_TEXT_NOT_JSON": "The text of the value that the function returned is no JSON, so no row can hold it. The value of the function can be good: the writer of the text has a fault. The recorded steps stay: a corrected build and an unblock complete the run.",
-    "RESULT_DOES_NOT_READ_BACK": "The function returned a value, or the data of a declared error, that reads back from its stored form as another value. The message names the class and the field. The recorded steps stay: a corrected build and an unblock complete the run. See [A Value Reads Back Equal](/horsies/tasks/defining-tasks/#a-value-reads-back-equal).",
+    "RESULT_DOES_NOT_READ_BACK": "The function returned a value, or the data of a declared error, that reads back from its stored form as another value. The message names the class and the field. The recorded steps stay: a corrected build and an unblock complete the run. See [A Value Reads Back Equal](/perennial/tasks/defining-tasks/#a-value-reads-back-equal).",
     "RESULT_REFUSED_BY_VALUE_CODEC": "The value codec of the app failed on the value that ends the run, its output or the data of its error, up to `wake_up_crash_limit` times. The run tries again every 30 s, so a limit of `n` gives `(n - 1) x 30 s` before the quarantine. Set a higher limit when an outage of your key service can last longer. The detail names what the codec did. The recorded steps stay. After the repair, list the held runs with `ops.list_runs(RunFilter.quarantined_workflow_runs(reasons=...))` and unblock each one with `app.unblock`.",
 }
 
@@ -204,9 +204,9 @@ tags: [errors, codes, reasons, reference]
 
 # Errors Reference
 
-horsies has two kinds of code. A **run end code** says why a task run or a workflow run ended without a value. A **reason code** says why a call of the client did not happen, or may not have happened. Every code is part of a closed set, and a `match` over a set is exhaustive.
+Perennial has two kinds of code. A **run end code** says why a task run or a workflow run ended without a value. A **reason code** says why a call of the client did not happen, or may not have happened. Every code is part of a closed set, and a `match` over a set is exhaustive.
 
-A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes); another text gives `ERROR_CODE_TEXT_INVALID`. It may not equal a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind or a reason name or code: the app refuses it with `ERROR_CODE_RESERVED`.
+A declared error of the author is a third kind: a class that extends `perennial.Error` with its own code. A declared code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes); another text gives `ERROR_CODE_TEXT_INVALID`. It may not equal a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind or a reason name or code: the app refuses it with `ERROR_CODE_RESERVED`.
 
 ## Run End Codes
 
@@ -216,11 +216,11 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 
 {table(BUILT_IN, r.BuiltInCode)}
 
-The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migration page](/horsies/migrations/migration-to-0-9-0/#codes-of-a-retry-policy) maps each of them to the code of 0.9.0.
+The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migration page](/perennial/migrations/migration-to-0-9-0/#codes-of-a-retry-policy) maps each of them to the code of 0.9.0.
 
 A child process is also lost when it sends the worker a frame that does not read: for example, a result whose bytes are not the bytes that the child checked. The worker kills that child, stores nothing of the result, and gives the exit of the child the kind `PROTOCOL_VIOLATION`. The attempt ends with one of the codes of a lost child process above.
 
-`PROCESS_LOSS_CODES` lists the codes that the attempt itself did not cause: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. See [Retry Policy](/horsies/tasks/retry-policy/).
+`PROCESS_LOSS_CODES` lists the codes that the attempt itself did not cause: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. See [Retry Policy](/perennial/tasks/retry-policy/).
 
 ### Workflow Failure Causes (`WorkflowFailureCause`)
 
@@ -236,7 +236,7 @@ A child process is also lost when it sends the worker a frame that does not read
 
 ### Quarantine Reasons (`QuarantineReason`)
 
-The engine quarantines a workflow run when a wake-up of the run cannot go on. The run waits, and its deadline still counts. An operator unblocks, fails or cancels it. A wake-up that fails after a command moved the run to paused or ending writes no quarantine: the run keeps its state. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+The engine quarantines a workflow run when a wake-up of the run cannot go on. The run waits, and its deadline still counts. An operator unblocks, fails or cancels it. A wake-up that fails after a command moved the run to paused or ending writes no quarantine: the run keeps its state. See [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/).
 
 {table(QUARANTINE, r.QuarantineReason)}
 
@@ -244,7 +244,7 @@ A cancel, a fail or a passed deadline of the run is no quarantine reason. The ne
 
 ## Reasons of Calls
 
-Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `retry`, `subject` and `detail`. See [Outcomes](/horsies/concepts/result-handling/). The reasons:
+Every `Not...` and `NotRead` outcome carries a reason with the facts `code`, `retry`, `subject` and `detail`. See [Outcomes](/perennial/concepts/result-handling/). The reasons:
 
 {reason_table(reasons)}
 
@@ -321,7 +321,7 @@ Two codes of `DeployError` say that a login failed before the server answered:
 
 ## Configuration Problems
 
-`AsyncHorsies.create` and `horsies check` give `InvalidConfig(problems)`. Each problem has a `code`, a `severity`, a `subject`, a `detail` and a `location`: the place in the source, or the cause why there is none (see [CLI Reference](/horsies/cli/#horsies-check)). The codes of `CheckProblemCode` ({len(_app.CheckProblemCode)} codes):
+`AsyncPerennial.create` and `perennial check` give `InvalidConfig(problems)`. Each problem has a `code`, a `severity`, a `subject`, a `detail` and a `location`: the place in the source, or the cause why there is none (see [CLI Reference](/perennial/cli/#perennial-check)). The codes of `CheckProblemCode` ({len(_app.CheckProblemCode)} codes):
 
 {code_list(_app.CheckProblemCode)}.
 

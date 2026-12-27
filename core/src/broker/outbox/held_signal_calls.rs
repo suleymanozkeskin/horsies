@@ -1,5 +1,5 @@
 //! Held signals of a caller's transaction: a signal (caller command kind 2)
-//! and a signal-or-start (kind 5), as a held row on the horsies database or
+//! and a signal-or-start (kind 5), as a held row on the Perennial database or
 //! as an outbox row on a separate app database.
 //!
 //! A signal takes the receiving run's lock X, and a signal-or-start also the
@@ -61,9 +61,9 @@ use crate::core::value_codec::{
 };
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::runner::CallerRun;
-use crate::operations::caller::signals::held::{hold_signal_in_outbox, hold_signal_on_horsies};
+use crate::operations::caller::signals::held::{hold_signal_in_outbox, hold_signal_on_perennial};
 use crate::operations::caller::signals::signal_or_start::{
-    hold_signal_or_start_on_horsies, SignalOrStartHeldError,
+    hold_signal_or_start_on_perennial, SignalOrStartHeldError,
 };
 use crate::operations::caller::workflow_start::answer::HeldCallAnswer;
 use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
@@ -169,7 +169,7 @@ pub enum HeldSignalCallError {
         id_time: DateTime<Utc>,
         db_now: DateTime<Utc>,
     },
-    #[error("cluster settings are not registered in horsies_cluster_settings")]
+    #[error("cluster settings are not registered in perennial_cluster_settings")]
     ClusterSettingsNotRegistered,
     /// The call id is not a UUIDv7: its time cannot be read.
     #[error("call id {command_id} is not a client UUIDv7")]
@@ -195,7 +195,7 @@ pub enum HeldSignalCallError {
 /// The bound of the stored payload at the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PayloadBound {
-    /// The registered stored value limit (a held row on the horsies database).
+    /// The registered stored value limit (a held row on the Perennial database).
     Registered { limit_bytes: usize },
     /// The stored value maximum (an outbox row: the app database has no limit row).
     StoredMaximum,
@@ -587,10 +587,10 @@ pub(super) fn read_values(reader: &mut BinaryReader<'_>) -> Result<HeldSignalVal
 }
 
 // ---------------------------------------------------------------------------
-// The held write on the horsies database
+// The held write on the Perennial database
 // ---------------------------------------------------------------------------
 
-/// Holds one signal in the caller's open transaction on the horsies database
+/// Holds one signal in the caller's open transaction on the Perennial database
 /// through the core's own transaction: the one implementation of the call is
 /// [`hold_signal_in_caller`](crate::operations::caller::signals::held::hold_signal_in_caller),
 /// which runs on any caller transaction. Commits nothing.
@@ -604,7 +604,7 @@ pub(crate) async fn signal_in_caller_tx(
 ) -> Result<HeldWorkflowCall, OutboxError> {
     let mut own = OwnTransaction::new(tx, deadline);
     let mut run = CallerRun::new(&mut own);
-    let held = hold_signal_on_horsies(&mut run, codec, prepared, app_database)
+    let held = hold_signal_on_perennial(&mut run, codec, prepared, app_database)
         .await
         .map_err(OutboxError::from)?;
     Ok(HeldWorkflowCall {
@@ -614,10 +614,10 @@ pub(crate) async fn signal_in_caller_tx(
 }
 
 #[cfg(test)]
-/// Holds one signal-or-start in the caller's open transaction on the horsies
+/// Holds one signal-or-start in the caller's open transaction on the Perennial
 /// database through the core's own transaction: the one implementation of the
 /// call is
-/// [`hold_signal_or_start_on_horsies`](crate::operations::caller::signals::signal_or_start::hold_signal_or_start_on_horsies),
+/// [`hold_signal_or_start_on_perennial`](crate::operations::caller::signals::signal_or_start::hold_signal_or_start_on_perennial),
 /// which runs on any caller transaction. Commits nothing.
 pub(crate) async fn signal_or_start_in_caller_tx(
     tx: &mut Transaction<'_>,
@@ -629,7 +629,7 @@ pub(crate) async fn signal_or_start_in_caller_tx(
 ) -> Result<HeldWorkflowCall, OutboxError> {
     let mut own = OwnTransaction::new(tx, deadline);
     let mut run = CallerRun::new(&mut own);
-    let held = hold_signal_or_start_on_horsies(
+    let held = hold_signal_or_start_on_perennial(
         &mut run,
         codec,
         prepared,
@@ -766,7 +766,7 @@ pub(crate) async fn outbox_signal_or_start_in_tx(
 /// # Panics
 ///
 /// When the class does not exist, or its row breaks the shape check of its
-/// table (`horsies_retention_classes_shape_by_kind`).
+/// table (`perennial_retention_classes_shape_by_kind`).
 pub(crate) async fn outbox_retention_of_class(
     url: &str,
     retention_class_id: i16,
@@ -776,7 +776,7 @@ pub(crate) async fn outbox_retention_of_class(
     let row = crate::test_support::connect(url)
         .await
         .query_one(
-            "SELECT kind, period_days FROM horsies.horsies_retention_classes \
+            "SELECT kind, period_days FROM perennial.perennial_retention_classes \
              WHERE retention_class_id = $1",
             &[&retention_class_id],
         )
@@ -858,7 +858,7 @@ mod pure_tests {
         assert!(decode_held_signal_payload(HeldSignalKind::SignalOrStart, &bytes).is_err());
     }
 
-    /// The two forms of a signal payload: the held row of the horsies database and the outbox row of
+    /// The two forms of a signal payload: the held row of the Perennial database and the outbox row of
     /// a separate app database.
     #[derive(Clone, Copy, Debug)]
     enum SignalPayloadForm {

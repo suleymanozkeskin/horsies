@@ -1,4 +1,4 @@
-"""Plain domain types for quick_start. No horsies name."""
+"""Plain domain types for quick_start. No Perennial name."""
 
 from dataclasses import dataclass
 

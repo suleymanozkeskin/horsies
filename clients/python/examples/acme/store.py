@@ -24,7 +24,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import DictRow, dict_row
 
-from horsies import Err, Ok
+from perennial import Err, Ok
 
 from .domain import (
     CatalogEntry,

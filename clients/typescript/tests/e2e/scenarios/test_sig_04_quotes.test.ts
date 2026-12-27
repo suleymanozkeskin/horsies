@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -25,7 +25,7 @@ const UNASKED = "k333";
 const FULL = "k4444";
 
 async function startWorkflow(
-  app: H.Horsies,
+  app: H.Perennial,
   workflow: H.DurableFunctionDefinition<any, any, any>,
   input: unknown,
 ): Promise<any> {
@@ -50,7 +50,7 @@ async function waitStarts(url: string, body: string, key: string, count: number,
   );
 }
 
-async function waitReply(app: H.Horsies, sent: H.SignalAwaitingReply<any>, bound: H.Duration): Promise<any> {
+async function waitReply(app: H.Perennial, sent: H.SignalAwaitingReply<any>, bound: H.Duration): Promise<any> {
   return await harness.waitUntil(
     async () => {
       const outcome = await app.waitReply(sent, { maxWait: H.Duration.seconds(1) });

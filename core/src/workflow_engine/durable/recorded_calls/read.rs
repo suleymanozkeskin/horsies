@@ -330,7 +330,7 @@ impl DurableContext {
             input_digest: digest,
             target_text,
         };
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -709,8 +709,8 @@ async fn task_leaves_in(
     let leaf = |table: &str| retention_leaf_name(table, run.task_run_id, class_id, meta);
     let leaves = TaskLeaves {
         meta,
-        runs: leaf("horsies_task_runs")?,
-        published: leaf("horsies_task_run_published_values")?,
+        runs: leaf("perennial_task_runs")?,
+        published: leaf("perennial_task_run_published_values")?,
     };
     match hold_leaf_in(tx, log, &leaves.runs, deadline).await? {
         LeafPresence::Present => Ok(Some(leaves)),
@@ -825,11 +825,11 @@ async fn read_task_published_in(
     let sql = format!(
         "SELECT tn.name AS task_name, t.workflow_run_id, t.rerun_root_task_run_id, t.step_seq, \
                 vn.value_name_id, pv.publish_count, pv.value \
-         FROM horsies.{runs} t \
-         JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-         LEFT JOIN horsies.horsies_value_names vn \
+         FROM perennial.{runs} t \
+         JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
+         LEFT JOIN perennial.perennial_value_names vn \
            ON vn.owner_kind = 1 AND vn.task_name_id = t.task_name_id AND vn.name = $3 \
-         LEFT JOIN horsies.{published} pv \
+         LEFT JOIN perennial.{published} pv \
            ON pv.task_run_id = t.id AND pv.value_name_id = vn.value_name_id \
           AND pv.retention_class_id = $2 \
          WHERE t.id = $1 AND t.retention_class_id = $2",

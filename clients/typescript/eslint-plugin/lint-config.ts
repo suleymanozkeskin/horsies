@@ -1,5 +1,5 @@
 // The flat config of README.md: the parser and the plugin of typescript-eslint (`typescript-eslint`, whose plugin
-// type ESLint 10 accepts), `horsies/no-dropped-result` and
+// type ESLint 10 accepts), `perennial/no-dropped-result` and
 // `@typescript-eslint/switch-exhaustiveness-check`, every rule an error. The tests lint the fixture project with it
 // (tests/typescript-7-project.test.ts), and `lint-client.ts` lints the client's own code with it.
 
@@ -7,7 +7,7 @@ import type { Linter } from "eslint";
 import { defineConfig } from "eslint/config";
 import tseslint from "typescript-eslint";
 
-import horsies from "./src/index.ts";
+import perennial from "./src/index.ts";
 
 /**
  * Where the parser finds the project of a file:
@@ -37,10 +37,10 @@ export function lintConfig(source: ProjectSource): Linter.Config[] {
   return defineConfig({
     files: ["**/*.ts"],
     languageOptions: { parser: tseslint.parser, parserOptions: parserOptionsOf(source) },
-    plugins: { horsies, "@typescript-eslint": tseslint.plugin },
+    plugins: { perennial, "@typescript-eslint": tseslint.plugin },
     rules: {
-      "horsies/no-dropped-result": "error",
-      "horsies/no-default-value-on-closed-union": "error",
+      "perennial/no-dropped-result": "error",
+      "perennial/no-default-value-on-closed-union": "error",
       "@typescript-eslint/switch-exhaustiveness-check": "error",
       "@typescript-eslint/no-floating-promises": "error",
       "@typescript-eslint/no-misused-promises": "error",

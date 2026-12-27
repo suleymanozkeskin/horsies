@@ -1,5 +1,5 @@
 //! Renders `src/_catalog/catalog.ts`: every closed code catalog of
-//! `horsies-core`, generated once from core catalogs and closed-code tables.
+//! `perennial-core`, generated once from core catalogs and closed-code tables.
 //!
 //! Each closed code type is emitted as an `as const` object from member name
 //! to wire value plus the literal union type of the same name (compatible with
@@ -9,19 +9,19 @@
 
 use std::collections::BTreeSet;
 
-use horsies_core::catalog::{
+use perennial_core::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, CodeCatalog, CodeEnum, DeadlineCause,
     DeployCode, InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind,
     SeatEndCode, TaskRunStateCode, TransientCode, WakeUpEndCode, WorkflowCommand,
     WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
     TIMEOUT_CODES,
 };
-use horsies_core::check::CheckProblemCode;
-use horsies_core::client::ClientFamily;
-use horsies_core::definitions::{ExecutionMode, RunLimitWhenFull, Weekday};
-use horsies_core::operations::CallName;
-use horsies_core::refusal::{CallField, DefectCauseCode, RefusalCode};
-use horsies_core::testing::CrashPoint;
+use perennial_core::check::CheckProblemCode;
+use perennial_core::client::ClientFamily;
+use perennial_core::definitions::{ExecutionMode, RunLimitWhenFull, Weekday};
+use perennial_core::operations::CallName;
+use perennial_core::refusal::{CallField, DefectCauseCode, RefusalCode};
+use perennial_core::testing::CrashPoint;
 
 use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{module_text, property_key, string_literal};

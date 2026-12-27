@@ -51,7 +51,6 @@ use FailedTransactionOutcome
 use FeedTap
 use FileRoots
 use FromSql
-use HORSIES_SCHEMA
 use HomeDirectory
 use HostAddress
 use HostOrder
@@ -77,6 +76,7 @@ use MAX_SUBSCRIPTIONS
 use MaskedUrl
 use NotSentCause
 use PASSWORD_VARIABLE
+use PERENNIAL_SCHEMA
 use POSTGRES_MAX_BACKENDS
 use ParameterBinder
 use ParameterType

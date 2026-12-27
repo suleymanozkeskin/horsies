@@ -13,92 +13,92 @@ from typing import Any
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.flow_support import Num, node_of, open_runtime, run_idle, run_state_of, start_graph
 from tests.give_up_bounds import CLOSED_PORT_GIVE_UP
 from tests.ss_support import unknown_task_run_ref, unknown_workflow_run_ref, uuid_of
 from tests.task_support import WEEK, shared_graph, shared_task
 
-HOLD = horsies.Queue('ss2_hold', priority=40)
-UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1'
+HOLD = perennial.Queue('ss2_hold', priority=40)
+UNREACHABLE_URL = 'postgresql://postgres@127.0.0.1:1/perennial_closed?connect_timeout=1'
 
 
 @shared_task('ss2_held', queue=HOLD, retention=WEEK)
-async def _held(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+async def _held(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value.n)
+    return perennial.Ok(value.n)
 
 
 @shared_graph('ss2_chain', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
-def _chain(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
+def _chain(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]:
     first = g.task('first', _held, data)
-    second = g.task('second', _held, Num(first.value()), waits_for=horsies.AllOf(first))
-    return g.end(output=second, completes_when=horsies.AllOf(second))
+    second = g.task('second', _held, Num(first.value()), waits_for=perennial.AllOf(first))
+    return g.end(output=second, completes_when=perennial.AllOf(second))
 
 
 @shared_graph('ss2_slow', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
-def _slow(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
+def _slow(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]:
     pause = g.sleep('pause', timedelta(hours=1))
-    only = g.task('only', _held, data, waits_for=horsies.AllOf(pause))
-    return g.end(output=only, completes_when=horsies.AllOf(only))
+    only = g.task('only', _held, data, waits_for=perennial.AllOf(pause))
+    return g.end(output=only, completes_when=perennial.AllOf(only))
 
 
 @shared_graph('ss2_short_deadline', check_input=Num(n=1), deadline=timedelta(hours=1), retention=WEEK)
-def _short_deadline(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
+def _short_deadline(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]:
     pause = g.sleep('pause', timedelta(minutes=50))
-    only = g.task('only', _held, data, waits_for=horsies.AllOf(pause))
-    return g.end(output=only, completes_when=horsies.AllOf(only))
+    only = g.task('only', _held, data, waits_for=perennial.AllOf(pause))
+    return g.end(output=only, completes_when=perennial.AllOf(only))
 
 
 @shared_graph('ss2_parent', check_input=Num(n=1), deadline=timedelta(hours=3), retention=WEEK)
-def _parent(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
+def _parent(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]:
     child = g.child('child', _slow, data)
-    after = g.task('after', _held, Num(child.value()), waits_for=horsies.AllOf(child))
-    return g.end(output=after, completes_when=horsies.AllOf(after))
+    after = g.task('after', _held, Num(child.value()), waits_for=perennial.AllOf(child))
+    return g.end(output=after, completes_when=perennial.AllOf(after))
 
 
-DEFINITIONS = horsies.Definitions(tasks=(_held,), workflows=(_chain, _slow, _short_deadline, _parent))
+DEFINITIONS = perennial.Definitions(tasks=(_held,), workflows=(_chain, _slow, _short_deadline, _parent))
 
 
-async def _open(db_url: str) -> horsies.TestRuntime:
+async def _open(db_url: str) -> perennial.TestRuntime:
     return await open_runtime(DEFINITIONS, db_url)
 
 
 async def _idle_graph[T](
-    runtime: horsies.TestRuntime, graph: horsies.Graph[Num, T], value: Num
-) -> horsies.GraphRunRef[Num, T]:
+    runtime: perennial.TestRuntime, graph: perennial.Graph[Num, T], value: Num
+) -> perennial.GraphRunRef[Num, T]:
     run = await start_graph(runtime, graph, value)
     await run_idle(runtime)
     return run
 
 
 async def _child_ref[In, T](
-    runtime: horsies.TestRuntime, run: horsies.GraphRunRef[object, object], definition: horsies.Graph[In, T]
-) -> horsies.GraphRunRef[horsies.EncodedValue, horsies.EncodedValue]:
+    runtime: perennial.TestRuntime, run: perennial.GraphRunRef[object, object], definition: perennial.Graph[In, T]
+) -> perennial.GraphRunRef[perennial.EncodedValue, perennial.EncodedValue]:
     step = await node_of(runtime, run, 'child', definition)
-    assert isinstance(step.facts, horsies.StepOpen | horsies.StepEnded), step.facts
-    assert isinstance(step.facts.run, horsies.StepHasRun), step.facts
-    assert isinstance(step.facts.run.run_id, horsies.WorkflowRunId), step.facts
+    assert isinstance(step.facts, perennial.StepOpen | perennial.StepEnded), step.facts
+    assert isinstance(step.facts.run, perennial.StepHasRun), step.facts
+    assert isinstance(step.facts.run.run_id, perennial.WorkflowRunId), step.facts
     found = await runtime.app.workflow_run(step.facts.run.run_id)
-    assert isinstance(found, horsies.Found) and isinstance(found.value, horsies.GraphRunRef), found
+    assert isinstance(found, perennial.Found) and isinstance(found.value, perennial.GraphRunRef), found
     return found.value
 
 
-async def _ended_at_of_wait(runtime: horsies.TestRuntime, run: horsies.GraphRunRef[object, object]) -> datetime:
+async def _ended_at_of_wait(runtime: perennial.TestRuntime, run: perennial.GraphRunRef[object, object]) -> datetime:
     end = await runtime.app.wait(run, max_wait=timedelta(seconds=5))
-    assert isinstance(end, horsies.NotCompleted), end
+    assert isinstance(end, perennial.NotCompleted), end
     reason = end.reason
-    assert isinstance(reason, horsies.Cancelled | horsies.DeadlinePassed), end
+    assert isinstance(reason, perennial.Cancelled | perennial.DeadlinePassed), end
     return reason.ended_at
 
 
-async def _step_rows(db_url: str, run: horsies.AnyWorkflowRunRef | horsies.WorkflowRunId) -> list[tuple[int, bool]]:
+async def _step_rows(db_url: str, run: perennial.AnyWorkflowRunRef | perennial.WorkflowRunId) -> list[tuple[int, bool]]:
     """`(step_seq, ended_at is set)` of every step row of one workflow run, read from the test database."""
     async with await psycopg.AsyncConnection.connect(db_url) as conn:
         cursor = await conn.execute(
-            'SELECT step_seq, ended_at IS NOT NULL FROM horsies.horsies_workflow_run_steps '
+            'SELECT step_seq, ended_at IS NOT NULL FROM perennial.perennial_workflow_run_steps '
             'WHERE workflow_run_id = %s ORDER BY step_seq',
             (uuid_of(run),),
         )
@@ -115,20 +115,20 @@ async def test_a_root_node_that_waits_in_its_queue_is_started_with_its_task_run_
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
-        assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold the nodes'), horsies.Applied)
+        assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold the nodes'), perennial.Applied)
         run = await _idle_graph(runtime, _chain, Num(n=2))
         steps = await runtime.app.steps(run, page_size=10)
         first = await node_of(runtime, run, 'first', _held)
         second = await node_of(runtime, run, 'second', _held)
-    assert isinstance(steps, horsies.Found), steps
+    assert isinstance(steps, perennial.Found), steps
     first_open, second_open = steps.value.items
     assert [first_open.node, second_open.node] == ['first', 'second']
-    assert isinstance(first_open, horsies.StepOpen) and first_open.state is horsies.StepStateCode.STARTED
-    assert isinstance(first_open.run, horsies.StepHasRun) and isinstance(first_open.run.run_id, horsies.TaskRunId)
-    assert isinstance(second_open, horsies.StepOpen) and second_open.state is horsies.StepStateCode.PENDING
-    assert isinstance(second_open.run, horsies.StepRunNotMadeYet)
-    assert isinstance(first.outcome, horsies.SubjectNotEnded), first.outcome
-    assert isinstance(second.outcome, horsies.SubjectNotEnded), second.outcome
+    assert isinstance(first_open, perennial.StepOpen) and first_open.state is perennial.StepStateCode.STARTED
+    assert isinstance(first_open.run, perennial.StepHasRun) and isinstance(first_open.run.run_id, perennial.TaskRunId)
+    assert isinstance(second_open, perennial.StepOpen) and second_open.state is perennial.StepStateCode.PENDING
+    assert isinstance(second_open.run, perennial.StepRunNotMadeYet)
+    assert isinstance(first.outcome, perennial.SubjectNotEnded), first.outcome
+    assert isinstance(second.outcome, perennial.SubjectNotEnded), second.outcome
 
 
 @pytest.mark.integration
@@ -136,18 +136,18 @@ async def test_a_root_node_that_waits_in_its_queue_is_started_with_its_task_run_
 async def test_the_step_of_a_child_node_names_a_workflow_run_and_the_step_of_a_sleep_names_no_run(db_url: str) -> None:
     runtime = await _open(db_url)
     async with runtime:
-        assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold the nodes'), horsies.Applied)
+        assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold the nodes'), perennial.Applied)
         run = await _idle_graph(runtime, _parent, Num(n=1))
         child_step = await node_of(runtime, run, 'child', _slow)
         child_ref = await _child_ref(runtime, run, _slow)
         steps_of_the_child = await runtime.app.steps(child_ref, page_size=10)
-    assert isinstance(child_step.facts, horsies.StepOpen) and child_step.facts.kind is horsies.StepKind.CHILD
-    assert isinstance(child_step.facts.run, horsies.StepHasRun)
-    assert isinstance(child_step.facts.run.run_id, horsies.WorkflowRunId)
-    assert isinstance(steps_of_the_child, horsies.Found), steps_of_the_child
+    assert isinstance(child_step.facts, perennial.StepOpen) and child_step.facts.kind is perennial.StepKind.CHILD
+    assert isinstance(child_step.facts.run, perennial.StepHasRun)
+    assert isinstance(child_step.facts.run.run_id, perennial.WorkflowRunId)
+    assert isinstance(steps_of_the_child, perennial.Found), steps_of_the_child
     pause = steps_of_the_child.value.items[0]
-    assert isinstance(pause, horsies.StepOpen) and (pause.node, pause.kind) == ('pause', horsies.StepKind.SLEEP), pause
-    assert isinstance(pause.run, horsies.StepHasNoRun), pause
+    assert isinstance(pause, perennial.StepOpen) and (pause.node, pause.kind) == ('pause', perennial.StepKind.SLEEP), pause
+    assert isinstance(pause.run, perennial.StepHasNoRun), pause
 
 
 # --- runs that do not exist --------------------------------------------------------------------------------------
@@ -172,19 +172,19 @@ async def test_every_read_and_command_of_a_graph_run_that_does_not_exist_is_refu
         }
         commands = {
             'cancel': await runtime.app.cancel(
-                ref, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='absent'
+                ref, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='absent'
             ),
             'pause': await runtime.app.pause(ref, reason='absent'),
             'resume': await runtime.app.resume(ref, reason='absent'),
         }
     for name, outcome in reads.items():
-        assert isinstance(outcome, horsies.NotRead), (name, outcome)
-        assert isinstance(outcome.reason, horsies.RunNotFound), (name, outcome)
-        assert outcome.reason.retry is horsies.RetryCondition.NEVER, name
+        assert isinstance(outcome, perennial.NotRead), (name, outcome)
+        assert isinstance(outcome.reason, perennial.RunNotFound), (name, outcome)
+        assert outcome.reason.retry is perennial.RetryCondition.NEVER, name
     for name, outcome in commands.items():
-        assert isinstance(outcome, horsies.NotApplied), (name, outcome)
-        assert isinstance(outcome.reason, horsies.RunNotFound), (name, outcome)
-        assert outcome.reason.retry is horsies.RetryCondition.NEVER, name
+        assert isinstance(outcome, perennial.NotApplied), (name, outcome)
+        assert isinstance(outcome.reason, perennial.RunNotFound), (name, outcome)
+        assert outcome.reason.retry is perennial.RetryCondition.NEVER, name
         assert outcome.reason.subject.target == ref._id, name
 
 
@@ -197,27 +197,27 @@ async def test_a_task_run_id_that_no_task_run_has_and_that_was_made_two_days_ago
     async with runtime:
         old = await runtime.app.state(unknown_task_run_ref(born=datetime.now(timezone.utc) - timedelta(days=2)))
         new = await runtime.app.state(unknown_task_run_ref(born=datetime.now(timezone.utc)))
-    assert isinstance(old, horsies.NotRead) and isinstance(old.reason, horsies.RunNotFound), old
-    assert isinstance(new, horsies.NotRead) and isinstance(new.reason, horsies.RunNotFoundMayStillCommit), new
+    assert isinstance(old, perennial.NotRead) and isinstance(old.reason, perennial.RunNotFound), old
+    assert isinstance(new, perennial.NotRead) and isinstance(new.reason, perennial.RunNotFoundMayStillCommit), new
 
 
 def test_the_same_text_that_is_not_a_run_id_gives_the_same_refusal_each_time() -> None:
-    first = horsies.WorkflowRunId.parse('not-a-uuid')
-    second = horsies.WorkflowRunId.parse('not-a-uuid')
-    assert isinstance(first, horsies.Err) and isinstance(second, horsies.Err)
+    first = perennial.WorkflowRunId.parse('not-a-uuid')
+    second = perennial.WorkflowRunId.parse('not-a-uuid')
+    assert isinstance(first, perennial.Err) and isinstance(second, perennial.Err)
     assert first == second
-    assert isinstance(first.error, horsies.InvalidCall)
-    assert first.error.code is horsies.InvalidCallCode.TEXT_FORM_MALFORMED
+    assert isinstance(first.error, perennial.InvalidCall)
+    assert first.error.code is perennial.InvalidCallCode.TEXT_FORM_MALFORMED
 
 
 # --- a database that does not answer ----------------------------------------------------------------------------
 
 
 async def _answers_of_an_app_with_no_database(run: Any) -> dict[str, Any]:  # SAFETY: the answers of the calls on an app with no database, by call name: outcomes of different classes
-    created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=UNREACHABLE_URL), give_up_after=CLOSED_PORT_GIVE_UP
+    created = perennial.AsyncPerennial.create(
+        DEFINITIONS, database=perennial.Database(url=UNREACHABLE_URL), give_up_after=CLOSED_PORT_GIVE_UP
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     async with created.value as app:
         return {
             'state': await app.state(run),
@@ -225,7 +225,7 @@ async def _answers_of_an_app_with_no_database(run: Any) -> dict[str, Any]:  # SA
             'steps': await app.steps(run, page_size=3),
             'input': await app.input(run),
             'wait': await app.wait(run, max_wait=timedelta(seconds=2)),
-            'cancel': await app.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='x'),
+            'cancel': await app.cancel(run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='x'),
             'pause': await app.pause(run, reason='x'),
             'resume': await app.resume(run, reason='x'),
         }
@@ -242,12 +242,12 @@ async def test_reads_and_commands_through_an_app_whose_database_does_not_answer_
         answers = await _answers_of_an_app_with_no_database(run)
         state_after = await run_state_of(runtime, run)
     for name, outcome in answers.items():
-        assert isinstance(outcome, horsies.NotRead | horsies.NotApplied), (name, outcome)
+        assert isinstance(outcome, perennial.NotRead | perennial.NotApplied), (name, outcome)
         reason = outcome.reason
-        assert isinstance(reason, horsies.TransientError), (name, outcome)
-        assert reason.code is horsies.TransientCode.DATABASE_UNREACHABLE, name
-        assert reason.retry is horsies.RetryCondition.LATER, name
-    assert state_after == horsies.WorkflowRunOpen(horsies.WorkflowRunStateCode.ACTIVE)
+        assert isinstance(reason, perennial.TransientError), (name, outcome)
+        assert reason.code is perennial.TransientCode.DATABASE_UNREACHABLE, name
+        assert reason.retry is perennial.RetryCondition.LATER, name
+    assert state_after == perennial.WorkflowRunOpen(perennial.WorkflowRunStateCode.ACTIVE)
 
 
 @pytest.mark.integration
@@ -261,21 +261,21 @@ async def test_a_read_through_an_app_whose_database_does_not_answer_names_the_ru
         answers = await _answers_of_an_app_with_no_database(run)
     for name in ('state', 'step', 'steps', 'wait', 'cancel'):
         outcome = answers[name]
-        assert isinstance(outcome, horsies.NotRead | horsies.NotApplied), (name, outcome)
+        assert isinstance(outcome, perennial.NotRead | perennial.NotApplied), (name, outcome)
         assert outcome.reason.subject.target == run.id, (name, outcome.reason.subject)
 
 
 async def _task_answers_of_an_app_with_no_database(run: Any) -> dict[str, Any]:  # SAFETY: the answers of the calls on an app with no database, by call name: outcomes of different classes
-    created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=UNREACHABLE_URL), give_up_after=CLOSED_PORT_GIVE_UP
+    created = perennial.AsyncPerennial.create(
+        DEFINITIONS, database=perennial.Database(url=UNREACHABLE_URL), give_up_after=CLOSED_PORT_GIVE_UP
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     async with created.value as app:
         return {
             'state': await app.state(run),
             'attempts': await app.attempts(run),
             'wait': await app.wait(run, max_wait=timedelta(seconds=2)),
-            'cancel': await app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='x'),
+            'cancel': await app.cancel(run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='x'),
         }
 
 
@@ -286,18 +286,18 @@ async def test_a_cancel_and_the_reads_of_a_task_run_through_an_app_whose_databas
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
-        assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold'), horsies.Applied)
+        assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold'), perennial.Applied)
         sent = await runtime.app.send(_held, Num(n=1))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         answers = await _task_answers_of_an_app_with_no_database(sent.run)
         state = await runtime.app.state(sent.run)
     for name, outcome in answers.items():
-        assert isinstance(outcome, horsies.NotRead | horsies.NotApplied), (name, outcome)
-        assert isinstance(outcome.reason, horsies.TransientError), (name, outcome)
-        assert outcome.reason.code is horsies.TransientCode.DATABASE_UNREACHABLE, name
-        assert outcome.reason.retry is horsies.RetryCondition.LATER, name
-    assert isinstance(state, horsies.Found), state
-    assert state.value.state == horsies.TaskRunOpen(horsies.TaskRunStateCode.WAITING)
+        assert isinstance(outcome, perennial.NotRead | perennial.NotApplied), (name, outcome)
+        assert isinstance(outcome.reason, perennial.TransientError), (name, outcome)
+        assert outcome.reason.code is perennial.TransientCode.DATABASE_UNREACHABLE, name
+        assert outcome.reason.retry is perennial.RetryCondition.LATER, name
+    assert isinstance(state, perennial.Found), state
+    assert state.value.state == perennial.TaskRunOpen(perennial.TaskRunStateCode.WAITING)
 
 
 @pytest.mark.integration
@@ -307,13 +307,13 @@ async def test_a_cancel_of_a_task_run_through_an_app_whose_database_does_not_ans
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
-        assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold'), horsies.Applied)
+        assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold'), perennial.Applied)
         sent = await runtime.app.send(_held, Num(n=1))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         answers = await _task_answers_of_an_app_with_no_database(sent.run)
     for name in ('state', 'cancel'):
         outcome = answers[name]
-        assert isinstance(outcome, horsies.NotRead | horsies.NotApplied), (name, outcome)
+        assert isinstance(outcome, perennial.NotRead | perennial.NotApplied), (name, outcome)
         assert outcome.reason.subject.target == sent.run.id, (name, outcome.reason.subject)
 
 
@@ -328,10 +328,10 @@ async def test_a_wait_whose_listener_cannot_connect_polls_the_run_and_answers_it
     runtime = await _open(db_url)
     async with runtime:
         run = await _idle_graph(runtime, _slow, Num(n=7))
-        assert isinstance(await runtime.app.queues.state('ss2_hold'), horsies.Found)
-        database = horsies.Database(url=db_url, pooler_session_url=UNREACHABLE_URL)
-        created = horsies.AsyncHorsies.create(DEFINITIONS, database=database)
-        assert isinstance(created, horsies.Ok), created
+        assert isinstance(await runtime.app.queues.state('ss2_hold'), perennial.Found)
+        database = perennial.Database(url=db_url, pooler_session_url=UNREACHABLE_URL)
+        created = perennial.AsyncPerennial.create(DEFINITIONS, database=database)
+        assert isinstance(created, perennial.Ok), created
 
         async def finish_the_run() -> None:
             await asyncio.sleep(1)
@@ -344,7 +344,7 @@ async def test_a_wait_whose_listener_cannot_connect_polls_the_run_and_answers_it
             end = await app.wait(run, max_wait=timedelta(seconds=30))
             waited = time.monotonic() - started
             await finisher
-    assert end == horsies.Completed(7)
+    assert end == perennial.Completed(7)
     assert waited < 25
 
 
@@ -356,14 +356,14 @@ async def test_a_wait_whose_listener_cannot_connect_for_a_run_that_stays_active_
     runtime = await _open(db_url)
     async with runtime:
         run = await _idle_graph(runtime, _slow, Num(n=1))
-        database = horsies.Database(url=db_url, pooler_session_url=UNREACHABLE_URL)
-        created = horsies.AsyncHorsies.create(DEFINITIONS, database=database)
-        assert isinstance(created, horsies.Ok), created
+        database = perennial.Database(url=db_url, pooler_session_url=UNREACHABLE_URL)
+        created = perennial.AsyncPerennial.create(DEFINITIONS, database=database)
+        assert isinstance(created, perennial.Ok), created
         async with created.value as app:
             started = time.monotonic()
             end = await app.wait(run, max_wait=timedelta(seconds=2))
             waited = time.monotonic() - started
-    assert end == horsies.StillOpen(horsies.WorkflowRunStateCode.ACTIVE)
+    assert end == perennial.StillOpen(perennial.WorkflowRunStateCode.ACTIVE)
     assert 1.8 <= waited < 10
 
 
@@ -377,26 +377,26 @@ async def test_a_cancel_of_a_graph_leaves_no_open_step_ends_the_started_task_run
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
-        assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold the nodes'), horsies.Applied)
+        assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold the nodes'), perennial.Applied)
         run = await _idle_graph(runtime, _chain, Num(n=2))
         first_before = await node_of(runtime, run, 'first', _held)
         cancelled = await runtime.app.cancel(
-            run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='cancel the graph'
+            run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='cancel the graph'
         )
         await run_idle(runtime)
         steps = await runtime.app.steps(run, page_size=10)
-        assert isinstance(first_before.facts, horsies.StepOpen) and isinstance(first_before.facts.run, horsies.StepHasRun)
+        assert isinstance(first_before.facts, perennial.StepOpen) and isinstance(first_before.facts.run, perennial.StepHasRun)
         first_run = first_before.facts.run.run_id
-        assert isinstance(first_run, horsies.TaskRunId)
-        task_state = await runtime.app.state(horsies.TaskRunRef.of_id(first_run))
+        assert isinstance(first_run, perennial.TaskRunId)
+        task_state = await runtime.app.state(perennial.TaskRunRef.of_id(first_run))
         rows = await _step_rows(db_url, run)
-    assert isinstance(cancelled, horsies.Applied), cancelled
-    assert isinstance(steps, horsies.Found), steps
+    assert isinstance(cancelled, perennial.Applied), cancelled
+    assert isinstance(steps, perennial.Found), steps
     first, second = steps.value.items
-    assert isinstance(first, horsies.StepEnded) and first.end is horsies.RunEndKind.CANCELLED
-    assert isinstance(second, horsies.StepSkipped)
-    assert isinstance(task_state, horsies.Found), task_state
-    assert task_state.value.state == horsies.RunEnded(horsies.RunEndKind.CANCELLED)
+    assert isinstance(first, perennial.StepEnded) and first.end is perennial.RunEndKind.CANCELLED
+    assert isinstance(second, perennial.StepSkipped)
+    assert isinstance(task_state, perennial.Found), task_state
+    assert task_state.value.state == perennial.RunEnded(perennial.RunEndKind.CANCELLED)
     assert rows == [(1, True), (2, True)]
 
 
@@ -411,7 +411,7 @@ async def test_a_cancel_of_a_parent_sets_an_end_time_on_the_parent_and_on_its_ch
         child_ref = await _child_ref(runtime, run, _slow)
         before = datetime.now(timezone.utc)
         cancelled = await runtime.app.cancel(
-            run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='cancel the parent'
+            run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='cancel the parent'
         )
         await run_idle(runtime)
         after = datetime.now(timezone.utc)
@@ -419,7 +419,7 @@ async def test_a_cancel_of_a_parent_sets_an_end_time_on_the_parent_and_on_its_ch
         child_ended_at = await _ended_at_of_wait(runtime, child_ref)
         parent_rows = await _step_rows(db_url, run)
         child_rows = await _step_rows(db_url, child_ref._id)
-    assert isinstance(cancelled, horsies.Applied), cancelled
+    assert isinstance(cancelled, perennial.Applied), cancelled
     for ended_at in (parent_ended_at, child_ended_at):
         assert before - timedelta(seconds=1) <= ended_at <= after + timedelta(seconds=1), ended_at
     assert all(ended for _, ended in parent_rows), parent_rows
@@ -442,11 +442,11 @@ async def test_the_deadline_of_a_paused_graph_skips_the_step_that_did_not_start_
         end = await runtime.app.wait(run, max_wait=timedelta(seconds=5))
         steps = await runtime.app.steps(run, page_size=10)
         rows = await _step_rows(db_url, run)
-    assert isinstance(paused, horsies.Applied), paused
-    assert state == horsies.RunEnded(horsies.RunEndKind.DEADLINE_PASSED)
-    assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.DeadlinePassed), end
-    assert isinstance(steps, horsies.Found), steps
-    assert isinstance(steps.value.items[-1], horsies.StepSkipped), steps
+    assert isinstance(paused, perennial.Applied), paused
+    assert state == perennial.RunEnded(perennial.RunEndKind.DEADLINE_PASSED)
+    assert isinstance(end, perennial.NotCompleted) and isinstance(end.reason, perennial.DeadlinePassed), end
+    assert isinstance(steps, perennial.Found), steps
+    assert isinstance(steps.value.items[-1], perennial.StepSkipped), steps
     assert all(ended for _, ended in rows), rows
 
 
@@ -455,25 +455,25 @@ async def test_the_deadline_of_a_paused_graph_skips_the_step_that_did_not_start_
 
 async def _cancel_that_waits_for_a_peer_that_locks_the_run_row_and_then_its_step_rows(
     db_url: str,
-    runtime: horsies.TestRuntime,
-    command_target: horsies.AnyWorkflowRunRef,
-    lock_target: horsies.AnyWorkflowRunRef,
-) -> horsies.sets.WorkflowCommandOutcome:
+    runtime: perennial.TestRuntime,
+    command_target: perennial.AnyWorkflowRunRef,
+    lock_target: perennial.AnyWorkflowRunRef,
+) -> perennial.sets.WorkflowCommandOutcome:
     """The peer locks the run row of `lock_target` and then its step rows, as a completion does. The cancel of
     `command_target` waits for that run row, and it must finish after the peer commits."""
     async with await psycopg.AsyncConnection.connect(db_url) as peer:
         await peer.execute(
-            'SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = %s FOR UPDATE', (uuid_of(lock_target),)
+            'SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = %s FOR UPDATE', (uuid_of(lock_target),)
         )
         cancel = asyncio.ensure_future(
             runtime.app.cancel(
-                command_target, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='cancel under a lock'
+                command_target, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='cancel under a lock'
             )
         )
         await asyncio.sleep(1.0)
         assert not cancel.done(), 'the cancel must wait for the run row that the peer holds'
         await peer.execute(
-            'SELECT 1 FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = %s FOR UPDATE',
+            'SELECT 1 FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = %s FOR UPDATE',
             (uuid_of(lock_target),),
         )
         await peer.commit()
@@ -493,8 +493,8 @@ async def test_a_cancel_that_waits_for_a_run_row_that_a_peer_holds_finishes_afte
         )
         await run_idle(runtime)
         state = await run_state_of(runtime, run)
-    assert isinstance(cancelled, horsies.Applied), cancelled
-    assert state == horsies.RunEnded(horsies.RunEndKind.CANCELLED)
+    assert isinstance(cancelled, perennial.Applied), cancelled
+    assert state == perennial.RunEnded(perennial.RunEndKind.CANCELLED)
 
 
 @pytest.mark.integration
@@ -508,11 +508,11 @@ async def test_the_cancel_of_a_parent_answers_at_once_and_the_pass_that_cancels_
         child_ref = await _child_ref(runtime, run, _slow)
         async with await psycopg.AsyncConnection.connect(db_url) as peer:
             await peer.execute(
-                'SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = %s FOR UPDATE', (uuid_of(child_ref),)
+                'SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = %s FOR UPDATE', (uuid_of(child_ref),)
             )
             cancelled = await asyncio.wait_for(
                 runtime.app.cancel(
-                    run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='cancel the parent'
+                    run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='cancel the parent'
                 ),
                 timeout=20,
             )
@@ -520,13 +520,13 @@ async def test_the_cancel_of_a_parent_answers_at_once_and_the_pass_that_cancels_
             await asyncio.sleep(1.0)
             assert not pass_of_the_engine.done(), 'the pass must wait for the child row that the peer holds'
             await peer.execute(
-                'SELECT 1 FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = %s FOR UPDATE',
+                'SELECT 1 FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = %s FOR UPDATE',
                 (uuid_of(child_ref),),
             )
             await peer.commit()
         await asyncio.wait_for(pass_of_the_engine, timeout=30)
         parent_state = await run_state_of(runtime, run)
         child_state = await run_state_of(runtime, child_ref)
-    assert isinstance(cancelled, horsies.Applied), cancelled
-    assert parent_state == horsies.RunEnded(horsies.RunEndKind.CANCELLED)
-    assert child_state == horsies.RunEnded(horsies.RunEndKind.CANCELLED)
+    assert isinstance(cancelled, perennial.Applied), cancelled
+    assert parent_state == perennial.RunEnded(perennial.RunEndKind.CANCELLED)
+    assert child_state == perennial.RunEnded(perennial.RunEndKind.CANCELLED)

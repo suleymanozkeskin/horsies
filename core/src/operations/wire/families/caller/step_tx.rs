@@ -60,9 +60,7 @@ use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::reads::ExpectedDefinition;
 use crate::operations::sends::task_send::convert::absent_source_failure;
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
-use crate::operations::wire::families::caller::database::{
-    horsies_record_name, CallerDatabaseWire,
-};
+use crate::operations::wire::families::caller::database::{engine_record_name, CallerDatabaseWire};
 use crate::operations::wire::families::caller::InCaller;
 use crate::operations::wire::families::sends::build::{
     check_rerun_workflow, narrow, signal_keys, task_send_item, task_trace, workflow_start_item,
@@ -96,23 +94,23 @@ use crate::workflow_engine::start::{
     WorkflowStartBatch,
 };
 
-fn require_horsies_database(wire: &CallerDatabaseWire) -> Result<AppDatabaseName, BuildFailure> {
+fn require_perennial_database(wire: &CallerDatabaseWire) -> Result<AppDatabaseName, BuildFailure> {
     match wire {
-        CallerDatabaseWire::Horsies => Ok(horsies_record_name()),
+        CallerDatabaseWire::Engine => Ok(engine_record_name()),
         CallerDatabaseWire::App(name) => Err(BuildFailure::Failed(Failure::refused(
             RefusalKind::InvalidCall {
                 code: InvalidCallCode::AppDatabaseNotInConfig,
                 field: CallField::Database,
             },
             &format!(
-                "a database step runs on the horsies database only; app database {name:?} is not available"
+                "a database step runs on the Perennial database only; app database {name:?} is not available"
             ),
         ))),
     }
 }
 
 /// The source of the run ids of the step `step_tx`: the wall clock, or
-/// `horsies_now()` read once on the step's transaction (a test runtime's
+/// `perennial_now()` read once on the step's transaction (a test runtime's
 /// clock may run ahead of the wall clock).
 ///
 /// Errors: the failure of the read of the clock.
@@ -480,7 +478,7 @@ pub(crate) async fn run_send(
     step_tx: &mut DatabaseStepTx<'_, '_>,
 ) -> Result<CallerSendAnswer, Refusal> {
     let record_name =
-        require_horsies_database(&request.database).map_err(build_err::<SendTaskInCaller>)?;
+        require_perennial_database(&request.database).map_err(build_err::<SendTaskInCaller>)?;
     let ids = id_source_in(step_tx, SendTaskInCaller::CALL)
         .await
         .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
@@ -537,8 +535,8 @@ pub(crate) async fn run_send_batch(
     request: InCaller<SendTaskBatchRequest>,
     step_tx: &mut DatabaseStepTx<'_, '_>,
 ) -> Result<CallerBatchAnswer, Refusal> {
-    let record_name =
-        require_horsies_database(&request.database).map_err(build_err::<SendTaskBatchInCaller>)?;
+    let record_name = require_perennial_database(&request.database)
+        .map_err(build_err::<SendTaskBatchInCaller>)?;
     let ids = id_source_in(step_tx, SendTaskBatchInCaller::CALL)
         .await
         .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
@@ -604,8 +602,8 @@ pub(crate) async fn run_start(
     request: InCaller<StartWorkflowRequest>,
     step_tx: &mut DatabaseStepTx<'_, '_>,
 ) -> Result<CallerStartAnswer, Refusal> {
-    let record_name =
-        require_horsies_database(&request.database).map_err(build_err::<StartWorkflowInCaller>)?;
+    let record_name = require_perennial_database(&request.database)
+        .map_err(build_err::<StartWorkflowInCaller>)?;
     let ids = id_source_in(step_tx, StartWorkflowInCaller::CALL)
         .await
         .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
@@ -666,7 +664,7 @@ pub(crate) async fn run_start_batch(
     request: InCaller<StartWorkflowBatchRequest>,
     step_tx: &mut DatabaseStepTx<'_, '_>,
 ) -> Result<CallerStartBatchAnswer, Refusal> {
-    let record_name = require_horsies_database(&request.database)
+    let record_name = require_perennial_database(&request.database)
         .map_err(build_err::<StartWorkflowBatchInCaller>)?;
     let ids = id_source_in(step_tx, StartWorkflowBatchInCaller::CALL)
         .await
@@ -724,8 +722,8 @@ pub(crate) async fn run_signal(
     request: InCaller<SignalWorkflowRequest>,
     step_tx: &mut DatabaseStepTx<'_, '_>,
 ) -> Result<SignalInCallerAnswer, Refusal> {
-    let record_name =
-        require_horsies_database(&request.database).map_err(build_err::<SignalWorkflowInCaller>)?;
+    let record_name = require_perennial_database(&request.database)
+        .map_err(build_err::<SignalWorkflowInCaller>)?;
     let ids = id_source_in(step_tx, SignalWorkflowInCaller::CALL)
         .await
         .map_err(|f| build_err::<SignalWorkflowInCaller>(f.into()))?;
@@ -779,7 +777,7 @@ pub(crate) async fn run_signal(
         request_id,
     };
     let op =
-        SignalWorkflowInCaller::on_horsies(signal, knowledge, record_name)?.with_origin(origin);
+        SignalWorkflowInCaller::on_perennial(signal, knowledge, record_name)?.with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
     settle_step::<SignalWorkflowInCaller>(
@@ -792,7 +790,7 @@ pub(crate) async fn run_signal_or_start(
     request: InCaller<SignalOrStartWorkflowRequest>,
     step_tx: &mut DatabaseStepTx<'_, '_>,
 ) -> Result<HeldCallAnswer, Refusal> {
-    let record_name = require_horsies_database(&request.database)
+    let record_name = require_perennial_database(&request.database)
         .map_err(build_err::<SignalOrStartWorkflowInCaller>)?;
     let ids = id_source_in(step_tx, SignalOrStartWorkflowInCaller::CALL)
         .await
@@ -850,7 +848,7 @@ pub(crate) async fn run_signal_or_start(
         match_key,
         dedup,
     };
-    let op = SignalOrStartWorkflowInCaller::on_horsies(call, definition, record_name)?
+    let op = SignalOrStartWorkflowInCaller::on_perennial(call, definition, record_name)?
         .with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
@@ -932,7 +930,7 @@ pub(crate) async fn run_task_rerun(
     step_tx: &mut DatabaseStepTx<'_, '_>,
 ) -> Result<CallerRerunAnswer, Refusal> {
     let record_name =
-        require_horsies_database(&request.database).map_err(build_err::<RerunTaskRunInCaller>)?;
+        require_perennial_database(&request.database).map_err(build_err::<RerunTaskRunInCaller>)?;
     let ids = id_source_in(step_tx, RerunTaskRunInCaller::CALL)
         .await
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
@@ -966,7 +964,7 @@ pub(crate) async fn run_task_rerun(
     rerun.once = request.call.key.map(|key| key.0);
     rerun.trace = request.call.trace.as_ref().map(task_trace);
     let prepared = RerunTaskRun::prepare(rerun, source.task_name.clone())?;
-    let op = RerunTaskRunInCaller::new(prepared, CallerDatabase::Horsies, record_name)
+    let op = RerunTaskRunInCaller::new(prepared, CallerDatabase::Engine, record_name)
         .with_origin(origin);
     let target = op.target();
     settle_step::<RerunTaskRunInCaller>(target, op.apply_in_tx(tx, log, codec, deadline).await)
@@ -976,7 +974,7 @@ pub(crate) async fn run_workflow_rerun(
     request: InCaller<RerunWorkflowRunRequest>,
     step_tx: &mut DatabaseStepTx<'_, '_>,
 ) -> Result<CallerWorkflowRerunOutcome, Refusal> {
-    let record_name = require_horsies_database(&request.database)
+    let record_name = require_perennial_database(&request.database)
         .map_err(build_err::<RerunWorkflowRunInCaller>)?;
     let origin = step_tx.held_origin();
     let ids = id_source_in(step_tx, RerunWorkflowRunInCaller::CALL)
@@ -1013,7 +1011,7 @@ pub(crate) async fn run_workflow_rerun(
         key,
         trace: request.call.trace.as_ref().map(workflow_trace),
     };
-    let op = RerunWorkflowRunInCaller::new(rerun, CallerDatabase::Horsies, record_name)
+    let op = RerunWorkflowRunInCaller::new(rerun, CallerDatabase::Engine, record_name)
         .with_origin(origin);
     let target = op.target();
     settle_step::<RerunWorkflowRunInCaller>(target, op.apply_in_tx(tx, log, codec, deadline).await)

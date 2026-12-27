@@ -1,10 +1,10 @@
-//! The owner of the outbox table of a separate app database: the one horsies
+//! The owner of the outbox table of a separate app database: the one Perennial
 //! installation whose workers relay its calls.
 //!
 //! Two services can share one business database. When both leave the schema of
 //! the outbox at its default, both name one table, and each relay would take,
 //! refuse and delete the calls of the other. So the table has an owner: one row
-//! with the installation id of a horsies database, in a table beside it. The
+//! with the installation id of a Perennial database, in a table beside it. The
 //! install of the outbox writes it. The start of a worker, and the first pass of
 //! a relay that finds a call, write it when the table was created from the DDL
 //! text and has no owner yet. Every other installation is refused.
@@ -60,26 +60,26 @@ pub(crate) async fn read_outbox_owner(
     }
 }
 
-/// Checks that `outbox` belongs to the installation of `horsies_pool`, or to
+/// Checks that `outbox` belongs to the installation of `perennial_pool`, or to
 /// none. Reads only.
 ///
 /// Errors: [`OutboxError::OutboxOfAnotherInstallation`] for another owner;
 /// [`OutboxError::Broker`] or [`OutboxError::Installation`] for a failed read.
 pub(crate) async fn verify_outbox_owner(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     app_pool: &CorePool,
     outbox: &AppOutbox,
     log: StatementLog,
 ) -> Result<(), OutboxError> {
     let owner = read_outbox_owner(app_pool, outbox, log).await?;
-    match read_installation_on(horsies_pool).await? {
+    match read_installation_on(perennial_pool).await? {
         RecordedInstallation::Recorded(own) => compare_owner(outbox, owner, own).map(|_taken| ()),
-        // A horsies database with no id contradicts no owner.
+        // A Perennial database with no id contradicts no owner.
         RecordedInstallation::NotRecorded | RecordedInstallation::NoInstallationTable => Ok(()),
     }
 }
 
-/// Makes `outbox` belong to the installation of `horsies_pool` when it has no
+/// Makes `outbox` belong to the installation of `perennial_pool` when it has no
 /// owner; checks its owner in every case. Of two installations that take one
 /// outbox at one time, one gets it and the other is refused.
 ///
@@ -88,13 +88,13 @@ pub(crate) async fn verify_outbox_owner(
 /// Errors: as [`verify_outbox_owner`], and [`OutboxError::Broker`] for a failed
 /// write.
 pub(crate) async fn take_outbox(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     app_pool: &CorePool,
     outbox: &AppOutbox,
     owner: OutboxOwner,
     log: StatementLog,
 ) -> Result<(), OutboxError> {
-    let own = match read_installation_on(horsies_pool).await? {
+    let own = match read_installation_on(perennial_pool).await? {
         RecordedInstallation::Recorded(own) => own,
         RecordedInstallation::NotRecorded | RecordedInstallation::NoInstallationTable => {
             return Ok(())

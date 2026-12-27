@@ -29,7 +29,7 @@ use super::host::{
 use super::link::{read_frame, FrameWriter};
 use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
-use crate::core::error::HorsiesErrorCode;
+use crate::core::error::EngineErrorCode;
 use crate::events::{
     AnyEvent, EventDecodeError, EventTypeName, FeedEventNotice, FeedNotice, TaskEndCauseNotice,
     TaskRunNotice,
@@ -160,8 +160,8 @@ fn a_handler_set_refuses_a_bad_name_a_repeated_name_and_one_handler_too_many() {
 }
 
 /// Each refusal kind has the code of the same refusal of the Python
-/// registration: `HRS-225` for a name, `HRS-224` for a repeated name,
-/// `HRS-226` for a 33rd handler. Each is a config code.
+/// registration: `EVENT_HANDLER_INVALID_NAME` for a name, `EVENT_HANDLER_DUPLICATE_NAME` for a repeated name,
+/// `EVENT_HANDLER_LIMIT` for a 33rd handler. Each is a config code.
 #[test]
 fn each_handler_refusal_has_the_code_of_the_python_refusal() {
     let cases = [
@@ -169,22 +169,22 @@ fn each_handler_refusal_has_the_code_of_the_python_refusal() {
             EventHandlerRefused::InvalidName {
                 cause: "empty".to_owned(),
             },
-            HorsiesErrorCode::EventHandlerInvalidName,
-            "HRS-225",
+            EngineErrorCode::EventHandlerInvalidName,
+            "EVENT_HANDLER_INVALID_NAME",
         ),
         (
             EventHandlerRefused::RepeatedName {
                 name: "audit".to_owned(),
             },
-            HorsiesErrorCode::EventHandlerDuplicateName,
-            "HRS-224",
+            EngineErrorCode::EventHandlerDuplicateName,
+            "EVENT_HANDLER_DUPLICATE_NAME",
         ),
         (
             EventHandlerRefused::TooMany {
                 name: "one.more".to_owned(),
             },
-            HorsiesErrorCode::EventHandlerLimit,
-            "HRS-226",
+            EngineErrorCode::EventHandlerLimit,
+            "EVENT_HANDLER_LIMIT",
         ),
     ];
     for (refused, code, text) in cases {
@@ -512,7 +512,7 @@ async fn an_init_frame_after_the_boot_ends_the_service_as_a_bad_frame() {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
         database: None,
-        process_name: "horsies-child-handler".to_owned(),
+        process_name: "perennial-child-handler".to_owned(),
         start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
         stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
             1_048_576,

@@ -15,7 +15,7 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

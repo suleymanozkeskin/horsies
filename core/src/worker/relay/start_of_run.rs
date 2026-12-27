@@ -41,14 +41,14 @@ static START_IS_HELD: TypedStatement = TypedStatement::new(
     "relay_start_is_held",
     "SELECT CASE \
          WHEN EXISTS ( \
-             SELECT 1 FROM horsies.horsies_caller_commands s \
+             SELECT 1 FROM perennial.perennial_caller_commands s \
              WHERE s.command_id = $1 AND s.state = 1 AND s.kind IN (1, 5, 8) \
          ) THEN true \
          ELSE ( \
              SELECT count(*) >= $2 \
                     OR coalesce(bool_or(position(uuid_send($1) IN b.payload) > 0), false) \
              FROM ( \
-                 SELECT q.payload FROM horsies.horsies_caller_commands q \
+                 SELECT q.payload FROM perennial.perennial_caller_commands q \
                  WHERE q.applied_at IS NULL AND q.kind = 6 \
                  ORDER BY q.queued_at ASC \
                  LIMIT $2 \
@@ -62,7 +62,7 @@ static START_IS_HELD: TypedStatement = TypedStatement::new(
 /// queued.
 #[derive(Clone, Copy)]
 pub(super) enum StartQueues<'a> {
-    /// The held commands of the horsies database: the signal is one of them.
+    /// The held commands of the Perennial database: the signal is one of them.
     HeldCommands,
     /// The held commands, and the outbox of the separate app database that
     /// the signal came from.

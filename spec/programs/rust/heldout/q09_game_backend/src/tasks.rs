@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, HorsiesError, OnStopRequest,
-    PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskSpec,
+use perennial::blocking;
+use perennial::{
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, OnStopRequest,
+    PROCESS_LOSS_CODES, PerennialError, Queue, Retention, Retry, Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -13,19 +13,19 @@ use super::domain::{AntiCheatInput, AntiCheatOutput, MatchRewardInput, MatchRewa
 pub const REWARDS_QUEUE: Queue = Queue::new("game.rewards", 20);
 pub const ANTICHEAT_QUEUE: Queue = Queue::new("game.anticheat", 40);
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum RewardError {
-    #[horsies(code = "ECONOMY_UNAVAILABLE")]
+    #[perennial(code = "ECONOMY_UNAVAILABLE")]
     EconomyUnavailable { message: String },
-    #[horsies(code = "PLAYER_SUSPENDED")]
+    #[perennial(code = "PLAYER_SUSPENDED")]
     PlayerSuspended { player_id: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum AntiCheatError {
-    #[horsies(code = "ENGINE_UNAVAILABLE")]
+    #[perennial(code = "ENGINE_UNAVAILABLE")]
     EngineUnavailable { message: String },
-    #[horsies(code = "REPLAY_CORRUPT")]
+    #[perennial(code = "REPLAY_CORRUPT")]
     ReplayCorrupt { detail: String },
 }
 
@@ -51,7 +51,7 @@ fn anticheat_error(error: GameServiceError) -> AntiCheatError {
 
 pub struct GrantMatchReward;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for GrantMatchReward {
     const NAME: &'static str = "game.grant_match_reward";
     type Input = MatchRewardInput;
@@ -84,7 +84,7 @@ impl Task for GrantMatchReward {
 
 pub struct RunAntiCheatScan;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for RunAntiCheatScan {
     const NAME: &'static str = "game.run_anticheat_scan";
     type Input = AntiCheatInput;

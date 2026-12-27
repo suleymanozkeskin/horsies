@@ -39,7 +39,7 @@ Row ``L44-net-cut`` (cell ``no-overlapping-attempts/net-cut``) and row
   real recovery or window failure occurs -> ``RED``).
 
 Row ``L44-socket`` (cell ``connection-bounds/silent-socket``):
-- Runs two direct-connected ``Horsies`` clients inside ``client-direct`` with
+- Runs two direct-connected ``Perennial`` clients inside ``client-direct`` with
   default ``PostgresConfig`` socket settings (server keepalives OFF),
   disconnects ``client-direct`` from ``fault_net``, and proves active-write
   failure within ``[CLIENT_WRITE_DETECT_MIN_S, CLIENT_WRITE_DETECT_MAX_S]``
@@ -53,12 +53,12 @@ Clocks and observables:
   inspection and zero tick-file timestamps in verdicts): Docker network
   membership, PostgreSQL ``SHOW`` TCP GUCs, ``PostgresConfig.tcp_connect_args``,
   ``pg_locks`` / ``pg_stat_activity``, ``/proc/<pid>/status``, ``/proc/net/tcp``,
-  container exit codes, public ``TaskHandle`` / ``horsies.monitoring`` APIs, and
+  container exit codes, public ``TaskHandle`` / ``perennial.monitoring`` APIs, and
   the external fenced store.
 - Every timestamp subtraction compares strictly like clocks:
   - ``stop_to_attempt2_start_s`` and ``time_to_recovery_s`` subtract PostgreSQL
     server clock timestamps (``clock_timestamp()`` vs
-    ``horsies_task_attempts.started_at`` / ``finished_at``).
+    ``perennial_task_attempts.started_at`` / ``finished_at``).
   - ``child_stopped_after_fault_s``, ``time_to_worker_exit_s``,
     ``server_lock_release_s``, and client socket detection durations subtract
     monotonic timestamps from one Linux process (``time.monotonic()``).
@@ -77,8 +77,8 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
-from horsies._catalog import defaults as product_defaults
+import perennial
+from perennial._catalog import defaults as product_defaults
 
 from faults.tier1.harness.compat_api import is_ok, send_task
 from faults.tier1.app import instance
@@ -1144,7 +1144,7 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l44_silent_socket_detection(fault_env: FaultEnv) -> None:
     started = time.monotonic()
-    fault_label = 'docker network disconnect of direct-connected Python Horsies client'
+    fault_label = 'docker network disconnect of direct-connected Python Perennial client'
     invariant = (
         f'Default tcp_user_timeout ({DEFAULT_TCP_USER_TIMEOUT_MS} ms) fails an active write '
         f'on a silently dead direct socket in [{CLIENT_WRITE_DETECT_MIN_S:g}s, '

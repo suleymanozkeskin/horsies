@@ -60,7 +60,7 @@ fn run_id(number: u16) -> Uuid {
 const HEADER: &str = "\
 // Examples of the JSON of the web routes, with each field and each variant.
 // The core test `web::page_contract_tests` writes this file from the views of
-// the server; do not edit it. Run that test with HORSIES_UPDATE_PAGE_CONTRACT=1
+// the server; do not edit it. Run that test with PERENNIAL_UPDATE_PAGE_CONTRACT=1
 // to write it again. A field or a variant that the page types do not hold is
 // an error of the type check in this file.
 ";

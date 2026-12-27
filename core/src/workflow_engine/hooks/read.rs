@@ -33,20 +33,20 @@ static READ_CHECKOUT: TypedStatement =
 
 static READ_VERSION_FACTS: TypedStatement = TypedStatement::new(
     "end_hooks_read_version_facts",
-    "SELECT hook_target_ids, wake_up_priority FROM horsies.horsies_workflow_versions \
+    "SELECT hook_target_ids, wake_up_priority FROM perennial.perennial_workflow_versions \
      WHERE workflow_version_id = $1",
     &[ParameterType::Int4],
 );
 
 static PROBE_TASK_RUN: TypedStatement = TypedStatement::new(
     "end_hooks_read_probe_task_run",
-    "SELECT 1 FROM horsies.horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
+    "SELECT 1 FROM perennial.perennial_task_runs WHERE id = $1 AND retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
 
 static PROBE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "end_hooks_read_probe_workflow_run",
-    "SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+    "SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = $1 AND retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
 
@@ -227,7 +227,7 @@ fn version_row(rows: Vec<Row>, version_id: i32) -> Result<Row, ContractBreach> {
     first_row(rows).ok_or_else(|| {
         ContractBreach::row_missing(
             format!("workflow version {version_id} of a run"),
-            "horsies_workflow_versions",
+            "perennial_workflow_versions",
         )
     })
 }
@@ -246,7 +246,7 @@ async fn read_run_row_in(
     let sql = format!(
         "SELECT root_workflow_run_id, depth, workflow_version_id, form, build_stage, shape_id, \
                 (ended_at IS NOT NULL) AS ended, run_trace_id, run_span_id \
-         FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
+         FROM perennial.{} WHERE id = $1 AND retention_class_id = $2",
         leaves.run
     );
     let rows = query_unnamed_in(
@@ -394,7 +394,7 @@ async fn read_step_row_in(
     deadline: WorkDeadline,
 ) -> Result<Option<(bool, Option<Vec<i32>>)>, BrokerError> {
     let sql = format!(
-        "SELECT state IN (4, 5, 6, 7, 8) AS ended, hook_target_ids FROM horsies.{} \
+        "SELECT state IN (4, 5, 6, 7, 8) AS ended, hook_target_ids FROM perennial.{} \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
         leaves.steps
     );

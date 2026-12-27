@@ -46,8 +46,8 @@ pub(super) const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_re
 /// Counts the end of the run `$1`, and the superseded row of its attempt 2
 /// (its retry lost again).
 const RETRY_ENDED_OR_LOST_AGAIN: &str = "SELECT \
-    (SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = ANY($1)) \
-    + (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
+    (SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = ANY($1)) \
+    + (SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts \
        WHERE task_run_id = ANY($1) AND attempt = 2)";
 
 /// The definitions of [`definitions`] whose task retries the loss in a
@@ -162,8 +162,8 @@ async fn a_retry_of_a_run_lost_in_a_reused_child_runs_in_a_fresh_child_on_a_late
     until_count(
         &database,
         "the run lost in a reused child waits for its retry",
-        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts s \
-         JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts s \
+         JOIN perennial.perennial_attempt_queue q ON q.task_run_id = s.task_run_id \
          WHERE s.task_run_id = ANY($1) AND s.attempt = 1 AND s.ended_how = 16 \
            AND q.attempt = 2 AND q.state = 1",
         &lost,
@@ -178,7 +178,7 @@ async fn a_retry_of_a_run_lost_in_a_reused_child_runs_in_a_fresh_child_on_a_late
     let moved = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_attempt_queue SET due_at = perennial.perennial_now() \
              WHERE task_run_id = $1 AND state = 1",
             &[&lost[0]],
         )
@@ -191,7 +191,7 @@ async fn a_retry_of_a_run_lost_in_a_reused_child_runs_in_a_fresh_child_on_a_late
     .await;
     let lost_again = count_of(
         &database,
-        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
+        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts \
          WHERE task_run_id = ANY($1) AND attempt = 2",
         &lost,
     )
@@ -255,8 +255,8 @@ const FRESH_CHILD_READY_AFTER: Duration = Duration::from_secs(6);
 /// The claim of the run `$1` at attempt 2: its generation, its lease end,
 /// and the database clock.
 const CLAIM_OF_THE_RETRY: &str = "SELECT claim_generation, lease_until, \
-    horsies.horsies_now() \
-    FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 AND state = 2";
+    perennial.perennial_now() \
+    FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 AND state = 2";
 
 /// A retry of a run lost in a reused child is claimed by the worker while
 /// the child of its seat is a reused one, and waits for its fresh child,
@@ -295,8 +295,8 @@ async fn a_confirmation_that_waits_for_its_fresh_child_keeps_its_claim_while_the
     until_count(
         &database,
         "the run lost in a reused child waits for its retry",
-        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts s \
-         JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts s \
+         JOIN perennial.perennial_attempt_queue q ON q.task_run_id = s.task_run_id \
          WHERE s.task_run_id = ANY($1) AND s.attempt = 1 AND s.ended_how = 16 \
            AND q.attempt = 2 AND q.state = 1",
         &lost,
@@ -308,7 +308,7 @@ async fn a_confirmation_that_waits_for_its_fresh_child_keeps_its_claim_while_the
     let moved = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_attempt_queue SET due_at = perennial.perennial_now() \
              WHERE task_run_id = $1 AND state = 1",
             &[&lost[0]],
         )

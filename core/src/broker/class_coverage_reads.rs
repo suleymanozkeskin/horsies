@@ -2,7 +2,7 @@
 //! `(queue, execution)` streams the live workers serve.
 //!
 //! The read executes as a single autocommit statement on [`CorePool`], so it
-//! observes one consistent database snapshot and one `horsies_now()`. Its
+//! observes one consistent database snapshot and one `perennial_now()`. Its
 //! stream part probes the claim index of the attempts or of the wake-ups once
 //! for each priority of a route, as a claim does, so its cost follows the number
 //! of routes and not the number of waiting entries.
@@ -44,13 +44,13 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
              s.queue_ids, \
              s.child_modes, \
              s.child_states \
-         FROM horsies.horsies_worker_states s \
-         JOIN horsies.horsies_workers w \
+         FROM perennial.perennial_worker_states s \
+         JOIN perennial.perennial_workers w \
            ON w.worker_id = s.worker_id \
           AND w.dead_at IS NULL \
           AND w.stopped_at IS NULL \
           AND w.drain_requested_at IS NULL \
-         WHERE s.snapshot_at >= horsies.horsies_now() - make_interval(secs => $1::double precision) \
+         WHERE s.snapshot_at >= perennial.perennial_now() - make_interval(secs => $1::double precision) \
          ORDER BY s.snapshot_at DESC \
          LIMIT $2 \
      ), \
@@ -70,7 +70,7 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
              ) AS serving_modes, \
              coalesce( \
                  (SELECT array_agg(q.name ORDER BY q.name) \
-                  FROM horsies.horsies_queues q \
+                  FROM perennial.perennial_queues q \
                   WHERE q.queue_id = ANY(r.queue_ids)), \
                  '{}'::text[] \
              ) AS queues \
@@ -79,44 +79,44 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
      ), \
      waiting AS ( \
          SELECT r.queue_id, r.execution_mode \
-         FROM horsies.horsies_claim_routes r \
+         FROM perennial.perennial_claim_routes r \
          WHERE r.kind = 1 \
            AND EXISTS ( \
-               SELECT 1 FROM horsies.horsies_route_priorities p \
+               SELECT 1 FROM perennial.perennial_route_priorities p \
                CROSS JOIN LATERAL ( \
-                   SELECT 1 FROM horsies.horsies_attempt_queue e \
+                   SELECT 1 FROM perennial.perennial_attempt_queue e \
                    WHERE e.route_id = p.route_id \
                      AND e.priority = p.priority \
                      AND e.claimed_at IS NULL \
                      AND e.parked_at IS NULL \
-                     AND e.due_at <= horsies.horsies_now() \
+                     AND e.due_at <= perennial.perennial_now() \
                    LIMIT 1) due \
                WHERE p.route_id = r.route_id) \
          UNION \
          SELECT r.queue_id, r.execution_mode \
-         FROM horsies.horsies_claim_routes r \
+         FROM perennial.perennial_claim_routes r \
          WHERE r.kind = 2 \
            AND EXISTS ( \
-               SELECT 1 FROM horsies.horsies_route_priorities p \
+               SELECT 1 FROM perennial.perennial_route_priorities p \
                CROSS JOIN LATERAL ( \
-                   SELECT 1 FROM horsies.horsies_wake_up_queue e \
+                   SELECT 1 FROM perennial.perennial_wake_up_queue e \
                    WHERE e.route_id = p.route_id \
                      AND e.priority = p.priority \
                      AND e.claimed_at IS NULL \
                      AND e.parked_at IS NULL \
-                     AND e.due_at <= horsies.horsies_now() \
+                     AND e.due_at <= perennial.perennial_now() \
                    LIMIT 1) due \
                WHERE p.route_id = r.route_id) \
      ), \
      streams AS ( \
          SELECT q.name AS queue_name, w.execution_mode \
          FROM waiting w \
-         JOIN horsies.horsies_queues q ON q.queue_id = w.queue_id \
+         JOIN perennial.perennial_queues q ON q.queue_id = w.queue_id \
          ORDER BY q.name, w.execution_mode \
          LIMIT $3 \
      ) \
      SELECT \
-         horsies.horsies_now() AS checked_at, \
+         perennial.perennial_now() AS checked_at, \
          (SELECT count(*) FROM recent) AS recent_rows, \
          (SELECT coalesce(jsonb_agg(jsonb_build_object( \
              'worker_id', l.worker_id, \

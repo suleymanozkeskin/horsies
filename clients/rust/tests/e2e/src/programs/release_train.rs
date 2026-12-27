@@ -17,10 +17,10 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, AnyOf, Attempt, AttemptStop, DefinitionRef, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphRunRef, GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, QuorumOf,
+    GraphRunRef, GraphSpec, NoError, NodeOutcome, NodeOutcomeValue, PerennialError, QuorumOf,
     RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of,
     sets::{GraphNodeEndReason, NodeEndReason},
 };
@@ -41,21 +41,21 @@ pub const NOTED_BUILDS: [&str; 1] = ["a"];
 pub const TESTS: [&str; 3] = ["x", "y", "z"];
 pub const PROBE_MEMBERS: [&str; 2] = ["fast", "held"];
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum BuildBroken {
-    #[horsies(code = "BUILD_BROKEN")]
+    #[perennial(code = "BUILD_BROKEN")]
     BuildBroken { name: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum SuiteFailed {
-    #[horsies(code = "TEST_FAILED")]
+    #[perennial(code = "TEST_FAILED")]
     TestFailed { name: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum LintFailed {
-    #[horsies(code = "LINT_FAILED")]
+    #[perennial(code = "LINT_FAILED")]
     LintFailed { train_id: String },
 }
 
@@ -159,7 +159,7 @@ pub fn describe_graph_outcome(outcome: NodeOutcome<Built, NoError, GraphNodeEndR
                 format!("FAILED {}", reason.code.text())
             }
             GraphNodeEndReason::FailedOutcomeReturned(reason) => {
-                format!("FAILED {}", horsies::Reason::code(&reason).text())
+                format!("FAILED {}", perennial::Reason::code(&reason).text())
             }
             GraphNodeEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
@@ -183,7 +183,7 @@ pub fn describe_test_outcome(outcome: NodeOutcome<Tested, SuiteFailed, NodeEndRe
                 format!("FAILED {}", reason.code.text())
             }
             NodeEndReason::FailedOutcomeReturned(reason) => {
-                format!("FAILED {}", horsies::Reason::code(&reason).text())
+                format!("FAILED {}", perennial::Reason::code(&reason).text())
             }
             NodeEndReason::Cancelled(reason) => format!("CANCELLED {}", reason.code.text()),
             NodeEndReason::DeadlinePassed(reason) => {
@@ -204,7 +204,7 @@ pub fn describe_lint_outcome(outcome: NodeOutcome<Linted, LintFailed, NodeEndRea
                 format!("FAILED {}", reason.code.text())
             }
             NodeEndReason::FailedOutcomeReturned(reason) => {
-                format!("FAILED {}", horsies::Reason::code(&reason).text())
+                format!("FAILED {}", perennial::Reason::code(&reason).text())
             }
             NodeEndReason::Cancelled(reason) => format!("CANCELLED {}", reason.code.text()),
             NodeEndReason::DeadlinePassed(reason) => {
@@ -256,7 +256,7 @@ macro_rules! async_program {
 
             pub struct BreakTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for BreakTask {
                 const NAME: &'static str = "cmp08_break";
                 type Input = BuildIn;
@@ -292,7 +292,7 @@ macro_rules! async_program {
 
             pub struct InnerBreakTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for InnerBreakTask {
                 const NAME: &'static str = "cmp08_inner_break";
                 type Input = BuildIn;
@@ -388,7 +388,7 @@ macro_rules! async_program {
 
             pub struct LintTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for LintTask {
                 const NAME: &'static str = "cmp08_lint";
                 type Input = LintIn;
@@ -478,7 +478,7 @@ macro_rules! async_program {
 
             pub struct BuildOk;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for BuildOk {
                 const NAME: &'static str = "cmp08_build_ok";
                 const VERSION: u16 = 1;
@@ -497,7 +497,7 @@ macro_rules! async_program {
 
             pub struct BuildHold;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for BuildHold {
                 const NAME: &'static str = "cmp08_build_hold";
                 const VERSION: u16 = 1;
@@ -521,7 +521,7 @@ macro_rules! async_program {
 
             pub struct BuildFail;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for BuildFail {
                 const NAME: &'static str = "cmp08_build_fail";
                 const VERSION: u16 = 1;
@@ -545,7 +545,7 @@ macro_rules! async_program {
 
             pub struct InnerGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for InnerGraph {
                 const NAME: &'static str = "cmp08_inner_graph";
                 const VERSION: u16 = 1;
@@ -569,7 +569,7 @@ macro_rules! async_program {
 
             pub struct DeepGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for DeepGraph {
                 const NAME: &'static str = "cmp08_deep_graph";
                 const VERSION: u16 = 1;
@@ -593,7 +593,7 @@ macro_rules! async_program {
 
             pub struct DocsGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for DocsGraph {
                 const NAME: &'static str = "cmp08_docs_graph";
                 const VERSION: u16 = 1;
@@ -618,7 +618,7 @@ macro_rules! async_program {
 
             pub struct RunTest;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for RunTest {
                 const NAME: &'static str = "cmp08_run_test";
                 const VERSION: u16 = 1;
@@ -644,7 +644,7 @@ macro_rules! async_program {
 
             pub struct AnnounceDocs;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for AnnounceDocs {
                 const NAME: &'static str = "cmp08_announce_docs";
                 const VERSION: u16 = 1;
@@ -666,7 +666,7 @@ macro_rules! async_program {
 
             pub struct AnyProbe;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for AnyProbe {
                 const NAME: &'static str = "cmp08_any_probe";
                 const VERSION: u16 = 1;
@@ -712,7 +712,7 @@ macro_rules! async_program {
 
             pub struct ReleaseTrain;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for ReleaseTrain {
                 const NAME: &'static str = "cmp08_release_train";
                 const VERSION: u16 = 1;
@@ -925,43 +925,43 @@ pub type LintTaskRef = TaskRunRef<LintIn, Linted, LintFailed>;
 pub type PublishTaskRef = TaskRunRef<DocsIn, Built, NoError>;
 pub type AuditTaskRef = TaskRunRef<AuditIn, Audit, NoError>;
 
-pub fn release_train_ref(id: horsies::WorkflowRunId) -> ReleaseTrainRef {
+pub fn release_train_ref(id: perennial::WorkflowRunId) -> ReleaseTrainRef {
     isolated::ReleaseTrain::ref_of(id)
 }
 
-pub fn any_probe_ref(id: horsies::WorkflowRunId) -> AnyProbeRef {
+pub fn any_probe_ref(id: perennial::WorkflowRunId) -> AnyProbeRef {
     isolated::AnyProbe::ref_of(id)
 }
 
-pub fn build_ok_ref(id: horsies::WorkflowRunId) -> BuildRef {
+pub fn build_ok_ref(id: perennial::WorkflowRunId) -> BuildRef {
     isolated::BuildOk::ref_of(id)
 }
 
-pub fn build_hold_ref(id: horsies::WorkflowRunId) -> BuildRef {
+pub fn build_hold_ref(id: perennial::WorkflowRunId) -> BuildRef {
     isolated::BuildHold::ref_of(id)
 }
 
-pub fn build_fail_ref(id: horsies::WorkflowRunId) -> BuildRef {
+pub fn build_fail_ref(id: perennial::WorkflowRunId) -> BuildRef {
     isolated::BuildFail::ref_of(id)
 }
 
-pub fn inner_ref(id: horsies::WorkflowRunId) -> BuildRef {
+pub fn inner_ref(id: perennial::WorkflowRunId) -> BuildRef {
     isolated::InnerGraph::ref_of(id)
 }
 
-pub fn deep_ref(id: horsies::WorkflowRunId) -> BuildRef {
+pub fn deep_ref(id: perennial::WorkflowRunId) -> BuildRef {
     isolated::DeepGraph::ref_of(id)
 }
 
-pub fn docs_ref(id: horsies::WorkflowRunId) -> DocsRef {
+pub fn docs_ref(id: perennial::WorkflowRunId) -> DocsRef {
     isolated::DocsGraph::ref_of(id)
 }
 
-pub fn run_test_ref(id: horsies::WorkflowRunId) -> TestRef {
+pub fn run_test_ref(id: perennial::WorkflowRunId) -> TestRef {
     isolated::RunTest::ref_of(id)
 }
 
-pub fn announce_docs_ref(id: horsies::WorkflowRunId) -> AnnounceRef {
+pub fn announce_docs_ref(id: perennial::WorkflowRunId) -> AnnounceRef {
     isolated::AnnounceDocs::ref_of(id)
 }
 
@@ -997,11 +997,11 @@ pub fn announce_docs_definition() -> DefinitionRef<AnnounceRef> {
     isolated::AnnounceDocs::definition()
 }
 
-pub fn break_task_ref(id: horsies::TaskRunId) -> BreakTaskRef {
+pub fn break_task_ref(id: perennial::TaskRunId) -> BreakTaskRef {
     isolated::BreakTask::ref_of(id)
 }
 
-pub fn test_gated_task_ref(id: horsies::TaskRunId) -> TestGatedTaskRef {
+pub fn test_gated_task_ref(id: perennial::TaskRunId) -> TestGatedTaskRef {
     isolated::TestGatedStep::ref_of(id)
 }
 

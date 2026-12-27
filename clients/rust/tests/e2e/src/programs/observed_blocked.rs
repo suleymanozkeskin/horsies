@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use chrono_tz::UTC;
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, InvalidConfig, MetricsEndpoint, NoError, RunLimit, RunStop,
     Schedule, SchedulePattern, ScheduleSet, Scheduler, Task, TaskSpec, Telemetry, WhenFull, Worker,
@@ -30,7 +30,7 @@ pub struct Label {
 }
 
 pub struct Held;
-#[horsies::task]
+#[perennial::task]
 impl Task for Held {
     const NAME: &'static str = "obs01_held";
     type Input = Label;
@@ -49,7 +49,7 @@ impl Task for Held {
 }
 
 pub struct Broken;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Broken {
     const NAME: &'static str = "obs01_broken";
     const VERSION: u16 = 1;

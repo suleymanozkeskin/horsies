@@ -1,6 +1,6 @@
 // The logs and state that the interpreters, the palette and the observer share.
 
-import type { TaskRunRef } from "../../../horsies/src/index.ts";
+import type { TaskRunRef } from "../../../perennial/src/index.ts";
 
 export interface ReadRecord {
   readonly path: string;

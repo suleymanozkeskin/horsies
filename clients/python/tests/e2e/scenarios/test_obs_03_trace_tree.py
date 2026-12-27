@@ -12,7 +12,7 @@ from typing import Any, Final
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -64,18 +64,18 @@ EXPECTED_SPAN_COUNTS: Final = {
 }
 EXPECTED_SPAN_COUNT: Final = sum(EXPECTED_SPAN_COUNTS.values())
 ALLOWED_ATTRIBUTE_KEYS: Final = frozenset({
-    'horsies.task.id',
-    'horsies.task.name',
-    'horsies.queue.name',
-    'horsies.attempt',
-    'horsies.worker.id',
-    'horsies.execution',
-    'horsies.workflow.id',
-    'horsies.step.seq',
-    'horsies.workflow.root_id',
-    'horsies.seat_end',
+    'perennial.task.id',
+    'perennial.task.name',
+    'perennial.queue.name',
+    'perennial.attempt',
+    'perennial.worker.id',
+    'perennial.execution',
+    'perennial.workflow.id',
+    'perennial.step.seq',
+    'perennial.workflow.root_id',
+    'perennial.seat_end',
     'error.type',
-    'horsies.attempt.end',
+    'perennial.attempt.end',
 })
 
 
@@ -97,25 +97,25 @@ def expected_effects(batch: Batch) -> dict[str, set[str]]:
     }
 
 
-async def wait_open(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> bool:
+async def wait_open(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> bool:
     return any(
-        isinstance(step, horsies.StepOpen) and step.kind is horsies.StepKind.WAIT_FOR_FIRST
+        isinstance(step, perennial.StepOpen) and step.kind is perennial.StepKind.WAIT_FOR_FIRST
         for step in await inv.steps(app, run)
     )
 
 
-async def wait_order_open(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, order_id: str) -> None:
+async def wait_order_open(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, order_id: str) -> None:
     async def read() -> bool | None:
         return True if await wait_open(app, run) else None
 
     await wait_until(read, bound=STEP_BOUND, what=f'the approval wait of {order_id}')
 
 
-async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def order_runs(app: perennial.AsyncPerennial, prog: Program, root: perennial.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
 
-        async def read(order_id: str = order.order_id) -> horsies.WorkflowRunId | None:
+        async def read(order_id: str = order.order_id) -> perennial.WorkflowRunId | None:
             return await inv.step_run_id(app, root, f'order_{order_id}', prog.fulfil_order)
 
         run_id = await wait_until(read, bound=STEP_BOUND, what=f'the durable run of node order_{order.order_id}')
@@ -123,10 +123,10 @@ async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.Any
     return found
 
 
-async def signal_order(app: horsies.AsyncHorsies, run: horsies.AnyDurableRunRef, order_id: str) -> None:
+async def signal_order(app: perennial.AsyncPerennial, run: perennial.AnyDurableRunRef, order_id: str) -> None:
     sent = await app.signal(run, Approved(approver=APPROVER), match_key=order_id)
     # guarantee: E09p
-    assert isinstance(sent, horsies.Signaled), f'signal to {order_id}: {sent}'
+    assert isinstance(sent, perennial.Signaled), f'signal to {order_id}: {sent}'
 
 
 @dataclass(frozen=True)
@@ -145,43 +145,43 @@ class StepsOfRuns:
     of_child_run: dict[str, StepOfRun]
 
 
-async def steps_of_runs(app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, refs: dict[str, horsies.AnyWorkflowRunRef]) -> StepsOfRuns:
+async def steps_of_runs(app: perennial.AsyncPerennial, root: perennial.AnyWorkflowRunRef, refs: dict[str, perennial.AnyWorkflowRunRef]) -> StepsOfRuns:
     """Read every step of the root run and of each run below it (`refs`: the ref of each workflow run by its id text)."""
     of_task_run: dict[str, StepOfRun] = {}
     of_child_run: dict[str, StepOfRun] = {}
-    unread: list[horsies.AnyWorkflowRunRef] = [root]
+    unread: list[perennial.AnyWorkflowRunRef] = [root]
     # Ends: each run is made by one step, so it is read once.
     while unread:
         run = unread.pop()
-        steps: list[horsies.StepFacts] = await inv.steps(app, run)
+        steps: list[perennial.StepFacts] = await inv.steps(app, run)
         for step in steps:
-            made: horsies.TaskRunId | horsies.WorkflowRunId
+            made: perennial.TaskRunId | perennial.WorkflowRunId
             match step:
-                case horsies.StepOpen() | horsies.StepEnded():
+                case perennial.StepOpen() | perennial.StepEnded():
                     match step.run:
-                        case horsies.StepHasRun(run_id=made_run):
+                        case perennial.StepHasRun(run_id=made_run):
                             made = made_run
-                        case horsies.StepHasNoRun() | horsies.StepRunNotMadeYet():
+                        case perennial.StepHasNoRun() | perennial.StepRunNotMadeYet():
                             continue
-                case horsies.StepKeptRunning(child=child):
+                case perennial.StepKeptRunning(child=child):
                     made = child
-                case horsies.StepSkipped():
+                case perennial.StepSkipped():
                     continue
             at = StepOfRun(run=run.id.to_text(), seq=step.number)
             match made:
-                case horsies.TaskRunId():
+                case perennial.TaskRunId():
                     of_task_run[made.to_text()] = at
-                case horsies.WorkflowRunId():
+                case perennial.WorkflowRunId():
                     of_child_run[made.to_text()] = at
                     unread.append(refs[made.to_text()])
     return StepsOfRuns(of_task_run=of_task_run, of_child_run=of_child_run)
 
 
-async def suspended_generation(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, what: str) -> int:
+async def suspended_generation(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, what: str) -> int:
     """The generation of the last wake-up of `run`, once it left the run waiting."""
 
     async def read() -> int | None:
-        wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        wake_ups = inv.events_of(await inv.history(app, run), perennial.WakeUpEndedEvent)
         if not wake_ups:
             return None
         last = max(wake_ups, key=lambda event: event.generation)
@@ -190,17 +190,17 @@ async def suspended_generation(app: horsies.AsyncHorsies, run: horsies.AnyWorkfl
     return await wait_until(read, bound=STEP_BOUND, what=what)
 
 
-async def opening_generation(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> int:
+async def opening_generation(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> int:
     """The generation of the wake-up of the ended `run` that opened its one wait for a signal: the wake-up during which
     the wait was recorded. It can stay on its seat while the wait is open, so the history has it only after its end."""
     (wait,) = [
         step
         for step in await inv.steps(app, run)
-        if isinstance(step, horsies.StepEnded) and step.kind is horsies.StepKind.WAIT_FOR_FIRST
+        if isinstance(step, perennial.StepEnded) and step.kind is perennial.StepKind.WAIT_FOR_FIRST
     ]
     (opener,) = [
         wake_up
-        for wake_up in inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        for wake_up in inv.events_of(await inv.history(app, run), perennial.WakeUpEndedEvent)
         if wake_up.began_at <= wait.recorded_at <= wake_up.ended_at
     ]
     return opener.generation
@@ -236,13 +236,13 @@ async def run_scenario(scenario: Scenario) -> RunResult:
             with tracer.start_as_current_span('obs03-start') as sending:
                 started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
                 # guarantee: O16
-                assert isinstance(started, horsies.Started), started
+                assert isinstance(started, perennial.Started), started
                 root = started.run
                 root_trace = f'{sending.get_span_context().trace_id:032x}'
                 root_span_id = f'{sending.get_span_context().span_id:016x}'
             state = await app.state(root)
             # guarantee: O5
-            assert isinstance(state, horsies.Found), state
+            assert isinstance(state, perennial.Found), state
             # guarantee: E15
             assert state.value.trace_id is not None
             # guarantee: E14p
@@ -252,27 +252,27 @@ async def run_scenario(scenario: Scenario) -> RunResult:
                 await wait_order_open(app, orders[order_id], order_id)
                 await signal_order(app, orders[order_id], order_id)
             end = await wait_for_end(app, root, bound=STEP_BOUND)
-            assert end == horsies.Completed(expected_report(BATCH)), end
+            assert end == perennial.Completed(expected_report(BATCH)), end
             wait_opened_in = {
                 orders[order_id].id.to_text(): await opening_generation(app, orders[order_id])
                 for order_id in APPROVED_ORDERS
             }
-            await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+            await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
             await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end)])
             inv.check_effects_once(scenario.url, expected_effects(BATCH))
             await inv.check_no_stuck_run(app)
-            refs: dict[str, horsies.AnyWorkflowRunRef] = {ref.id.to_text(): ref for ref in orders.values()}
+            refs: dict[str, perennial.AnyWorkflowRunRef] = {ref.id.to_text(): ref for ref in orders.values()}
             for order in BATCH.orders:
                 pack = await inv.step_run_id(app, orders[order.order_id], 2, prog.pack_order)
-                assert isinstance(pack, horsies.WorkflowRunId), (order.order_id, pack)
+                assert isinstance(pack, perennial.WorkflowRunId), (order.order_id, pack)
                 refs[pack.to_text()] = prog.pack_order.ref(pack)
             made_by = await steps_of_runs(app, root, refs)
             async def all_spans_seen() -> bool | None:
                 collected = collector.spans()
-                attempts = [span for span in collected if 'horsies.task.name' in span.attributes]
+                attempts = [span for span in collected if 'perennial.task.name' in span.attributes]
                 root_seen = any(
-                    span.name.startswith('horsies.workflow.')
-                    and span.attributes.get('horsies.workflow.id') == root.id.to_text()
+                    span.name.startswith('perennial.workflow.')
+                    and span.attributes.get('perennial.workflow.id') == root.id.to_text()
                     for span in collected
                 )
                 return True if len(attempts) >= EXPECTED_SPAN_COUNT and root_seen else None
@@ -296,30 +296,30 @@ async def run_scenario(scenario: Scenario) -> RunResult:
 
 
 TREE_ATTRIBUTE_KEYS: Final = frozenset({
-    'horsies.workflow.id',
-    'horsies.workflow.name',
-    'horsies.workflow.form',
-    'horsies.workflow.version',
-    'horsies.workflow.root_id',
-    'horsies.workflow.depth',
-    'horsies.workflow.origin',
-    'horsies.workflow.end',
-    'horsies.wake_up.generation',
-    'horsies.worker.id',
-    'horsies.wake_up.end',
-    'horsies.wake_up.steps_recorded',
-    'horsies.step.seq',
-    'horsies.step.kind',
-    'horsies.step.end',
-    'horsies.wait.kind',
-    'horsies.wait.outcome',
+    'perennial.workflow.id',
+    'perennial.workflow.name',
+    'perennial.workflow.form',
+    'perennial.workflow.version',
+    'perennial.workflow.root_id',
+    'perennial.workflow.depth',
+    'perennial.workflow.origin',
+    'perennial.workflow.end',
+    'perennial.wake_up.generation',
+    'perennial.worker.id',
+    'perennial.wake_up.end',
+    'perennial.wake_up.steps_recorded',
+    'perennial.step.seq',
+    'perennial.step.kind',
+    'perennial.step.end',
+    'perennial.wait.kind',
+    'perennial.wait.outcome',
     'error.type',
 })
 
 
 def check_trace_tree(result: RunResult) -> None:
     spans = result.spans
-    tree = [span for span in spans if 'horsies.task.name' not in span.attributes]
+    tree = [span for span in spans if 'perennial.task.name' not in span.attributes]
     assert tree, (
         f'the collector has only task attempt spans; span names: {sorted({span.name for span in spans})}'
     )
@@ -327,18 +327,18 @@ def check_trace_tree(result: RunResult) -> None:
     assert not strays, f'{len(strays)} spans are outside the trace of the root start, for example {strays[0].name}'
     by_id = {span.span_id: span for span in tree}
     assert len(by_id) == len(tree), 'duplicate span ids in the tree'
-    attempts = [span for span in spans if 'horsies.task.name' in span.attributes]
-    run_spans = [span for span in tree if span.name.startswith('horsies.workflow.')]
-    wake_spans = [span for span in tree if span.name.startswith('horsies.wake_up.')]
-    step_spans = [span for span in tree if span.name.startswith('horsies.step.')]
-    wait_spans = [span for span in tree if span.name.startswith('horsies.wait.')]
+    attempts = [span for span in spans if 'perennial.task.name' in span.attributes]
+    run_spans = [span for span in tree if span.name.startswith('perennial.workflow.')]
+    wake_spans = [span for span in tree if span.name.startswith('perennial.wake_up.')]
+    step_spans = [span for span in tree if span.name.startswith('perennial.step.')]
+    wait_spans = [span for span in tree if span.name.startswith('perennial.wait.')]
     assert run_spans and wake_spans and step_spans and wait_spans, (
         sorted({span.name for span in tree})
     )
     roots = [span for span in run_spans if span.parent_span_id not in by_id]
     assert len(roots) == 1, f'{len(roots)} root run spans, expected one'
     root = roots[0]
-    assert root.name == 'horsies.workflow.cmp01_fulfil_batch', root.name
+    assert root.name == 'perennial.workflow.cmp01_fulfil_batch', root.name
     assert root.parent_span_id == result.root_span_id, (root.parent_span_id, result.root_span_id)
     for span in tree:
         unknown = set(span.attributes) - TREE_ATTRIBUTE_KEYS
@@ -346,93 +346,93 @@ def check_trace_tree(result: RunResult) -> None:
     for span in run_spans:
         if span is not root:
             parent = by_id.get(span.parent_span_id)
-            assert parent is not None and parent.name.startswith('horsies.step.'), (
+            assert parent is not None and parent.name.startswith('perennial.step.'), (
                 f'child run span {span.name} is not under a parent step span',
                 span.parent_span_id,
             )
     for span in wake_spans:
         parent = by_id.get(span.parent_span_id)
-        assert parent is not None and parent.name.startswith('horsies.workflow.'), (
+        assert parent is not None and parent.name.startswith('perennial.workflow.'), (
             f'wake-up span {span.name} is not under a run span',
             span.parent_span_id,
         )
-        assert parent.attributes['horsies.workflow.id'] == span.attributes['horsies.workflow.id']
+        assert parent.attributes['perennial.workflow.id'] == span.attributes['perennial.workflow.id']
     for span in step_spans + wait_spans:
         parent = by_id.get(span.parent_span_id)
-        assert parent is not None and parent.name.startswith('horsies.wake_up.'), (
+        assert parent is not None and parent.name.startswith('perennial.wake_up.'), (
             f'step span {span.name} is not under a wake-up span',
             span.parent_span_id,
         )
-        assert parent.attributes['horsies.workflow.id'] == span.attributes['horsies.workflow.id']
+        assert parent.attributes['perennial.workflow.id'] == span.attributes['perennial.workflow.id']
     for span in attempts:
         parent = by_id.get(span.parent_span_id)
-        assert parent is not None and parent.name.startswith('horsies.step.'), (
+        assert parent is not None and parent.name.startswith('perennial.step.'), (
             f'attempt span {span.name} is not under a step span',
             span.parent_span_id,
         )
-        assert parent.attributes['horsies.workflow.id'] == span.attributes['horsies.workflow.id']
+        assert parent.attributes['perennial.workflow.id'] == span.attributes['perennial.workflow.id']
     # Every id on a span is in the API text form, as `to_text()` of the id gives it.
     for span in result.spans:
-        if 'horsies.workflow.root_id' in span.attributes:
+        if 'perennial.workflow.root_id' in span.attributes:
             # guarantee: E09p
-            assert span.attributes['horsies.workflow.root_id'] == result.root_run, (span.name, span.attributes)
-        if 'horsies.worker.id' in span.attributes:
+            assert span.attributes['perennial.workflow.root_id'] == result.root_run, (span.name, span.attributes)
+        if 'perennial.worker.id' in span.attributes:
             # guarantee: E09p
-            assert span.attributes['horsies.worker.id'] == result.worker, (span.name, span.attributes)
+            assert span.attributes['perennial.worker.id'] == result.worker, (span.name, span.attributes)
     # An attempt is under the span of its own step, and a child run under the step span that started it.
     for span in attempts:
         step_span = by_id[span.parent_span_id]
-        made_by = result.steps.of_task_run[str(span.attributes['horsies.task.id'])]
+        made_by = result.steps.of_task_run[str(span.attributes['perennial.task.id'])]
         # guarantee: E09p
-        assert (step_span.attributes['horsies.workflow.id'], step_span.attributes['horsies.step.seq']) == (made_by.run, made_by.seq), (
+        assert (step_span.attributes['perennial.workflow.id'], step_span.attributes['perennial.step.seq']) == (made_by.run, made_by.seq), (
             span.name, step_span.attributes, made_by
         )
         # guarantee: E09p
-        assert span.attributes.get('horsies.step.seq') == step_span.attributes['horsies.step.seq'], (
+        assert span.attributes.get('perennial.step.seq') == step_span.attributes['perennial.step.seq'], (
             'step number of the attempt span', span.name, step_span.attributes, span.attributes
         )
     for span in run_spans:
         if span is root:
             continue
         step_span = by_id[span.parent_span_id]
-        made_by = result.steps.of_child_run[str(span.attributes['horsies.workflow.id'])]
+        made_by = result.steps.of_child_run[str(span.attributes['perennial.workflow.id'])]
         # guarantee: E09p
-        assert (step_span.attributes['horsies.workflow.id'], step_span.attributes['horsies.step.seq']) == (made_by.run, made_by.seq), (
+        assert (step_span.attributes['perennial.workflow.id'], step_span.attributes['perennial.step.seq']) == (made_by.run, made_by.seq), (
             span.name, step_span.attributes, made_by
         )
     # A wait span stands under the wake-up span that opened it, also when a later wake-up consumed the signal.
     for span in wait_spans:
-        if not any(event.name == 'horsies.signal.consumed' for event in span.events):
+        if not any(event.name == 'perennial.signal.consumed' for event in span.events):
             continue
         opener = by_id[span.parent_span_id]
-        opened_in = result.wait_opened_in[str(opener.attributes['horsies.workflow.id'])]
+        opened_in = result.wait_opened_in[str(opener.attributes['perennial.workflow.id'])]
         # guarantee: E09p
-        assert opener.attributes['horsies.wake_up.generation'] == opened_in, (span.name, opener.attributes, opened_in)
+        assert opener.attributes['perennial.wake_up.generation'] == opened_in, (span.name, opener.attributes, opened_in)
     # Both price attempts share the one price step span.
-    price_attempts = [span for span in attempts if span.attributes['horsies.task.name'] == 'cmp01_price_batch']
+    price_attempts = [span for span in attempts if span.attributes['perennial.task.name'] == 'cmp01_price_batch']
     assert len(price_attempts) == 2
     assert len({span.parent_span_id for span in price_attempts}) == 1, 'the price retry moved to another step span'
     # The approved orders' waits carry the consumed signal event; their runs carry accepted and consumed.
-    waits_with_signal = [span for span in wait_spans if any(e.name == 'horsies.signal.consumed' for e in span.events)]
+    waits_with_signal = [span for span in wait_spans if any(e.name == 'perennial.signal.consumed' for e in span.events)]
     assert len(waits_with_signal) == 2, [span.name for span in waits_with_signal]
     runs_with_signal = [
         span
         for span in run_spans
-        if any(e.name == 'horsies.signal.accepted' for e in span.events)
+        if any(e.name == 'perennial.signal.accepted' for e in span.events)
     ]
     assert len(runs_with_signal) == 2, [span.name for span in runs_with_signal]
     for span in runs_with_signal:
         names = sorted(e.name for e in span.events)
-        assert names.count('horsies.signal.accepted') == 1, names
-        assert names.count('horsies.signal.consumed') == 1, names
+        assert names.count('perennial.signal.accepted') == 1, names
+        assert names.count('perennial.signal.consumed') == 1, names
     # No duplicate attempt or wake-up span.
     attempt_keys = [
-        (span.attributes['horsies.task.id'], span.attributes['horsies.attempt'], span.parent_span_id)
+        (span.attributes['perennial.task.id'], span.attributes['perennial.attempt'], span.parent_span_id)
         for span in attempts
     ]
     assert len(set(attempt_keys)) == len(attempt_keys), 'duplicate attempt span'
     wake_keys = [
-        (span.attributes['horsies.workflow.id'], span.attributes['horsies.wake_up.generation']) for span in wake_spans
+        (span.attributes['perennial.workflow.id'], span.attributes['perennial.wake_up.generation']) for span in wake_spans
     ]
     assert len(set(wake_keys)) == len(wake_keys), 'duplicate wake-up span'
     check_no_payload_attributes(list(spans), SENTINELS)
@@ -442,13 +442,13 @@ def check_trace_tree(result: RunResult) -> None:
 @pytest.mark.asyncio
 async def test_obs_03_exports_attempt_spans_without_payloads(scenario: Scenario) -> None:
     result = await run_scenario(scenario)
-    spans = [span for span in result.spans if 'horsies.task.name' in span.attributes]
+    spans = [span for span in result.spans if 'perennial.task.name' in span.attributes]
     assert len(spans) == EXPECTED_SPAN_COUNT, f'{len(spans)} spans, expected {EXPECTED_SPAN_COUNT}'
-    names = Counter(str(span.attributes.get('horsies.task.name')) for span in spans)
+    names = Counter(str(span.attributes.get('perennial.task.name')) for span in spans)
     assert names == Counter(EXPECTED_SPAN_COUNTS), f'{names}, expected {EXPECTED_SPAN_COUNTS}'
     for span in spans:
-        task_name = span.attributes['horsies.task.name']
-        assert span.name == f'horsies.task.{task_name}', (span.name, task_name)
+        task_name = span.attributes['perennial.task.name']
+        assert span.name == f'perennial.task.{task_name}', (span.name, task_name)
         assert len(span.trace_id) == 32 and set(span.trace_id) <= set('0123456789abcdef'), span.trace_id
         assert len(span.span_id) == 16 and set(span.span_id) <= set('0123456789abcdef'), span.span_id
         unknown = set(span.attributes) - ALLOWED_ATTRIBUTE_KEYS
@@ -480,7 +480,7 @@ async def test_obs_03_a_wake_up_on_a_second_worker_is_under_the_span_of_the_same
             tracer = TracerProvider().get_tracer('obs03-test')
             with tracer.start_as_current_span('obs03-move') as sending:
                 started = await when_range_open(lambda: app.start(prog.fulfil_order, order_in))
-                assert isinstance(started, horsies.Started), started
+                assert isinstance(started, perennial.Started), started
                 run = started.run
                 root_trace = f'{sending.get_span_context().trace_id:032x}'
                 root_span_id = f'{sending.get_span_context().span_id:016x}'
@@ -494,7 +494,7 @@ async def test_obs_03_a_wake_up_on_a_second_worker_is_under_the_span_of_the_same
             assert exit_code == 0, (exit_code, first.log_tail())
             await signal_order(app, run, order.order_id)
             end = await wait_for_end(app, run, bound=STEP_BOUND)
-            assert isinstance(end, horsies.Completed), end
+            assert isinstance(end, perennial.Completed), end
 
             run_text = run.id.to_text()
 
@@ -502,16 +502,16 @@ async def test_obs_03_a_wake_up_on_a_second_worker_is_under_the_span_of_the_same
                 return [
                     span
                     for span in collector.spans()
-                    if span.name.startswith(prefix) and span.attributes.get('horsies.workflow.id') == run_text
+                    if span.name.startswith(prefix) and span.attributes.get('perennial.workflow.id') == run_text
                 ]
 
             async def both_seen() -> bool | None:
-                moved = [s for s in of_the_run('horsies.wake_up.') if s.attributes.get('horsies.worker.id') == second_id.to_text()]
-                return True if moved and of_the_run('horsies.workflow.') else None
+                moved = [s for s in of_the_run('perennial.wake_up.') if s.attributes.get('perennial.worker.id') == second_id.to_text()]
+                return True if moved and of_the_run('perennial.workflow.') else None
 
             await wait_until(both_seen, bound=STEP_BOUND, what='the run span and a wake-up span of the second worker')
-            (run_span,) = of_the_run('horsies.workflow.')
-            moved = [s for s in of_the_run('horsies.wake_up.') if s.attributes.get('horsies.worker.id') == second_id.to_text()]
+            (run_span,) = of_the_run('perennial.workflow.')
+            moved = [s for s in of_the_run('perennial.wake_up.') if s.attributes.get('perennial.worker.id') == second_id.to_text()]
             # guarantee: E09p
             assert (run_span.trace_id, run_span.parent_span_id) == (root_trace, root_span_id), run_span
             for span in moved:

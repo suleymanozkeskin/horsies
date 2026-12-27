@@ -11,8 +11,8 @@ import {
   Duration,
   err,
   h,
-  Horsies,
-  HorsiesDefect,
+  Perennial,
+  PerennialDefect,
   implement,
   ok,
   Queue,
@@ -24,16 +24,16 @@ import {
   TaskRunRef,
   WorkflowRunId,
   DurableRunRef,
-} from "../../horsies/src/index.ts";
-import type { Cluster, SignalAwaitingReply } from "../../horsies/src/index.ts";
-import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/wire_common.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
-import { refusalFromRecord } from "../../horsies/src/engine/results.ts";
-import { brand } from "../../horsies/src/engine/types.ts";
+} from "../../perennial/src/index.ts";
+import type { Cluster, SignalAwaitingReply } from "../../perennial/src/index.ts";
+import type { RefusalRecord, WireJsonObject } from "../../perennial/src/_catalog/wire_common.ts";
+import { getAddon, unwrapSync } from "../../perennial/src/engine/bridge.ts";
+import { refusalFromRecord } from "../../perennial/src/engine/results.ts";
+import { brand } from "../../perennial/src/engine/types.ts";
 import { refusalRecordOf } from "../support/refusal_records.ts";
 
-const VALID_DB_URL = "postgresql://postgres:secret@127.0.0.1:5432/horsies_test";
-const VALID_SESSION_URL = "postgresql://postgres:secret@127.0.0.1:5433/horsies_test";
+const VALID_DB_URL = "postgresql://postgres:secret@127.0.0.1:5432/perennial_test";
+const VALID_SESSION_URL = "postgresql://postgres:secret@127.0.0.1:5433/perennial_test";
 const VALID_APP_DB_URL = "postgresql://postgres:secret@127.0.0.1:5434/app_db";
 const SAMPLE_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
 
@@ -64,7 +64,7 @@ const taskOnlyDefs = DefinitionsForTasks();
 const fullDefs = DefinitionsForTasksAndWorkflows();
 
 function DefinitionsForTasks() {
-  // Using Horsies.create definitions helper inline via `defineTask` + `implement`.
+  // Using Perennial.create definitions helper inline via `defineTask` + `implement`.
   return createBundle(false);
 }
 
@@ -72,8 +72,8 @@ function DefinitionsForTasksAndWorkflows() {
   return createBundle(true);
 }
 
-import { Definitions } from "../../horsies/src/index.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { Definitions } from "../../perennial/src/index.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 function createBundle(withWorkflow: boolean, cluster: Cluster = {}) {
   return Definitions({
@@ -88,9 +88,9 @@ function domainRecord(code: string, payload: WireJsonObject = {}): RefusalRecord
   return refusalRecordOf({ code, payload });
 }
 
-describe("Horsies.create pure configuration validation", () => {
+describe("Perennial.create pure configuration validation", () => {
   it("accepts a valid sender-only configuration", async () => {
-    const res = Horsies.create(taskOnlyDefs, {
+    const res = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL },
       refuseSendsAndStarts: false,
     });
@@ -100,7 +100,7 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("accepts a full worker configuration with sharedAsync, isolated, childProcessStart, workflows, cluster, scheduler, appDatabases, telemetry, and valueCodec", async () => {
-    const res = Horsies.create(createBundle(true, {
+    const res = Perennial.create(createBundle(true, {
       storedValueLimitBytes: 4 * 1024 * 1024,
       repeatRecords: Duration.days(2),
       workerSnapshots: Duration.days(7),
@@ -184,19 +184,19 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("rejects empty or malformed database URL with DATABASE_URL_MALFORMED", () => {
-    const emptyRes = Horsies.create(taskOnlyDefs, { database: { url: "" } });
+    const emptyRes = Perennial.create(taskOnlyDefs, { database: { url: "" } });
 
     assert.equal(emptyRes.kind, "ERR");
     assert.ok(emptyRes.error.problems.some((p) => p.code === "DATABASE_URL_MALFORMED"));
 
-    const badRes = Horsies.create(taskOnlyDefs, { database: { url: "not-a-postgres-url" } });
+    const badRes = Perennial.create(taskOnlyDefs, { database: { url: "not-a-postgres-url" } });
 
     assert.equal(badRes.kind, "ERR");
     assert.ok(badRes.error.problems.some((p) => p.code === "DATABASE_URL_MALFORMED"));
   });
 
   it("rejects poolerSessionUrl equal to database url", () => {
-    const res = Horsies.create(taskOnlyDefs, {
+    const res = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL, poolerSessionUrl: VALID_DB_URL },
     });
 
@@ -213,7 +213,7 @@ describe("Horsies.create pure configuration validation", () => {
     ] as const;
 
     for (const [name, code] of refused) {
-      const created = Horsies.create(taskOnlyDefs, {
+      const created = Perennial.create(taskOnlyDefs, {
         database: { url: VALID_DB_URL },
         worker: { name, sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(15) } },
       });
@@ -225,7 +225,7 @@ describe("Horsies.create pure configuration validation", () => {
 
   it("a worker name is a free text", () => {
     for (const name of ["my worker", "-orders", "wörker", "w".repeat(255)]) {
-      const created = Horsies.create(taskOnlyDefs, {
+      const created = Perennial.create(taskOnlyDefs, {
         database: { url: VALID_DB_URL },
         worker: { name, sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(15) } },
       });
@@ -235,14 +235,14 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("rejects out-of-range database tcpUserTimeout and worker sharedAsync.count", () => {
-    const hugeTcpTimeout = Horsies.create(taskOnlyDefs, {
+    const hugeTcpTimeout = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL, tcpUserTimeout: Duration.days(60) },
     });
 
     assert.equal(hugeTcpTimeout.kind, "ERR");
     assert.ok(hugeTcpTimeout.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
 
-    const zeroChildCount = Horsies.create(taskOnlyDefs, {
+    const zeroChildCount = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL },
       worker: {
         name: "zero-child-count",
@@ -259,7 +259,7 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("rejects OTLP text, app schema, relay poll and queue priority outside the bridge bounds as INVALID_CONFIG", () => {
-    const otlp = Horsies.create(taskOnlyDefs, {
+    const otlp = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL },
       telemetry: { otlpTraceEndpoint: "" },
     });
@@ -267,7 +267,7 @@ describe("Horsies.create pure configuration validation", () => {
     assert.equal(otlp.kind, "ERR");
     assert.ok(otlp.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "config telemetry.otlp_trace"));
 
-    const schema = Horsies.create(taskOnlyDefs, {
+    const schema = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL },
       appDatabases: [{
         name: "ledger",
@@ -280,7 +280,7 @@ describe("Horsies.create pure configuration validation", () => {
     assert.equal(schema.kind, "ERR");
     assert.ok(schema.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "config app_databases.ledger.schema"));
 
-    const poll = Horsies.create(taskOnlyDefs, {
+    const poll = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL },
       appDatabases: [{
         name: "ledger",
@@ -292,7 +292,7 @@ describe("Horsies.create pure configuration validation", () => {
     assert.equal(poll.kind, "ERR");
     assert.ok(poll.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "config app_databases.ledger.relay_wake.every_micros"));
 
-    const negativePoll = Horsies.create(taskOnlyDefs, {
+    const negativePoll = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL },
       appDatabases: [{
         name: "ledger",
@@ -316,7 +316,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     const defs = Definitions({ tasks: [implement(task, async () => ok(null))], workflows: [] });
-    const priority = Horsies.create(defs, { database: { url: VALID_DB_URL } });
+    const priority = Perennial.create(defs, { database: { url: VALID_DB_URL } });
 
     assert.equal(priority.kind, "ERR");
     assert.ok(priority.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "queue wide"));
@@ -324,7 +324,7 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("rejects worker with no child processes (WORKER_HAS_NO_CHILD_PROCESSES)", () => {
-    const res = Horsies.create(taskOnlyDefs, {
+    const res = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL },
       worker: { name: "empty-worker" },
     });
@@ -348,7 +348,7 @@ describe("Horsies.create pure configuration validation", () => {
       workflows: [],
     });
 
-    const res = Horsies.create(defs, {
+    const res = Perennial.create(defs, {
       database: { url: VALID_DB_URL },
       worker: {
         name: "shared-only",
@@ -364,7 +364,7 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("rejects worker with workflows in definitions but missing workflows policy", () => {
-    const res = Horsies.create(fullDefs, {
+    const res = Perennial.create(fullDefs, {
       database: { url: VALID_DB_URL },
       worker: {
         name: "missing-wf-policy",
@@ -377,7 +377,7 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("rejects clusterCap combined with non-zero prefetchBuffer (CLUSTER_CAP_WITH_PREFETCH)", () => {
-    const res = Horsies.create(createBundle(false, { clusterCap: Cap.atMost(10) }), {
+    const res = Perennial.create(createBundle(false, { clusterCap: Cap.atMost(10) }), {
       database: { url: VALID_DB_URL },
       worker: {
         name: "cap-and-prefetch",
@@ -391,7 +391,7 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("rejects invalid clusterCap limit", () => {
-    const res = Horsies.create(createBundle(false, { clusterCap: Cap.atMost(0) }), {
+    const res = Perennial.create(createBundle(false, { clusterCap: Cap.atMost(0) }), {
       database: { url: VALID_DB_URL },
       worker: {
         name: "bad-cap",
@@ -404,7 +404,7 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("rejects selfStopAfter <= beatInterval and wakeUpTimeSlice + linger >= wakeUpTimeLimit", () => {
-    const resBeat = Horsies.create(taskOnlyDefs, {
+    const resBeat = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL },
       worker: {
         name: "bad-beat",
@@ -417,7 +417,7 @@ describe("Horsies.create pure configuration validation", () => {
     assert.equal(resBeat.kind, "ERR");
     assert.ok(resBeat.error.problems.some((p) => p.code === "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"));
 
-    const resWake = Horsies.create(fullDefs, {
+    const resWake = Perennial.create(fullDefs, {
       database: { url: VALID_DB_URL },
       worker: {
         name: "bad-wake",
@@ -438,7 +438,7 @@ describe("Horsies.create pure configuration validation", () => {
   });
 
   it("lists a selfStopAfter that is not above the beatInterval together with a refused claimLease of the same section", () => {
-    const res = Horsies.create(taskOnlyDefs, {
+    const res = Perennial.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL },
       worker: {
         name: "two-in-recovery",
@@ -458,16 +458,16 @@ describe("Horsies.create pure configuration validation", () => {
   });
 });
 
-describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", () => {
-  it("constructs ok, err, and HorsiesDefect with subject, cause, message, and Error prototype", () => {
+describe("ok, err, PerennialDefect, and refusalFromRecord exhaustive coverage", () => {
+  it("constructs ok, err, and PerennialDefect with subject, cause, message, and Error prototype", () => {
     assert.deepEqual(ok(123), { kind: "OK", value: 123 });
     assert.deepEqual(err("BAD"), { kind: "ERR", error: "BAD" });
 
-    const defect = new HorsiesDefect("TestSurface", "CONTRACT_BROKEN");
+    const defect = new PerennialDefect("TestSurface", "CONTRACT_BROKEN");
 
     assert.ok(defect instanceof Error);
-    assert.ok(defect instanceof HorsiesDefect);
-    assert.equal(defect.name, "HorsiesDefect");
+    assert.ok(defect instanceof PerennialDefect);
+    assert.equal(defect.name, "PerennialDefect");
     assert.equal(defect.subject, "TestSurface");
     assert.equal(defect.cause, "CONTRACT_BROKEN");
     assert.equal(defect.message, "TestSurface: CONTRACT_BROKEN");

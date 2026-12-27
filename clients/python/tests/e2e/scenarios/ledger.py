@@ -5,7 +5,7 @@ their process), apply effects under a business key, and wait at named gates that
 no I/O, so only task bodies (steps, nodes, hooks) use the ledger. The harness reads the ledger to check the invariants
 and to place faults: a body that waits at a gate is inside a known step, and its pid is known.
 
-Tables (in the scenario database, beside the horsies schema):
+Tables (in the scenario database, beside the Perennial schema):
 - `e2e_body_starts`: one row per body start. `task_run_id` (the run the attempt belongs to) and `input_digest` (the bound
   inputs of a graph node, as canonical JSON) are NULL for a start that gives none (database steps, bodies of the
   hand-written scenarios).

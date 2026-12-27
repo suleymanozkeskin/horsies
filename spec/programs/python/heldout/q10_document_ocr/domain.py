@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from horsies import OutputPosition
+from perennial import OutputPosition
 
 
 @dataclass(frozen=True)

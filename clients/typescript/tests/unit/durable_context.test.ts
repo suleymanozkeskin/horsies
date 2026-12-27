@@ -1,19 +1,19 @@
 // The durable context of API v10: the outcomes of its recorded calls, the member position of `waitFirst`, the
 // calls that give no outcome, and the ledger of the body. A fake core context answers each call with a wire answer;
-// the text-form ids need the addon: set HORSIES_NATIVE_ADDON_PATH.
+// the text-form ids need the addon: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { STORED_VALUE_MAXIMUM } from "../../horsies/src/_catalog/defaults.ts";
-import { createWorkflowContext, decodeStepOutcome, DurableLedger } from "../../horsies/src/engine/context.ts";
-import type { WorkflowContextWithLedger } from "../../horsies/src/engine/context.ts";
-import { defineDurableFunction, defineError, defineTask, EndRequest, Once, Queue } from "../../horsies/src/engine/definitions.ts";
-import { makeTaskRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { STORED_VALUE_MAXIMUM } from "../../perennial/src/_catalog/defaults.ts";
+import { createWorkflowContext, decodeStepOutcome, DurableLedger } from "../../perennial/src/engine/context.ts";
+import type { WorkflowContextWithLedger } from "../../perennial/src/engine/context.ts";
+import { defineDurableFunction, defineError, defineTask, EndRequest, Once, Queue } from "../../perennial/src/engine/definitions.ts";
+import { makeTaskRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 const RUN_UUID = "01990000-0000-7000-8000-000000000001";
 const OTHER_RUN_UUID = "01990000-0000-7000-8000-000000000002";
@@ -261,7 +261,7 @@ describe("calls that give no outcome", () => {
     const published = wire({ name: "progress", _schema: h.string() });
     const ctx = contextAnswering(invalidCall("VALUE_TOO_LARGE", "value"));
 
-    await assert.rejects(ctx.publish(published, wire("x")), HorsiesDefect);
+    await assert.rejects(ctx.publish(published, wire("x")), PerennialDefect);
   });
 });
 
@@ -302,7 +302,7 @@ describe("waitFirst answers name their member", () => {
       { __proto__: arrival, b: arrival, c: arrival },
       { ["__proto__"]: arrival, b: arrival },
     ]) {
-      await assert.rejects(ctx.waitFirst(members, { until: Duration.seconds(1) }), HorsiesDefect, JSON.stringify(Object.keys(members)));
+      await assert.rejects(ctx.waitFirst(members, { until: Duration.seconds(1) }), PerennialDefect, JSON.stringify(Object.keys(members)));
     }
   });
 
@@ -377,7 +377,7 @@ describe("newSegment", () => {
   it("naming another workflow is a defect before any call to the core", () => {
     const ctx = contextAnswering();
 
-    assert.throws(() => ctx.newSegment(otherWorkflow, { orderId: "o-1" }), HorsiesDefect);
+    assert.throws(() => ctx.newSegment(otherWorkflow, { orderId: "o-1" }), PerennialDefect);
   });
 
   it("gives Ok with the NewSegment value, and Err with NEW_SEGMENT_WITH_OPEN_STEPS while steps are open", () => {

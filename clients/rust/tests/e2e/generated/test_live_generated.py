@@ -16,9 +16,9 @@ from typing import Any
 HERE = pathlib.Path(__file__).resolve().parent
 WORKTREE = HERE.parents[4]
 # The Python generated layer lives at clients/python/tests/e2e/generated in the repository tree. The test imports it
-# as `tests.e2e.generated`, so the import root is clients/python. HORSIES_GEN_PYTHON_ROOT names another checkout of the
+# as `tests.e2e.generated`, so the import root is clients/python. PERENNIAL_GEN_PYTHON_ROOT names another checkout of the
 # repository to read that layer from (read-only) until the layer lands in this tree.
-PYTHON_ROOT = pathlib.Path(os.environ.get('HORSIES_GEN_PYTHON_ROOT', str(WORKTREE)))
+PYTHON_ROOT = pathlib.Path(os.environ.get('PERENNIAL_GEN_PYTHON_ROOT', str(WORKTREE)))
 PYTHON_IMPORT_ROOT = PYTHON_ROOT / 'clients' / 'python'
 PYTHON_GENERATED = PYTHON_IMPORT_ROOT / 'tests' / 'e2e' / 'generated'
 if str(PYTHON_IMPORT_ROOT) not in sys.path:
@@ -32,8 +32,8 @@ from tests.e2e.generated.live_filter import LivePlan, plan_live  # noqa: E402
 from tests.e2e.generated.live_pins import read_pinned_seeds  # noqa: E402
 from tests.e2e.generated.signature import signatures_of  # noqa: E402
 
-DRIVER = pathlib.Path(os.environ.get('HORSIES_GEN_DRIVER', str(WORKTREE / 'target' / 'debug' / 'generated-driver')))
-WORKER = pathlib.Path(os.environ.get('HORSIES_GEN_WORKER', str(WORKTREE / 'target' / 'debug' / 'generated-worker')))
+DRIVER = pathlib.Path(os.environ.get('PERENNIAL_GEN_DRIVER', str(WORKTREE / 'target' / 'debug' / 'generated-driver')))
+WORKER = pathlib.Path(os.environ.get('PERENNIAL_GEN_WORKER', str(WORKTREE / 'target' / 'debug' / 'generated-worker')))
 RUST_CORPUS = HERE / 'corpus'
 
 
@@ -81,8 +81,8 @@ def run_live_seed(seed: int, corpus) -> dict[str, Any]:
     verdict = plan_live(case)
     if not isinstance(verdict, LivePlan):
         return {'seed': seed, 'mode': case.mode, 'outcome': 'not_live', 'message': repr(verdict)}
-    os.environ.setdefault('HORSIES_GEN_WORKER', str(WORKER))
-    with tempfile.TemporaryDirectory(prefix='horsies-genrs-livecase-') as folder:
+    os.environ.setdefault('PERENNIAL_GEN_WORKER', str(WORKER))
+    with tempfile.TemporaryDirectory(prefix='perennial-genrs-livecase-') as folder:
         folder_path = pathlib.Path(folder)
         case_path = folder_path / 'case.json'
         plan_path = folder_path / 'plan.json'

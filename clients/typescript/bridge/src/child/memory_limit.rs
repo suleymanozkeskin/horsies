@@ -21,8 +21,8 @@
 
 use std::io::Write;
 
-use horsies_core::host::ChildHostExit;
 use napi_derive::napi;
+use perennial_core::host::ChildHostExit;
 
 use crate::child::exit::child_process_exit;
 
@@ -30,7 +30,7 @@ use crate::child::exit::child_process_exit;
 /// MiB. Pure.
 fn memory_limit_line(bound_mb: u32, measured_mb: f64) -> String {
     format!(
-        "horsies child: the resident memory of this SHARED_THREAD child is {measured_mb:.1} MiB, \
+        "perennial child: the resident memory of this SHARED_THREAD child is {measured_mb:.1} MiB, \
          at or above its bound recycle.above = {bound_mb} MiB, while it holds runs; the child \
          ends with exit code {} (MEMORY_LIMIT), and each run that it holds follows the retry \
          policy of its task",

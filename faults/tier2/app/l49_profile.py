@@ -1,6 +1,6 @@
 """Worker profile and task constants of Tier 2 fault row L49, shared by the worker app and the harness.
 
-Pure: imports no ``horsies`` code beyond the pinned product mirrors of ``faults.tier1.app.config``.
+Pure: imports no ``perennial`` code beyond the pinned product mirrors of ``faults.tier1.app.config``.
 """
 
 from __future__ import annotations

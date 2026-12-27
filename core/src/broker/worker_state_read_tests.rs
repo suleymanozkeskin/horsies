@@ -63,7 +63,7 @@ pub(crate) async fn insert_snapshot(
 ) {
     client
         .execute(
-            "INSERT INTO horsies.horsies_worker_states ( \
+            "INSERT INTO perennial.perennial_worker_states ( \
                  worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
                  pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
                  seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
@@ -73,15 +73,15 @@ pub(crate) async fn insert_snapshot(
                  tasks_without_body, hostname, profile_name, app_databases_without_listen, \
                  app_databases_without_listen_since \
              ) VALUES ( \
-                 $1, horsies.horsies_now() - ($2::bigint * interval '1 second'), \
-                 horsies.horsies_now(), 1000, 2000, \
+                 $1, perennial.perennial_now() - ($2::bigint * interval '1 second'), \
+                 perennial.perennial_now(), 1000, 2000, \
                  4242, 500, $3, 1, 0, \
                  1, 2, 3, 1, \
                  2, 1, 3, 1, $4, \
                  ARRAY[7001, 7002]::integer[], ARRAY[2, 3]::smallint[], ARRAY[1, 2]::smallint[], \
                  ARRAY[2, 1]::smallint[], ARRAY[0, 1]::smallint[], \
                  $6, $7, \
-                 ARRAY[(SELECT min(task_name_id) FROM horsies.horsies_task_names)]::integer[], \
+                 ARRAY[(SELECT min(task_name_id) FROM perennial.perennial_task_names)]::integer[], \
                  'snapshot-host', $5, '{}', '{}' \
              )",
             &[
@@ -101,15 +101,15 @@ pub(crate) async fn insert_snapshot(
 pub(crate) async fn insert_worker(client: &tokio_postgres::Client, dead: bool, drain: bool) -> i32 {
     let row = client
         .query_one(
-            "INSERT INTO horsies.horsies_workers ( \
+            "INSERT INTO perennial.perennial_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities, \
                  schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
-                 nextval('horsies.horsies_worker_id'), 0, horsies.horsies_now(), \
-                 horsies.horsies_now(), \
-                 CASE WHEN $1 THEN horsies.horsies_now() END, NULL, \
-                 CASE WHEN $2 THEN horsies.horsies_now() END, \
+                 nextval('perennial.perennial_worker_id'), 0, perennial.perennial_now(), \
+                 perennial.perennial_now(), \
+                 CASE WHEN $1 THEN perennial.perennial_now() END, NULL, \
+                 CASE WHEN $2 THEN perennial.perennial_now() END, \
                  CASE WHEN $2 THEN '00000000-0000-7000-8000-000000000001'::uuid END, \
                  9100, 'extra-host', 'extra-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
@@ -290,7 +290,7 @@ async fn the_worker_facts_read_each_stage_of_the_handler_child() {
     for (code, stage) in stages {
         client
             .execute(
-                "UPDATE horsies.horsies_worker_states SET handler_child_state = $2 \
+                "UPDATE perennial.perennial_worker_states SET handler_child_state = $2 \
                  WHERE worker_id = $1",
                 &[&worker_id, &code],
             )
@@ -339,7 +339,7 @@ async fn a_stopped_worker_reads_stopped_until_the_listing_window_passes() {
     let stopped = insert_worker(&client, false, false).await;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers SET stopped_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1",
             &[&stopped],
         )
@@ -353,9 +353,9 @@ async fn a_stopped_worker_reads_stopped_until_the_listing_window_passes() {
     ));
     client
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET alive_at = horsies.horsies_now() - interval '1 hour', \
-                 stopped_at = horsies.horsies_now() - make_interval(secs => $2::double precision) \
+            "UPDATE perennial.perennial_workers \
+             SET alive_at = perennial.perennial_now() - interval '1 hour', \
+                 stopped_at = perennial.perennial_now() - make_interval(secs => $2::double precision) \
              WHERE worker_id = $1",
             &[&stopped, &(ENDED_WORKER_LISTED_SECONDS + 5.0)],
         )
@@ -378,7 +378,7 @@ async fn a_reaped_worker_reads_declared_dead_until_the_listing_window_passes() {
     let reaped = insert_worker(&client, true, false).await;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET reaped_at = dead_at WHERE worker_id = $1",
+            "UPDATE perennial.perennial_workers SET reaped_at = dead_at WHERE worker_id = $1",
             &[&reaped],
         )
         .await
@@ -393,10 +393,10 @@ async fn a_reaped_worker_reads_declared_dead_until_the_listing_window_passes() {
     ));
     client
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET alive_at = horsies.horsies_now() - interval '1 hour', \
-                 dead_at = horsies.horsies_now() - make_interval(secs => $2::double precision), \
-                 reaped_at = horsies.horsies_now() - make_interval(secs => $2::double precision) \
+            "UPDATE perennial.perennial_workers \
+             SET alive_at = perennial.perennial_now() - interval '1 hour', \
+                 dead_at = perennial.perennial_now() - make_interval(secs => $2::double precision), \
+                 reaped_at = perennial.perennial_now() - make_interval(secs => $2::double precision) \
              WHERE worker_id = $1",
             &[&reaped, &(ENDED_WORKER_LISTED_SECONDS + 5.0)],
         )

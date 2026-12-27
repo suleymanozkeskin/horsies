@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, FeedEvent, Origin, RunEndKind, RunId, StartOutcome,
     StepError, StepFacts, StepStateCode, TaskRunId, WaitAnswer, WaitError, WorkflowRunEvent,
     WorkflowRunId, WorkflowRunState,
@@ -13,20 +13,20 @@ use horsies::{
         ChildStepEndReason, DurableRunEndReason, GraphChildStepEndReason, WorkflowRunEndCancel,
     },
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
+use perennial_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::{feed_since, task_run_refs, watch_feed};
-use horsies_e2e::programs::campaign::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::obs_ver_helpers::{feed_since, task_run_refs, watch_feed};
+use perennial_e2e::programs::campaign::{
     self as program, CAMPAIGN_ID, Campaign, Done, GatedTaskRef, LaunchRef, Launched, WAVE_LABELS,
     WaveDurableRef, WaveGraphRef, gate_name, hook_key,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const KEPT: [&str; 2] = ["send", "report"];
@@ -346,7 +346,7 @@ async fn scenario(mode: Mode) {
                 let waited = app.wait(run, Duration::ZERO).await;
                 match waited {
                     Err(WaitError::NotCompleted(not_completed)) => match not_completed.reason {
-                        horsies::sets::GraphRunEndReason::Cancelled(cancelled) => {
+                        perennial::sets::GraphRunEndReason::Cancelled(cancelled) => {
                             // guarantee: R28p
                             assert_eq!(
                                 cancelled.code,
@@ -368,7 +368,7 @@ async fn scenario(mode: Mode) {
                             Err(WaitError::NotCompleted(not_completed))
                                 if matches!(
                                     not_completed.reason,
-                                    horsies::sets::GraphRunEndReason::Cancelled(_)
+                                    perennial::sets::GraphRunEndReason::Cancelled(_)
                                 )
                         )
                     },

@@ -68,7 +68,7 @@ async fn register_beside(
 async fn stored_ids(observer: &Client, code: &str) -> Vec<i32> {
     observer
         .query(
-            "SELECT error_code_id FROM horsies.horsies_error_codes WHERE code = $1",
+            "SELECT error_code_id FROM perennial.perennial_error_codes WHERE code = $1",
             &[&code],
         )
         .await
@@ -118,7 +118,7 @@ async fn a_graph_wake_up_that_writes_a_new_code_beside_another_one_ends_its_step
     let observer = h.db.connect().await;
     let _forgotten = observer
         .execute(
-            "DELETE FROM horsies.horsies_error_codes WHERE code = $1",
+            "DELETE FROM perennial.perennial_error_codes WHERE code = $1",
             &[&timed_out],
         )
         .await

@@ -1,20 +1,20 @@
 // What a send does with the queue, the priority, the retention and the size of its input, on the test runtime: the
 // queue and the priority of the task reach the run, a queue or a retention that no worker registered is a deploy refusal,
 // an input over the stored limit of 8 MiB is a deploy refusal and one at the limit is sent, and a `Date` before 1970 is
-// a refused delay. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// a refused delay. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineTask, implement, Queue, Retention } from "../../horsies/src/index.ts";
-import { taskRunIdToUuid } from "../../horsies/src/engine/ids.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { Definitions, defineTask, implement, Queue, Retention } from "../../perennial/src/index.ts";
+import { taskRunIdToUuid } from "../../perennial/src/engine/ids.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { TestRuntime } from "../../perennial/src/engine/test_runtime.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
-import type { Instant } from "../../horsies/src/index.ts";
+import type { Instant } from "../../perennial/src/index.ts";
 
 requireDevAddon();
 

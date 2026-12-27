@@ -2,7 +2,7 @@ import {
   AllOf,
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Once,
   PROCESS_LOSS_CODES,
   Queue,
@@ -18,9 +18,9 @@ import {
   implement,
   ok,
   outcomesOf,
-} from "horsies";
-import type { NodeSkipped, Reason, TaskResult } from "horsies";
-import type { NodeEndReason } from "horsies/sets";
+} from "perennial-engine";
+import type { NodeSkipped, Reason, TaskResult } from "perennial-engine";
+import type { NodeEndReason } from "perennial-engine/sets";
 import type { ImageProcessor, ManifestStore } from "./clients.js";
 import {
   THUMBNAIL_SIZES,
@@ -283,7 +283,7 @@ export function createThumbnailApp(
   databaseUrl: string,
   processor: ImageProcessor,
   store: ManifestStore,
-): Horsies {
+): Perennial {
   const defs = buildThumbnailDefinitions(processor, store);
   const checked = check(defs);
   switch (checked.kind) {
@@ -295,7 +295,7 @@ export function createThumbnailApp(
       return assertNever(checked);
   }
 
-  const created = Horsies.create(defs, {
+  const created = Perennial.create(defs, {
     database: { url: databaseUrl },
     worker: {
       name: "thumbnail-worker",
@@ -318,7 +318,7 @@ function formatReason(reason: Reason): string {
 }
 
 export async function processUploadAndWait(
-  app: Horsies,
+  app: Perennial,
   upload: UploadRequest,
 ): Promise<UploadWaitOutcome> {
   const key = Once(`upload-thumbs:${upload.uploadId}`, { keep: Duration.days(7) });
@@ -390,7 +390,7 @@ function keyConflictReason(otherRunId: string): string {
 }
 
 export async function inspectThumbnailFailures(
-  app: Horsies,
+  app: Perennial,
   rawRunId: string,
 ): Promise<StepDiagnosticOutcome> {
   const parsed = WorkflowRunId.parse(rawRunId);

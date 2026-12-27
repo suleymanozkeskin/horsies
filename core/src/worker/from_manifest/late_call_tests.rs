@@ -160,8 +160,8 @@ async fn end_the_attempt(worker: &TestWorker, run: Uuid, ends: AttemptEnds, retu
                 .database
                 .client()
                 .execute(
-                    "UPDATE horsies.horsies_attempt_queue \
-                     SET claim_generation = nextval('horsies.horsies_claim_generation') \
+                    "UPDATE perennial.perennial_attempt_queue \
+                     SET claim_generation = nextval('perennial.perennial_claim_generation') \
                      WHERE task_run_id = $1 AND state = 3",
                     &[&run],
                 )
@@ -179,8 +179,8 @@ async fn end_the_attempt(worker: &TestWorker, run: Uuid, ends: AttemptEnds, retu
 async fn facts_of_the_target(observer: &Client, target: Uuid) -> (i16, i64) {
     let row = observer
         .query_one(
-            "SELECT (SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1), \
-                    (SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1)",
+            "SELECT (SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1), \
+                    (SELECT count(*) FROM perennial.perennial_operator_commands WHERE subject_id = $1)",
             &[&target],
         )
         .await
@@ -200,7 +200,7 @@ async fn assert_a_late_call_is_refused(ends: AttemptEnds) {
     holder.batch_execute("BEGIN").await.expect("begin");
     let _held = holder
         .query_one(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
             &[&target],
         )
         .await

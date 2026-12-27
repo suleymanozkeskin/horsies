@@ -4,7 +4,7 @@ import {
   Definitions,
   Duration,
   DurableRunRef,
-  Horsies,
+  Perennial,
   Retention,
   RunFilter,
   type Database,
@@ -13,7 +13,7 @@ import {
   type RunSummary,
   defineTask,
   h,
-} from "horsies";
+} from "perennial-engine";
 
 import { exitProcess, printLine, readSetting } from "./clients";
 import {
@@ -39,8 +39,8 @@ const RepairNotice = defineTask({
 const DEFINITIONS = Definitions({ tasks: [RepairNotice] });
 const DATABASE: Database = { url: readSetting("DATABASE_URL") };
 
-export function buildOperatorApp(): Horsies {
-  const created = Horsies.create(DEFINITIONS, { database: DATABASE });
+export function buildOperatorApp(): Perennial {
+  const created = Perennial.create(DEFINITIONS, { database: DATABASE });
   if (created.kind !== "OK") {
     return exitProcess(`invalid operator config: ${JSON.stringify(created.error.problems)}`);
   }
@@ -55,7 +55,7 @@ function refusal(what: string, reason: Reason): string {
   return `${what} (${reason.code}, retry=${reason.retry}): ${reason.detail}`;
 }
 
-async function listQuarantinedForWorkflow(app: Horsies, workflowName: string): Promise<ListOutcome> {
+async function listQuarantinedForWorkflow(app: Perennial, workflowName: string): Promise<ListOutcome> {
   const snapshot = await app.ops.databaseTime();
   switch (snapshot.kind) {
     case "FOUND":
@@ -91,7 +91,7 @@ async function listQuarantinedForWorkflow(app: Horsies, workflowName: string): P
   return { ok: true, runs: matched };
 }
 
-async function repairWorkflowRuns(app: Horsies, workflowName: string): Promise<string | null> {
+async function repairWorkflowRuns(app: Perennial, workflowName: string): Promise<string | null> {
   const listed = await listQuarantinedForWorkflow(app, workflowName);
   if (!listed.ok) {
     return listed.message;

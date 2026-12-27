@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 
-use horsies::{HorsiesError, MatchKeyRequired, Patch, PublishedValue, Signal};
+use perennial::{MatchKeyRequired, Patch, PerennialError, PublishedValue, Signal};
 use serde::{Deserialize, Serialize};
 
 use crate::generated::views::digest_of_bound;
@@ -17,10 +17,10 @@ pub struct GenErrorData {
     pub trail: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, PerennialError)]
 #[serde(untagged)]
 pub enum GenError {
-    #[horsies(code = "GEN_ERROR")]
+    #[perennial(code = "GEN_ERROR")]
     Gen(GenErrorData),
 }
 

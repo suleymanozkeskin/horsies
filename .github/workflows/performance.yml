@@ -33,7 +33,7 @@ jobs:
           enable-cache: true
 
       # Install the pinned Rust toolchain from rust-toolchain.toml so uv sync
-      # builds horsies._core with the toolchain of this checkout.
+      # builds perennial._core with the toolchain of this checkout.
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
@@ -47,7 +47,7 @@ jobs:
         run: |
           for port in 15442 15446; do
             uv run python -m crossclient.perf --apply-schema \
-              --dsn postgresql://postgres:testpassword@localhost:${port}/horsies
+              --dsn postgresql://postgres:testpassword@localhost:${port}/perennial
           done
 
       - name: Measurement harness control run
@@ -55,7 +55,7 @@ jobs:
           for port in 15442 15446; do
             uv run python -m crossclient.perf --scenario all --scale smoke \
               --control \
-              --dsn postgresql://postgres:testpassword@localhost:${port}/horsies
+              --dsn postgresql://postgres:testpassword@localhost:${port}/perennial
           done
 
       - name: Stop measurement servers

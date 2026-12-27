@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     GATED_BODY_TIMEOUT,
@@ -97,11 +97,11 @@ class NodeDone:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    render_job: horsies.DurableFunction[RenderIn, Rendered, None]
-    render_sheet: horsies.Graph[SheetIn, NodeDone]
-    render_page: horsies.Task[PageIn, Page, None]
-    render_node: horsies.Task[NodeIn, NodeDone, None]
+    definitions: perennial.Definitions
+    render_job: perennial.DurableFunction[RenderIn, Rendered, None]
+    render_sheet: perennial.Graph[SheetIn, NodeDone]
+    render_page: perennial.Task[PageIn, Page, None]
+    render_node: perennial.Task[NodeIn, NodeDone, None]
 
 
 def page_key(job: str, page: int) -> str:
@@ -130,13 +130,13 @@ def fork_helper_then_die() -> None:
 
 @functools.cache
 def program(mode: Mode) -> Program:
-    retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
     execution = mode.execution
 
     if mode.blocking:
 
-        @horsies.task('mod01_render_page', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
-        def render_page(attempt: horsies.Attempt, value: PageIn) -> horsies.TaskResult[Page]:
+        @perennial.task('mod01_render_page', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
+        def render_page(attempt: perennial.Attempt, value: PageIn) -> perennial.TaskResult[Page]:
             key = page_key(value.job, value.page)
             ledger.record_start('page', key, facts_of(attempt))
             if value.page == KILLING_PAGE and attempt.number == 1:
@@ -148,22 +148,22 @@ def program(mode: Mode) -> Program:
             if closed is not None:
                 raise RuntimeError(f'page {key}: the gate {closed.gate} was never opened')
             ledger.apply_effect('page', key, facts_of(attempt))
-            return horsies.Ok(Page(job=value.job, page=value.page))
+            return perennial.Ok(Page(job=value.job, page=value.page))
 
-        @horsies.task('mod01_render_node', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
-        def render_node(attempt: horsies.Attempt, value: NodeIn) -> horsies.TaskResult[NodeDone]:
+        @perennial.task('mod01_render_node', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
+        def render_node(attempt: perennial.Attempt, value: NodeIn) -> perennial.TaskResult[NodeDone]:
             key = node_key(value.job, value.node)
             ledger.record_start('node', key, facts_of(attempt))
             closed = ledger.wait_gate(RELEASE_GATE)
             if closed is not None:
                 raise RuntimeError(f'node {key}: the gate {closed.gate} was never opened')
             ledger.apply_effect('node', key, facts_of(attempt))
-            return horsies.Ok(NodeDone(job=value.job, node=value.node))
+            return perennial.Ok(NodeDone(job=value.job, node=value.node))
 
     else:
 
-        @horsies.task('mod01_render_page', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
-        async def render_page(attempt: horsies.AsyncAttempt, value: PageIn) -> horsies.TaskResult[Page]:
+        @perennial.task('mod01_render_page', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
+        async def render_page(attempt: perennial.AsyncAttempt, value: PageIn) -> perennial.TaskResult[Page]:
             key = page_key(value.job, value.page)
             await ledger.record_start_async('page', key, facts_of(attempt))
             if value.page == KILLING_PAGE and attempt.number == 1:
@@ -175,22 +175,22 @@ def program(mode: Mode) -> Program:
             if closed is not None:
                 raise RuntimeError(f'page {key}: the gate {closed.gate} was never opened')
             await ledger.apply_effect_async('page', key, facts_of(attempt))
-            return horsies.Ok(Page(job=value.job, page=value.page))
+            return perennial.Ok(Page(job=value.job, page=value.page))
 
-        @horsies.task('mod01_render_node', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
-        async def render_node(attempt: horsies.AsyncAttempt, value: NodeIn) -> horsies.TaskResult[NodeDone]:
+        @perennial.task('mod01_render_node', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
+        async def render_node(attempt: perennial.AsyncAttempt, value: NodeIn) -> perennial.TaskResult[NodeDone]:
             key = node_key(value.job, value.node)
             await ledger.record_start_async('node', key, facts_of(attempt))
             closed = await ledger.wait_gate_async(RELEASE_GATE)
             if closed is not None:
                 raise RuntimeError(f'node {key}: the gate {closed.gate} was never opened')
             await ledger.apply_effect_async('node', key, facts_of(attempt))
-            return horsies.Ok(NodeDone(job=value.job, node=value.node))
+            return perennial.Ok(NodeDone(job=value.job, node=value.node))
 
     if mode.blocking:
 
-        @horsies.durable_function('mod01_render_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        def render_job(ctx: horsies.WorkflowContext, value: RenderIn) -> horsies.WorkflowResult[Rendered]:
+        @perennial.durable_function('mod01_render_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def render_job(ctx: perennial.WorkflowContext, value: RenderIn) -> perennial.WorkflowResult[Rendered]:
             pending = [
                 ctx.start_step(render_page, PageIn(job=value.job, page=page)) for page in range(1, PAGES_PER_JOB + 1)
             ]
@@ -198,16 +198,16 @@ def program(mode: Mode) -> Program:
             pages: list[int] = []
             for outcome in outcomes:
                 match outcome:
-                    case horsies.Completed(page):
+                    case perennial.Completed(page):
                         pages.append(page.page)
-                    case horsies.NotCompleted() as failure:
+                    case perennial.NotCompleted() as failure:
                         return failure
-            return horsies.Ok(Rendered(job=value.job, pages=tuple(pages)))
+            return perennial.Ok(Rendered(job=value.job, pages=tuple(pages)))
 
     else:
 
-        @horsies.durable_function('mod01_render_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        async def render_job(ctx: horsies.AsyncWorkflowContext, value: RenderIn) -> horsies.WorkflowResult[Rendered]:
+        @perennial.durable_function('mod01_render_job', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        async def render_job(ctx: perennial.AsyncWorkflowContext, value: RenderIn) -> perennial.WorkflowResult[Rendered]:
             pending = [
                 await ctx.start_step(render_page, PageIn(job=value.job, page=page))
                 for page in range(1, PAGES_PER_JOB + 1)
@@ -216,24 +216,24 @@ def program(mode: Mode) -> Program:
             pages: list[int] = []
             for outcome in outcomes:
                 match outcome:
-                    case horsies.Completed(page):
+                    case perennial.Completed(page):
                         pages.append(page.page)
-                    case horsies.NotCompleted() as failure:
+                    case perennial.NotCompleted() as failure:
                         return failure
-            return horsies.Ok(Rendered(job=value.job, pages=tuple(pages)))
+            return perennial.Ok(Rendered(job=value.job, pages=tuple(pages)))
 
-    @horsies.graph(
+    @perennial.graph(
         'mod01_render_sheet', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(SheetIn(job='check'),),
     )
-    def render_sheet(g: horsies.GraphBuilder, value: SheetIn) -> horsies.GraphEnd[NodeDone]:
+    def render_sheet(g: perennial.GraphBuilder, value: SheetIn) -> perennial.GraphEnd[NodeDone]:
         nodes = [
             g.task(f'node_{node}', render_node, NodeIn(job=value.job, node=node))
             for node in range(1, NODES_PER_SHEET + 1)
         ]
-        return g.end(output=nodes[-1], completes_when=horsies.AllOf(*nodes))
+        return g.end(output=nodes[-1], completes_when=perennial.AllOf(*nodes))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(render_page, render_node), workflows=(render_job, render_sheet)
     )
     return Program(
@@ -242,14 +242,14 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(
         f'mod01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS
     )
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the worker app of one mode (locator `tests.e2e.scenarios.programs.render_jobs:app_isolated`)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

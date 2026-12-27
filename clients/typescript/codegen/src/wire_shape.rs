@@ -1,5 +1,5 @@
 //! Recursive TypeScript interface, union, encoder, and decoder code generation
-//! over `horsies_core::operations::wire::shape::WireType`.
+//! over `perennial_core::operations::wire::shape::WireType`.
 //!
 //! Each `Record` becomes an exported `interface` with `readonly` fields; each
 //! `Tagged` union becomes one variant `interface` per variant (carrying the
@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use horsies_core::operations::wire::shape::{Presence, WireField, WireType, WireVariant};
+use perennial_core::operations::wire::shape::{Presence, WireField, WireType, WireVariant};
 
 use crate::ts_text::{
     camel_case_of_snake, is_identifier, pascal_case_of_snake, property_key, string_literal,

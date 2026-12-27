@@ -164,7 +164,7 @@ async fn wake_up_crash_count(database: &TestDatabase, run: Uuid) -> i16 {
     let row = database
         .client()
         .query_one(
-            "SELECT wake_up_crash_count FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT wake_up_crash_count FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -177,7 +177,7 @@ async fn first_wake_up_time(database: &TestDatabase, run: Uuid) -> Duration {
     let row = database
         .client()
         .query_one(
-            "SELECT began_at, ended_at FROM horsies.horsies_workflow_run_wake_ups \
+            "SELECT began_at, ended_at FROM perennial.perennial_workflow_run_wake_ups \
              WHERE workflow_run_id = $1 ORDER BY wake_up_generation LIMIT 1",
             &[&run],
         )

@@ -1,4 +1,4 @@
-// Scenario ADP-01, the task timeout: horsies writes the timeout of a task only after its child process exited.
+// Scenario ADP-01, the task timeout: Perennial writes the timeout of a task only after its child process exited.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";

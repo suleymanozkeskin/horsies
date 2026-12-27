@@ -7,7 +7,7 @@ import pathlib
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
+import perennial
 from tests import environment
 
 
@@ -18,52 +18,52 @@ class Folder:
     path: str
 
 
-@horsies.task(
+@perennial.task(
     'late_call_target',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=10),
-    retention=horsies.Retention.days(1),
+    retention=perennial.Retention.days(1),
 )
-async def target(attempt: horsies.AsyncAttempt, label: str) -> horsies.TaskResult[str]:
+async def target(attempt: perennial.AsyncAttempt, label: str) -> perennial.TaskResult[str]:
     _ = attempt
-    return horsies.Ok(label)
+    return perennial.Ok(label)
 
 
-@horsies.task(
+@perennial.task(
     'late_call_sender',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=60),
-    retention=horsies.Retention.days(1),
+    retention=perennial.Retention.days(1),
 )
-async def sender(attempt: horsies.AsyncAttempt, folder: Folder) -> horsies.TaskResult[str]:
+async def sender(attempt: perennial.AsyncAttempt, folder: Folder) -> perennial.TaskResult[str]:
     """Writes `started`, waits for the file `send_now`, sends, and writes what the send answered to `answered`."""
     files = pathlib.Path(folder.path)
     (files / 'started').write_text('started', encoding='utf-8')
     while not (files / 'send_now').exists():
         await asyncio.sleep(0.02)
     match await attempt.app.send(target, 'late', delay=timedelta(hours=1)):
-        case horsies.NotSent(reason=horsies.AttemptLostClaim() as lost):
+        case perennial.NotSent(reason=perennial.AttemptLostClaim() as lost):
             answered = f'{lost.code} {lost.retry}'
         case other:
             answered = repr(other)
     (files / 'answered.part').write_text(answered, encoding='utf-8')
     (files / 'answered.part').rename(files / 'answered')
-    return horsies.Ok('sent')
+    return perennial.Ok('sent')
 
 
-DEFINITIONS = horsies.Definitions(tasks=(target, sender))
+DEFINITIONS = perennial.Definitions(tasks=(target, sender))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name != 'app':
         raise AttributeError(name)
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         DEFINITIONS,
-        database=horsies.Database(url=environment.app_database_url()),
-        worker=horsies.Worker(
+        database=perennial.Database(url=environment.app_database_url()),
+        worker=perennial.Worker(
             'late-call',
-            shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
+            shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
         ),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value

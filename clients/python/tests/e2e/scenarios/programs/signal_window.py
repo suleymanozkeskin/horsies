@@ -18,7 +18,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
 
@@ -31,9 +31,9 @@ that the first wait lost lets it reach the bound."""
 GATE_PREFIX: Final = 'win_step'
 
 
-@horsies.signal('win_nudge', buffer_limit=1)
+@perennial.signal('win_nudge', buffer_limit=1)
 @dataclass(frozen=True)
-class Nudge(horsies.Signal):
+class Nudge(perennial.Signal):
     value: str
 
 
@@ -72,13 +72,13 @@ def ended_by_member(left: str | None) -> WindowOut:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    step: horsies.Task[Label, Done, Any]
-    child: horsies.DurableFunction[Label, Done, Any]
-    child_vs_signal: horsies.DurableFunction[Label, WindowOut, Any]
-    step_vs_signal: horsies.DurableFunction[Label, WindowOut, Any]
-    all_vs_signal: horsies.DurableFunction[Label, WindowOut, Any]
-    timer_vs_signal: horsies.DurableFunction[TimerIn, WindowOut, Any]
+    definitions: perennial.Definitions
+    step: perennial.Task[Label, Done, Any]
+    child: perennial.DurableFunction[Label, Done, Any]
+    child_vs_signal: perennial.DurableFunction[Label, WindowOut, Any]
+    step_vs_signal: perennial.DurableFunction[Label, WindowOut, Any]
+    all_vs_signal: perennial.DurableFunction[Label, WindowOut, Any]
+    timer_vs_signal: perennial.DurableFunction[TimerIn, WindowOut, Any]
 
 
 @functools.cache
@@ -86,76 +86,76 @@ def program() -> Program:
     mode = Mode.SHARED_ASYNC
     step = gated_task('win_step', GATE_PREFIX, mode)
 
-    @horsies.durable_function('win_child', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-    async def child(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    @perennial.durable_function('win_child', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    async def child(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(step, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    async def left_in_the_buffer(ctx: horsies.AsyncWorkflowContext) -> str | None:
+    async def left_in_the_buffer(ctx: perennial.AsyncWorkflowContext) -> str | None:
         """The second wait, after a member end won the first: the text of the signal that the first wait left."""
         match await ctx.wait(Nudge.arrival(), until=BUFFERED_NUDGE_WINDOW):
-            case horsies.SignalReceived(payload=nudge):
+            case perennial.SignalReceived(payload=nudge):
                 return nudge.value
-            case horsies.TimeReached():
+            case perennial.TimeReached():
                 return None
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'win_child_vs_signal', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
     )
-    async def child_vs_signal(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[WindowOut]:
-        pending = await ctx.start_child(child, value, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+    async def child_vs_signal(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[WindowOut]:
+        pending = await ctx.start_child(child, value, when_parent_ends=perennial.ChildAtParentEnd.CANCEL)
         match await ctx.wait_first(
-            horsies.Named('ended', pending), horsies.Named('nudge', Nudge.arrival()), until=WAIT_WINDOW
+            perennial.Named('ended', pending), perennial.Named('nudge', Nudge.arrival()), until=WAIT_WINDOW
         ):
-            case horsies.First('ended', _):
-                return horsies.Ok(ended_by_member(await left_in_the_buffer(ctx)))
-            case horsies.First('nudge', nudged):
-                return horsies.Ok(ended_by_signal(nudged.payload.value))
-            case horsies.TimeReached():
-                return horsies.Ok(TIMED_OUT)
+            case perennial.First('ended', _):
+                return perennial.Ok(ended_by_member(await left_in_the_buffer(ctx)))
+            case perennial.First('nudge', nudged):
+                return perennial.Ok(ended_by_signal(nudged.payload.value))
+            case perennial.TimeReached():
+                return perennial.Ok(TIMED_OUT)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'win_step_vs_signal', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
     )
-    async def step_vs_signal(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[WindowOut]:
+    async def step_vs_signal(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[WindowOut]:
         pending = await ctx.start_step(step, value)
         match await ctx.wait_first(
-            horsies.Named('ended', pending), horsies.Named('nudge', Nudge.arrival()), until=WAIT_WINDOW
+            perennial.Named('ended', pending), perennial.Named('nudge', Nudge.arrival()), until=WAIT_WINDOW
         ):
-            case horsies.First('ended', _):
-                return horsies.Ok(ended_by_member(await left_in_the_buffer(ctx)))
-            case horsies.First('nudge', nudged):
-                return horsies.Ok(ended_by_signal(nudged.payload.value))
-            case horsies.TimeReached():
-                return horsies.Ok(TIMED_OUT)
+            case perennial.First('ended', _):
+                return perennial.Ok(ended_by_member(await left_in_the_buffer(ctx)))
+            case perennial.First('nudge', nudged):
+                return perennial.Ok(ended_by_signal(nudged.payload.value))
+            case perennial.TimeReached():
+                return perennial.Ok(TIMED_OUT)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'win_all_vs_signal', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
     )
-    async def all_vs_signal(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[WindowOut]:
+    async def all_vs_signal(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[WindowOut]:
         pending = await ctx.start_step(step, value)
         match await ctx.wait_all(pending, on_signal=(Nudge.arrival(),), until=WAIT_WINDOW):
             case (_,):
-                return horsies.Ok(ended_by_member(await left_in_the_buffer(ctx)))
-            case horsies.SignalReceived(payload=nudge):
-                return horsies.Ok(ended_by_signal(nudge.value))
-            case horsies.TimeReached():
-                return horsies.Ok(TIMED_OUT)
+                return perennial.Ok(ended_by_member(await left_in_the_buffer(ctx)))
+            case perennial.SignalReceived(payload=nudge):
+                return perennial.Ok(ended_by_signal(nudge.value))
+            case perennial.TimeReached():
+                return perennial.Ok(TIMED_OUT)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'win_timer_vs_signal', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Nudge,)
     )
-    async def timer_vs_signal(ctx: horsies.AsyncWorkflowContext, value: TimerIn) -> horsies.WorkflowResult[WindowOut]:
+    async def timer_vs_signal(ctx: perennial.AsyncWorkflowContext, value: TimerIn) -> perennial.WorkflowResult[WindowOut]:
         match await ctx.wait(Nudge.arrival(), until=timedelta(milliseconds=value.timeout_ms)):
-            case horsies.SignalReceived(payload=nudge):
-                return horsies.Ok(ended_by_signal(nudge.value))
-            case horsies.TimeReached():
-                return horsies.Ok(TIMED_OUT)
+            case perennial.SignalReceived(payload=nudge):
+                return perennial.Ok(ended_by_signal(nudge.value))
+            case perennial.TimeReached():
+                return perennial.Ok(TIMED_OUT)
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(step,), workflows=(child, child_vs_signal, step_vs_signal, all_vs_signal, timer_vs_signal)
     )
     return Program(
@@ -169,7 +169,7 @@ def program() -> Program:
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == 'app':
         return worker_app(program().definitions, mixed_worker('win', isolated=1, shared_seats=6))
     raise AttributeError(name)

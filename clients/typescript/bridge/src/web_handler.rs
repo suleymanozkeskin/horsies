@@ -1,16 +1,16 @@
-//! `CoreWebHandler`: N-API wrapper around `horsies_core::web::WebHandler`.
+//! `CoreWebHandler`: N-API wrapper around `perennial_core::web::WebHandler`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use horsies_core::web::{
+use napi::bindgen_prelude::{Object, Uint8Array};
+use napi::Env;
+use napi_derive::napi;
+use perennial_core::web::{
     path_below_mount, AccessGrant, AccessNeed, Method, RequestParts, ResponseParts, RouteAccess,
     TraceLink, TraceLinkTemplate, Verdict, WebHandler as CoreHandler, WebUiConfig,
     MAX_REQUEST_BODY_BYTES,
 };
-use napi::bindgen_prelude::{Object, Uint8Array};
-use napi::Env;
-use napi_derive::napi;
 
 use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::spawn_operation;
@@ -236,7 +236,7 @@ pub fn create_web_handler(
         let Some(arc) = client.standalone_arc() else {
             return Envelope::Thrown(NativeThrown::ClientDefect {
                 subject: "create_web_handler".to_owned(),
-                rule: "WebUi requires a standalone Horsies client (not a TestRuntime client)"
+                rule: "WebUi requires a standalone Perennial client (not a TestRuntime client)"
                     .to_owned(),
             });
         };

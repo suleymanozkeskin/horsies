@@ -78,7 +78,7 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("broker::claims::tests", command)
 
     def test_python_client_change_selects_python_unit_and_typing(self) -> None:
-        selection = self.select("clients/python/horsies/core/run_limit_key.py")
+        selection = self.select("clients/python/perennial/core/run_limit_key.py")
         names = self.names(selection)
         self.assertIn("python-unit", names)
         self.assertIn("python-typing", names)
@@ -114,9 +114,9 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("answer-record-core", self.names(self.select("core/src/operations/reads/state.rs")))
         # The unit tests of a client hold its readers of the record.
         for path, group in (
-            ("clients/python/horsies/core/wire_reads.py", "python-unit"),
-            ("clients/typescript/horsies/src/engine/app.ts", "typescript-unit"),
-            ("clients/rust/horsies/src/reads.rs", "rust-client-lib"),
+            ("clients/python/perennial/core/wire_reads.py", "python-unit"),
+            ("clients/typescript/perennial/src/engine/app.ts", "typescript-unit"),
+            ("clients/rust/perennial/src/reads.rs", "rust-client-lib"),
         ):
             self.assertIn(group, self.names(self.select(path)), path)
 
@@ -129,16 +129,16 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("spec/tools/test_check_parity_rules.py", command)
 
     def test_a_change_of_the_typescript_declarations_selects_the_lint_tests_that_read_them(self) -> None:
-        names = self.names(self.select("spec/typescript/horsies.d.ts"))
+        names = self.names(self.select("spec/typescript/perennial.d.ts"))
         self.assertIn("typescript-eslint-plugin", names)
         self.assertIn("spec-rules", names)
 
     def test_a_change_of_a_generator_input_selects_the_check_of_the_generated_rust_client_files(self) -> None:
         paths = (
             "clients/rust/scripts/gen_mirror.py",
-            "clients/rust/horsies/src/client.rs",
-            "clients/rust/horsies/src/refusal_map.rs",
-            "clients/rust/horsies/src/blocking_forms.rs",
+            "clients/rust/perennial/src/client.rs",
+            "clients/rust/perennial/src/refusal_map.rs",
+            "clients/rust/perennial/src/blocking_forms.rs",
             "core/src/catalog/closed_codes.rs",
             "core/src/check/problem_code.rs",
             "core/src/operations/call_name.rs",
@@ -179,8 +179,8 @@ class SelectionTests(unittest.TestCase):
             "clients/rust/examples/examples/basic_tasks.rs": "rust-examples-check",
             "clients/rust/examples/showcase/src/app.rs": "rust-showcase-check",
             "clients/rust/tests/docs-check/tests/app_state.rs": "docs-rust",
-            "clients/rust/horsies/.agents/skills/horsies/tasks.md": "docs-rust",
-            "clients/rust/horsies/README.md": "docs-rust",
+            "clients/rust/perennial/.agents/skills/perennial/tasks.md": "docs-rust",
+            "clients/rust/perennial/README.md": "docs-rust",
             "tools/end-path-bench/rust/src/main.rs": "rust-end-path-bench-check",
             "website/src/content/docs/rust/index.mdx": "docs-rust",
         }
@@ -245,14 +245,14 @@ class SelectionTests(unittest.TestCase):
         all_lint = {rust, "rust-e2e-clippy"} | typescript | python
         cases = {
             "core/src/broker/claims/take.rs": {rust},
-            "clients/rust/horsies/src/lib.rs": {rust, "rust-e2e-clippy"},
+            "clients/rust/perennial/src/lib.rs": {rust, "rust-e2e-clippy"},
             "clients/rust/tests/e2e/tests/ctl_07_refunds.rs": {rust, "rust-e2e-clippy"},
             "clients/python/bridge/src/lib.rs": {rust} | python,
             "clients/python/codegen/src/main.rs": {rust} | python,
-            "clients/python/horsies/core/run_limit_key.py": python,
+            "clients/python/perennial/core/run_limit_key.py": python,
             "clients/typescript/bridge/src/attempt.rs": {rust} | typescript,
             "clients/typescript/codegen/src/main.rs": {rust} | typescript,
-            "clients/typescript/horsies/src/api/types.ts": typescript,
+            "clients/typescript/perennial/src/api/types.ts": typescript,
             "tools/contract-check/src/main.rs": {rust},
             "Cargo.toml": {rust},
             "Cargo.lock": {rust},

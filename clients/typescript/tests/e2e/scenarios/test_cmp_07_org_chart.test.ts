@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
@@ -206,12 +206,12 @@ describe("CMP-07 a recursive family unwinds typed at the depth limit and an end 
   }, 360_000);
 });
 
-async function waitEnded(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<invariants.WaitLike> {
+async function waitEnded(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<invariants.WaitLike> {
   return await helpersH.waitForEnd(app, run, { bound: END_BOUND });
 }
 
 async function waitHookRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.DurableRunRef<unknown, { readonly level: number }, never>,
   options: { readonly count: number; readonly what: string },
 ): Promise<readonly (H.TaskRunId | H.WorkflowRunId)[]> {
@@ -229,7 +229,7 @@ async function waitHookRuns(
   );
 }
 
-async function noOpenWorkflowRun(app: H.Horsies): Promise<true | undefined> {
+async function noOpenWorkflowRun(app: H.Perennial): Promise<true | undefined> {
   const found = await app.ops.listRuns(H.RunFilter.openWorkflowRuns({ states: ["ACTIVE", "ENDING"] }), {
     pageSize: invariants.PAGE_SIZE,
   });

@@ -10,7 +10,7 @@ from typing import Final, Never
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -36,7 +36,7 @@ LOCATOR: Final = 'tests.e2e.scenarios.programs.web_ui:app_shared_async'
 CLAIM_LOCATOR: Final = 'tests.e2e.scenarios.programs.claim_flow:app_shared_async'
 
 
-async def get_json(asgi: horsies.AsgiApp, path: str, *, query: bytes = b'') -> JsonObject:
+async def get_json(asgi: perennial.AsgiApp, path: str, *, query: bytes = b'') -> JsonObject:
     status, headers, body = await asgi_get(asgi, path, query=query)
     assert status == 200, (path, status, body[:500])
     assert headers['content-type'].startswith('application/json'), (path, headers)
@@ -45,7 +45,7 @@ async def get_json(asgi: horsies.AsgiApp, path: str, *, query: bytes = b'') -> J
 
 def worker_id_of(url: str, pid: int) -> int:
     with psycopg.connect(url, autocommit=True) as connection:
-        row = connection.execute('SELECT worker_id FROM horsies.horsies_workers WHERE pid = %s', (pid,)).fetchone()
+        row = connection.execute('SELECT worker_id FROM perennial.perennial_workers WHERE pid = %s', (pid,)).fetchone()
     assert row is not None, pid
     return int(row[0])
 
@@ -60,9 +60,9 @@ async def test_obs_04_durable_detail_warns_near_the_segment_fill_level(scenario:
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.segment, obs.WorkIn(label='segment')))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         end = await wait_for_end(app, started.run, bound=STEP_BOUND)
-        assert isinstance(end, horsies.Completed), end
+        assert isinstance(end, perennial.Completed), end
         detail = await get_json(app.ops.web_ui(allow_commands=False), f'/api/workflows/{uuid_of(started.run)}')
         run = json_object(detail['run'])
         warning_raw = run.get('segment_fill_warning')
@@ -83,9 +83,9 @@ async def test_obs_04_durable_detail_warns_at_the_fill_level_and_not_below_it(sc
         warnings: list[JsonObject | None] = []
         for name, definition in (('below', prog.segment_below), ('at', prog.segment_at)):
             started = await when_range_open(lambda definition=definition, name=name: app.start(definition, obs.WorkIn(label=name)))
-            assert isinstance(started, horsies.Started), started
+            assert isinstance(started, perennial.Started), started
             end = await wait_for_end(app, started.run, bound=STEP_BOUND)
-            assert isinstance(end, horsies.Completed), end
+            assert isinstance(end, perennial.Completed), end
             detail = await get_json(app.ops.web_ui(allow_commands=False), f'/api/workflows/{uuid_of(started.run)}')
             shown = json_object(detail['run']).get('segment_fill_warning')
             warnings.append(None if shown is None else json_object(shown))
@@ -114,12 +114,12 @@ async def test_obs_04_durable_view_names_the_wake_up_state(scenario: Scenario) -
         await live_worker_id(app, worker.pid)
         web = app.ops.web_ui(allow_commands=False)
 
-        async def start(definition: horsies.DurableFunction[obs.WorkIn, obs.WorkOut, Never], label: str) -> horsies.DurableRunRef[obs.WorkIn, obs.WorkOut, Never]:
+        async def start(definition: perennial.DurableFunction[obs.WorkIn, obs.WorkOut, Never], label: str) -> perennial.DurableRunRef[obs.WorkIn, obs.WorkOut, Never]:
             started = await when_range_open(lambda: app.start(definition, obs.WorkIn(label=label)))
-            assert isinstance(started, horsies.Started), started
+            assert isinstance(started, perennial.Started), started
             return started.run
 
-        async def wake_up_of(run: horsies.AnyDurableRunRef) -> JsonObject | None:
+        async def wake_up_of(run: perennial.AnyDurableRunRef) -> JsonObject | None:
             detail = await get_json(web, f'/api/workflows/{uuid_of(run)}')
             raw = json_object(detail['run']).get('wake_up')
             return json_object(raw) if isinstance(raw, dict) else None
@@ -158,7 +158,7 @@ async def test_obs_04_durable_view_names_the_wake_up_state(scenario: Scenario) -
         assert parked is not None and parked['queue_state'] == 'WAITING', parked
         with psycopg.connect(url, autocommit=True) as connection:
             row = connection.execute(
-                'SELECT due_at FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = %s AND step_seq = 1',
+                'SELECT due_at FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = %s AND step_seq = 1',
                 (uuid_of(sleeper),),
             ).fetchone()
         assert row is not None, 'the sleeper recorded no sleep step'
@@ -168,9 +168,9 @@ async def test_obs_04_durable_view_names_the_wake_up_state(scenario: Scenario) -
         ledger.open_gate(url, obs.HELD_GATE)
         for run in (held, queued):
             end = await wait_for_end(app, run, bound=STEP_BOUND)
-            assert isinstance(end, horsies.Completed), end
-        cancelled = await app.cancel(sleeper, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='obs04 end')
-        assert isinstance(cancelled, horsies.Applied), cancelled
+            assert isinstance(end, perennial.Completed), end
+        cancelled = await app.cancel(sleeper, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='obs04 end')
+        assert isinstance(cancelled, perennial.Applied), cancelled
         await wait_for_end(app, sleeper, bound=STEP_BOUND)
         await inv.check_no_stuck_run(app)
 
@@ -185,23 +185,23 @@ async def test_obs_04_workflow_detail_shows_the_run_key(scenario: Scenario) -> N
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
         web = app.ops.web_ui(allow_commands=False)
-        key = horsies.Once('obs04-run-key', keep=timedelta(hours=1))
+        key = perennial.Once('obs04-run-key', keep=timedelta(hours=1))
         started = await when_range_open(
             lambda: app.start_keyed(prog.child, obs.WorkIn(label='keyed'), key=key)
         )
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         end = await wait_for_end(app, started.run, bound=STEP_BOUND)
-        assert isinstance(end, horsies.Completed), end
+        assert isinstance(end, perennial.Completed), end
         detail = await get_json(web, f'/api/workflows/{uuid_of(started.run)}')
         run = json_object(detail['run'])
         # guarantee: E02p
         assert run.get('idempotency_key') == 'obs04-run-key' and run.get('idempotency_key_erased') is False, run
 
-        graph_key = horsies.Once('obs04-graph-key', keep=timedelta(hours=1))
+        graph_key = perennial.Once('obs04-graph-key', keep=timedelta(hours=1))
         graph_started = await when_range_open(
             lambda: app.start_keyed(prog.graph, obs.WorkIn(label='keyed-graph'), key=graph_key)
         )
-        assert isinstance(graph_started, horsies.Started), graph_started
+        assert isinstance(graph_started, perennial.Started), graph_started
         graph_id = uuid_of(graph_started.run)
 
         async def graph_waiting() -> bool | None:
@@ -215,9 +215,9 @@ async def test_obs_04_workflow_detail_shows_the_run_key(scenario: Scenario) -> N
         # guarantee: E02p
         assert active_run.get('idempotency_key') == 'obs04-graph-key' and active_run['state'] == 'ACTIVE', active_run
         sent = await app.signal(graph_started.run, obs.Go(label='keyed-graph'), match_key='keyed-graph')
-        assert isinstance(sent, horsies.Signaled), sent
+        assert isinstance(sent, perennial.Signaled), sent
         graph_end = await wait_for_end(app, graph_started.run, bound=STEP_BOUND + timedelta(seconds=10))
-        assert graph_end == horsies.Completed(obs.WorkOut(label='keyed-graph')), graph_end
+        assert graph_end == perennial.Completed(obs.WorkOut(label='keyed-graph')), graph_end
         finished = await get_json(web, f'/api/workflows/{graph_id}')
         finished_run = json_object(finished['run'])
         # guarantee: E02p
@@ -234,18 +234,18 @@ async def test_obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mism
     async with open_app(first.definitions, url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(first.claim_flow, Claim(claim_id='R7')))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
-        await wait_suspended_in(app, run, horsies.StepKind.WAIT_FOR_FIRST, what='R7 waiting for its decision')
+        await wait_suspended_in(app, run, perennial.StepKind.WAIT_FOR_FIRST, what='R7 waiting for its decision')
         await wait_body_keys(url, 'review', {'R7'})
         worker.terminate()
 
         second = scenario.workers.start(CLAIM_LOCATOR, name='build2', env={BUILD_VARIABLE: str(REORDERED_BUILD)})
         await live_worker_id(app, second.pid)
         sent = await app.signal(run, Decision(adjuster='e04p'), match_key='R7')
-        assert isinstance(sent, horsies.Signaled), sent
+        assert isinstance(sent, perennial.Signaled), sent
         held = await wait_quarantined(app, run, what='R7 quarantined by the reordered build')
-        assert held.reason is horsies.QuarantineReason.JOURNAL_MISMATCH, held
+        assert held.reason is perennial.QuarantineReason.JOURNAL_MISMATCH, held
 
         detail = await get_json(app.ops.web_ui(allow_commands=False), f'/api/workflows/{uuid_of(run)}')
         run_view = json_object(detail['run'])
@@ -279,8 +279,8 @@ async def test_obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mism
         )
         # guarantee: E04p
         assert any(turn['ended_how'] in ('SUSPENDED', 'RE_ARMED') and turn['worker_id'] == first_id for turn in wake_ups), wake_ups
-        cancelled = await app.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
-        assert isinstance(cancelled, horsies.Applied), cancelled
+        cancelled = await app.cancel(run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
+        assert isinstance(cancelled, perennial.Applied), cancelled
 
 
 @pytest.mark.e2e
@@ -294,7 +294,7 @@ async def test_obs_04_a_parent_waiting_on_a_quarantined_child_names_that_wait(sc
         await live_worker_id(app, worker.pid)
         web = app.ops.web_ui(allow_commands=False)
         started = await when_range_open(lambda: app.start(prog.wait_bad, obs.WorkIn(label='wait-bad')))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         child_id = None
 
         async def child_quarantined() -> bool | None:
@@ -339,5 +339,5 @@ async def test_obs_04_a_parent_waiting_on_a_quarantined_child_names_that_wait(sc
         # guarantee: E05p
         assert len(matching) == 1 and matching[0].get('line') == 'limit place held by a quarantined run', holders
 
-        cancelled = await app.cancel(started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
-        assert isinstance(cancelled, horsies.Applied), cancelled
+        cancelled = await app.cancel(started.run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
+        assert isinstance(cancelled, perennial.Applied), cancelled

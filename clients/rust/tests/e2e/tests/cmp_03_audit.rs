@@ -3,23 +3,23 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, CommandOutcome, Origin, Reason, RunEndKind, RunId, RunningSteps, StartOutcome,
     StepError, StepFacts, StepKind, WaitAnswer, WaitError, WorkflowRunId,
     sets::WorkflowCommandReason,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{open_step_of_kind, wait_for_end, wait_for_open_step};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{open_step_of_kind, wait_for_end, wait_for_open_step};
+use perennial_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::audit::{
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::audit::{
     self as program, AUDIT_ID, AuditIn, ChildDurableRef, ChildGraphRef, DURABLE_CHILDREN,
     GRAPH_CHILDREN, Tally,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -167,7 +167,7 @@ impl Child {
         }
     }
 
-    async fn state_end(&self, app: &Client) -> horsies::WorkflowRunState {
+    async fn state_end(&self, app: &Client) -> perennial::WorkflowRunState {
         let state = match self {
             Child::Graph(run) => app.state(run).await,
             Child::Durable(run) => app.state(run).await,
@@ -275,7 +275,7 @@ fn child_of(name: &str, id: WorkflowRunId) -> Child {
 
 /// The steps of the audit and the attempts of the tally, for the message of a failed audit.
 async fn describe_audit(app: &Client, root: &program::AuditRef) -> String {
-    let mut notes = vec![horsies_e2e::helpers::describe_run(app, root).await];
+    let mut notes = vec![perennial_e2e::helpers::describe_run(app, root).await];
     if let Some(RunId::Task(id)) =
         invariants::step_run_id(app, root, StepAddress::Node("tally")).await
     {
@@ -284,7 +284,7 @@ async fn describe_audit(app: &Client, root: &program::AuditRef) -> String {
             "tally attempts {:?}",
             attempts.iter().map(ToString::to_string).collect::<Vec<_>>()
         ));
-        let encoded = horsies::TaskRunRef::of_id(id);
+        let encoded = perennial::TaskRunRef::of_id(id);
         match app.input(&encoded).await {
             Ok(input) => notes.push(format!("tally stored input {}", input.text)),
             Err(reason) => notes.push(format!("tally stored input unreadable: {reason}")),
@@ -293,7 +293,7 @@ async fn describe_audit(app: &Client, root: &program::AuditRef) -> String {
     notes.join("; ")
 }
 
-async fn check_task_run_e5<W: horsies::WorkflowRef>(
+async fn check_task_run_e5<W: perennial::WorkflowRef>(
     app: &Client,
     run: &W,
     address: StepAddress<'_>,
@@ -305,21 +305,21 @@ async fn check_task_run_e5<W: horsies::WorkflowRef>(
         .await
         .unwrap_or_else(|| panic!("{name}: the step made no run"));
     let id = invariants::task_id(made, name);
-    let task = horsies::EncodedTaskRunRef::of_id(id);
+    let task = perennial::EncodedTaskRunRef::of_id(id);
     let attempts = invariants::attempts(app, &task).await;
     assert_eq!(attempts.len(), 1, "{name}: {attempts:?}");
     match &attempts[0] {
-        horsies::AttemptFacts::Ended(ended) => match (expected_error, &ended.end) {
-            (None, horsies::AttemptEnd::Completed { .. }) => {}
-            (Some("BAD_WORK"), horsies::AttemptEnd::Failed { error, .. }) => {
+        perennial::AttemptFacts::Ended(ended) => match (expected_error, &ended.end) {
+            (None, perennial::AttemptEnd::Completed { .. }) => {}
+            (Some("BAD_WORK"), perennial::AttemptEnd::Failed { error, .. }) => {
                 // guarantee: E5
                 assert_eq!(error.code, "BAD_WORK", "{name}: {ended:?}");
             }
-            (Some("UNHANDLED_EXCEPTION"), horsies::AttemptEnd::EndedByHorsies { code, .. }) => {
+            (Some("UNHANDLED_EXCEPTION"), perennial::AttemptEnd::EndedByEngine { code, .. }) => {
                 // guarantee: E5
                 assert_eq!(
                     code,
-                    &horsies::AttemptEndCode::BuiltIn(horsies::BuiltInCode::UnhandledException),
+                    &perennial::AttemptEndCode::BuiltIn(perennial::BuiltInCode::UnhandledException),
                     "{name}: {ended:?}"
                 );
             }
@@ -332,7 +332,7 @@ async fn check_task_run_e5<W: horsies::WorkflowRef>(
         .await
         .unwrap_or_else(|reason| panic!("{name}: state: {reason}"));
     match state.state {
-        horsies::TaskRunState::Ended(ended) => {
+        perennial::TaskRunState::Ended(ended) => {
             // guarantee: E5
             assert_eq!(ended.end, expected_end, "{name}: state end");
         }
@@ -458,7 +458,7 @@ async fn scenario(mode: Mode) {
             spec.name
         );
         match run.state_end(&app).await {
-            horsies::WorkflowRunState::Ended(ended) => {
+            perennial::WorkflowRunState::Ended(ended) => {
                 // guarantee: G07p
                 assert_eq!(ended.end, spec.end, "{}: state end", spec.name)
             }
@@ -496,7 +496,7 @@ async fn scenario(mode: Mode) {
     {
         Ok(state) => match state.outcome {
             Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
-                horsies::sets::GraphChildStepEndReason::EndJoinNotMet(unmet) => {
+                perennial::sets::GraphChildStepEndReason::EndJoinNotMet(unmet) => {
                     // guarantee: E8
                     assert_eq!(
                         unmet.not_completed,
@@ -624,13 +624,16 @@ scenario_per_mode!(
 // The decode of the stored outcomes that the core writes for the children of the audit: a success, a failure code, a
 // deadline code, an end join and a cancellation.
 
-type GraphChildOutcome = horsies::NodeOutcomeValue<
+type GraphChildOutcome = perennial::NodeOutcomeValue<
     program::WorkDone,
-    horsies::NoError,
-    horsies::sets::GraphNodeEndReason,
+    perennial::NoError,
+    perennial::sets::GraphNodeEndReason,
 >;
-type DurableChildOutcome =
-    horsies::NodeOutcomeValue<program::WorkDone, horsies::NoError, horsies::sets::NodeEndReason>;
+type DurableChildOutcome = perennial::NodeOutcomeValue<
+    program::WorkDone,
+    perennial::NoError,
+    perennial::sets::NodeEndReason,
+>;
 
 const STORED_OK: &str = r#"{"kind":"ok","value":{"name":"g_ok"}}"#;
 const STORED_END_JOIN: &str = r#"{"kind":"err","code":"END_JOIN_NOT_MET","message":"end join not met (BAD_WORK: the task failed with the declared error BAD_WORK)","data":{"not_completed_node_ids":["seal"],"total_not_completed":1,"primary_error_code":"BAD_WORK","primary_error_message":"the task failed with the declared error BAD_WORK"},"ended_at":"2026-12-19T08:22:18.910506Z","cancel_cause":null,"deadline_cause":null}"#;
@@ -667,11 +670,11 @@ fn the_stored_outcomes_of_a_child_run_that_ended_any_way_decode() {
         .expect("a durable child outcome decodes")
         .into_inner()
     {
-        horsies::NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
-            horsies::sets::NodeEndReason::FailedOutcomeReturned(returned) => {
+        perennial::NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
+            perennial::sets::NodeEndReason::FailedOutcomeReturned(returned) => {
                 match *returned.cause {
-                    horsies::ReturnedOutcome::FailedOutcome(cause) => {
-                        assert_eq!(cause.code, horsies::ReasonCode::UnhandledException);
+                    perennial::ReturnedOutcome::FailedOutcome(cause) => {
+                        assert_eq!(cause.code, perennial::ReasonCode::UnhandledException);
                     }
                     other => panic!("the returned cause: {other:?}"),
                 }

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import GATED_BODY_TIMEOUT, Mode, facts_of, worker_app
 from tests.e2e.scenarios.programs.seats import SharedSeats, build_worker
@@ -51,15 +51,15 @@ class Family:
     """The definitions of one seat mode."""
 
     mode: Mode
-    task: horsies.Task[Job, Done, None]
-    durable: horsies.DurableFunction[Job, Done, None]
-    graph: horsies.Graph[Job, Done]
+    task: perennial.Task[Job, Done, None]
+    durable: perennial.DurableFunction[Job, Done, None]
+    graph: perennial.Graph[Job, Done]
 
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    shared_definitions: horsies.Definitions
+    definitions: perennial.Definitions
+    shared_definitions: perennial.Definitions
     families: dict[Mode, Family]
 
 
@@ -73,51 +73,51 @@ def _family(mode: Mode) -> Family:
     ledger_name = body_name(mode)
     if mode.blocking:
 
-        @horsies.task(f'mod05_task_{mode.value}', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        def task(attempt: horsies.Attempt, value: Job) -> horsies.TaskResult[Done]:
+        @perennial.task(f'mod05_task_{mode.value}', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        def task(attempt: perennial.Attempt, value: Job) -> perennial.TaskResult[Done]:
             ledger.record_start(ledger_name, value.key, facts_of(attempt))
             if value.hold:
                 closed = ledger.wait_gate(HOLD_GATE)
                 if closed is not None:
                     raise RuntimeError(f'{ledger_name} {value.key}: the gate {closed.gate} was never opened')
             ledger.apply_effect(ledger_name, value.key, facts_of(attempt))
-            return horsies.Ok(Done(key=value.key))
+            return perennial.Ok(Done(key=value.key))
 
-        @horsies.durable_function(f'mod05_durable_{mode.value}', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        def durable(ctx: horsies.WorkflowContext, value: Job) -> horsies.WorkflowResult[Done]:
+        @perennial.durable_function(f'mod05_durable_{mode.value}', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def durable(ctx: perennial.WorkflowContext, value: Job) -> perennial.WorkflowResult[Done]:
             match ctx.run_step(task, value):
-                case horsies.Completed(done):
-                    return horsies.Ok(done)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(done):
+                    return perennial.Ok(done)
+                case perennial.NotCompleted() as failure:
                     return failure
 
     else:
 
-        @horsies.task(f'mod05_task_{mode.value}', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        async def task(attempt: horsies.AsyncAttempt, value: Job) -> horsies.TaskResult[Done]:
+        @perennial.task(f'mod05_task_{mode.value}', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        async def task(attempt: perennial.AsyncAttempt, value: Job) -> perennial.TaskResult[Done]:
             await ledger.record_start_async(ledger_name, value.key, facts_of(attempt))
             if value.hold:
                 closed = await ledger.wait_gate_async(HOLD_GATE)
                 if closed is not None:
                     raise RuntimeError(f'{ledger_name} {value.key}: the gate {closed.gate} was never opened')
             await ledger.apply_effect_async(ledger_name, value.key, facts_of(attempt))
-            return horsies.Ok(Done(key=value.key))
+            return perennial.Ok(Done(key=value.key))
 
-        @horsies.durable_function(f'mod05_durable_{mode.value}', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        async def durable(ctx: horsies.AsyncWorkflowContext, value: Job) -> horsies.WorkflowResult[Done]:
+        @perennial.durable_function(f'mod05_durable_{mode.value}', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        async def durable(ctx: perennial.AsyncWorkflowContext, value: Job) -> perennial.WorkflowResult[Done]:
             match await ctx.run_step(task, value):
-                case horsies.Completed(done):
-                    return horsies.Ok(done)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(done):
+                    return perennial.Ok(done)
+                case perennial.NotCompleted() as failure:
                     return failure
 
-    @horsies.graph(
+    @perennial.graph(
         f'mod05_graph_{mode.value}', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Job(key='check', hold=False),),
     )
-    def graph(g: horsies.GraphBuilder, value: Job) -> horsies.GraphEnd[Done]:
+    def graph(g: perennial.GraphBuilder, value: Job) -> perennial.GraphEnd[Done]:
         node = g.task('only', task, value)
-        return g.end(output=node, completes_when=horsies.AllOf(node))
+        return g.end(output=node, completes_when=perennial.AllOf(node))
 
     return Family(mode=mode, task=task, durable=durable, graph=graph)
 
@@ -126,8 +126,8 @@ def _family(mode: Mode) -> Family:
 def program() -> Program:
     families = {mode: _family(mode) for mode in Mode}
 
-    def definitions_of(modes: tuple[Mode, ...]) -> horsies.Definitions:
-        return horsies.Definitions(
+    def definitions_of(modes: tuple[Mode, ...]) -> perennial.Definitions:
+        return perennial.Definitions(
             tasks=tuple(families[m].task for m in modes),
             workflows=tuple(w for m in modes for w in (families[m].durable, families[m].graph)),
         )
@@ -139,11 +139,11 @@ def program() -> Program:
     )
 
 
-def _policy() -> horsies.WorkflowPolicy:
-    return horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT)
+def _policy() -> perennial.WorkflowPolicy:
+    return perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_isolated_only`, `app_shared_only`, `app_mixed`: the worker apps (locator `...programs.topologies:app_mixed`)."""
     prog = program()
     match name:

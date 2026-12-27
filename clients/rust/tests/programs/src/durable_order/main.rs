@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, DurableFunction, KeyedSignalOutcome, KeyedStartOutcome, Once, ReplyWaitAnswer,
     SignalDelivery, WaitAnswer, WaitError,
 };

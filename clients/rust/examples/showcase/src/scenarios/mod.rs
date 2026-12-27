@@ -1,8 +1,8 @@
 //! Seed and order scenarios of the Acme showcase.
 
 use chrono::Utc;
-use horsies::{
-    Client, DurableFunction, Graph, HorsiesError, RunRef, SendOutcome, StartCall, StartOutcome,
+use perennial::{
+    Client, DurableFunction, Graph, PerennialError, RunRef, SendOutcome, StartCall, StartOutcome,
     Task, TaskCall, TaskRunRef, Value, WaitAnswer,
 };
 
@@ -207,7 +207,7 @@ pub async fn reserve_order_id(
     Ok(None)
 }
 
-pub async fn send_task<In: Value, T: Value, E: HorsiesError>(
+pub async fn send_task<In: Value, T: Value, E: PerennialError>(
     app: &Client,
     call: TaskCall<In, T, E>,
 ) -> ScenarioResult<TaskRunRef<In, T, E>> {

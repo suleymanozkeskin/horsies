@@ -95,7 +95,7 @@ async fn caught<T, F: std::future::Future<Output = T>>(case: F) -> Result<T, Str
     match std::panic::AssertUnwindSafe(case).catch_unwind().await {
         Ok(output) => Ok(output),
         Err(payload) => Err(
-            match payload.downcast_ref::<crate::refusal::HorsiesDefect>() {
+            match payload.downcast_ref::<crate::refusal::PerennialDefect>() {
                 Some(defect) => format!("a defect: {}", defect.cause.text()),
                 None => payload
                     .downcast_ref::<String>()
@@ -181,7 +181,7 @@ impl Fx {
         database
             .client()
             .batch_execute(
-                "INSERT INTO horsies.horsies_feed_counter (next_position, dropped_below) \
+                "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) \
                  VALUES (1, 1) ON CONFLICT ((true)) DO NOTHING",
             )
             .await
@@ -260,7 +260,7 @@ impl Fx {
             .database
             .client()
             .query_one(
-                "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -289,7 +289,7 @@ impl Fx {
     async fn deferred_call_text(&self) -> String {
         let mut item = task_item(slot(0, 2));
         item["key"] = key("deferred-1");
-        let args = json!({"database": {"kind": "horsies"},
+        let args = json!({"database": {"kind": "engine"},
                           "call": {"task": task_json(ECHO), "item": item}});
         let mut caller = TestCallerTransaction::begin(self.database.url()).await;
         let call = WireCall {
@@ -325,7 +325,7 @@ impl Fx {
             .database
             .client()
             .query_one(
-                "SELECT value_name_id FROM horsies.horsies_value_names \
+                "SELECT value_name_id FROM perennial.perennial_value_names \
                  WHERE name = $1 AND owner_kind = $2 LIMIT 1",
                 &[&PUBLISHED_VALUE, &owner_kind],
             )
@@ -940,7 +940,7 @@ fn a_lost_reply_of_install_outbox_answers_a_lost_connection_and_installs_once() 
         let row = app
             .client()
             .query_one(
-                "SELECT to_regclass('public.horsies_app_outbox') IS NOT NULL",
+                "SELECT to_regclass('public.perennial_app_outbox') IS NOT NULL",
                 &[],
             )
             .await
@@ -1084,45 +1084,45 @@ async fn every_caller_call() {
 
 /// The arguments of the call `op` in the caller's transaction.
 async fn caller_args_of(fx: &Fx, op: &str) -> (Value, Vec<u8>) {
-    let on_horsies = |call: Value| json!({"database": {"kind": "horsies"}, "call": call});
+    let on_perennial = |call: Value| json!({"database": {"kind": "engine"}, "call": call});
     match op {
         "send_task_in_caller" => {
             let mut call = json!({"task": task_json(ECHO)});
             call["item"] = task_item(slot(0, 2));
-            (on_horsies(call), b"{}".to_vec())
+            (on_perennial(call), b"{}".to_vec())
         }
         "send_task_batch_in_caller" => (
-            on_horsies(json!({"task": task_json(ECHO), "items": [task_item(slot(0, 2))]})),
+            on_perennial(json!({"task": task_json(ECHO), "items": [task_item(slot(0, 2))]})),
             b"{}".to_vec(),
         ),
         "rerun_task_run_in_caller" => {
             let source = fx.failed_task().await;
             (
-                on_horsies(json!({"source": source.to_string(), "reason": REASON})),
+                on_perennial(json!({"source": source.to_string(), "reason": REASON})),
                 Vec::new(),
             )
         }
         "start_workflow_in_caller" => (
-            on_horsies(json!({"workflow": workflow_ref(TASK_FLOW),
+            on_perennial(json!({"workflow": workflow_ref(TASK_FLOW),
                               "item": workflow_item(slot(0, 2))})),
             b"{}".to_vec(),
         ),
         "start_workflow_batch_in_caller" => (
-            on_horsies(json!({"workflow": workflow_ref(TASK_FLOW),
+            on_perennial(json!({"workflow": workflow_ref(TASK_FLOW),
                               "items": [workflow_item(slot(0, 2))]})),
             b"{}".to_vec(),
         ),
         "rerun_workflow_run_in_caller" => {
             let source = fx.failed_flow().await;
             (
-                on_horsies(json!({"source": source.to_string(), "reason": REASON})),
+                on_perennial(json!({"source": source.to_string(), "reason": REASON})),
                 Vec::new(),
             )
         }
         "signal_workflow_in_caller" => {
             let run = fx.sleeper().await;
             (
-                on_horsies(
+                on_perennial(
                     json!({"run": run.to_string(), "workflow": SLEEP_FLOW, "form": "DURABLE_FUNCTION",
                                   "signal": signal_of(&slot(0, 2))}),
                 ),
@@ -1133,7 +1133,7 @@ async fn caller_args_of(fx: &Fx, op: &str) -> (Value, Vec<u8>) {
             let mut item = workflow_item(slot(0, 2));
             item["key"] = key("caller-sos");
             (
-                on_horsies(json!({"workflow": workflow_ref(SLEEP_FLOW), "item": item,
+                on_perennial(json!({"workflow": workflow_ref(SLEEP_FLOW), "item": item,
                                   "signal": signal_of(&slot(2, 2))})),
                 b"{}{}".to_vec(),
             )

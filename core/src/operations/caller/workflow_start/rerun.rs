@@ -66,7 +66,7 @@ pub struct RerunWorkflowRunInCaller {
 
 impl RerunWorkflowRunInCaller {
     /// The rerun of `request` in a transaction on `database`;
-    /// `main_database` is the name of the horsies database for its record.
+    /// `main_database` is the name of the Perennial database for its record.
     pub(crate) fn new(
         request: WorkflowRerunRequest,
         database: CallerDatabase,
@@ -140,7 +140,7 @@ impl RerunWorkflowRunInCaller {
                 .await
                 .map_err(|error| error.failure(&prelude))?;
         let app_database = match &database {
-            CallerDatabase::Horsies => main_database,
+            CallerDatabase::Engine => main_database,
             CallerDatabase::App(outbox) => outbox.database().clone(),
         };
         write_workflow_rerun_in_caller(
@@ -162,7 +162,7 @@ impl RerunWorkflowRunInCaller {
     /// reads of the source, the route priority pair and the write, with no
     /// other connection.
     ///
-    /// Panics (a defect) on an outbox call: a step runs on the horsies
+    /// Panics (a defect) on an outbox call: a step runs on the Perennial
     /// database.
     pub(crate) async fn apply_in_tx(
         self,
@@ -174,7 +174,7 @@ impl RerunWorkflowRunInCaller {
         let site = transaction_site(Self::CALL);
         let RerunWorkflowSource::Prepared {
             request,
-            database: CallerDatabase::Horsies,
+            database: CallerDatabase::Engine,
             main_database,
         } = self.source
         else {
@@ -189,7 +189,7 @@ impl RerunWorkflowRunInCaller {
         write_workflow_rerun_in_caller(
             &mut run,
             main_database,
-            &CallerDatabase::Horsies,
+            &CallerDatabase::Engine,
             &request.key,
             &command,
             &definition,

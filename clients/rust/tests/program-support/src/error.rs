@@ -4,11 +4,11 @@ use std::fmt;
 
 #[derive(Debug)]
 pub enum SupportError {
-    /// `HORSIES_TEST_DATABASE_URL` is not set. Nothing was changed.
+    /// `PERENNIAL_TEST_DATABASE_URL` is not set. Nothing was changed.
     ServerUrlMissing,
     /// The server URL does not parse, or has no database path to replace. Nothing was changed.
     ServerUrlInvalid { cause: String },
-    /// `HORSIES_TEST_DATABASE_PREFIX` is not a lowercase identifier of at most 24 bytes that ends in `_`.
+    /// `PERENNIAL_TEST_DATABASE_PREFIX` is not a lowercase identifier of at most 24 bytes that ends in `_`.
     PrefixInvalid { prefix: String },
     /// A statement or a connection of the test server failed. A database may be left behind.
     Server { subject: String, cause: String },
@@ -22,7 +22,7 @@ impl fmt::Display for SupportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SupportError::ServerUrlMissing => {
-                formatter.write_str("HORSIES_TEST_DATABASE_URL names the test server")
+                formatter.write_str("PERENNIAL_TEST_DATABASE_URL names the test server")
             }
             SupportError::ServerUrlInvalid { cause } => {
                 write!(formatter, "the test server URL is invalid: {cause}")
@@ -30,7 +30,7 @@ impl fmt::Display for SupportError {
             SupportError::PrefixInvalid { prefix } => {
                 write!(
                     formatter,
-                    "HORSIES_TEST_DATABASE_PREFIX {prefix:?} is not a lowercase identifier of at most 24 bytes that ends in `_`"
+                    "PERENNIAL_TEST_DATABASE_PREFIX {prefix:?} is not a lowercase identifier of at most 24 bytes that ends in `_`"
                 )
             }
             SupportError::Server { subject, cause } => write!(formatter, "{subject}: {cause}"),

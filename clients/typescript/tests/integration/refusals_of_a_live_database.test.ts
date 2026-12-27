@@ -16,7 +16,7 @@ import {
   Duration,
   DurableRunRef,
   FeedPosition,
-  Horsies,
+  Perennial,
   Once,
   PageCursor,
   Queue,
@@ -35,9 +35,9 @@ import {
   ignore,
   implement,
   ok,
-} from "horsies";
-import type { AnyReasonCode, AppDatabase, KeyedRunLimit, StartBy, ValueCodec } from "horsies";
-import type { MaybeReason } from "horsies/sets";
+} from "perennial-engine";
+import type { AnyReasonCode, AppDatabase, KeyedRunLimit, StartBy, ValueCodec } from "perennial-engine";
+import type { MaybeReason } from "perennial-engine/sets";
 
 import { LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
@@ -225,13 +225,13 @@ function withAnotherBody(text: string, change: (body: Buffer) => void): string {
 
   change(checked.subarray(2));
 
-  const checksum = createHash("sha256").update("horsies.text_form.v1\0").update(checked).digest().subarray(0, 4);
+  const checksum = createHash("sha256").update("perennial.text_form.v1\0").update(checked).digest().subarray(0, 4);
 
   return text.slice(0, 3) + Buffer.concat([checked, checksum]).toString("base64url");
 }
 
 /** `cursor` with the next version in the first byte of its body. */
-function asANewerHorsiesWritesIt(cursor: PageCursor): PageCursor {
+function asANewerPerennialWritesIt(cursor: PageCursor): PageCursor {
   const text = withAnotherBody(cursor.toText(), (body) => {
     body.writeUInt8(body.readUInt8(0) + 1, 0);
   });
@@ -307,12 +307,12 @@ describe("a database that is not ready for the call", () => {
     await withRuntime("newer_schema", async (_rt, databaseUrl) => {
       await changeOneRow(
         databaseUrl,
-        `INSERT INTO horsies.horsies_migrations
+        `INSERT INTO perennial.perennial_migrations
            (version, description, installed_on, checksum, execution_time, min_compatible_version)
          VALUES (2, 'later', now(), '\\x01'::bytea, 1, 2)`,
       );
 
-      const app = assertOk(Horsies.create(DEFINITIONS, { database: { url: databaseUrl } }));
+      const app = assertOk(Perennial.create(DEFINITIONS, { database: { url: databaseUrl } }));
 
       try {
         const ended = await withConnection(databaseUrl, async (connection) =>
@@ -325,14 +325,14 @@ describe("a database that is not ready for the call", () => {
         assert.ok(reason.cause === "DATABASE_SCHEMA_NEWER_THAN_CLIENT", JSON.stringify(reason));
       } finally {
         await app.close();
-        await changeOneRow(databaseUrl, "DELETE FROM horsies.horsies_migrations WHERE version = 2");
+        await changeOneRow(databaseUrl, "DELETE FROM perennial.perennial_migrations WHERE version = 2");
       }
     });
   });
 
   test("a schedule created before the cluster settings are registered names them", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("no_settings", async (rt, databaseUrl) => {
-      await changeOneRow(databaseUrl, "DELETE FROM horsies.horsies_cluster_settings");
+      await changeOneRow(databaseUrl, "DELETE FROM perennial.perennial_cluster_settings");
 
       const created = await rt.app.schedules.create({
         name: "early",
@@ -358,7 +358,7 @@ describe("a database that is not ready for the call", () => {
       // The records of the commands before this time are swept.
       await changeOneRow(
         databaseUrl,
-        `INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below)
+        `INSERT INTO perennial.perennial_sweep_marks (record_kind, deleted_below)
          VALUES (2, now() + interval '1 day')
          ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below`,
       );
@@ -394,7 +394,7 @@ describe("a database that is not ready for the call", () => {
     await withRuntime("no_app_database", async (rt, databaseUrl) => {
       await withTempDatabase("orders", async (ordersUrl) => {
         const orders: AppDatabase = { name: "orders", url: ordersUrl, relayWake: { kind: "POLL", every: Duration.seconds(1) } };
-        const app = assertOk(Horsies.create(DEFINITIONS, { database: { url: databaseUrl }, appDatabases: [orders] }));
+        const app = assertOk(Perennial.create(DEFINITIONS, { database: { url: databaseUrl }, appDatabases: [orders] }));
 
         try {
           ignore(assertKind(await app.ops.installOutbox("orders"), "OUTBOX_INSTALLED"));
@@ -417,7 +417,7 @@ describe("a database that is not ready for the call", () => {
 
   test("a schedule of a task that no worker registered names the target", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("next_build", async (_rt, databaseUrl) => {
-      const app = assertOk(Horsies.create(NEXT_BUILD, { database: { url: databaseUrl } }));
+      const app = assertOk(Perennial.create(NEXT_BUILD, { database: { url: databaseUrl } }));
 
       try {
         const created = await app.schedules.create({
@@ -483,7 +483,7 @@ describe("a stored value that the call cannot use", () => {
     await withRuntime("erased_input", async (_rt, databaseUrl) => {
       let keyIsGone = false;
       const codec = forgetfulCodec(() => keyIsGone);
-      const app = assertOk(Horsies.create(DEFINITIONS, { database: { url: databaseUrl }, valueCodec: codec }));
+      const app = assertOk(Perennial.create(DEFINITIONS, { database: { url: databaseUrl }, valueCodec: codec }));
 
       try {
         const { run } = assertKind(await app.send(ECHO, { label: "secret" }), "SENT");
@@ -504,7 +504,7 @@ describe("a stored value that the call cannot use", () => {
   test("a client with no codec reads which workflow a run is a run of", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("no_codec", async (rt, databaseUrl) => {
       const codec = forgetfulCodec(() => false);
-      const app = assertOk(Horsies.create(DEFINITIONS, { database: { url: databaseUrl }, valueCodec: codec }));
+      const app = assertOk(Perennial.create(DEFINITIONS, { database: { url: databaseUrl }, valueCodec: codec }));
 
       try {
         // The codec encodes the text of the key, which the state of the run holds.
@@ -534,14 +534,14 @@ describe("the arguments of a read or a wait", () => {
     });
   });
 
-  test("a page cursor of a newer horsies is refused for its format", { timeout: TEST_TIMEOUT_MS }, async () => {
+  test("a page cursor of a newer Perennial is refused for its format", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("newer_cursor", async (rt) => {
       const run = await waitingStages(rt);
       const { nextPage } = assertOk(await rt.app.history(run, { pageSize: 1 }));
 
       assert.ok(nextPage !== undefined, "the history has a second page");
 
-      const after = asANewerHorsiesWritesIt(nextPage);
+      const after = asANewerPerennialWritesIt(nextPage);
       const { reason } = assertKind(await rt.app.history(run, { pageSize: 1, after }), "NOT_READ");
 
       assert.ok(reason.kind === "INVALID_CALL", JSON.stringify(reason));
@@ -625,7 +625,7 @@ describe("the arguments of a read or a wait", () => {
     });
   });
 
-  test("a page cursor of a newer horsies is refused for its format by the list of runs", { timeout: TEST_TIMEOUT_MS }, async () => {
+  test("a page cursor of a newer Perennial is refused for its format by the list of runs", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("newer_run_cursor", async (rt) => {
       await waitingStages(rt);
       await waitingStages(rt);
@@ -635,7 +635,7 @@ describe("the arguments of a read or a wait", () => {
 
       assert.ok(nextPage !== undefined, "the list has a second page");
 
-      const after = asANewerHorsiesWritesIt(nextPage);
+      const after = asANewerPerennialWritesIt(nextPage);
       const { reason } = assertKind(await rt.app.ops.listRuns(openRuns, { pageSize: 1, after }), "NOT_READ");
 
       assert.ok(reason.kind === "INVALID_CALL", JSON.stringify(reason));

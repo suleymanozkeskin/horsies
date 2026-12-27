@@ -47,7 +47,7 @@ use crate::refusal::convert::database::database_failure;
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
-    HorsiesDefect, RefusalKind, RunId, SchemaVersions, StoredWhat, SubjectTarget, TaskRunId,
+    PerennialDefect, RefusalKind, RunId, SchemaVersions, StoredWhat, SubjectTarget, TaskRunId,
     UnclassifiedSqlState,
 };
 use crate::worker::liveness::SchemaStop;
@@ -112,7 +112,7 @@ fn kind_of(failure: &Failure) -> &RefusalKind {
 
 fn defect_cause(failure: Failure) -> DefectCause {
     match failure {
-        Failure::Defect(HorsiesDefect { cause, .. }) => cause,
+        Failure::Defect(PerennialDefect { cause, .. }) => cause,
         Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),
     }
 }

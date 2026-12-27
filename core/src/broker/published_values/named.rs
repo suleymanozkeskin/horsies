@@ -83,7 +83,7 @@ pub(crate) async fn list_task_published_values(
     let leaf_name = resolve_leaf_on(
         &mut conn,
         log,
-        "horsies_task_run_published_values",
+        "perennial_task_run_published_values",
         task_run_id,
         retention_class_id,
         deadline,
@@ -205,8 +205,8 @@ fn task_values_sql(values_leaf: &str) -> String {
         "SELECT vn.name, pv.publish_count, pv.published_at, \
                 octet_length(pv.value) AS stored_bytes, \
                 CASE WHEN octet_length(pv.value) <= $3 THEN pv.value END AS stored_value \
-         FROM horsies.{values_leaf} pv \
-         JOIN horsies.horsies_value_names vn ON vn.value_name_id = pv.value_name_id \
+         FROM perennial.{values_leaf} pv \
+         JOIN perennial.perennial_value_names vn ON vn.value_name_id = pv.value_name_id \
          WHERE pv.task_run_id = $1 AND pv.retention_class_id = $2 \
          ORDER BY vn.name"
     )
@@ -223,16 +223,16 @@ fn workflow_values_sql(leaves: &WorkflowRunLeaves) -> String {
                 CASE WHEN octet_length(v.value) <= $3 THEN v.value END AS stored_value \
          FROM (SELECT vn.name, pv.publish_count, pv.set_at AS published_at, pv.step_seq, \
                       s.kind AS step_kind, coalesce(o.envelope, sg.payload) AS value \
-               FROM horsies.{published} pv \
-               JOIN horsies.horsies_value_names vn ON vn.value_name_id = pv.value_name_id \
+               FROM perennial.{published} pv \
+               JOIN perennial.perennial_value_names vn ON vn.value_name_id = pv.value_name_id \
                {publishing_step} \
                WHERE pv.workflow_run_id = $1 AND pv.retention_class_id = $2) v \
          ORDER BY v.name",
         in_drop_order = leaves_in_drop_order(&[
-            ("horsies_workflow_run_steps", &leaves.steps),
-            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
-            ("horsies_workflow_run_signals", &leaves.signals),
-            ("horsies_workflow_run_published_values", &leaves.published),
+            ("perennial_workflow_run_steps", &leaves.steps),
+            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
+            ("perennial_workflow_run_signals", &leaves.signals),
+            ("perennial_workflow_run_published_values", &leaves.published),
         ]),
         published = leaves.published,
         publishing_step = publishing_step_joins(&leaves.steps, &leaves.outcomes, &leaves.signals),

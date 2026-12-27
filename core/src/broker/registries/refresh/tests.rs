@@ -115,23 +115,23 @@ async fn registry(client: &Client) -> Registry {
     let row = client
         .query_one(
             "SELECT \
-                 (SELECT registered_by FROM horsies.horsies_cluster_settings), \
+                 (SELECT registered_by FROM perennial.perennial_cluster_settings), \
                  t.registered_by, \
                  q.name, \
                  ( \
-                     SELECT p.permit_limit FROM horsies.horsies_queue_permit_pools p \
-                     JOIN horsies.horsies_queues c ON c.queue_id = p.queue_id \
+                     SELECT p.permit_limit FROM perennial.perennial_queue_permit_pools p \
+                     JOIN perennial.perennial_queues c ON c.queue_id = p.queue_id \
                      WHERE c.name = $2 \
                  ), \
-                 (SELECT buffer_limit FROM horsies.horsies_signal_names WHERE name = 'paid'), \
+                 (SELECT buffer_limit FROM perennial.perennial_signal_names WHERE name = 'paid'), \
                  ARRAY( \
-                     SELECT n.name FROM horsies.horsies_schedule_definitions d \
-                     JOIN horsies.horsies_schedule_state s USING (schedule_name_id) \
-                     JOIN horsies.horsies_schedule_names n USING (schedule_name_id) \
+                     SELECT n.name FROM perennial.perennial_schedule_definitions d \
+                     JOIN perennial.perennial_schedule_state s USING (schedule_name_id) \
+                     JOIN perennial.perennial_schedule_names n USING (schedule_name_id) \
                      WHERE d.owner = 1 ORDER BY n.name \
                  ) \
-             FROM horsies.horsies_task_names t \
-             JOIN horsies.horsies_queues q ON q.queue_id = t.queue_id \
+             FROM perennial.perennial_task_names t \
+             JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id \
              WHERE t.name = $1",
             &[&TASK, &PAYMENTS],
         )
@@ -183,9 +183,9 @@ async fn stopped(client: &Client, worker_id: i32, ago: Duration) {
     let seconds = i64::try_from(ago.as_secs()).expect("a short time");
     let changed = client
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET alive_at = horsies.horsies_now() - interval '1 hour', \
-                 stopped_at = horsies.horsies_now() - $2::bigint * interval '1 second' \
+            "UPDATE perennial.perennial_workers \
+             SET alive_at = perennial.perennial_now() - interval '1 hour', \
+                 stopped_at = perennial.perennial_now() - $2::bigint * interval '1 second' \
              WHERE worker_id = $1",
             &[&worker_id, &seconds],
         )
@@ -357,9 +357,9 @@ async fn nightly(client: &Client) -> Option<Nightly> {
     client
         .query_opt(
             "SELECT s.pause_command_id, s.next_fire_at, d.schedule_name_id IS NOT NULL \
-             FROM horsies.horsies_schedule_names n \
-             JOIN horsies.horsies_schedule_state s USING (schedule_name_id) \
-             LEFT JOIN horsies.horsies_schedule_definitions d USING (schedule_name_id) \
+             FROM perennial.perennial_schedule_names n \
+             JOIN perennial.perennial_schedule_state s USING (schedule_name_id) \
+             LEFT JOIN perennial.perennial_schedule_definitions d USING (schedule_name_id) \
              WHERE n.name = 'nightly'",
             &[],
         )
@@ -386,7 +386,7 @@ async fn pause_nightly_with_missed_fire_times(db: &TestDatabase, client: &Client
         .expect("pause the schedule");
     let _moved = client
         .execute(
-            "UPDATE horsies.horsies_schedule_state \
+            "UPDATE perennial.perennial_schedule_state \
              SET next_fire_at = next_fire_at - interval '3 hours'",
             &[],
         )
@@ -703,10 +703,10 @@ async fn stored_sets(client: &Client) -> Vec<StoredSet> {
     client
         .query(
             "SELECT c.name, c.registered_by, ARRAY( \
-                 SELECT n.name FROM horsies.horsies_schedule_definitions d \
-                 JOIN horsies.horsies_schedule_names n USING (schedule_name_id) \
+                 SELECT n.name FROM perennial.perennial_schedule_definitions d \
+                 JOIN perennial.perennial_schedule_names n USING (schedule_name_id) \
                  WHERE d.schedule_set = c.name ORDER BY n.name \
-             ) FROM horsies.horsies_schedule_sets c ORDER BY c.name",
+             ) FROM perennial.perennial_schedule_sets c ORDER BY c.name",
             &[],
         )
         .await
@@ -873,8 +873,8 @@ async fn rows_beside_the_sets(client: &Client) -> (i32, i32, i32) {
     let row = client
         .query_one(
             "SELECT t.registered_by, s.registered_by, s.batches_at_once \
-             FROM horsies.horsies_task_names t \
-             CROSS JOIN horsies.horsies_cluster_settings s \
+             FROM perennial.perennial_task_names t \
+             CROSS JOIN perennial.perennial_cluster_settings s \
              WHERE t.name = 'billing.task'",
             &[],
         )
@@ -1016,7 +1016,7 @@ async fn a_failed_write_of_the_set_leaves_the_rows_and_another_live_worker_write
     stopped(&client, late, Duration::ZERO).await;
     client
         .batch_execute(
-            "ALTER TABLE horsies.horsies_schedule_sets \
+            "ALTER TABLE perennial.perennial_schedule_sets \
              ADD CONSTRAINT no_write CHECK (false) NOT VALID",
         )
         .await
@@ -1045,7 +1045,7 @@ async fn a_failed_write_of_the_set_leaves_the_rows_and_another_live_worker_write
     assert_eq!(stored_sets(&client).await, unrepaired);
 
     client
-        .batch_execute("ALTER TABLE horsies.horsies_schedule_sets DROP CONSTRAINT no_write")
+        .batch_execute("ALTER TABLE perennial.perennial_schedule_sets DROP CONSTRAINT no_write")
         .await
         .expect("let the writes pass again");
     stopped(&client, first, Duration::ZERO).await;
@@ -1079,7 +1079,7 @@ async fn a_write_of_the_set_that_passes_its_bound_leaves_the_rows() {
     let held = holder.transaction().await.expect("begin");
     let _locked = held
         .execute(
-            "SELECT 1 FROM horsies.horsies_schedule_state FOR UPDATE",
+            "SELECT 1 FROM perennial.perennial_schedule_state FOR UPDATE",
             &[],
         )
         .await

@@ -154,7 +154,7 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
         database: None,
-        process_name: "horsies-scripted-child".to_owned(),
+        process_name: "perennial-scripted-child".to_owned(),
         start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
         stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
             1_048_576,
@@ -1508,7 +1508,8 @@ pub(crate) struct TestDir(PathBuf);
 
 impl TestDir {
     pub(crate) fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("horsies-slots-{}", Uuid::new_v4().simple()));
+        let path =
+            std::env::temp_dir().join(format!("perennial-slots-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }

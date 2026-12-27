@@ -1,7 +1,7 @@
 ---
 title: Producing Tasks
 summary: Send a task with Client::send, send once per key with Once, add send options, and wait for the outcome with WaitAnswer and WaitError.
-related: [getting-started, 01-configuring-horsies, 03-defining-workflows, ../tasks/sending-tasks, ../tasks/retrieving-results]
+related: [getting-started, 01-configuring-perennial, 03-defining-workflows, ../tasks/sending-tasks, ../tasks/retrieving-results]
 tags: [rust, quickstart, send, Once, SendOutcome, WaitAnswer, retrieval]
 ---
 
@@ -15,8 +15,8 @@ the call; `Client::wait` waits for its end. Both are `async` methods of the clie
 ```rust
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, Client, Execution, HorsiesError, Once, SendOutcome, Task, TaskSpec,
+use perennial::{
+    Attempt, AttemptStop, Client, Execution, PerennialError, Once, SendOutcome, Task, TaskSpec,
     KeyedSendOutcome, Reason, WaitAnswer, WaitError,
 };
 use serde::{Deserialize, Serialize};
@@ -32,15 +32,15 @@ pub struct Receipt {
     pub receipt_id: String,
 }
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum OrderError {
-    #[horsies(code = "DECLINED")]
+    #[perennial(code = "DECLINED")]
     Declined { reason: String },
 }
 
 pub struct ValidateOrder;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ValidateOrder {
     const NAME: &'static str = "validate_order";
     type Input = Order;
@@ -95,7 +95,7 @@ Options are builder calls on the call:
 ```rust
 use std::time::Duration;
 
-use horsies::{Retention, StartBy};
+use perennial::{Retention, StartBy};
 
 let call = ValidateOrder::call(order)
     .delay(Duration::from_secs(60))
@@ -107,8 +107,8 @@ let call = ValidateOrder::call(order)
 `Client::send_batch(calls)` sends 1 to 1,000 calls of one task in one transaction; `send_batch_keyed` takes
 `Vec<(TaskCall, Once)>`. The batch outcome is `BatchSendOutcome::BatchSent`, `NotSent` or `MaybeBatchSent`, and
 with keys `KeyedBatchSendOutcome::KeyedBatchSent`, `NotSent` or `MaybeKeyedBatchSent`. See
-[Sending Tasks](/horsies/rust/tasks/sending-tasks/) for the outcomes, lost replies and transactions.
+[Sending Tasks](/perennial/rust/tasks/sending-tasks/) for the outcomes, lost replies and transactions.
 
 ## The Next Step
 
-Continue with [Defining Workflows](/horsies/rust/quick-start/03-defining-workflows/).
+Continue with [Defining Workflows](/perennial/rust/quick-start/03-defining-workflows/).

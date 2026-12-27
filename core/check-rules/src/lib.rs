@@ -7,7 +7,7 @@
 //! generated copies of it.
 //!
 //! The crate has no dependency. A rule names its code by the wire text of the
-//! code, and a test of `horsies-core` pins that the table holds exactly the
+//! code, and a test of `perennial-core` pins that the table holds exactly the
 //! codes of the client origin.
 //!
 //! A floor list is what every client refuses at least. A client may refuse

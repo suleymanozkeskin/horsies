@@ -10,7 +10,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -42,14 +42,14 @@ END_BOUND: Final = RECOVERY_BOUND + timedelta(seconds=60)
 
 # The specification of CMP-04: how each child ends (end kind, text of the end), written out from the scenario.
 SPEC: Final = {
-    'a1': (horsies.RunEndKind.COMPLETED, 'COMPLETED'),
-    'a2': (horsies.RunEndKind.FAILED, f'DECLARED ACCOUNT_FROZEN {FROZEN_REASON}'),
-    'a3': (horsies.RunEndKind.FAILED, 'FAILED FAILED_OUTCOME_RETURNED'),
-    'a4': (horsies.RunEndKind.CANCELLED, 'CANCELLED CANCELLED_BY_OPERATOR'),
-    'a5': (horsies.RunEndKind.DEADLINE_PASSED, 'DEADLINE_PASSED WORKFLOW_RUN_DEADLINE_PASSED'),
-    'l1': (horsies.RunEndKind.FAILED, 'FAILED FAILED_BY_OPERATOR'),
-    'l2': (horsies.RunEndKind.CANCELLED, 'CANCELLED CANCELLED_BY_OPERATOR'),
-    'l3': (horsies.RunEndKind.DEADLINE_PASSED, 'DEADLINE_PASSED WORKFLOW_RUN_DEADLINE_PASSED'),
+    'a1': (perennial.RunEndKind.COMPLETED, 'COMPLETED'),
+    'a2': (perennial.RunEndKind.FAILED, f'DECLARED ACCOUNT_FROZEN {FROZEN_REASON}'),
+    'a3': (perennial.RunEndKind.FAILED, 'FAILED FAILED_OUTCOME_RETURNED'),
+    'a4': (perennial.RunEndKind.CANCELLED, 'CANCELLED CANCELLED_BY_OPERATOR'),
+    'a5': (perennial.RunEndKind.DEADLINE_PASSED, 'DEADLINE_PASSED WORKFLOW_RUN_DEADLINE_PASSED'),
+    'l1': (perennial.RunEndKind.FAILED, 'FAILED FAILED_BY_OPERATOR'),
+    'l2': (perennial.RunEndKind.CANCELLED, 'CANCELLED CANCELLED_BY_OPERATOR'),
+    'l3': (perennial.RunEndKind.DEADLINE_PASSED, 'DEADLINE_PASSED WORKFLOW_RUN_DEADLINE_PASSED'),
 }
 SPEC_SETTLEMENT: Final = Settlement(batch_id=BATCH_ID, ends=tuple((name, SPEC[name][1]) for name in (*ACCOUNTS, *LEDGERS)))
 CHILD_STEP: Final = {name: number for number, name in enumerate((*ACCOUNTS, *LEDGERS), start=1)}
@@ -59,23 +59,23 @@ CHILD_STEP: Final = {name: number for number, name in enumerate((*ACCOUNTS, *LED
 def end_text(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The text of a child outcome as a reader of `app.wait` states it: kind and exact code."""
     match outcome:
-        case horsies.Completed():
+        case perennial.Completed():
             return 'COMPLETED'
         case AccountFrozen(reason=reason):
             return f'DECLARED ACCOUNT_FROZEN {reason}'
-        case horsies.NotCompleted(horsies.BuiltInFailure() as reason):
+        case perennial.NotCompleted(perennial.BuiltInFailure() as reason):
             return f'FAILED {reason.code.value}'
-        case horsies.NotCompleted(horsies.FailedOutcomeReturned() as returned):
+        case perennial.NotCompleted(perennial.FailedOutcomeReturned() as returned):
             return f'FAILED {returned.code.value}'
-        case horsies.NotCompleted(horsies.Cancelled() as reason):
+        case perennial.NotCompleted(perennial.Cancelled() as reason):
             return f'CANCELLED {reason.code.value}'
-        case horsies.NotCompleted(horsies.DeadlinePassed() as reason):
+        case perennial.NotCompleted(perennial.DeadlinePassed() as reason):
             return f'DEADLINE_PASSED {reason.code.value}'
         case _:
             raise AssertionError(f'an outcome that no child of the settlement has: {outcome!r}')
 
 
-def definition_of(prog: Program, child: str) -> horsies.AnyWorkflow:
+def definition_of(prog: Program, child: str) -> perennial.AnyWorkflow:
     return prog.settle_account if child in ACCOUNTS else prog.ledger_check
 
 
@@ -96,7 +96,7 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.settle_accounts, Accounts(batch_id=BATCH_ID)))
         # guarantee: W2
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         root = started.run
         children: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for name in (*ACCOUNTS, *LEDGERS):
@@ -110,9 +110,9 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         await wait_body_keys(scenario.url, 'ledger', {'l1', 'l2'})
 
         async def waiting() -> bool | None:
-            if not await suspended_in_step_of_kind(app, children['a4'], horsies.StepKind.WAIT_FOR_FIRST):
+            if not await suspended_in_step_of_kind(app, children['a4'], perennial.StepKind.WAIT_FOR_FIRST):
                 return None
-            return True if await suspended_in_step_of_kind(app, root, horsies.StepKind.WAIT_FOR_ALL) else None
+            return True if await suspended_in_step_of_kind(app, root, perennial.StepKind.WAIT_FOR_ALL) else None
 
         await wait_until(waiting, bound=STEP_BOUND, what='a4 waiting for its signal and the parent waiting for the children')
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
@@ -128,10 +128,10 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         for name, call in (('a4', 'cancel'), ('l1', 'fail'), ('l2', 'cancel')):
             command = app.fail if call == 'fail' else app.cancel
             applied = await command(
-                children[name], running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason=f'settlement: {call} {name}'
+                children[name], running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason=f'settlement: {call} {name}'
             )
             # guarantee: W8
-            assert isinstance(applied, horsies.Applied), f'{call} {name}: {applied}'
+            assert isinstance(applied, perennial.Applied), f'{call} {name}: {applied}'
         # The late children end by their deadline (shorter than the recovery); only then does a1 get its gate.
         for name in ('a5', 'l3'):
             late = await app.wait(children[name], max_wait=END_BOUND)
@@ -140,7 +140,7 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         ledger.open_gate(scenario.url, gate_name('settle', 'a1'))
         end = await app.wait(root, max_wait=END_BOUND)
         # guarantee: D57p
-        assert end == horsies.Completed(SPEC_SETTLEMENT), end
+        assert end == perennial.Completed(SPEC_SETTLEMENT), end
 
         # outcome_everywhere: each child's wait, state, end event, the parent's step and the entry that the record step
         # received all read the spec.
@@ -151,16 +151,16 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
             # guarantee: R52p
             assert end_text(waited) == text, f'{name}: wait read {waited}'
             state = await app.state(child)
-            assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=kind), f'{name}: {state}'
+            assert isinstance(state, perennial.Found) and state.value.state == perennial.RunEnded(end=kind), f'{name}: {state}'
             event = await inv.end_event(app, child)
             assert event.end is kind, f'{name}: end event {event}'
             step = await app.step(root, CHILD_STEP[name], definition_of(prog, name))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
-            assert isinstance(step, horsies.Found), step
+            assert isinstance(step, perennial.Found), step
             assert end_text(step.value.outcome) == text, f'{name}: step outcome {step.value.outcome}'
-            assert isinstance(step.value.facts, horsies.StepEnded) and step.value.facts.end is kind, f'{name}: {step.value.facts}'
+            assert isinstance(step.value.facts, perennial.StepEnded) and step.value.facts.end is kind, f'{name}: {step.value.facts}'
             outcomes.append((child, waited))
         await check_fresh_app_reads(prog.definitions, scenario.url, outcomes)
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
 
         # The typed declared error carries its data (a2), not a flattened failure.
         frozen = await app.wait(children['a2'], max_wait=timedelta(0))
@@ -178,11 +178,11 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
             facts = await inv.attempts(app, node_run)
             ledger_attempts[name] = facts
             assert 1 <= len(facts) <= 2, f'ledger {name}: {len(facts)} attempts'
-            assert all(isinstance(a, horsies.AttemptEnded) for a in facts), f'ledger {name}: {facts}'
+            assert all(isinstance(a, perennial.AttemptEnded) for a in facts), f'ledger {name}: {facts}'
             lost_here = sum(
                 1 for a in facts
-                if isinstance(a.end, horsies.AttemptEndedByHorsies)
-                and a.end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
+                if isinstance(a.end, perennial.AttemptEndedByEngine)
+                and a.end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
             )
             assert lost_here <= 1, f'ledger {name}: {lost_here} lost attempts: {facts}'
             starts = counted[('ledger', name)]
@@ -203,15 +203,15 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         flaky_attempts = await inv.attempts(app, flaky_run)
         assert len(flaky_attempts) == 2, flaky_attempts
         for attempt in flaky_attempts:
-            assert isinstance(attempt, horsies.AttemptEnded) and isinstance(attempt.end, horsies.AttemptEndedByHorsies), attempt
-            assert attempt.end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, attempt
+            assert isinstance(attempt, perennial.AttemptEnded) and isinstance(attempt.end, perennial.AttemptEndedByEngine), attempt
+            assert attempt.end.code is perennial.BuiltInCode.UNHANDLED_EXCEPTION, attempt
         for name in LEDGERS:
             node_run = await child_run(app, children[name], 'check', prog.ledger_step, what=f'the run of the node of {name}')
             for attempt in ledger_attempts[name]:
-                if isinstance(attempt, horsies.AttemptEnded) and isinstance(attempt.end, horsies.AttemptEndedByHorsies):
-                    if attempt.end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER:
+                if isinstance(attempt, perennial.AttemptEnded) and isinstance(attempt.end, perennial.AttemptEndedByEngine):
+                    if attempt.end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER:
                         assert attempt.worker == killed_worker, f'{name}: loss on {attempt.worker}'
-                        assert attempt.end.ended_by is horsies.EndedBy.RECOVERY, f'{name}: loss not ended by recovery: {attempt}'
+                        assert attempt.end.ended_by is perennial.EndedBy.RECOVERY, f'{name}: loss not ended by recovery: {attempt}'
         for run in (root, *children.values()):
             await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
 
@@ -219,29 +219,29 @@ async def run_settlement(scenario: Scenario, mode: Mode) -> None:
         child_histories = {name: await inv.history(app, child) for name, child in children.items()}
         last_child_end = max(
             at for events in child_histories.values() for at, event in events
-            if isinstance(event, horsies.WorkflowRunEndedEvent)
+            if isinstance(event, perennial.WorkflowRunEndedEvent)
         )
         parent_events = await inv.history(app, root)
         wait_ends = [
             at for at, event in parent_events
-            if isinstance(event, horsies.StepRecordedEvent) and event.kind is horsies.StepKind.WAIT_FOR_ALL
-            and event.state is horsies.StepStateCode.SUCCEEDED
+            if isinstance(event, perennial.StepRecordedEvent) and event.kind is perennial.StepKind.WAIT_FOR_ALL
+            and event.state is perennial.StepStateCode.SUCCEEDED
         ]
         assert len(wait_ends) == 1 and wait_ends[0] >= last_child_end, (wait_ends, last_child_end)
         assert any(
-            isinstance(event, horsies.WakeUpEndedEvent) and event.ended_at >= last_child_end
+            isinstance(event, perennial.WakeUpEndedEvent) and event.ended_at >= last_child_end
             for _, event in parent_events
         ), 'the parent had no wake-up after the last child ended'
 
         # signals_once: no signal was sent; the holding children end without one. Lineage: each child names its step.
         for name in ('a4', 'a5'):
             await inv.check_signals_once(app, children[name], [])
-        await inv.check_origin(app, root, horsies.SentByCaller())
+        await inv.check_origin(app, root, perennial.SentByCaller())
         for name, child in children.items():
-            await inv.check_origin(app, child, horsies.SentByRun(run_id=root.id, step=CHILD_STEP[name]))
-        await inv.check_origin(app, settle_run, horsies.SentByRun(run_id=children['a1'].id, step=1))
-        await inv.check_origin(app, flaky_run, horsies.SentByRun(run_id=children['a3'].id, step=1))
+            await inv.check_origin(app, child, perennial.SentByRun(run_id=root.id, step=CHILD_STEP[name]))
+        await inv.check_origin(app, settle_run, perennial.SentByRun(run_id=children['a1'].id, step=1))
+        await inv.check_origin(app, flaky_run, perennial.SentByRun(run_id=children['a3'].id, step=1))
         for name in LEDGERS:
             node_run = await child_run(app, children[name], 'check', prog.ledger_step, what=f'the run of the node of {name}')
-            await inv.check_origin(app, node_run, horsies.SentByRun(run_id=children[name].id, step=1))
+            await inv.check_origin(app, node_run, perennial.SentByRun(run_id=children[name].id, step=1))
         await inv.check_no_stuck_run(app)

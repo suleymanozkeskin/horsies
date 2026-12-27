@@ -16,7 +16,7 @@ A feed reader has a name and a saved position. The feed keeps the unread events 
 `tasks.ts` has one task. It fails with a declared error when its input says so, and the retry policy repeats it once:
 
 ```ts title="tasks.ts"
-import { defineTask, Definitions, Duration, err, h, implement, ok, Retention, Retry, defineError, type TaskResult } from "horsies";
+import { defineTask, Definitions, Duration, err, h, implement, ok, Retention, Retry, defineError, type TaskResult } from "perennial-engine";
 
 export const OutOfPaper = defineError("OUT_OF_PAPER", h.object({ printer: h.string() }));
 export type OutOfPaper = h.infer<typeof OutOfPaper>;
@@ -43,14 +43,14 @@ export const printLabelBody = implement(
 export const definitions = Definitions({ tasks: [printLabelBody] });
 ```
 
-`app.ts` is the module that `horsies worker` loads:
+`app.ts` is the module that `perennial worker` loads:
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "event-worker",
@@ -66,14 +66,14 @@ export const app = created.value;
 `reader.ts` is the handler. It registers a reader, reads for 12 seconds, and prints one line for the three event kinds that it acts on:
 
 ```ts title="reader.ts"
-import { Duration, Horsies, type FeedEvent, type FeedPosition } from "horsies";
+import { Duration, Perennial, type FeedEvent, type FeedPosition } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
 const READER = "label-events";
 const RUN_FOR = Duration.seconds(12);
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
@@ -131,11 +131,11 @@ try {
 `producer.ts` sends one run that completes and one run that fails:
 
 ```ts title="producer.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions, printLabel } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
@@ -154,8 +154,8 @@ try {
 Start the worker and the reader in two terminals, then run the producer:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
-horsies worker app.ts
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial worker app.ts
 ```
 
 ```bash
@@ -194,7 +194,7 @@ event: ended FAILED
 - A `NOT_READ` has a `reason`. The reason `FEED_GAP` means that the reader was behind by more than its `maxLag` and the feed dropped events. The reason `FEED_READER_NOT_REGISTERED` means that the reader was removed.
 - `feed.unregister(name)` removes the reader. Remove a reader that is not in use: the feed keeps the events of every registered reader up to its `maxLag`.
 
-The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader reaches its `maxLag`. See [Health Reads](/horsies/typescript/monitoring/health-reads/).
+The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader reaches its `maxLag`. See [Health Reads](/perennial/typescript/monitoring/health-reads/).
 
 ## Event Kinds
 
@@ -213,7 +213,7 @@ The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader r
 | `STEP_RECORDED_EVENT` | A step of a workflow run is recorded, with `stepKind` and `state`. |
 | `CHILD_STEP_KEPT_RUNNING_EVENT` | A parent run ended and a child step kept running. |
 | `SIGNAL_ACCEPTED_EVENT`, `SIGNAL_CONSUMED_EVENT`, `SIGNAL_NOT_CONSUMED_AT_END_EVENT` | A signal was accepted (`delivery`: `DELIVERED`, `BUFFERED`, `DUPLICATE`), taken by a wait, or still unread when the run ended. |
-| `COMMAND_APPLIED_EVENT`, `END_REQUESTED_EVENT` | A command of an operator or of a run (`issuedBy`) changed no state, or an end request was recorded. The `reason` of an end request in `app.history` is `{ kind: "END_REQUEST_REASON_ERASED" }` when the value codec of the app erased it. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/). |
+| `COMMAND_APPLIED_EVENT`, `END_REQUESTED_EVENT` | A command of an operator or of a run (`issuedBy`) changed no state, or an end request was recorded. The `reason` of an end request in `app.history` is `{ kind: "END_REQUEST_REASON_ERASED" }` when the value codec of the app erased it. See [Monitoring Queries](/perennial/typescript/monitoring/monitoring-queries/). |
 | `END_HOOK_NOT_STARTED_EVENT` | An end hook did not start: `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK`. |
 | `VERSION_MOVED_EVENT`, `VERSION_MOVE_REFUSED_EVENT` | A version move was applied or refused. |
 | `DUPLICATE_INBOX_ITEM_DROPPED_EVENT` | A duplicate delivery to a workflow run was dropped. |
@@ -232,12 +232,12 @@ app.ops.onNotice((event) => {
 });
 ```
 
-- Register the handler before `app.serve()`. A call with no `Worker`, after `serve()` starts, or past the 32nd handler is a defect (`HorsiesDefect`).
+- Register the handler before `app.serve()`. A call with no `Worker`, after `serve()` starts, or past the 32nd handler is a defect (`PerennialDefect`).
 - Keep the handler short. It does not block the worker and shares no variable with it, but all handlers share one event loop: a handler that blocks it delays the others.
-- A handler that throws, and an `async` handler whose promise rejects, has failed for that event. The failure is counted in `horsies.telemetry.handler.errors` and logged. The handler takes its next event.
-- A handler takes one event at a time. An `async` handler gets its next event when its promise settles. Up to 10,000 events wait for one handler. When its queue is full, the next event is dropped and counted in `horsies.telemetry.handler.dropped`.
+- A handler that throws, and an `async` handler whose promise rejects, has failed for that event. The failure is counted in `perennial.telemetry.handler.errors` and logged. The handler takes its next event.
+- A handler takes one event at a time. An `async` handler gets its next event when its promise settles. Up to 10,000 events wait for one handler. When its queue is full, the next event is dropped and counted in `perennial.telemetry.handler.dropped`.
 - `event` is a `FeedEvent`, the same union that the feed reader returns.
 
 ## At Least Once
 
-A reader that crashes after it handled an event and before its next `acknowledgeAndRead` sees the event again. horsies saves the position of a reader at most every 10 seconds, so a reader that starts again from the position of `feed.register` can also see the events of the last seconds again. Make the handler safe to run twice for one event. The feed position of an event is a stable name for it.
+A reader that crashes after it handled an event and before its next `acknowledgeAndRead` sees the event again. Perennial saves the position of a reader at most every 10 seconds, so a reader that starts again from the position of `feed.register` can also see the events of the last seconds again. Make the handler safe to run twice for one event. The feed position of an event is a stable name for it.

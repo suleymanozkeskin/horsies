@@ -138,7 +138,7 @@ pub(crate) struct TaskExecContext {
     /// ([`crate::core::value_codec::value_tree_root`]).
     pub(crate) tree_root: CodecRoot,
     pub(crate) attempt: i16,
-    /// Raw stored `horsies_task_runs.input` bytes exactly as written by the engine.
+    /// Raw stored `perennial_task_runs.input` bytes exactly as written by the engine.
     pub(crate) raw_input: Vec<u8>,
 }
 
@@ -770,7 +770,7 @@ impl GraphTestHarness {
             .db
             .client()
             .query_one(
-                "SELECT horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
+                "SELECT perennial.perennial_workflow_fact_leaf_name('perennial_workflow_runs', $1, $2)",
                 &[&self.workflow_class_id, &run],
             )
             .await
@@ -845,14 +845,14 @@ impl GraphTestHarness {
         }
     }
 
-    /// The name of the leaf of `horsies_workflow_runs` that holds the row of
+    /// The name of the leaf of `perennial_workflow_runs` that holds the row of
     /// `run`, read from the row. The leaves of the other tables of the run
     /// differ from it only in the name of their table.
     pub(crate) async fn run_leaf_of(&self, run: Uuid) -> String {
         self.db
             .client()
             .query_one(
-                "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
+                "SELECT c.relname::text FROM perennial.perennial_workflow_runs r \
                  JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
                 &[&run],
             )
@@ -1236,7 +1236,7 @@ impl GraphTestHarness {
         let input_row = input_res
             .found
             .get(&attempt.task_run_id)
-            .expect("claimed attempt missing horsies_task_runs row");
+            .expect("claimed attempt missing perennial_task_runs row");
 
         let begin_item = BeginAttemptItem::from_claimed(&attempt, input_row.deadline_scope);
         let begin_res = begin_attempt_batch(
@@ -1559,7 +1559,7 @@ impl GraphTestHarness {
         self.db.drop().await;
     }
 
-    /// Installs the test clock: `horsies_now()` becomes the server clock
+    /// Installs the test clock: `perennial_now()` becomes the server clock
     /// plus an offset that [`Self::advance_clock`] moves forward. Call it
     /// before the run starts.
     pub(crate) async fn install_test_clock(&self) {
@@ -1575,7 +1575,7 @@ impl GraphTestHarness {
         self.db
             .client()
             .query_one(
-                "SELECT horsies.horsies_test_clock_advance(make_interval(secs => $1::float8))",
+                "SELECT perennial.perennial_test_clock_advance(make_interval(secs => $1::float8))",
                 &[&(seconds as f64)],
             )
             .await
@@ -1589,8 +1589,8 @@ impl GraphTestHarness {
             .client()
             .query_one(
                 "SELECT q.state = 1 AND q.due_at = w.due_at \
-                 FROM horsies.horsies_wake_up_queue q \
-                 JOIN horsies.horsies_workflow_run_open_waits w ON w.workflow_run_id = q.workflow_run_id \
+                 FROM perennial.perennial_wake_up_queue q \
+                 JOIN perennial.perennial_workflow_run_open_waits w ON w.workflow_run_id = q.workflow_run_id \
                  WHERE q.workflow_run_id = $1 AND w.step_seq = $2",
                 &[&run, &step_seq],
             )

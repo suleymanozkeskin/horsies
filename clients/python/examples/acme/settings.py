@@ -2,7 +2,7 @@
 """The database URL of the Acme Clothing showcase.
 
 ``ACME_DATABASE_URL`` in the environment names the database. It has no default: a
-missing or a blank value stops the program at its start. The horsies tables and the
+missing or a blank value stops the program at its start. The Perennial tables and the
 ``acme_*`` tables live in that one database, so give it a name of its own
 (``acme_demo``).
 """
@@ -30,7 +30,7 @@ class DatabaseSettings:
     """Every connection string Acme Clothing needs, derived from one URL."""
 
     url: str
-    """``postgresql://`` URL handed to :class:`horsies.Database`."""
+    """``postgresql://`` URL handed to :class:`perennial.Database`."""
 
     psycopg_dsn: str
     """Same target, plain libpq form, used by ``store`` for domain tables."""
@@ -55,11 +55,11 @@ def _with_database_name(url: str, database_name: str) -> str:
 
 
 def _database_name_of(url: str) -> str:
-    """Return the database name, rejecting URLs horsies cannot use."""
+    """Return the database name, rejecting URLs Perennial cannot use."""
     if not url.startswith(f'{PSYCOPG_SCHEME}://'):
         raise SettingsError(
             f'{ACME_URL_VARIABLE} must start with "{PSYCOPG_SCHEME}://". '
-            'horsies takes a postgresql:// URL that names no driver.',
+            'Perennial takes a postgresql:// URL that names no driver.',
         )
     database_name = urlsplit(url).path.lstrip('/')
     if not database_name:

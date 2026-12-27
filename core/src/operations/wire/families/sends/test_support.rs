@@ -450,7 +450,7 @@ pub(crate) async fn failed_task_run(fixture: &TaskSendFixture) -> Uuid {
 /// have any size that the registered limit accepts.
 pub(crate) async fn failed_run_of(fixture: &TaskSendFixture, item: &TaskSendItem) -> Uuid {
     sql::query(
-        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+        "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
          VALUES (9101, 'CUSTOM_FAIL') ON CONFLICT (code) DO NOTHING",
     )
     .execute(&fixture.pool)
@@ -472,11 +472,11 @@ pub(crate) async fn failed_run_of(fixture: &TaskSendFixture, item: &TaskSendItem
         other => panic!("expected Sent, got {other:?}"),
     };
     let generation: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(id)
@@ -485,7 +485,7 @@ pub(crate) async fn failed_run_of(fixture: &TaskSendFixture, item: &TaskSendItem
     .await
     .expect("begin the attempt");
     let _status: String = sql::query_scalar(
-        "SELECT write_status FROM horsies.horsies_end_task_run( \
+        "SELECT write_status FROM perennial.perennial_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 2::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -504,7 +504,7 @@ pub(crate) async fn failed_run_of(fixture: &TaskSendFixture, item: &TaskSendItem
 
 /// The count of task runs of the id `id`.
 pub(crate) async fn task_runs_of(fixture: &TaskSendFixture, id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+    sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
         .bind(id)
         .fetch_one(&fixture.pool)
         .await

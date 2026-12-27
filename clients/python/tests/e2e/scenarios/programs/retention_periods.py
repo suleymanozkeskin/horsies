@@ -13,14 +13,14 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, mixed_worker, worker_app
 
 WORKFLOW_DEADLINE: Final = timedelta(days=60)
-BEFORE_DEFAULT: Final = horsies.Retention.days(2)
-MONTH: Final = horsies.Retention.days(30)
-BEFORE_MONTH: Final = horsies.Retention.days(25)
-FOREVER: Final = horsies.Retention.forever()
+BEFORE_DEFAULT: Final = perennial.Retention.days(2)
+MONTH: Final = perennial.Retention.days(30)
+BEFORE_MONTH: Final = perennial.Retention.days(25)
+FOREVER: Final = perennial.Retention.forever()
 
 
 @dataclass(frozen=True)
@@ -35,55 +35,55 @@ class PeriodOut:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    default_task: horsies.Task[PeriodIn, PeriodOut, Never]
-    two_day_task: horsies.Task[PeriodIn, PeriodOut, Never]
-    month_task: horsies.Task[PeriodIn, PeriodOut, Never]
-    twenty_five_day_task: horsies.Task[PeriodIn, PeriodOut, Never]
-    forever_task: horsies.Task[PeriodIn, PeriodOut, Never]
-    month_flow: horsies.DurableFunction[PeriodIn, PeriodOut, Never]
+    definitions: perennial.Definitions
+    default_task: perennial.Task[PeriodIn, PeriodOut, Never]
+    two_day_task: perennial.Task[PeriodIn, PeriodOut, Never]
+    month_task: perennial.Task[PeriodIn, PeriodOut, Never]
+    twenty_five_day_task: perennial.Task[PeriodIn, PeriodOut, Never]
+    forever_task: perennial.Task[PeriodIn, PeriodOut, Never]
+    month_flow: perennial.DurableFunction[PeriodIn, PeriodOut, Never]
 
 
 @functools.cache
 def program() -> Program:
     execution = Mode.SHARED_ASYNC.execution
 
-    async def task_body(attempt: horsies.AsyncAttempt, value: PeriodIn) -> horsies.TaskResult[PeriodOut]:
+    async def task_body(attempt: perennial.AsyncAttempt, value: PeriodIn) -> perennial.TaskResult[PeriodOut]:
         _ = attempt
-        return horsies.Ok(PeriodOut(label=value.label))
+        return perennial.Ok(PeriodOut(label=value.label))
 
-    async def flow_body(ctx: horsies.AsyncWorkflowContext, value: PeriodIn) -> horsies.WorkflowResult[PeriodOut]:
+    async def flow_body(ctx: perennial.AsyncWorkflowContext, value: PeriodIn) -> perennial.WorkflowResult[PeriodOut]:
         _ = ctx
-        return horsies.Ok(PeriodOut(label=value.label))
+        return perennial.Ok(PeriodOut(label=value.label))
 
     task_body.__annotations__ = {
-        'attempt': horsies.AsyncAttempt,
+        'attempt': perennial.AsyncAttempt,
         'value': PeriodIn,
-        'return': horsies.TaskResult[PeriodOut],
+        'return': perennial.TaskResult[PeriodOut],
     }
     flow_body.__annotations__ = {
-        'ctx': horsies.AsyncWorkflowContext,
+        'ctx': perennial.AsyncWorkflowContext,
         'value': PeriodIn,
-        'return': horsies.WorkflowResult[PeriodOut],
+        'return': perennial.WorkflowResult[PeriodOut],
     }
-    default_task = horsies.task('ret01p_default', execution=execution, timeout=BODY_TIMEOUT)(task_body)
-    two_day_task = horsies.task(
+    default_task = perennial.task('ret01p_default', execution=execution, timeout=BODY_TIMEOUT)(task_body)
+    two_day_task = perennial.task(
         'ret01p_two_day', execution=execution, timeout=BODY_TIMEOUT, retention=BEFORE_DEFAULT
     )(task_body)
-    month_task = horsies.task('ret01p_month_task', execution=execution, timeout=BODY_TIMEOUT, retention=MONTH)(
+    month_task = perennial.task('ret01p_month_task', execution=execution, timeout=BODY_TIMEOUT, retention=MONTH)(
         task_body
     )
-    twenty_five_day_task = horsies.task(
+    twenty_five_day_task = perennial.task(
         'ret01p_twenty_five_day', execution=execution, timeout=BODY_TIMEOUT, retention=BEFORE_MONTH
     )(task_body)
-    forever_task = horsies.task('ret01p_forever', execution=execution, timeout=BODY_TIMEOUT, retention=FOREVER)(
+    forever_task = perennial.task('ret01p_forever', execution=execution, timeout=BODY_TIMEOUT, retention=FOREVER)(
         task_body
     )
-    month_flow = horsies.durable_function(
+    month_flow = perennial.durable_function(
         'ret01p_month_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=MONTH
     )(flow_body)
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(default_task, two_day_task, month_task, twenty_five_day_task, forever_task), workflows=(month_flow,)
     )
     return Program(
@@ -97,11 +97,11 @@ def program() -> Program:
     )
 
 
-def _app() -> horsies.AsyncHorsies:
+def _app() -> perennial.AsyncPerennial:
     return worker_app(program().definitions, mixed_worker('ret01p-worker', isolated=1, shared_seats=4))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_shared_async':
             return _app()

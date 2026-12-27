@@ -55,7 +55,7 @@ async fn refuse(h: &GraphTestHarness, client: &Client, run: Uuid, refuses: Refus
             "CREATE FUNCTION public.refuse_the_run() RETURNS trigger LANGUAGE plpgsql AS $f$ \
              BEGIN RAISE EXCEPTION 'the row of the run is refused' \
                  USING ERRCODE = 'insufficient_privilege'; END $f$; \
-             CREATE TRIGGER refuse_the_run BEFORE UPDATE ON horsies.\"{leaf}\" \
+             CREATE TRIGGER refuse_the_run BEFORE UPDATE ON perennial.\"{leaf}\" \
              FOR EACH ROW WHEN (NEW.id = '{run}'::uuid {of_these}) \
              EXECUTE FUNCTION public.refuse_the_run()"
         ))
@@ -85,8 +85,8 @@ async fn turn(worker: &WorkerCoordinator, held: &[Uuid]) -> Vec<Uuid> {
 async fn entry_of(client: &Client, run: Uuid) -> Option<(i16, bool)> {
     client
         .query_opt(
-            "SELECT state, due_at > horsies.horsies_clock_timestamp() \
-             FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state, due_at > perennial.perennial_clock_timestamp() \
+             FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -101,7 +101,7 @@ const WAITS: Option<(i16, bool)> = Some((1, true));
 async fn crash_count_of(client: &Client, run: Uuid) -> i16 {
     client
         .query_one(
-            "SELECT wake_up_crash_count FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT wake_up_crash_count FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -113,7 +113,7 @@ async fn crash_count_of(client: &Client, run: Uuid) -> i16 {
 async fn wake_up_records_of(client: &Client, run: Uuid) -> i64 {
     client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_wake_ups WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -124,7 +124,7 @@ async fn wake_up_records_of(client: &Client, run: Uuid) -> i64 {
 async fn due_now(client: &Client, run: Uuid) {
     let changed = client
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_wake_up_queue SET due_at = perennial.perennial_now() \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )
@@ -136,7 +136,7 @@ async fn due_now(client: &Client, run: Uuid) {
 async fn quarantine_reason_of(client: &Client, run: Uuid) -> Option<i16> {
     client
         .query_one(
-            "SELECT quarantine_reason FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_reason FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -234,7 +234,7 @@ async fn one_refused_begin_after_other_failed_wake_ups_reaches_the_crash_limit()
     let run = start_with_its_own_priority(&h).await;
     let changed = client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET wake_up_crash_count = $2 WHERE id = $1",
+            "UPDATE perennial.perennial_workflow_runs SET wake_up_crash_count = $2 WHERE id = $1",
             &[&run, &(CRASH_LIMIT - 1)],
         )
         .await
@@ -357,8 +357,8 @@ async fn set_deadline(client: &Client, run: Uuid, offset: &str) {
     let changed = client
         .execute(
             &format!(
-                "UPDATE horsies.horsies_workflow_runs \
-                 SET deadline = horsies.horsies_now() {offset} WHERE id = $1"
+                "UPDATE perennial.perennial_workflow_runs \
+                 SET deadline = perennial.perennial_now() {offset} WHERE id = $1"
             ),
             &[&run],
         )

@@ -13,18 +13,18 @@ from types import ModuleType
 import pytest
 from opentelemetry import metrics, propagate, trace
 
-from horsies.core import docs_fetcher
-from horsies.core.worker import child_launch, child_main
-from horsies.core.docs_fetcher import GitReady, GitUnavailable
+from perennial.core import docs_fetcher
+from perennial.core.worker import child_launch, child_main
+from perennial.core.docs_fetcher import GitReady, GitUnavailable
 # SAFETY: the tests pin the private result contracts of these functions; no public name exposes them
-from horsies.core.docs_fetcher import _probe_git  # pyright: ignore[reportPrivateUsage]
-from horsies.core.worker.arguments import BadArguments
-from horsies.core.worker.child_entry import MODULE_KIND, SCRIPT_KIND, ChildStart
-from horsies.core.telemetry import _OpenTelemetryModules, _OpenTelemetryNotInstalled, _active_trace, _load_opentelemetry  # pyright: ignore[reportPrivateUsage]  # SAFETY: the tests pin the private result contract; no public name exposes it
+from perennial.core.docs_fetcher import _probe_git  # pyright: ignore[reportPrivateUsage]
+from perennial.core.worker.arguments import BadArguments
+from perennial.core.worker.child_entry import MODULE_KIND, SCRIPT_KIND, ChildStart
+from perennial.core.telemetry import _OpenTelemetryModules, _OpenTelemetryNotInstalled, _active_trace, _load_opentelemetry  # pyright: ignore[reportPrivateUsage]  # SAFETY: the tests pin the private result contract; no public name exposes it
 # SAFETY: the tests pin the private result contracts of these functions; no public name exposes them
-from horsies.core.worker.child_launch import _read_child_words  # pyright: ignore[reportPrivateUsage]
+from perennial.core.worker.child_launch import _read_child_words  # pyright: ignore[reportPrivateUsage]
 # SAFETY: the tests pin the private result contracts of these functions; no public name exposes them
-from horsies.core.worker.child_main import _write_frame  # pyright: ignore[reportPrivateUsage]
+from perennial.core.worker.child_main import _write_frame  # pyright: ignore[reportPrivateUsage]
 
 
 def _git_is_installed(_name: str) -> str:
@@ -229,7 +229,7 @@ def test_a_failed_write_of_the_boot_failed_frame_writes_one_stderr_line_and_stil
     with pytest.raises(_ProcessExit):
         child_main.report_boot_failure(3, RuntimeError('boom'), 'TASK_LOOP_CREATE_FAILED')
 
-    assert capsys.readouterr().err == 'horsies child: cannot write the boot_failed frame: broken pipe\n'
+    assert capsys.readouterr().err == 'perennial child: cannot write the boot_failed frame: broken pipe\n'
 
 
 def test_a_written_boot_failed_frame_writes_nothing_on_stderr(
@@ -251,7 +251,7 @@ def test_the_report_of_a_failed_boot_gives_the_name_and_the_text_of_the_error_ap
         given.append((cause, errno, error_name, detail))
         return b''
 
-    monkeypatch.setattr('horsies._core.encode_boot_failed_frame', encode, raising=False)
+    monkeypatch.setattr('perennial._core.encode_boot_failed_frame', encode, raising=False)
     monkeypatch.setattr(child_main, '_write_frame', _write_frame_works)
     monkeypatch.setattr(os, '_exit', _exit_by_exception)
 
@@ -272,7 +272,7 @@ def test_child_launch_with_bad_words_writes_the_bad_arguments_line_of_child_main
         child_launch.main(['script', '/app/run.py', 'four', '123'])
 
     assert capsys.readouterr().err == (
-        "horsies child: bad arguments: the socket fd and the worker pid must be integers, got 'four' and '123'\n"
+        "perennial child: bad arguments: the socket fd and the worker pid must be integers, got 'four' and '123'\n"
     )
 
 

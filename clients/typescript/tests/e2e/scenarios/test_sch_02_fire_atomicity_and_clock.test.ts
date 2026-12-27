@@ -6,7 +6,7 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpers_g from "./helpers_g.ts";
@@ -50,14 +50,14 @@ describe("SCH-02 fire atomicity and database-clock due detection", () => {
           await blocker.query("BEGIN");
           // The holder waits for the next fire for longer than a scenario database lets a transaction stand idle.
           await blocker.query("SET LOCAL idle_in_transaction_session_timeout = '0'");
-          await blocker.query("LOCK TABLE horsies.horsies_schedule_state IN SHARE MODE");
+          await blocker.query("LOCK TABLE perennial.perennial_schedule_state IN SHARE MODE");
           await harness.waitUntil(
             async () => {
               const waiting = await query(
                 url,
                 "SELECT l.pid FROM pg_locks l JOIN pg_class c ON c.oid = l.relation"
                   + " JOIN pg_namespace n ON n.oid = c.relnamespace"
-                  + " WHERE n.nspname = 'horsies' AND c.relname = 'horsies_schedule_state'"
+                  + " WHERE n.nspname = 'perennial' AND c.relname = 'perennial_schedule_state'"
                   + " AND NOT l.granted AND l.mode = 'RowExclusiveLock' LIMIT 1",
               );
 
@@ -68,8 +68,8 @@ describe("SCH-02 fire atomicity and database-clock due detection", () => {
 
           const seen = await query(
             url,
-            "SELECT (SELECT count(*) FROM horsies.horsies_task_runs)::int AS runs,"
-              + " (SELECT sum(fire_count) FROM horsies.horsies_schedule_state)::int AS fires",
+            "SELECT (SELECT count(*) FROM perennial.perennial_task_runs)::int AS runs,"
+              + " (SELECT sum(fire_count) FROM perennial.perennial_schedule_state)::int AS fires",
           );
 
           // guarantee: SC1
@@ -107,7 +107,7 @@ describe("SCH-02 fire atomicity and database-clock due detection", () => {
           assert.deepEqual(await app.wait(ref, { maxWait: STEP_BOUND }), { kind: "COMPLETED", value: { label: "atomic" } });
         }
 
-        const rows = await query(url, "SELECT count(*)::int AS n FROM horsies.horsies_task_runs");
+        const rows = await query(url, "SELECT count(*)::int AS n FROM perennial.perennial_task_runs");
 
         // guarantee: SC1
         assert.equal(rows[0]?.["n"], fires.length, JSON.stringify({ rows, fires: fires.length }));

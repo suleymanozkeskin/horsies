@@ -14,7 +14,7 @@ use uuid::Uuid;
 /// # Example
 ///
 /// ```rust
-/// use horsies_core::core::workflow::meta::WorkflowMetadata;
+/// use perennial_core::core::workflow::meta::WorkflowMetadata;
 ///
 /// let meta = WorkflowMetadata {
 ///     workflow_id: uuid::Uuid::nil(),

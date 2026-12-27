@@ -137,7 +137,7 @@ fn runs_one_task(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 }
 
 const CHANGE_NOTICES: &str =
-    "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = 'run_change'";
+    "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = 'run_change'";
 
 async fn total_of(h: &GraphTestHarness, sql: &str) -> i64 {
     let observer = h.db.connect().await;
@@ -148,10 +148,11 @@ async fn total_of(h: &GraphTestHarness, sql: &str) -> i64 {
         .get(0)
 }
 
-const TASK_RUNS: &str = "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1";
+const TASK_RUNS: &str =
+    "SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1";
 /// The feed events of kind 1 (task run sent) that name a task run of the run.
-const TASK_RUN_EVENTS: &str = "SELECT count(*) FROM horsies.horsies_task_runs t, \
-     horsies.horsies_feed_pending f WHERE t.workflow_run_id = $1 \
+const TASK_RUN_EVENTS: &str = "SELECT count(*) FROM perennial.perennial_task_runs t, \
+     perennial.perennial_feed_pending f WHERE t.workflow_run_id = $1 \
      AND position(int2send(1::smallint) || uuid_send(t.id) in f.events) > 0";
 
 #[tokio::test]
@@ -198,7 +199,7 @@ async fn published_row(h: &GraphTestHarness, run: Uuid) -> (String, i32, String)
     let row = observer
         .query_one(
             "SELECT xmin::text, step_seq, set_at::text \
-             FROM horsies.horsies_workflow_run_published_values WHERE workflow_run_id = $1",
+             FROM perennial.perennial_workflow_run_published_values WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -255,7 +256,7 @@ fn sleeps_then_records(
     }
 }
 
-const STEP_ROWS: &str = "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+const STEP_ROWS: &str = "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
      WHERE workflow_run_id = $1 AND ended_at IS NOT NULL";
 
 #[tokio::test]
@@ -316,9 +317,9 @@ async fn a_graph_sleep_node_completes_once_when_its_due_wake_up_runs_twice() {
     let entries =
         h.db.client()
             .query(
-                "SELECT q.state, q.due_at::text, horsies.horsies_now()::text, r.state \
-             FROM horsies.horsies_workflow_runs r \
-             LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id WHERE r.id = $1",
+                "SELECT q.state, q.due_at::text, perennial.perennial_now()::text, r.state \
+             FROM perennial.perennial_workflow_runs r \
+             LEFT JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id WHERE r.id = $1",
                 &[&run],
             )
             .await
@@ -358,7 +359,7 @@ async fn a_graph_sleep_node_completes_once_when_its_due_wake_up_runs_twice() {
         1,
         "the step after the sleep started once"
     );
-    let ends = "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+    let ends = "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
                 WHERE workflow_run_id = $1 AND step_seq = 1 AND state = 4";
     assert_eq!(count_of(&h, ends, run).await, 1, "the sleep ended once");
     a_stale_generation_is_refused_by_the_claim_fence(&h, run, &begun).await;
@@ -387,7 +388,7 @@ async fn a_stale_generation_is_refused_by_the_claim_fence(
     let _armed: String =
         h.db.client()
             .query_one(
-                "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7)",
+                "SELECT perennial.perennial_arm_wake_up($1, $2, $3, $4, $5, $6, $7)",
                 &[
                     &run,
                     &stale.retention_class_id,
@@ -428,7 +429,7 @@ async fn a_stale_generation_is_refused_by_the_claim_fence(
         let row =
             h.db.client()
                 .query_one(
-                    "SELECT state, claim_generation FROM horsies.horsies_wake_up_queue \
+                    "SELECT state, claim_generation FROM perennial.perennial_wake_up_queue \
                  WHERE workflow_run_id = $1",
                     &[&run],
                 )
@@ -454,13 +455,13 @@ async fn a_graph_child_start_run_twice_makes_one_child_run() {
         "the second copy finds the claim gone: {:?}",
         outcomes[1]
     );
-    let children = "SELECT count(*) FROM horsies.horsies_workflow_runs \
+    let children = "SELECT count(*) FROM perennial.perennial_workflow_runs \
                     WHERE parent_workflow_run_id = $1";
     assert_eq!(count_of(&h, children, run).await, 1, "one child run");
     let observer = h.db.connect().await;
     let stored: Uuid = observer
         .query_one(
-            "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -659,7 +660,7 @@ async fn a_stop_steps_resumes_the_code_once_when_the_stopped_steps_end() {
         .iter()
         .filter(|step| step.claimed.task_name == "t.a")
         .collect();
-    let stop_requests = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+    let stop_requests = "SELECT count(*) FROM perennial.perennial_attempt_queue \
                          WHERE workflow_run_id = $1 AND state = 5";
     assert_eq!(
         count_of(&h, stop_requests, run).await,

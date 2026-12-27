@@ -68,16 +68,16 @@ use crate::workflow_engine::port_tests::support::{
 };
 use crate::workflow_engine::signals::SignalMatchKey;
 
-const STEPS: &str = "horsies_workflow_run_steps";
-const OUTCOMES: &str = "horsies_workflow_run_step_outcomes";
-const SIGNALS: &str = "horsies_workflow_run_signals";
-const EVENTS: &str = "horsies_workflow_run_events";
-const WAKE_UPS: &str = "horsies_workflow_run_wake_ups";
-const TASK_RUNS: &str = "horsies_task_runs";
-const SUPERSEDED_ATTEMPTS: &str = "horsies_task_run_superseded_attempts";
-const TASK_RUN_ENDS: &str = "horsies_task_run_ends";
-const PUBLISHED_VALUES: &str = "horsies_workflow_run_published_values";
-const REPLIES: &str = "horsies_workflow_run_signal_replies";
+const STEPS: &str = "perennial_workflow_run_steps";
+const OUTCOMES: &str = "perennial_workflow_run_step_outcomes";
+const SIGNALS: &str = "perennial_workflow_run_signals";
+const EVENTS: &str = "perennial_workflow_run_events";
+const WAKE_UPS: &str = "perennial_workflow_run_wake_ups";
+const TASK_RUNS: &str = "perennial_task_runs";
+const SUPERSEDED_ATTEMPTS: &str = "perennial_task_run_superseded_attempts";
+const TASK_RUN_ENDS: &str = "perennial_task_run_ends";
+const PUBLISHED_VALUES: &str = "perennial_workflow_run_published_values";
+const REPLIES: &str = "perennial_workflow_run_signal_replies";
 
 /// The signal that a run waits for and replies to.
 const APPROVAL: &str = "approval";
@@ -423,7 +423,7 @@ async fn a_turn_whose_outcomes_leaf_is_gone_answers_that_the_run_is_absent() {
 #[tokio::test]
 async fn a_cancelled_child_with_no_events_leaf_answers_that_the_run_is_absent() {
     let (h, run) = harness_with_a_run_that_waits_for_its_child_of(ChildAtParentEnd::Cancel).await;
-    let children = "SELECT id FROM horsies.horsies_workflow_runs \
+    let children = "SELECT id FROM perennial.perennial_workflow_runs \
                     WHERE parent_workflow_run_id = $1";
     let child = h.db.client().query_one(children, &[&run]).await;
     let child: Uuid = child.expect("the one child of the run").get(0);
@@ -651,7 +651,7 @@ async fn a_call_with_no_feed_table_gives_the_failure_of_its_statement() {
 }
 
 /// The function fails while its step is open, so its return moves the run to its ending.
-/// `horsies_enter_workflow_ending` looks for the leaf of the events, and raises an
+/// `perennial_enter_workflow_ending` looks for the leaf of the events, and raises an
 /// exception of its own when it is gone.
 #[tokio::test]
 async fn a_return_with_an_open_step_and_no_events_leaf_answers_that_the_run_is_absent() {
@@ -709,7 +709,7 @@ fn lingering(fx: &DurableFixture, steps_before: i32) -> DurableRunOptions {
 async fn inbox_items(client: &Client, run: Uuid) -> i64 {
     client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -1024,7 +1024,7 @@ fn completed() -> DurableBodyResult {
     DurableBodyResult::Completed(b"\"ok\"".to_vec())
 }
 
-/// The run ends with no open step. `horsies_end_workflow_run` raises an exception for the
+/// The run ends with no open step. `perennial_end_workflow_run` raises an exception for the
 /// missing leaf of the events.
 #[tokio::test]
 async fn the_end_of_a_run_with_no_events_leaf_answers_that_the_run_is_absent() {
@@ -1167,7 +1167,7 @@ async fn a_new_segment_with_no_events_leaf_answers_that_the_run_is_absent() {
     h.teardown().await;
 }
 
-/// A new segment on the same version writes no event. `horsies_release_wake_up` raises an
+/// A new segment on the same version writes no event. `perennial_release_wake_up` raises an
 /// exception for the missing leaf of the wake-up records, in the transaction of the engine.
 #[tokio::test]
 async fn a_new_segment_with_no_wake_ups_leaf_answers_that_the_run_is_absent() {
@@ -1180,7 +1180,7 @@ async fn a_new_segment_with_no_wake_ups_leaf_answers_that_the_run_is_absent() {
 }
 
 /// A sleep of no length is an invalid call, which quarantines the run.
-/// `horsies_quarantine_workflow_run` raises an exception for the missing leaf of the
+/// `perennial_quarantine_workflow_run` raises an exception for the missing leaf of the
 /// wake-up records.
 #[tokio::test]
 async fn a_quarantine_with_no_wake_ups_leaf_answers_that_the_run_is_absent() {
@@ -1521,7 +1521,7 @@ async fn harness_with_cancelled_durable_queued_task() -> (GraphTestHarness, Uuid
     (h, run)
 }
 
-/// The durable drain cancels a queued task whose `horsies_task_run_ends` leaf
+/// The durable drain cancels a queued task whose `perennial_task_run_ends` leaf
 /// is gone from an uncovered window: it rolls back and answers `RunAbsent`.
 #[tokio::test]
 async fn a_durable_drain_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_absent() {
@@ -1546,7 +1546,7 @@ async fn a_durable_drain_whose_task_run_ends_leaf_is_gone_answers_that_the_run_i
     h.teardown().await;
 }
 
-/// The durable drain cancels a queued task whose `horsies_task_run_ends` leaf
+/// The durable drain cancels a queued task whose `perennial_task_run_ends` leaf
 /// is missing in today's covered window: it suspends with a due time instead of
 /// stalling forever on its inbox, and finishes cancelling once maintenance
 /// recreates the leaf.
@@ -1598,7 +1598,7 @@ async fn a_durable_drain_whose_task_run_ends_leaf_is_not_made_yet_suspends_and_e
     h.teardown().await;
 }
 
-/// `ctx.stop_steps` stops a queued task whose `horsies_task_run_ends` leaf is
+/// `ctx.stop_steps` stops a queued task whose `perennial_task_run_ends` leaf is
 /// gone from an uncovered window: it rolls back and answers `RunAbsent`.
 #[tokio::test]
 async fn a_durable_stop_steps_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_absent() {
@@ -1611,7 +1611,7 @@ async fn a_durable_stop_steps_whose_task_run_ends_leaf_is_gone_answers_that_the_
             let step = ctx.start_task(echo()).await?;
             dropper
                 .execute(
-                    "SELECT horsies.horsies_test_clock_advance(interval '3 days')",
+                    "SELECT perennial.perennial_test_clock_advance(interval '3 days')",
                     &[],
                 )
                 .await
@@ -1626,7 +1626,7 @@ async fn a_durable_stop_steps_whose_task_run_ends_leaf_is_gone_answers_that_the_
     assert_run_absent(&outcome);
 }
 
-/// `ctx.stop_steps` stops a queued task whose `horsies_task_run_ends` leaf is
+/// `ctx.stop_steps` stops a queued task whose `perennial_task_run_ends` leaf is
 /// missing in today's covered window: it defers via
 /// `DeferredCallCause::TaskRunEndLeafMissing` (suspending with a due time) and
 /// succeeds on replay once maintenance recreates the leaf.
@@ -1668,7 +1668,7 @@ async fn a_durable_stop_steps_whose_task_run_ends_leaf_is_not_made_yet_defers_an
     fx.db
         .client()
         .execute(
-            "SELECT horsies.horsies_test_clock_advance(interval '60 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '60 seconds')",
             &[],
         )
         .await

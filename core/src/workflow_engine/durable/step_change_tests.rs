@@ -38,7 +38,7 @@ async fn step_changes(fx: &DurableFixture, run: Uuid) -> Vec<(i32, i16, Vec<u8>)
     fx.db
         .client()
         .query(
-            "SELECT step_seq, code, data FROM horsies.horsies_workflow_run_events \
+            "SELECT step_seq, code, data FROM perennial.perennial_workflow_run_events \
              WHERE workflow_run_id = $1 AND kind = $2 ORDER BY seq",
             &[&run, &kind],
         )
@@ -157,7 +157,7 @@ async fn a_durable_step_with_no_task_run_writes_one_event_for_each_state_and_a_t
     fx.db
         .client()
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(interval '2 days')",
+            "SELECT perennial.perennial_test_clock_advance(interval '2 days')",
             &[],
         )
         .await

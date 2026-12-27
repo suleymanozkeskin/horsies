@@ -12,9 +12,9 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
-import horsies
-from horsies import Attempt, Completed, Err, Error, Execution, NodeNotEnded, NotCompleted, Ok, TaskResult
-from horsies.sets import NodeOutcome
+import perennial
+from perennial import Attempt, Completed, Err, Error, Execution, NodeNotEnded, NotCompleted, Ok, TaskResult
+from perennial.sets import NodeOutcome
 
 from .. import simulate, store, tuning
 from ..domain import (
@@ -76,7 +76,7 @@ class PaymentInput:
     amount_cents: int
 
 
-@horsies.task(
+@perennial.task(
     'authorize_payment',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -157,7 +157,7 @@ class CapturePaymentInput:
     authorization: NodeOutcome[PaymentAuthorization, AuthorizeError]
 
 
-@horsies.task(
+@perennial.task(
     'capture_payment',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -230,7 +230,7 @@ def _mark_captured(
             )
 
 
-@horsies.task(
+@perennial.task(
     'refund_payment',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -297,7 +297,7 @@ class ReconcilePaymentsInput:
     window: str
 
 
-@horsies.task(
+@perennial.task(
     'reconcile_payments',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,

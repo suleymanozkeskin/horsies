@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, Duration, Horsies, Retention, defineDurableFunction, h, implement, ok } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+import { Definitions, Duration, Perennial, Retention, defineDurableFunction, h, implement, ok } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -46,7 +46,7 @@ const CASES: Readonly<Record<string, LimitCase>> = {
  * is the child host there. */
 function workerSource({ declaredLimitBytes, inputLength, times }: LimitCase): string {
   return `
-import { Definitions, Duration, Horsies, Retention, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
+import { Definitions, Duration, Perennial, Retention, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 const text = { input: h.string(), output: h.string(), timeout: Duration.seconds(30) };
 const repeated = (input) => ok(input.repeat(${String(times)}));
@@ -73,8 +73,8 @@ const definitions = Definitions({
   cluster: { storedValueLimitBytes: ${String(declaredLimitBytes)} },
 });
 
-const created = Horsies.create(definitions, {
-  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },
+const created = Perennial.create(definitions, {
+  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },
   worker: {
     name: "step-limit-worker",
     sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) },
@@ -102,7 +102,7 @@ const flow = defineDurableFunction({
 
 /** What the three steps gave on a live worker of the case, in the order queued, inline, database. */
 async function endsOnLiveWorker(limitCase: LimitCase): Promise<readonly string[]> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-step-limit-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-step-limit-"));
 
   try {
     return await withTempDatabase("step_limit", async (databaseUrl) => {
@@ -111,7 +111,7 @@ async function endsOnLiveWorker(limitCase: LimitCase): Promise<readonly string[]
       writeFileSync(scriptPath, workerSource(limitCase), "utf8");
 
       const definitions = Definitions({ workflows: [implement(flow, async () => ok([]))] });
-      const app = assertOk(Horsies.create(definitions, { database: { url: databaseUrl } }));
+      const app = assertOk(Perennial.create(definitions, { database: { url: databaseUrl } }));
       const worker = spawnWorker([scriptPath], databaseUrl);
 
       try {

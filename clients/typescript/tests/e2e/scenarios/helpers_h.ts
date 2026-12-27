@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { inspect } from "node:util";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpers from "./helpers.ts";
@@ -25,19 +25,19 @@ export {
 export { checkBodyStarts, sameIdSet, type ExpectedBodyStart } from "./invariants.ts";
 
 export async function startWorkflow<I, O, E>(
-  app: H.Horsies,
+  app: H.Perennial,
   workflow: H.DurableFunctionDefinition<I, O, E>,
   input: I,
   options?: H.StartOptions,
 ): Promise<H.DurableRunRef<I, O, E>>;
 export async function startWorkflow<I, O>(
-  app: H.Horsies,
+  app: H.Perennial,
   workflow: H.GraphDefinition<I, O>,
   input: I,
   options?: H.StartOptions,
 ): Promise<H.GraphRunRef<I, O>>;
 export async function startWorkflow(
-  app: H.Horsies,
+  app: H.Perennial,
   workflow: unknown,
   input: unknown,
   options?: H.StartOptions,
@@ -67,7 +67,7 @@ export function must<T>(value: T | undefined | null, message: string): T {
   return value;
 }
 
-export async function quarantineOf(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<H.Quarantine | undefined> {
+export async function quarantineOf(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<H.Quarantine | undefined> {
   const state = await app.state(run);
 
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
@@ -82,7 +82,7 @@ export async function quarantineOf(app: H.Horsies, run: invariants.AnyWorkflowRu
 }
 
 export async function waitQuarantined(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   options: { readonly what: string },
 ): Promise<H.Quarantine> {
@@ -93,7 +93,7 @@ export async function waitQuarantined(
 }
 
 export async function waitSuspendedIn(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   kind: H.StepKind,
   options: { readonly what: string },
@@ -105,7 +105,7 @@ export async function waitSuspendedIn(
 }
 
 export async function eventsBetweenQuarantineAndUnblock(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   quarantine: H.QuarantineId,
 ): Promise<H.WorkflowRunEvent[]> {
@@ -131,7 +131,7 @@ export async function eventsBetweenQuarantineAndUnblock(
 }
 
 export async function taskRunRefs<T>(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   definition: { ref(id: never): T; readonly kind?: string },
   numbers: readonly number[],

@@ -20,8 +20,8 @@ from typing import Final
 
 from pydantic import BaseModel
 
-import horsies
-from horsies import Attempt, Err, Execution, Ok, TaskResult
+import perennial
+from perennial import Attempt, Err, Execution, Ok, TaskResult
 
 from .. import simulate, store, tuning
 from ..domain import (
@@ -120,7 +120,7 @@ class PromotionsInput:
     order_id: str
 
 
-@horsies.task(
+@perennial.task(
     'apply_promotions',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -195,7 +195,7 @@ class LoyaltyInput:
     order_id: str
 
 
-@horsies.task(
+@perennial.task(
     'compute_loyalty_points',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -248,7 +248,7 @@ class PublishInput:
     sku: str
 
 
-@horsies.task(
+@perennial.task(
     'publish_cdn',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -268,7 +268,7 @@ def publish_cdn(
     return Ok(PricePush(sku=input.sku, price_cents=_sale_price(input.sku), target='cdn'))
 
 
-@horsies.task(
+@perennial.task(
     'publish_origin',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -295,7 +295,7 @@ class CampaignInput:
     campaign_id: str
 
 
-@horsies.task(
+@perennial.task(
     'prewarm_search',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -320,7 +320,7 @@ def prewarm_search(
     )
 
 
-@horsies.task(
+@perennial.task(
     'warm_cache_edge',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -349,7 +349,7 @@ class UpdatePriceInput:
     campaign_id: str
 
 
-@horsies.task(
+@perennial.task(
     'update_price',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,

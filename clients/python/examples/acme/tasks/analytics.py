@@ -13,8 +13,8 @@ import hashlib
 import os
 from dataclasses import dataclass
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     Attempt,
     BuiltInCode,
     Err,
@@ -48,7 +48,7 @@ class SalesRollupInput:
     window: str
 
 
-@horsies.task(
+@perennial.task(
     'sales_rollup',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -80,7 +80,7 @@ class CartSweepInput:
     older_than_minutes: int
 
 
-@horsies.task(
+@perennial.task(
     'abandoned_cart_sweep',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -107,7 +107,7 @@ class RegionalRollupInput:
     region: str
 
 
-@horsies.task(
+@perennial.task(
     'regional_rollup',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -141,7 +141,7 @@ class RetentionAuditInput:
     older_than_days: int
 
 
-@horsies.task(
+@perennial.task(
     'retention_audit',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -175,7 +175,7 @@ class CatalogChunkInput:
     chunk_index: int
 
 
-@horsies.task(
+@perennial.task(
     'catalog_import_chunk',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -206,7 +206,7 @@ class ExportInput:
     export_id: str
 
 
-@horsies.task(
+@perennial.task(
     'flaky_export',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,

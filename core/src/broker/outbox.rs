@@ -3,7 +3,7 @@
 //!
 //! Two caller-transaction storage models share one closed answer model:
 //!
-//! 1. **Same database as horsies**:
+//! 1. **Same database as perennial**:
 //!    - Unkeyed sends and unkeyed send batches run inline inside the caller's
 //!      transaction via [`crate::broker::enqueue_task::apply_send_items_on_tx`]
 //!      under `SendTxPolicy::InlineCallerTransaction`. Route priorities are
@@ -12,9 +12,9 @@
 //!      and limited runs enter `state = 7, arrives_at = due_at` with no
 //!      run-limit key lock held inside the caller's transaction.
 //!    - Keyed sends (`kind = 3`) and keyed send batches (`kind = 7`) are held
-//!      in `horsies_caller_commands` (`state = 1`) after admitting their
-//!      period partition ranges (`horsies_id_range_admit`) and owing a relay
-//!      notice (`horsies_owe_notice('horsies_relay', 'command')`). The worker
+//!      in `perennial_caller_commands` (`state = 1`) after admitting their
+//!      period partition ranges (`perennial_id_range_admit`) and owing a relay
+//!      notice (`perennial_owe_notice('perennial_relay', 'command')`). The worker
 //!      relay applies them after commit.
 //!    - Unkeyed starts and unkeyed start batches run inline too
 //!      (`crate::workflow_engine::start_statement::inline`). Keyed starts
@@ -22,20 +22,20 @@
 //!      (`kind = 2`) and signal-or-start calls (`kind = 5`) are held the same
 //!      way as keyed sends (`held_workflow_calls`, `held_signal_calls`).
 //! 2. **Separate app database**:
-//!    - Every call (kinds 1 to 7) is inserted into `horsies_app_outbox` in the
+//!    - Every call (kinds 1 to 7) is inserted into `perennial_app_outbox` in the
 //!      declared schema of the app database ([`AppOutbox`]) inside the
 //!      caller's transaction, with a NOTIFY for a relay that listens, while
 //!      holding the shared advisory lock
 //!      `pg_advisory_xact_lock_shared(LOCK_NS_APP_OUTBOX_CALL, hashtext(command_id::text))`
-//!      on the **app database only** (never on the horsies database).
+//!      on the **app database only** (never on the Perennial database).
 //!    - `call_answer_outbox` resolves the call in three ordered steps without
 //!      blocking open writers:
 //!      1. Exclusive try-lock `pg_try_advisory_xact_lock(LOCK_NS_APP_OUTBOX_CALL, ...)`
 //!         on the app database; `false` -> [`CallAnswerOutcome::NotCommittedYet`].
 //!      2. Fresh `READ COMMITTED` statement on the same app-DB transaction
-//!         probing `horsies_app_outbox`; present -> [`CallAnswerOutcome::NotYetApplied`].
-//!      3. Probe `horsies_caller_commands` + `horsies_sweep_marks (record_kind = 1)`
-//!         on the horsies database -> [`CallAnswerOutcome::Applied`],
+//!         probing `perennial_app_outbox`; present -> [`CallAnswerOutcome::NotYetApplied`].
+//!      3. Probe `perennial_caller_commands` + `perennial_sweep_marks (record_kind = 1)`
+//!         on the Perennial database -> [`CallAnswerOutcome::Applied`],
 //!         [`CallAnswerOutcome::RefusedAtApply`],
 //!         [`CallAnswerOutcome::NotYetApplied`],
 //!         [`CallAnswerOutcome::OutcomeUnknowable`], or
@@ -168,15 +168,15 @@ pub(crate) use held_workflow_reruns::{
 /// ([`AppOutbox`]).
 ///
 /// This table lives strictly on separate app databases and is never part of
-/// the horsies baseline schema.
-pub const APP_OUTBOX_TABLE: &str = "horsies_app_outbox";
+/// the Perennial baseline schema.
+pub const APP_OUTBOX_TABLE: &str = "perennial_app_outbox";
 
 /// Maximum encoded byte length of a caller command or app-outbox payload
 /// (`STORED_VALUE_MAXIMUM + STORED_VALUE_WRAPPER_MARGIN`).
 pub const CALLER_COMMAND_PAYLOAD_MAXIMUM: usize =
     (STORED_VALUE_MAXIMUM as u64 + STORED_VALUE_WRAPPER_MARGIN) as usize;
 
-/// `horsies_sweep_marks.record_kind` for applied `horsies_caller_commands`.
+/// `perennial_sweep_marks.record_kind` for applied `perennial_caller_commands`.
 pub const SWEEP_MARK_CALLER_COMMANDS: i16 = 1;
 
 pub(crate) const COMMAND_PAYLOAD_VERSION: u8 = 2;
@@ -233,17 +233,17 @@ const MAX_INLINE_BATCH_ANSWER_ITEMS: usize = BATCH_ITEM_MAXIMUM;
 static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "outbox_read_clock_and_settings",
     "SELECT \
-         horsies.horsies_now() AS db_now, \
+         perennial.perennial_now() AS db_now, \
          cs.stored_value_limit \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_cluster_settings cs ON true",
+     LEFT JOIN perennial.perennial_cluster_settings cs ON true",
     &[],
 );
 
 static LOAD_TASK_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "outbox_load_retention_classes",
     "SELECT retention_class_id, family, kind \
-     FROM horsies.horsies_retention_classes \
+     FROM perennial.perennial_retention_classes \
      WHERE retention_class_id = ANY($1::smallint[])",
     &[ParameterType::Int2Array],
 );
@@ -265,10 +265,10 @@ static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// Single-statement held caller command insert on the horsies database:
+/// Single-statement held caller command insert on the Perennial database:
 /// admits any comma-separated period range IDs (`$4`, or `NULL` for
 /// forever-only calls), inserts the queued command row (`state = 1`) when all
-/// ranges are open, owes a relay doorbell notice on `horsies_relay`, and
+/// ranges are open, owes a relay doorbell notice on `perennial_relay`, and
 /// returns the inserted `command_id`, any non-open range IDs, the notice
 /// count, and the caller's `xid8` transaction ID.
 pub static HELD_CALLER_COMMAND_INSERT: TypedStatement = TypedStatement::new(
@@ -276,20 +276,20 @@ pub static HELD_CALLER_COMMAND_INSERT: TypedStatement = TypedStatement::new(
     "WITH admitted AS MATERIALIZED ( \
          SELECT CASE \
                     WHEN ($4) IS NULL OR ($4) = '' THEN ARRAY[]::integer[] \
-                    ELSE horsies.horsies_id_range_admit(string_to_array($4, ',')::integer[]) \
+                    ELSE perennial.perennial_id_range_admit(string_to_array($4, ',')::integer[]) \
                 END AS not_open \
      ), \
      inserted AS ( \
-         INSERT INTO horsies.horsies_caller_commands ( \
+         INSERT INTO perennial.perennial_caller_commands ( \
              command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail \
          ) \
-         SELECT $1, horsies.horsies_now(), NULL, $2, 1::smallint, NULL, $3, NULL \
+         SELECT $1, perennial.perennial_now(), NULL, $2, 1::smallint, NULL, $3, NULL \
          FROM admitted a \
          WHERE cardinality(a.not_open) = 0 \
          RETURNING command_id \
      ), \
      noticed AS MATERIALIZED ( \
-         SELECT horsies.horsies_owe_notice($5, $6) \
+         SELECT perennial.perennial_owe_notice($5, $6) \
          FROM inserted \
      ) \
      SELECT \
@@ -339,8 +339,8 @@ static TRY_APP_OUTBOX_CALL_LOCK: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
-static PROBE_HORSIES_CALLER_COMMAND_OUTBOX: TypedStatement = TypedStatement::new(
-    "outbox_probe_horsies_command",
+static PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX: TypedStatement = TypedStatement::new(
+    "outbox_probe_perennial_command",
     "SELECT \
          cc.command_id AS found_command_id, \
          cc.kind AS cmd_kind, \
@@ -352,17 +352,17 @@ static PROBE_HORSIES_CALLER_COMMAND_OUTBOX: TypedStatement = TypedStatement::new
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_sweep_mark \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_caller_commands cc ON cc.command_id = $1 \
-     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 1",
+     LEFT JOIN perennial.perennial_caller_commands cc ON cc.command_id = $1 \
+     LEFT JOIN perennial.perennial_sweep_marks m ON m.record_kind = 1",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
-static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
-    "outbox_probe_horsies_held_call",
+static PROBE_PERENNIAL_HELD_CALL: TypedStatement = TypedStatement::new(
+    "outbox_probe_perennial_held_call",
     concat!(
         "SELECT \
          cc.command_id AS found_command_id, \
@@ -375,7 +375,7 @@ static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_sweep_mark, \
          u.item_index, \
@@ -390,9 +390,9 @@ static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
          p.run_rows_lost_at \
      FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN horsies.horsies_caller_commands cc ON cc.command_id = $1 \
-     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 1 \
-     LEFT JOIN horsies.horsies_retention_classes rc \
+     LEFT JOIN perennial.perennial_caller_commands cc ON cc.command_id = $1 \
+     LEFT JOIN perennial.perennial_sweep_marks m ON m.record_kind = 1 \
+     LEFT JOIN perennial.perennial_retention_classes rc \
        ON rc.retention_class_id = u.retention_class_id \
      LEFT JOIN ",
         range_of_id!("u.retention_class_id", "u.task_run_id"),
@@ -425,8 +425,8 @@ static CALLER_TRANSACTION_STATUS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8],
 );
 
-static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
-    "outbox_probe_horsies_inline_call",
+static PROBE_PERENNIAL_INLINE_CALL: TypedStatement = TypedStatement::new(
+    "outbox_probe_perennial_inline_call",
     concat!(
         "SELECT \
          (t.id IS NOT NULL) AS found, \
@@ -444,10 +444,10 @@ static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
          p.run_rows_lost_at \
      FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
           AS u(item_index, retention_class_id, task_run_id) \
-     LEFT JOIN horsies.horsies_task_runs t \
+     LEFT JOIN perennial.perennial_task_runs t \
        ON t.retention_class_id = $1 \
       AND t.id = $2 \
-     LEFT JOIN horsies.horsies_retention_classes rc \
+     LEFT JOIN perennial.perennial_retention_classes rc \
        ON rc.retention_class_id = u.retention_class_id \
      LEFT JOIN ",
         range_of_id!("u.retention_class_id", "u.task_run_id"),
@@ -465,7 +465,7 @@ static PROBE_HORSIES_INLINE_CALL: TypedStatement = TypedStatement::new(
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "outbox_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
@@ -473,8 +473,8 @@ static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
 // Closed domain enums
 // ---------------------------------------------------------------------------
 
-/// Closed command kind stored in `horsies_caller_commands.kind` and
-/// `horsies_app_outbox.kind` (`1..=8`).
+/// Closed command kind stored in `perennial_caller_commands.kind` and
+/// `perennial_app_outbox.kind` (`1..=8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallerCommandKind {
     WorkflowStart,
@@ -708,7 +708,7 @@ impl DeferredVerb {
     }
 }
 
-/// Closed answer code stored in `horsies_caller_commands.answer` when `state = 2`.
+/// Closed answer code stored in `perennial_caller_commands.answer` when `state = 2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallerCommandAnswerCode {
     /// Command applied and created its run(s).
@@ -834,7 +834,7 @@ pub enum AppliedCommandOutcome {
     },
 }
 
-/// Durable apply-time refusal stored in `horsies_caller_commands` (`state = 2`,
+/// Durable apply-time refusal stored in `perennial_caller_commands` (`state = 2`,
 /// `answer = 3`). Contains only closed codes, IDs, and timestamps — never user
 /// values.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -997,7 +997,7 @@ pub enum OutcomeUnknowableReason {
     CallerTransactionCommittedRecordAbsent { transaction: CallerTransactionId },
 }
 
-/// Complete state-machine result returned by [`call_answer_horsies`] and
+/// Complete state-machine result returned by [`call_answer_perennial`] and
 /// [`call_answer_outbox`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallAnswerOutcome {
@@ -1254,7 +1254,7 @@ impl WorkflowDefinition {
 ///
 /// The client states the definition on its request from its typed definition.
 /// The core stores it as given and does not read the registry when it holds a
-/// call, so a held call never depends on the horsies database.
+/// call, so a held call never depends on the Perennial database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunDefinition {
     /// The runs of the task `task_name`.
@@ -1269,11 +1269,11 @@ pub enum RunDefinition {
     /// the caller's request holds no definition of the target.
     SignalTarget,
     /// A task run that the caller named by id alone in a rerun. The relay
-    /// locates it on the horsies database when it applies the row.
+    /// locates it on the Perennial database when it applies the row.
     TaskById,
     /// A workflow run that the caller named by id alone in a rerun. `form`
     /// comes from the caller's ref type; the relay locates the run on the
-    /// horsies database when it applies the row.
+    /// Perennial database when it applies the row.
     WorkflowById { form: WorkflowForm },
 }
 
@@ -1531,7 +1531,7 @@ impl DeferredCallRecord {
     }
 
     /// The `(run id, retention class)` pairs of the entries, for a call that
-    /// is stored on the horsies database. Every run of such a call is in a
+    /// is stored on the Perennial database. Every run of such a call is in a
     /// class: only the outbox of a separate app database holds a target that
     /// the call did not find.
     ///
@@ -1548,7 +1548,7 @@ impl DeferredCallRecord {
                 DeferredRunEntry::NotYetFound { call_id } => {
                     Err(OutboxError::CorruptCommandRecord {
                         reason: format!(
-                            "a call stored on the horsies database names the target of call \
+                            "a call stored on the Perennial database names the target of call \
                              {call_id} as not yet found"
                         ),
                     })
@@ -1581,7 +1581,7 @@ pub enum CallerSendOutcome {
         call: DeferredCallRecord,
         notice_routes: Vec<i32>,
     },
-    /// Keyed send held in `horsies_caller_commands` (`state = 1`) for relay
+    /// Keyed send held in `perennial_caller_commands` (`state = 1`) for relay
     /// application after commit.
     Deferred {
         call: DeferredCallRecord,
@@ -1610,7 +1610,7 @@ pub enum CallerBatchOutcome {
         call: DeferredCallRecord,
         notice_routes: Vec<i32>,
     },
-    /// Keyed batch held in `horsies_caller_commands` (`state = 1`) for relay
+    /// Keyed batch held in `perennial_caller_commands` (`state = 1`) for relay
     /// application after commit.
     Deferred {
         call: DeferredCallRecord,
@@ -1639,8 +1639,8 @@ pub struct TaskRerunCommandPayload {
     pub send: PreparedTaskSend,
 }
 
-/// Decoded payload from `horsies_caller_commands.payload` or
-/// `horsies_app_outbox.payload`.
+/// Decoded payload from `perennial_caller_commands.payload` or
+/// `perennial_app_outbox.payload`.
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DecodedCallerCommand {
@@ -1678,17 +1678,17 @@ pub enum OutboxError {
         actual_bytes: usize,
         limit_bytes: usize,
     },
-    #[error("separate app database points to the horsies database itself (installation {installation_id})")]
-    SeparateDatabaseIsHorsiesDatabase { installation_id: InstallationId },
-    #[error("separate app database is missing table horsies_app_outbox")]
+    #[error("separate app database points to the Perennial database itself (installation {installation_id})")]
+    SeparateDatabaseIsEngineDatabase { installation_id: InstallationId },
+    #[error("separate app database is missing table perennial_app_outbox")]
     AppOutboxTableMissing,
     #[error("{detail}")]
     AppOutboxSchemaOld { detail: String },
     #[error(
-        "the outbox table {schema}.horsies_app_outbox belongs to the horsies installation {owner}, \
+        "the outbox table {schema}.perennial_app_outbox belongs to the Perennial installation {owner}, \
          and this is the installation {own}: a second service that shares the app database takes \
          another schema for its outbox. After a reset of the installation id, delete the row of \
-         {schema}.horsies_app_outbox_owner"
+         {schema}.perennial_app_outbox_owner"
     )]
     OutboxOfAnotherInstallation {
         /// The schema of the outbox, quoted.
@@ -1727,23 +1727,23 @@ pub(crate) enum InstallationComparison {
     Distinct,
     /// At least one database records no installation id.
     NotRecorded,
-    /// Both databases record the same installation id: one horsies installation.
+    /// Both databases record the same installation id: one Perennial installation.
     Same { installation_id: InstallationId },
 }
 
-/// Compares the installation ids of the horsies database and a separate app
+/// Compares the installation ids of the Perennial database and a separate app
 /// database, with no URL comparison. Reads only.
 ///
 /// Errors: [`InstallationQueryFailure`] for a failed read of either database.
 pub(crate) async fn compare_installations(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     app_pool: &CorePool,
 ) -> Result<InstallationComparison, InstallationQueryFailure> {
-    let horsies_install = read_installation_on(horsies_pool).await?;
+    let perennial_install = read_installation_on(perennial_pool).await?;
     let app_install = read_installation_on(app_pool).await?;
-    match (horsies_install, app_install) {
-        (RecordedInstallation::Recorded(horsies_id), RecordedInstallation::Recorded(app_id))
-            if horsies_id == app_id =>
+    match (perennial_install, app_install) {
+        (RecordedInstallation::Recorded(perennial_id), RecordedInstallation::Recorded(app_id))
+            if perennial_id == app_id =>
         {
             Ok(InstallationComparison::Same {
                 installation_id: app_id,
@@ -1763,13 +1763,13 @@ pub(crate) async fn compare_installations(
 /// worker boot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AppDatabaseInstallationOutcome {
-    /// The app database records a different installation id from the horsies database.
+    /// The app database records a different installation id from the Perennial database.
     Distinct,
     /// One of the two databases records no installation id: no contradiction.
     NotRecorded,
     /// The app database could not be read. The boot goes on.
     Unreachable { cause: String },
-    /// The app database records the same installation id as the horsies database.
+    /// The app database records the same installation id as the Perennial database.
     Same { installation_id: InstallationId },
     /// The outbox table of the app database belongs to another installation;
     /// `detail` names both.
@@ -1813,7 +1813,7 @@ static OUTBOX_TABLE_IS_PRESENT: TypedStatement = TypedStatement::new(
     "SELECT EXISTS ( \
          SELECT 1 FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = $1::text AND c.relname = 'horsies_app_outbox' \
+         WHERE n.nspname = $1::text AND c.relname = 'perennial_app_outbox' \
      ) AS present",
     &[ParameterType::Text],
 );
@@ -1835,7 +1835,7 @@ pub(crate) enum OutboxTableBefore {
 /// `CREATE` on the database cannot run `CREATE SCHEMA IF NOT EXISTS` even
 /// for a schema that exists).
 ///
-/// Never call this on the horsies database itself; pair with
+/// Never call this on the Perennial database itself; pair with
 /// [`verify_separate_app_database`] when installing on a configured separate
 /// app database.
 ///
@@ -1924,10 +1924,10 @@ fn outbox_schema_statement() -> TypedStatement {
                    AND NOT a.attisdropped) AS columns, \
                 (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
                  WHERE c.conrelid = to_regclass($1::text) \
-                   AND c.conname = 'horsies_app_outbox_kind_known') AS kind_check, \
+                   AND c.conname = 'perennial_app_outbox_kind_known') AS kind_check, \
                 (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
                  WHERE c.conrelid = to_regclass($1::text) \
-                   AND c.conname = 'horsies_app_outbox_payload_length') AS payload_check, \
+                   AND c.conname = 'perennial_app_outbox_payload_length') AS payload_check, \
                 (SELECT string_agg(a.attname, ',' ORDER BY a.attnum) FROM pg_attribute a \
                  WHERE a.attrelid = to_regclass($2::text) AND a.attnum > 0 \
                    AND NOT a.attisdropped) AS owner_columns"
@@ -1952,7 +1952,7 @@ pub(crate) fn outbox_schema_difference(facts: &OutboxSchemaFacts) -> Option<Stri
             facts.payload_check.as_deref(),
         ),
         (
-            "columns of horsies_app_outbox_owner",
+            "columns of perennial_app_outbox_owner",
             OUTBOX_OWNER_COLUMNS,
             facts.owner_columns.as_deref(),
         ),
@@ -2027,12 +2027,12 @@ pub(crate) enum OutboxInstallState {
 
 /// Installs the outbox table and its queue index on `app_pool`, or reports
 /// that they were already current. The databases must be distinct (not the
-/// same horsies installation). A missing schema is left to the server: the
+/// same perennial installation). A missing schema is left to the server: the
 /// install does not create it. An existing table that is not this build's
 /// table is refused without a write, and the detail says what to do. The outbox
-/// then belongs to the installation of `horsies_pool` ([`take_outbox`]).
+/// then belongs to the installation of `perennial_pool` ([`take_outbox`]).
 ///
-/// Errors: [`OutboxError::SeparateDatabaseIsHorsiesDatabase`] for one
+/// Errors: [`OutboxError::SeparateDatabaseIsEngineDatabase`] for one
 /// installation id on both databases, [`OutboxError::AppOutboxSchemaOld`] for
 /// an existing table that is not this build's table,
 /// [`OutboxError::OutboxOfAnotherInstallation`] for a table that another
@@ -2040,19 +2040,19 @@ pub(crate) enum OutboxInstallState {
 /// [`OutboxError::Broker`] or [`OutboxError::Installation`] for a failed read
 /// or write (nothing committed).
 pub(crate) async fn install_app_outbox(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     app_pool: &CorePool,
     outbox: &AppOutbox,
     log: StatementLog,
 ) -> Result<OutboxInstallState, OutboxError> {
     if let InstallationComparison::Same { installation_id } =
-        compare_installations(horsies_pool, app_pool).await?
+        compare_installations(perennial_pool, app_pool).await?
     {
-        return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase { installation_id });
+        return Err(OutboxError::SeparateDatabaseIsEngineDatabase { installation_id });
     }
     let state = create_or_check_outbox(app_pool, outbox, log).await?;
     let owner = read_outbox_owner(app_pool, outbox, log).await?;
-    take_outbox(horsies_pool, app_pool, outbox, owner, log).await?;
+    take_outbox(perennial_pool, app_pool, outbox, owner, log).await?;
     Ok(state)
 }
 
@@ -2087,24 +2087,24 @@ async fn create_or_check_outbox(
     }
 }
 
-/// Verifies that `app_pool` is a distinct database from `horsies_pool` (not
-/// the same horsies installation), that the table of `outbox` is installed in
+/// Verifies that `app_pool` is a distinct database from `perennial_pool` (not
+/// the same perennial installation), that the table of `outbox` is installed in
 /// its schema, and that it belongs to no other installation
 /// ([`verify_outbox_owner`]). Reads only.
 pub(crate) async fn verify_separate_app_database(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     app_pool: &CorePool,
     outbox: &AppOutbox,
     log: StatementLog,
 ) -> Result<(), OutboxError> {
     if let InstallationComparison::Same { installation_id } =
-        compare_installations(horsies_pool, app_pool).await?
+        compare_installations(perennial_pool, app_pool).await?
     {
-        return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase { installation_id });
+        return Err(OutboxError::SeparateDatabaseIsEngineDatabase { installation_id });
     }
 
     match app_outbox_table_exists(app_pool, outbox, log).await? {
-        true => verify_outbox_owner(horsies_pool, app_pool, outbox, log).await,
+        true => verify_outbox_owner(perennial_pool, app_pool, outbox, log).await,
         false => Err(OutboxError::AppOutboxTableMissing),
     }
 }
@@ -3029,8 +3029,8 @@ pub(crate) fn refused_range_ids(not_open: Option<&str>) -> Result<Vec<i32>, Outb
 }
 
 /// Builds the single `CallerStatement` that admits any period ranges, inserts a
-/// held command (`state = 1`) into `horsies_caller_commands`, and owes a relay
-/// notice on the horsies database.
+/// held command (`state = 1`) into `perennial_caller_commands`, and owes a relay
+/// notice on the Perennial database.
 pub fn held_caller_command_statement(
     command_id: Uuid,
     kind: CallerCommandKind,
@@ -3153,7 +3153,7 @@ async fn insert_into_app_outbox(
 // ---------------------------------------------------------------------------
 
 /// Resolves the outcome of a same-database caller-transaction call (either
-/// inline or held in `horsies_caller_commands`).
+/// inline or held in `perennial_caller_commands`).
 ///
 /// With no committed record, a held call that names its caller transaction is
 /// answered by the status of that transaction. An open transaction goes on with
@@ -3165,15 +3165,15 @@ async fn insert_into_app_outbox(
 /// 1. Any period partition range in state `3` (detaching), `4` (dropped), `5`
 ///    (pinned), or closed with `purged_at IS NOT NULL` ->
 ///    [`CallAnswerOutcome::OutcomeUnknowable`].
-/// 2. For held calls only: `horsies_uuid_time(command_id) - MAX_CLIENT_CLOCK_SKEW_SECS`
-///    older than `horsies_sweep_marks.deleted_below` (`record_kind = 1`) ->
+/// 2. For held calls only: `perennial_uuid_time(command_id) - MAX_CLIENT_CLOCK_SKEW_SECS`
+///    older than `perennial_sweep_marks.deleted_below` (`record_kind = 1`) ->
 ///    [`CallAnswerOutcome::OutcomeUnknowable`].
 /// 3. Any period partition range in state `2` (closed) with `purged_at IS NULL`
 ///    -> [`CallAnswerOutcome::NotCommitted`].
 /// 4. Otherwise (open period range or forever-only retention class) ->
 ///    [`CallAnswerOutcome::NotCommittedYet`].
-pub(crate) async fn call_answer_horsies(
-    horsies_pool: &CorePool,
+pub(crate) async fn call_answer_perennial(
+    perennial_pool: &CorePool,
     log: StatementLog,
     expected_database: &AppDatabaseName,
     call: &DeferredCallRecord,
@@ -3192,7 +3192,7 @@ pub(crate) async fn call_answer_horsies(
 
     match (call.storage, call.verb.kind()) {
         (DeferredCallStorage::SameDbInline, CallerCommandKind::WorkflowRerun) => {
-            held_workflow_reruns::call_answer_inline_workflow_rerun(horsies_pool, log, call).await
+            held_workflow_reruns::call_answer_inline_workflow_rerun(perennial_pool, log, call).await
         }
         (
             DeferredCallStorage::SameDbInline,
@@ -3203,9 +3203,9 @@ pub(crate) async fn call_answer_horsies(
             | CallerCommandKind::SignalOrStart
             | CallerCommandKind::WorkflowStartBatch
             | CallerCommandKind::TaskSendBatch,
-        ) => call_answer_horsies_inline(horsies_pool, log, call).await,
+        ) => call_answer_perennial_inline(perennial_pool, log, call).await,
         (DeferredCallStorage::SameDbHeld, _) => {
-            call_answer_horsies_held(horsies_pool, log, call).await
+            call_answer_perennial_held(perennial_pool, log, call).await
         }
         (DeferredCallStorage::SeparateAppOutbox, _) => Err(OutboxError::CallStorageMismatch {
             expected: DeferredCallStorage::SameDbHeld,
@@ -3214,8 +3214,8 @@ pub(crate) async fn call_answer_horsies(
     }
 }
 
-async fn call_answer_horsies_inline(
-    horsies_pool: &CorePool,
+async fn call_answer_perennial_inline(
+    perennial_pool: &CorePool,
     log: StatementLog,
     call: &DeferredCallRecord,
 ) -> Result<CallAnswerOutcome, OutboxError> {
@@ -3225,12 +3225,12 @@ async fn call_answer_horsies_inline(
     let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
     let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
 
-    let deadline = horsies_pool.caller_work_deadline();
-    let mut conn = checkout_batch(horsies_pool, &PROBE_HORSIES_INLINE_CALL, deadline).await?;
+    let deadline = perennial_pool.caller_work_deadline();
+    let mut conn = checkout_batch(perennial_pool, &PROBE_PERENNIAL_INLINE_CALL, deadline).await?;
     let rows = query_on(
         &mut conn,
         log,
-        &PROBE_HORSIES_INLINE_CALL
+        &PROBE_PERENNIAL_INLINE_CALL
             .bind()
             .value(&first_class_id)
             .value(&first_run_id)
@@ -3245,14 +3245,14 @@ async fn call_answer_horsies_inline(
 
     let Some(first_row) = rows.first() else {
         return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-            statement: PROBE_HORSIES_INLINE_CALL.name(),
+            statement: PROBE_PERENNIAL_INLINE_CALL.name(),
             reason: "inline call probe returned zero rows".to_owned(),
         })
         .into());
     };
 
     let found: bool =
-        column(first_row, &PROBE_HORSIES_INLINE_CALL, "found").map_err(BrokerError::from)?;
+        column(first_row, &PROBE_PERENNIAL_INLINE_CALL, "found").map_err(BrokerError::from)?;
     if found {
         wait_for_replication_on(&mut conn, log, deadline).await?;
         let outcome = match call.verb.kind() {
@@ -3262,13 +3262,13 @@ async fn call_answer_horsies_inline(
             CallerCommandKind::TaskRerun => {
                 let source_task_run_id: Option<Uuid> = column(
                     first_row,
-                    &PROBE_HORSIES_INLINE_CALL,
+                    &PROBE_PERENNIAL_INLINE_CALL,
                     "rerun_of_task_run_id",
                 )
                 .map_err(BrokerError::from)?;
                 let rerun_root_task_run_id: Option<Uuid> = column(
                     first_row,
-                    &PROBE_HORSIES_INLINE_CALL,
+                    &PROBE_PERENNIAL_INLINE_CALL,
                     "rerun_root_task_run_id",
                 )
                 .map_err(BrokerError::from)?;
@@ -3323,7 +3323,7 @@ async fn call_answer_horsies_inline(
         &mut conn,
         log,
         &rows,
-        &PROBE_HORSIES_INLINE_CALL,
+        &PROBE_PERENNIAL_INLINE_CALL,
         RecordOfCall::RunRow,
         None,
         deadline,
@@ -3349,7 +3349,7 @@ async fn probe_held_call(
     let rows = query_on(
         conn,
         log,
-        &PROBE_HORSIES_HELD_CALL
+        &PROBE_PERENNIAL_HELD_CALL
             .bind()
             .value(&call.command_id)
             .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
@@ -3368,7 +3368,7 @@ async fn probe_held_call(
 fn first_probe_row(rows: &[tokio_postgres::Row]) -> Result<&tokio_postgres::Row, OutboxError> {
     rows.first().ok_or_else(|| {
         BrokerError::RowDecode(RowDecodeError::Shape {
-            statement: PROBE_HORSIES_HELD_CALL.name(),
+            statement: PROBE_PERENNIAL_HELD_CALL.name(),
             reason: "held call probe returned zero rows".to_owned(),
         })
         .into()
@@ -3387,19 +3387,19 @@ async fn answer_of_command_row(
     first_row: &tokio_postgres::Row,
     deadline: WorkDeadline,
 ) -> Result<Option<CallAnswerOutcome>, OutboxError> {
-    let found_id: Option<Uuid> = column(first_row, &PROBE_HORSIES_HELD_CALL, "found_command_id")
+    let found_id: Option<Uuid> = column(first_row, &PROBE_PERENNIAL_HELD_CALL, "found_command_id")
         .map_err(BrokerError::from)?;
     if found_id.is_none() {
         return Ok(None);
     }
     let cmd_kind_raw: Option<i16> =
-        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_kind").map_err(BrokerError::from)?;
+        column(first_row, &PROBE_PERENNIAL_HELD_CALL, "cmd_kind").map_err(BrokerError::from)?;
     let cmd_state: Option<i16> =
-        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_state").map_err(BrokerError::from)?;
+        column(first_row, &PROBE_PERENNIAL_HELD_CALL, "cmd_state").map_err(BrokerError::from)?;
     let cmd_answer: Option<i16> =
-        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer").map_err(BrokerError::from)?;
+        column(first_row, &PROBE_PERENNIAL_HELD_CALL, "cmd_answer").map_err(BrokerError::from)?;
     let cmd_detail: Option<Vec<u8>> =
-        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer_detail")
+        column(first_row, &PROBE_PERENNIAL_HELD_CALL, "cmd_answer_detail")
             .map_err(BrokerError::from)?;
 
     let stored_kind = cmd_kind_raw
@@ -3437,7 +3437,7 @@ async fn answer_of_command_row(
 ///
 /// Errors: a column that does not decode.
 fn sweep_loss_of(first_row: &tokio_postgres::Row) -> Result<Option<DateTime<Utc>>, OutboxError> {
-    let statement = &PROBE_HORSIES_HELD_CALL;
+    let statement = &PROBE_PERENNIAL_HELD_CALL;
     let lost_to_sweep: bool =
         column(first_row, statement, "lost_to_sweep_mark").map_err(BrokerError::from)?;
     if !lost_to_sweep {
@@ -3479,13 +3479,13 @@ async fn answer_after_the_commit(
     })
 }
 
-async fn call_answer_horsies_held(
-    horsies_pool: &CorePool,
+async fn call_answer_perennial_held(
+    perennial_pool: &CorePool,
     log: StatementLog,
     call: &DeferredCallRecord,
 ) -> Result<CallAnswerOutcome, OutboxError> {
-    let deadline = horsies_pool.caller_work_deadline();
-    let mut conn = checkout_batch(horsies_pool, &PROBE_HORSIES_HELD_CALL, deadline).await?;
+    let deadline = perennial_pool.caller_work_deadline();
+    let mut conn = checkout_batch(perennial_pool, &PROBE_PERENNIAL_HELD_CALL, deadline).await?;
     let rows = probe_held_call(&mut conn, log, call, deadline).await?;
     let first_row = first_probe_row(&rows)?;
     if let Some(answer) = answer_of_command_row(&mut conn, log, call, first_row, deadline).await? {
@@ -3511,7 +3511,7 @@ async fn call_answer_horsies_held(
                     &mut conn,
                     log,
                     &rows,
-                    &PROBE_HORSIES_HELD_CALL,
+                    &PROBE_PERENNIAL_HELD_CALL,
                     RecordOfCall::CommandRow,
                     sweep_loss,
                     deadline,
@@ -3526,7 +3526,7 @@ async fn call_answer_horsies_held(
         &mut conn,
         log,
         &rows,
-        &PROBE_HORSIES_HELD_CALL,
+        &PROBE_PERENNIAL_HELD_CALL,
         RecordOfCall::CommandRow,
         sweep_loss,
         deadline,
@@ -3609,7 +3609,7 @@ async fn caller_transaction_status(
 static FIRST_MISSING_RUN_LEAF: TypedStatement = TypedStatement::new(
     "outbox_first_missing_run_leaf",
     "SELECT u.leaf FROM unnest($1::text[]) AS u(leaf) \
-     WHERE to_regclass('horsies.' || u.leaf) IS NULL \
+     WHERE to_regclass('perennial.' || u.leaf) IS NULL \
      ORDER BY u.leaf LIMIT 1",
     &[ParameterType::TextArray],
 );
@@ -3666,7 +3666,7 @@ enum RecordOfCall {
     /// The row of its run, written in the caller's transaction: it is gone with the
     /// partition of the run.
     RunRow,
-    /// Its row in `horsies_caller_commands`, which no partition holds.
+    /// Its row in `perennial_caller_commands`, which no partition holds.
     CommandRow,
 }
 
@@ -3768,11 +3768,11 @@ async fn classify_absent_partition_ranges(
 ///    transaction probing the table of `outbox` (taking its snapshot strictly
 ///    after acquiring the exclusive lock); row present ->
 ///    [`CallAnswerOutcome::NotYetApplied`].
-/// 3. Probe `horsies_caller_commands` + `horsies_sweep_marks (record_kind = 1)`
-///    on `horsies_pool`; wait for replication when returning a committed
+/// 3. Probe `perennial_caller_commands` + `perennial_sweep_marks (record_kind = 1)`
+///    on `perennial_pool`; wait for replication when returning a committed
 ///    `Applied` / `RefusedAtApply` answer.
 pub(crate) async fn call_answer_outbox(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     app_pool: &CorePool,
     log: StatementLog,
     outbox: &AppOutbox,
@@ -3869,48 +3869,48 @@ pub(crate) async fn call_answer_outbox(
         return Ok(CallAnswerOutcome::NotYetApplied);
     }
 
-    // Step 3: probe horsies_caller_commands + horsies_sweep_marks (record_kind = 1)
-    // on the horsies database.
-    let horsies_deadline = horsies_pool.caller_work_deadline();
-    let mut horsies_conn = checkout_batch(
-        horsies_pool,
-        &PROBE_HORSIES_CALLER_COMMAND_OUTBOX,
-        horsies_deadline,
+    // Step 3: probe perennial_caller_commands + perennial_sweep_marks (record_kind = 1)
+    // on the Perennial database.
+    let perennial_deadline = perennial_pool.caller_work_deadline();
+    let mut perennial_conn = checkout_batch(
+        perennial_pool,
+        &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX,
+        perennial_deadline,
     )
     .await?;
     let rows = query_on(
-        &mut horsies_conn,
+        &mut perennial_conn,
         log,
-        &PROBE_HORSIES_CALLER_COMMAND_OUTBOX
+        &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX
             .bind()
             .value(&call.command_id)
             .value(&MAX_CLIENT_CLOCK_SKEW_SECS)
             .finish(),
-        horsies_deadline,
+        perennial_deadline,
     )
     .await
     .map_err(BrokerError::from)?;
-    let row = one_row(rows, &PROBE_HORSIES_CALLER_COMMAND_OUTBOX).map_err(BrokerError::from)?;
+    let row = one_row(rows, &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX).map_err(BrokerError::from)?;
 
     let found_id: Option<Uuid> = column(
         &row,
-        &PROBE_HORSIES_CALLER_COMMAND_OUTBOX,
+        &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX,
         "found_command_id",
     )
     .map_err(BrokerError::from)?;
     if found_id.is_some() {
         let cmd_kind_raw: Option<i16> =
-            column(&row, &PROBE_HORSIES_CALLER_COMMAND_OUTBOX, "cmd_kind")
+            column(&row, &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX, "cmd_kind")
                 .map_err(BrokerError::from)?;
         let cmd_state: Option<i16> =
-            column(&row, &PROBE_HORSIES_CALLER_COMMAND_OUTBOX, "cmd_state")
+            column(&row, &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX, "cmd_state")
                 .map_err(BrokerError::from)?;
         let cmd_answer: Option<i16> =
-            column(&row, &PROBE_HORSIES_CALLER_COMMAND_OUTBOX, "cmd_answer")
+            column(&row, &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX, "cmd_answer")
                 .map_err(BrokerError::from)?;
         let cmd_detail: Option<Vec<u8>> = column(
             &row,
-            &PROBE_HORSIES_CALLER_COMMAND_OUTBOX,
+            &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX,
             "cmd_answer_detail",
         )
         .map_err(BrokerError::from)?;
@@ -3932,7 +3932,7 @@ pub(crate) async fn call_answer_outbox(
         return match cmd_state {
             Some(1) => Ok(CallAnswerOutcome::NotYetApplied),
             Some(2) => {
-                wait_for_replication_on(&mut horsies_conn, log, horsies_deadline).await?;
+                wait_for_replication_on(&mut perennial_conn, log, perennial_deadline).await?;
                 let answer_code = cmd_answer.ok_or_else(|| OutboxError::CorruptCommandRecord {
                     reason: "state-2 caller command missing answer code".to_owned(),
                 })?;
@@ -3946,18 +3946,21 @@ pub(crate) async fn call_answer_outbox(
 
     let lost_to_sweep: bool = column(
         &row,
-        &PROBE_HORSIES_CALLER_COMMAND_OUTBOX,
+        &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX,
         "lost_to_sweep_mark",
     )
     .map_err(BrokerError::from)?;
     if lost_to_sweep {
-        let deleted_below: Option<DateTime<Utc>> =
-            column(&row, &PROBE_HORSIES_CALLER_COMMAND_OUTBOX, "deleted_below")
-                .map_err(BrokerError::from)?;
+        let deleted_below: Option<DateTime<Utc>> = column(
+            &row,
+            &PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX,
+            "deleted_below",
+        )
+        .map_err(BrokerError::from)?;
         return Ok(CallAnswerOutcome::OutcomeUnknowable(
             OutcomeUnknowableReason::SweptPastMark {
                 deleted_below: required_column(
-                    PROBE_HORSIES_CALLER_COMMAND_OUTBOX.name(),
+                    PROBE_PERENNIAL_CALLER_COMMAND_OUTBOX.name(),
                     "deleted_below",
                     deleted_below,
                 )
@@ -4413,7 +4416,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_on_the_horsies_database_with_a_target_not_yet_found_is_a_corrupt_record() {
+    fn a_call_on_the_perennial_database_with_a_target_not_yet_found_is_a_corrupt_record() {
         let located = record_with_entries(vec![DeferredRunEntry::in_class(Uuid::from_u128(9), 4)]);
         assert_eq!(
             located.located_entries().expect("a class for each entry"),
@@ -4589,7 +4592,9 @@ mod tests {
         .expect("build app_outbox_insert_statement");
         assert!(outbox_stmt.sql().contains("pg_advisory_xact_lock_shared"));
         assert!(outbox_stmt.sql().contains("($2::uuid)::text"));
-        assert!(outbox_stmt.sql().contains("\"public\".horsies_app_outbox"));
+        assert!(outbox_stmt
+            .sql()
+            .contains("\"public\".perennial_app_outbox"));
         assert!(outbox_stmt.named_sql().contains("CAST(:p2 AS uuid)"));
         assert_eq!(outbox_stmt.parameters().len(), 4);
         let listening = AppOutbox::new(
@@ -4600,7 +4605,7 @@ mod tests {
         let notifying =
             app_outbox_insert_statement(&listening, cmd_id, CallerCommandKind::TaskSend, vec![1])
                 .expect("build the notifying insert");
-        assert!(notifying.sql().contains("\"app box\".horsies_app_outbox"));
+        assert!(notifying.sql().contains("\"app box\".perennial_app_outbox"));
         assert!(notifying.sql().contains("pg_notify($5::text, $6::text)"));
         assert_eq!(
             notifying.parameters()[4..],
@@ -4617,8 +4622,8 @@ mod tests {
             &[12, 5, 12],
         )
         .expect("build held_caller_command_statement");
-        assert!(held_stmt.sql().contains("horsies_id_range_admit"));
-        assert!(held_stmt.sql().contains("horsies_owe_notice"));
+        assert!(held_stmt.sql().contains("perennial_id_range_admit"));
+        assert!(held_stmt.sql().contains("perennial_owe_notice"));
         assert_eq!(
             held_stmt.parameters()[3],
             StatementValue::Text("5,12".to_owned())
@@ -4684,7 +4689,7 @@ mod tests {
 
         // Before commit, another session sees NotCommittedYet (period range open).
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_commit)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call_commit)
                 .await
                 .expect("call_answer before commit"),
             CallAnswerOutcome::NotCommittedYet
@@ -4692,7 +4697,7 @@ mod tests {
 
         tx.commit(deadline).await.expect("commit");
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_commit)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call_commit)
                 .await
                 .expect("call_answer after commit"),
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskSent {
@@ -4700,9 +4705,9 @@ mod tests {
             })
         );
 
-        // Zero rows in horsies_caller_commands for inline send.
+        // Zero rows in perennial_caller_commands for inline send.
         let cc_count: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            "SELECT count(*) FROM perennial.perennial_caller_commands WHERE command_id = $1",
         )
         .bind(id_commit)
         .fetch_one(&fx.pool)
@@ -4752,7 +4757,7 @@ mod tests {
         tx2.rollback(deadline).await;
 
         let leaked_runs: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
+            "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = ANY($1::uuid[])",
         )
         .bind(vec![
             prepared_batch.items[0].task_run_id,
@@ -4793,7 +4798,7 @@ mod tests {
         .await
         .expect("fill refuse_whole place");
 
-        // Second session locks the horsies_run_limit_keys row AND the
+        // Second session locks the perennial_run_limit_keys row AND the
         // LOCK_NS_LIMIT_KEY advisory lock exclusively, simulating an active
         // engine transaction on that limit key.
         let lock_holder = crate::test_support::connect(fx.pool.url()).await;
@@ -4801,19 +4806,19 @@ mod tests {
         let limit_id = fx.ids.run_limits["refuse_whole"];
         lock_holder
             .query_one(
-                "SELECT pg_advisory_xact_lock(1213354828, horsies.horsies_run_limit_lock_key($1, $2))",
+                "SELECT pg_advisory_xact_lock(1213354828, perennial.perennial_run_limit_lock_key($1, $2))",
                 &[&limit_id, &whole_key],
             )
             .await
             .expect("hold limit key advisory lock");
         let _ = lock_holder
             .query_one(
-                "SELECT run_limit_id FROM horsies.horsies_run_limit_keys \
+                "SELECT run_limit_id FROM perennial.perennial_run_limit_keys \
                  WHERE run_limit_id = $1 AND key_digest = $2 FOR UPDATE",
                 &[&limit_id, &whole_key],
             )
             .await
-            .expect("hold FOR UPDATE on horsies_run_limit_keys");
+            .expect("hold FOR UPDATE on perennial_run_limit_keys");
 
         // Now run an inline limited send inside a caller transaction on a
         // separate connection: it MUST succeed without blocking and write
@@ -4880,7 +4885,7 @@ mod tests {
 
         // Verify queue row is in state = 7 with arrives_at = due_at.
         let row = sql::query(
-            "SELECT state, due_at, arrives_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, due_at, arrives_at FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(inline_id)
         .fetch_one(&fx.pool)
@@ -4900,7 +4905,7 @@ mod tests {
         assert_eq!(arrival.refused_ended, 1);
 
         let ended_by: i16 = sql::query_scalar(
-            "SELECT ended_by FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT ended_by FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
         )
         .bind(inline_id)
         .fetch_one(&fx.pool)
@@ -4962,7 +4967,7 @@ mod tests {
             "open caller tx holding shared id-range lock must prevent range close"
         );
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call)
                 .await
                 .expect("call_answer while open"),
             CallAnswerOutcome::NotCommittedYet
@@ -4972,7 +4977,7 @@ mod tests {
         // reads NotCommitted at once, while the id range is still open.
         tx.rollback(deadline).await;
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call)
                 .await
                 .expect("call_answer after rollback"),
             CallAnswerOutcome::NotCommitted
@@ -4983,7 +4988,7 @@ mod tests {
                 .expect("close pass after rollback");
         assert!(close_after_rollback.closed_count() >= 1);
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call)
                 .await
                 .expect("call_answer after range closed"),
             CallAnswerOutcome::NotCommitted
@@ -5000,7 +5005,7 @@ mod tests {
             .iter()
             .any(|o| matches!(o, RangeDropOutcome::Dropped { .. })));
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call)
                 .await
                 .expect("call_answer after drop"),
             CallAnswerOutcome::NotCommitted
@@ -5053,14 +5058,14 @@ mod tests {
         // must not hide the aborted caller transaction.
         let future_mark = now + ChronoDuration::hours(2);
         let _ = sql::query(
-            "UPDATE horsies.horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1",
+            "UPDATE perennial.perennial_sweep_marks SET deleted_below = $1 WHERE record_kind = 1",
         )
         .bind(future_mark)
         .execute(&fx.pool)
         .await
         .expect("raise caller command sweep mark");
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call)
                 .await
                 .expect("call_answer of rolled back call past sweep mark"),
             CallAnswerOutcome::NotCommitted
@@ -5080,7 +5085,7 @@ mod tests {
                 task_name: "plain_task".to_owned(),
             },
         };
-        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &old_call)
+        let answer = call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &old_call)
             .await
             .expect("call_answer of old transaction id");
         match answer {
@@ -5111,7 +5116,7 @@ mod tests {
             },
         };
 
-        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call).await;
+        let answer = call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call).await;
         assert!(
             matches!(answer, Ok(CallAnswerOutcome::NotCommitted)),
             "got {answer:?}"
@@ -5120,13 +5125,13 @@ mod tests {
         // A record that the retention may have deleted: the call can have applied before the
         // database came to this server.
         let _ = sql::query(
-            "UPDATE horsies.horsies_sweep_marks \
-             SET deleted_below = horsies.horsies_now() + interval '2 hours' WHERE record_kind = 1",
+            "UPDATE perennial.perennial_sweep_marks \
+             SET deleted_below = perennial.perennial_now() + interval '2 hours' WHERE record_kind = 1",
         )
         .execute(&fx.pool)
         .await
         .expect("raise the sweep mark of the caller commands");
-        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call).await;
+        let answer = call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call).await;
         assert!(
             matches!(
                 answer,
@@ -5171,11 +5176,11 @@ mod tests {
             },
         };
 
-        // Raise horsies_sweep_marks (record_kind = 1) past both IDs while the
+        // Raise perennial_sweep_marks (record_kind = 1) past both IDs while the
         // period range is still open.
         let future_mark = now + ChronoDuration::hours(2);
         let _ = sql::query(
-            "UPDATE horsies.horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1",
+            "UPDATE perennial.perennial_sweep_marks SET deleted_below = $1 WHERE record_kind = 1",
         )
         .bind(future_mark)
         .execute(&fx.pool)
@@ -5184,7 +5189,7 @@ mod tests {
 
         // Held call -> OutcomeUnknowable(SweptPastMark).
         assert!(matches!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &held_call)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &held_call)
                 .await
                 .expect("held call past sweep mark"),
             CallAnswerOutcome::OutcomeUnknowable(OutcomeUnknowableReason::SweptPastMark { .. })
@@ -5192,7 +5197,7 @@ mod tests {
         // Inline call ignores caller-command sweep mark -> still NotCommittedYet
         // because its period range is open!
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &inline_call)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &inline_call)
                 .await
                 .expect("inline call ignores sweep mark"),
             CallAnswerOutcome::NotCommittedYet
@@ -5207,37 +5212,37 @@ mod tests {
         let db_name = AppDatabaseName::parse("billing_app").expect("valid db name");
         let outbox = AppOutbox::in_public_schema_without_notice(db_name.clone());
 
-        // Horsies DB must NEVER contain horsies_app_outbox.
-        let horsies_has_outbox: bool =
-            sql::query_scalar("SELECT to_regclass('horsies.horsies_app_outbox') IS NOT NULL")
+        // Perennial DB must NEVER contain perennial_app_outbox.
+        let perennial_has_outbox: bool =
+            sql::query_scalar("SELECT to_regclass('perennial.perennial_app_outbox') IS NOT NULL")
                 .fetch_one(&fx.pool)
                 .await
-                .expect("check horsies DB has no horsies_app_outbox");
+                .expect("check Perennial DB has no perennial_app_outbox");
         assert!(
-            !horsies_has_outbox,
-            "horsies_app_outbox must NEVER exist in the horsies baseline schema"
+            !perennial_has_outbox,
+            "perennial_app_outbox must NEVER exist in the Perennial baseline schema"
         );
 
         // Verification refuses missing table on separate app DB and refuses
-        // pointing separate config at the horsies DB itself.
+        // pointing separate config at the Perennial DB itself.
         let missing = verify_separate_app_database(&fx.core, &app_pool, &outbox, StatementLog::Off)
             .await
-            .expect_err("missing horsies_app_outbox must be refused");
+            .expect_err("missing perennial_app_outbox must be refused");
         assert!(matches!(missing, OutboxError::AppOutboxTableMissing));
 
         let same_db_err =
             verify_separate_app_database(&fx.core, &fx.core, &outbox, StatementLog::Off)
                 .await
-                .expect_err("separate app DB pointing to horsies DB must be refused");
+                .expect_err("separate app DB pointing to Perennial DB must be refused");
         assert!(matches!(
             same_db_err,
-            OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }
+            OutboxError::SeparateDatabaseIsEngineDatabase { .. }
         ));
 
-        // Install horsies_app_outbox on the separate app DB and verify again.
+        // Install perennial_app_outbox on the separate app DB and verify again.
         ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
             .await
-            .expect("install horsies_app_outbox");
+            .expect("install perennial_app_outbox");
         // Idempotent re-install succeeds.
         ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
             .await
@@ -5326,10 +5331,10 @@ mod tests {
             CallAnswerOutcome::NotCommitted
         );
 
-        // Advance horsies_sweep_marks (record_kind = 1) past rb_id -> OutcomeUnknowable!
+        // Advance perennial_sweep_marks (record_kind = 1) past rb_id -> OutcomeUnknowable!
         let future_mark = now + ChronoDuration::hours(2);
         let _ = sql::query(
-            "UPDATE horsies.horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 1",
+            "UPDATE perennial.perennial_sweep_marks SET deleted_below = $1 WHERE record_kind = 1",
         )
         .bind(future_mark)
         .execute(&fx.pool)
@@ -5344,7 +5349,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn install_app_outbox_creates_once_reports_current_and_refuses_an_old_table_and_the_horsies_database(
+    async fn install_app_outbox_creates_once_reports_current_and_refuses_an_old_table_and_the_perennial_database(
     ) {
         let fx = TaskSendFixture::new().await;
         let app_db = TestDatabase::create_empty().await;
@@ -5363,17 +5368,17 @@ mod tests {
 
         let same = install_app_outbox(&fx.core, &fx.core, &outbox, StatementLog::Off)
             .await
-            .expect_err("the horsies database has no separate outbox table");
+            .expect_err("the Perennial database has no separate outbox table");
         assert!(
-            matches!(same, OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }),
+            matches!(same, OutboxError::SeparateDatabaseIsEngineDatabase { .. }),
             "{same:?}"
         );
 
         app_db
             .client()
             .batch_execute(
-                "DROP TABLE public.horsies_app_outbox; \
-                 CREATE TABLE public.horsies_app_outbox \
+                "DROP TABLE public.perennial_app_outbox; \
+                 CREATE TABLE public.perennial_app_outbox \
                  (command_id uuid PRIMARY KEY, kind smallint NOT NULL)",
             )
             .await

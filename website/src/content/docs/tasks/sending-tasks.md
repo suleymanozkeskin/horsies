@@ -8,7 +8,7 @@ tags: [tasks, send, keyed, batch, delay, start_by, outcomes]
 
 # Sending Tasks
 
-A send writes one task run to the database. The run waits there until a worker claims it. A send gives an outcome value and never raises. The outcome says which of three facts holds: the run was written (`Sent`), the run was not written and never will be (`NotSent`), or the run may have been written (`MaybeSent`). See [Outcomes](/horsies/concepts/result-handling/).
+A send writes one task run to the database. The run waits there until a worker claims it. A send gives an outcome value and never raises. The outcome says which of three facts holds: the run was written (`Sent`), the run was not written and never will be (`NotSent`), or the run may have been written (`MaybeSent`). See [Outcomes](/perennial/concepts/result-handling/).
 
 ## A Complete Example
 
@@ -18,18 +18,18 @@ A send writes one task run to the database. The run waits there until a worker c
 import asyncio
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Execution, Ok, RunLimit, TaskResult, WhenFull
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, RunLimit, TaskResult, WhenFull
 
 ONE_AT_A_TIME = RunLimit("one_at_a_time", initial_max_open=1, when_full=WhenFull.REFUSE)
 
 
-@horsies.task("echo", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("echo", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def echo(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     return Ok(input)
 
 
-@horsies.task(
+@perennial.task(
     "single_flight",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=15),
@@ -43,13 +43,13 @@ async def single_flight(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
 DEFINITIONS = Definitions(tasks=(echo, single_flight))
 ```
 
-`app.py` is the app of the worker, as in [Defining Tasks](/horsies/tasks/defining-tasks/):
+`app.py` is the app of the worker, as in [Defining Tasks](/perennial/tasks/defining-tasks/):
 
 ```python title="app.py"
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -59,8 +59,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -68,7 +68,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -81,9 +81,9 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AlreadySent,
-    AsyncHorsies,
+    AsyncPerennial,
     BatchSent,
     Completed,
     Database,
@@ -102,7 +102,7 @@ from horsies import (
 from tasks import DEFINITIONS, echo, single_flight
 
 
-async def send_with_repair(app: AsyncHorsies, text: str) -> None:
+async def send_with_repair(app: AsyncPerennial, text: str) -> None:
     """A send without a key: a lost reply is repaired with app.repeat, never by sending again."""
     match await app.send(echo, text):
         case Sent(run):
@@ -118,11 +118,11 @@ async def send_with_repair(app: AsyncHorsies, text: str) -> None:
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         await send_with_repair(app, "plain")
@@ -187,8 +187,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -246,7 +246,7 @@ A client whose clock is more than 5 minutes off the database clock is refused wi
 
 The app's `give_up_after` setting (5 seconds by default) limits the repeats, not the whole call. Within it, a call repeats a lost or failed database call, always with the same run id. After it, the call starts no other try and gives `NotSent` or `MaybeSent`. A try that has started is not cut, because a write that is cut can still commit. So a call can take longer than `give_up_after`, by the time of its last try. These limits hold for one try:
 
-- **Connection:** the wait for a connection takes at most `acquire_timeout` (30 seconds by default). When the pool must open a connection, the connect is a part of this wait. Each host of the URL then has `connect_timeout` (10 seconds by default) for its TCP connection. See [Several Hosts in One URL](/horsies/configuration/remote-postgres/#several-hosts-in-one-url).
+- **Connection:** the wait for a connection takes at most `acquire_timeout` (30 seconds by default). When the pool must open a connection, the connect is a part of this wait. Each host of the URL then has `connect_timeout` (10 seconds by default) for its TCP connection. See [Several Hosts in One URL](/perennial/configuration/remote-postgres/#several-hosts-in-one-url).
 - **Statement:** it has a limit too. The wait for the connection and the statements after it have 30 seconds together, or `acquire_timeout` when that is longer. Then the library cancels the statement, which takes at most 10 seconds more.
 
 With the defaults, a send whose last try has one such step takes at most 45 seconds: 5 for the repeats, 30 for the step and 10 for the cancel. Some tries have more steps, one after the other, each with these limits: the call reads the registration of the task or the version of the schema first, or the write needs a second way. The first call of a process also connects the app.
@@ -277,6 +277,6 @@ Never answer `MaybeSent` by sending again with no key. That can write the run tw
 
 ## Next Steps
 
-- [Retrieving Results](/horsies/tasks/retrieving-results/)
-- [Outcomes](/horsies/concepts/result-handling/)
-- [Start a Workflow Once](/horsies/guides/start-workflow-once/)
+- [Retrieving Results](/perennial/tasks/retrieving-results/)
+- [Outcomes](/perennial/concepts/result-handling/)
+- [Start a Workflow Once](/perennial/guides/start-workflow-once/)

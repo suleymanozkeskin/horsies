@@ -11,13 +11,13 @@ from typing import Any, cast
 
 import pytest
 
-import horsies
-from horsies import Err, Ok
-from horsies.core.codec import WalkWork, encode_value, encode_value_up_to, native_in_pieces, to_json_native
-from horsies.core.codec_failures import TextAboveLimit
-from horsies.core.compile import wrap_task_body
-from horsies.core.durable import durable_return_in_pieces
-from horsies.core.pieces import at_once
+import perennial
+from perennial import Err, Ok
+from perennial.core.codec import WalkWork, encode_value, encode_value_up_to, native_in_pieces, to_json_native
+from perennial.core.codec_failures import TextAboveLimit
+from perennial.core.compile import wrap_task_body
+from perennial.core.durable import durable_return_in_pieces
+from perennial.core.pieces import at_once
 
 
 @dataclass(frozen=True)
@@ -106,7 +106,7 @@ def test_a_body_that_returns_more_than_the_limit_ends_result_too_large() -> None
     assert '1000 bytes' in end['error_message']
 
 
-class _TooMuch(horsies.Error, code='LIMIT_TOO_MUCH'):
+class _TooMuch(perennial.Error, code='LIMIT_TOO_MUCH'):
     rows: list[str]
 
 

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import { assembleOutput, isKeptPage, MAX_DOCS_DEPTH, pageSectionOf } from "../../../horsies/src/tools/docs-tree.ts";
+import { assembleOutput, isKeptPage, MAX_DOCS_DEPTH, pageSectionOf } from "../../../perennial/src/tools/docs-tree.ts";
 import {
   DOCS_REPO_PATH,
   docsErrorText,
@@ -18,13 +18,13 @@ import {
   resolveDocsRef,
   tarballUrlOf,
   type ToolCall,
-} from "../../../horsies/src/tools/docs.ts";
-import { err, ok } from "../../../horsies/src/tools/result.ts";
+} from "../../../perennial/src/tools/docs.ts";
+import { err, ok } from "../../../perennial/src/tools/result.ts";
 
 const folders: string[] = [];
 
 function newFolder(): string {
-  const folder = mkdtempSync(join(tmpdir(), "horsies-docs-test-"));
+  const folder = mkdtempSync(join(tmpdir(), "perennial-docs-test-"));
 
   folders.push(folder);
 
@@ -56,7 +56,7 @@ function writeCheckout(root: string): void {
 describe("resolveDocsRef", () => {
   test("a release version asks for its tag", () => {
     assert.deepEqual(resolveDocsRef("0.8.1", "notGiven"), { ok: true, value: { kind: "releaseTag", tag: "v0.8.1" } });
-    assert.equal(tarballUrlOf({ kind: "releaseTag", tag: "v0.8.1" }), "https://github.com/suleymanozkeskin/horsies/archive/refs/tags/v0.8.1.tar.gz");
+    assert.equal(tarballUrlOf({ kind: "releaseTag", tag: "v0.8.1" }), "https://github.com/suleymanozkeskin/perennial/archive/refs/tags/v0.8.1.tar.gz");
   });
 
   test("a pre-release version has no tag unless main is asked for", () => {
@@ -72,7 +72,7 @@ describe("resolveDocsRef", () => {
 
 describe("packageVersionOf", () => {
   test("the version of the package's own package.json", () => {
-    const version = packageVersionOf(join(import.meta.dirname, "../../../horsies"));
+    const version = packageVersionOf(join(import.meta.dirname, "../../../perennial"));
 
     assert.ok(version.ok);
     assert.match(version.value, /^\d+\.\d+\.\d+/u);
@@ -91,7 +91,7 @@ describe("packageVersionOf", () => {
 
     assert.ok(!notJson.ok);
     assert.match(docsErrorText(notJson.error), /it is not JSON/u);
-    writeFileSync(join(folder, "package.json"), '{"name":"horsies"}');
+    writeFileSync(join(folder, "package.json"), '{"name":"perennial-engine"}');
 
     const noVersion = packageVersionOf(folder);
 
@@ -123,11 +123,11 @@ describe("assembleOutput", () => {
   test("the output holds the kept pages, the TypeScript llms file and the list of them, and an earlier copy is replaced", () => {
     const root = newFolder();
     const parent = newFolder();
-    const output = join(parent, ".horsies-docs");
+    const output = join(parent, ".perennial-docs");
 
     writeCheckout(root);
     writeFile(join(output, "stale.md"), "old");
-    writeFile(join(output, ".horsies-get-docs"), "v0.8.0\nstale.md\n");
+    writeFile(join(output, ".perennial-get-docs"), "v0.8.0\nstale.md\n");
 
     const copied = assembleOutput({ docs: join(root, DOCS_REPO_PATH), llms: join(root, LLMS_REPO_PATH), output, docsName: "v0.8.1" });
 
@@ -138,13 +138,13 @@ describe("assembleOutput", () => {
     assert.ok(!existsSync(join(output, "rust/tasks/errors.md")));
     assert.ok(!existsSync(join(output, "stale.md")));
     assert.equal(readFileSync(join(output, "llms.txt"), "utf8"), "typescript pages");
-    assert.equal(readFileSync(join(output, ".horsies-get-docs"), "utf8"), "v0.8.1\nllms.txt\ntasks/retry-policy.md\ntypescript/tasks/errors.md\n");
-    assert.deepEqual(readdirSync(parent), [".horsies-docs"]);
+    assert.equal(readFileSync(join(output, ".perennial-get-docs"), "utf8"), "v0.8.1\nllms.txt\ntasks/retry-policy.md\ntypescript/tasks/errors.md\n");
+    assert.deepEqual(readdirSync(parent), [".perennial-docs"]);
   });
 
   test("a missing docs tree keeps the old output", () => {
     const folder = newFolder();
-    const output = join(folder, ".horsies-docs");
+    const output = join(folder, ".perennial-docs");
 
     writeFile(join(output, "kept.md"), "old");
 
@@ -233,7 +233,7 @@ describe("fetchDocs", () => {
         case "git clone":
           return err({ kind: "exited", status: 128, stderr: "fatal: no network" });
         case "tar":
-          writeCheckout(join(call.args[3] ?? "", "horsies-0.8.1"));
+          writeCheckout(join(call.args[3] ?? "", "perennial-0.8.1"));
 
           return ok(undefined);
         default:
@@ -246,7 +246,7 @@ describe("fetchDocs", () => {
       tools.calls.map((call) => call.name),
       ["git clone", "curl", "tar"],
     );
-    assert.ok(tools.calls[1]?.args.includes("https://github.com/suleymanozkeskin/horsies/archive/refs/tags/v0.8.1.tar.gz"));
+    assert.ok(tools.calls[1]?.args.includes("https://github.com/suleymanozkeskin/perennial/archive/refs/tags/v0.8.1.tar.gz"));
     assert.equal(tools.status[1], "Git sparse checkout failed (git clone failed: exit status 128: fatal: no network), falling back to tarball...");
   });
 

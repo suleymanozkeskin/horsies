@@ -10,14 +10,14 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, Definitions, DurableFunction,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeOutcome, NodeOutcomeValue,
-    NodeValue, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
-    outcomes_of,
+    GraphRunRef, GraphSpec, MatchKeyRequired, NoError, NodeOutcome, NodeOutcomeValue, NodeValue,
+    PerennialError, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext, outcomes_of,
     sets::{GraphChildEndReason, NodeEndReason},
     values_of,
 };
@@ -177,32 +177,32 @@ pub struct Approved {
     pub approver: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum PricingError {
-    #[horsies(code = "PRICING_BUSY")]
+    #[perennial(code = "PRICING_BUSY")]
     PricingBusy { batch_id: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum ItemDamaged {
-    #[horsies(code = "ITEM_DAMAGED")]
+    #[perennial(code = "ITEM_DAMAGED")]
     ItemDamaged { item: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum OrderError {
-    #[horsies(code = "PACK_FAILED")]
+    #[perennial(code = "PACK_FAILED")]
     PackFailed { order_id: String },
-    #[horsies(code = "APPROVAL_EXPIRED")]
+    #[perennial(code = "APPROVAL_EXPIRED")]
     ApprovalExpired { order_id: String },
 }
 
-fn price_retry() -> horsies::Retry<PricingError> {
-    horsies::Retry::fixed(PRICE_ATTEMPTS, RETRY_DELAY).on(PricingError::PRICING_BUSY)
+fn price_retry() -> perennial::Retry<PricingError> {
+    perennial::Retry::fixed(PRICE_ATTEMPTS, RETRY_DELAY).on(PricingError::PRICING_BUSY)
 }
 
-fn pack_retry() -> horsies::Retry<ItemDamaged> {
-    horsies::Retry::fixed(PACK_ATTEMPTS, RETRY_DELAY).on_built_in(&LOSS_CODES)
+fn pack_retry() -> perennial::Retry<ItemDamaged> {
+    perennial::Retry::fixed(PACK_ATTEMPTS, RETRY_DELAY).on_built_in(&LOSS_CODES)
 }
 
 pub fn report_of(summary: SummaryIn) -> BatchReport {
@@ -221,7 +221,7 @@ pub fn report_of(summary: SummaryIn) -> BatchReport {
                 let code = match not_completed.reason {
                     NodeEndReason::BuiltInFailure(reason) => reason.code.text(),
                     NodeEndReason::FailedOutcomeReturned(reason) => {
-                        horsies::Reason::code(&reason).text()
+                        perennial::Reason::code(&reason).text()
                     }
                     NodeEndReason::Cancelled(reason) => reason.code.text(),
                     NodeEndReason::DeadlinePassed(reason) => reason.code.text(),
@@ -264,7 +264,7 @@ macro_rules! async_plan {
 
             pub struct PriceBatch;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for PriceBatch {
                 const NAME: &'static str = "cmp01_price_batch";
                 type Input = PriceIn;
@@ -310,7 +310,7 @@ macro_rules! async_plan {
 
             pub struct PackItem;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for PackItem {
                 const NAME: &'static str = "cmp01_pack_item";
                 type Input = PackItemIn;
@@ -387,7 +387,7 @@ macro_rules! async_plan {
 
             pub struct PackOrder;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for PackOrder {
                 const NAME: &'static str = "cmp01_pack_order";
                 const VERSION: u16 = 1;
@@ -455,7 +455,7 @@ macro_rules! async_plan {
 
             pub struct FulfilOrder;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for FulfilOrder {
                 const NAME: &'static str = "cmp01_fulfil_order";
                 const VERSION: u16 = 1;
@@ -519,7 +519,7 @@ macro_rules! async_plan {
 
             pub struct FulfilBatch;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for FulfilBatch {
                 const NAME: &'static str = "cmp01_fulfil_batch";
                 const VERSION: u16 = 1;
@@ -607,7 +607,7 @@ pub mod shared_thread {
 
     pub struct PriceBatch;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for PriceBatch {
         const NAME: &'static str = "cmp01_price_batch";
         type Input = PriceIn;
@@ -653,7 +653,7 @@ pub mod shared_thread {
 
     pub struct PackItem;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for PackItem {
         const NAME: &'static str = "cmp01_pack_item";
         type Input = PackItemIn;
@@ -730,7 +730,7 @@ pub mod shared_thread {
 
     pub struct PackOrder;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for PackOrder {
         const NAME: &'static str = "cmp01_pack_order";
         const VERSION: u16 = 1;
@@ -793,7 +793,7 @@ pub mod shared_thread {
 
     pub struct FulfilOrder;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for FulfilOrder {
         const NAME: &'static str = "cmp01_fulfil_order";
         const VERSION: u16 = 1;
@@ -845,7 +845,7 @@ pub mod shared_thread {
 
     pub struct FulfilBatch;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for FulfilBatch {
         const NAME: &'static str = "cmp01_fulfil_batch";
         const VERSION: u16 = 1;
@@ -928,7 +928,7 @@ pub mod mixed {
 
     pub struct PriceBatch;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for PriceBatch {
         const NAME: &'static str = "cmp01_price_batch";
         type Input = PriceIn;
@@ -974,7 +974,7 @@ pub mod mixed {
 
     pub struct PackItem;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for PackItem {
         const NAME: &'static str = "cmp01_pack_item";
         type Input = PackItemIn;
@@ -1051,7 +1051,7 @@ pub mod mixed {
 
     pub struct PackOrder;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for PackOrder {
         const NAME: &'static str = "cmp01_pack_order";
         const VERSION: u16 = 1;
@@ -1114,7 +1114,7 @@ pub mod mixed {
 
     pub struct FulfilOrder;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for FulfilOrder {
         const NAME: &'static str = "cmp01_fulfil_order";
         const VERSION: u16 = 1;
@@ -1166,7 +1166,7 @@ pub mod mixed {
 
     pub struct FulfilBatch;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for FulfilBatch {
         const NAME: &'static str = "cmp01_fulfil_batch";
         const VERSION: u16 = 1;
@@ -1269,7 +1269,7 @@ pub fn fulfil_batch_call(plan: Plan, input: Batch) -> GraphCall<Batch, BatchRepo
 pub fn fulfil_order_call(
     plan: Plan,
     input: OrderIn,
-) -> horsies::DurableFunctionCall<OrderIn, Shipment, OrderError> {
+) -> perennial::DurableFunctionCall<OrderIn, Shipment, OrderError> {
     match plan {
         Plan::Isolated => isolated::FulfilOrder::call(input),
         Plan::SharedAsync => shared_async::FulfilOrder::call(input),
@@ -1281,7 +1281,7 @@ pub fn fulfil_order_call(
 pub fn pack_item_call(
     plan: Plan,
     input: PackItemIn,
-) -> horsies::TaskCall<PackItemIn, PackedItem, ItemDamaged> {
+) -> perennial::TaskCall<PackItemIn, PackedItem, ItemDamaged> {
     match plan {
         Plan::Isolated => isolated::PackItem::call(input),
         Plan::SharedAsync => shared_async::PackItem::call(input),
@@ -1300,11 +1300,11 @@ pub type SealTaskRef = TaskRunRef<SealIn, Packed, NoError>;
 pub type ShipTaskRef = TaskRunRef<ShipIn, Shipment, NoError>;
 pub type SummarizeTaskRef = TaskRunRef<SummaryIn, BatchReport, NoError>;
 
-pub fn fulfil_batch_ref(id: horsies::WorkflowRunId) -> FulfilBatchRef {
+pub fn fulfil_batch_ref(id: perennial::WorkflowRunId) -> FulfilBatchRef {
     isolated::FulfilBatch::ref_of(id)
 }
 
-pub fn fulfil_order_ref(id: horsies::WorkflowRunId) -> FulfilOrderRef {
+pub fn fulfil_order_ref(id: perennial::WorkflowRunId) -> FulfilOrderRef {
     isolated::FulfilOrder::ref_of(id)
 }
 
@@ -1313,55 +1313,55 @@ pub fn pack_order_call(input: PackIn) -> GraphCall<PackIn, Packed> {
     isolated::PackOrder::call(input)
 }
 
-pub fn pack_order_ref(id: horsies::WorkflowRunId) -> PackOrderRef {
+pub fn pack_order_ref(id: perennial::WorkflowRunId) -> PackOrderRef {
     isolated::PackOrder::ref_of(id)
 }
 
-pub fn pack_item_ref(id: horsies::TaskRunId) -> PackItemRef {
+pub fn pack_item_ref(id: perennial::TaskRunId) -> PackItemRef {
     isolated::PackItem::ref_of(id)
 }
 
-pub fn fulfil_order_definition() -> horsies::DefinitionRef<FulfilOrderRef> {
+pub fn fulfil_order_definition() -> perennial::DefinitionRef<FulfilOrderRef> {
     isolated::FulfilOrder::definition()
 }
 
-pub fn fulfil_batch_definition() -> horsies::DefinitionRef<FulfilBatchRef> {
+pub fn fulfil_batch_definition() -> perennial::DefinitionRef<FulfilBatchRef> {
     isolated::FulfilBatch::definition()
 }
 
-pub fn pack_order_definition() -> horsies::DefinitionRef<PackOrderRef> {
+pub fn pack_order_definition() -> perennial::DefinitionRef<PackOrderRef> {
     isolated::PackOrder::definition()
 }
 
-pub fn pack_item_definition() -> horsies::DefinitionRef<PackItemRef> {
+pub fn pack_item_definition() -> perennial::DefinitionRef<PackItemRef> {
     isolated::PackItem::definition()
 }
 
-pub fn price_batch_definition() -> horsies::DefinitionRef<PriceBatchRef> {
+pub fn price_batch_definition() -> perennial::DefinitionRef<PriceBatchRef> {
     isolated::PriceBatch::definition()
 }
 
-pub fn price_batch_ref(id: horsies::TaskRunId) -> PriceBatchRef {
+pub fn price_batch_ref(id: perennial::TaskRunId) -> PriceBatchRef {
     isolated::PriceBatch::ref_of(id)
 }
 
-pub fn reserve_task_ref(id: horsies::TaskRunId) -> ReserveTaskRef {
+pub fn reserve_task_ref(id: perennial::TaskRunId) -> ReserveTaskRef {
     isolated::ReserveStock::ref_of(id)
 }
 
-pub fn seal_task_ref(id: horsies::TaskRunId) -> SealTaskRef {
+pub fn seal_task_ref(id: perennial::TaskRunId) -> SealTaskRef {
     isolated::SealBox::ref_of(id)
 }
 
-pub fn seal_box_definition() -> horsies::DefinitionRef<SealTaskRef> {
+pub fn seal_box_definition() -> perennial::DefinitionRef<SealTaskRef> {
     isolated::SealBox::definition()
 }
 
-pub fn ship_task_ref(id: horsies::TaskRunId) -> ShipTaskRef {
+pub fn ship_task_ref(id: perennial::TaskRunId) -> ShipTaskRef {
     isolated::ShipOrder::ref_of(id)
 }
 
-pub fn summarize_task_ref(id: horsies::TaskRunId) -> SummarizeTaskRef {
+pub fn summarize_task_ref(id: perennial::TaskRunId) -> SummarizeTaskRef {
     isolated::Summarize::ref_of(id)
 }
 

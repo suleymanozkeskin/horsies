@@ -1,4 +1,4 @@
-"""A caller that leaves a call in its transaction (a cancel, a signal): no statement of horsies runs on the connection
+"""A caller that leaves a call in its transaction (a cancel, a signal): no statement of Perennial runs on the connection
 after the caller left, and the exception of the caller reaches the caller."""
 
 from __future__ import annotations
@@ -12,23 +12,23 @@ import asyncpg  # pyright: ignore[reportMissingTypeStubs] -- asyncpg has no type
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.flow_support import open_runtime
 from tests.task_support import WEEK, shared_task
 
 
 @shared_task('leave_double', retention=WEEK)
-async def _double(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def _double(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value * 2)
+    return perennial.Ok(value * 2)
 
 
-DEFINITIONS = horsies.Definitions(tasks=(_double,))
+DEFINITIONS = perennial.Definitions(tasks=(_double,))
 
 
 async def _runs_written(db_url: str) -> int:
     async with await psycopg.AsyncConnection.connect(db_url) as connection:
-        cursor = await connection.execute('SELECT count(*) FROM horsies.horsies_task_runs')
+        cursor = await connection.execute('SELECT count(*) FROM perennial.perennial_task_runs')
         row = await cursor.fetchone()
         assert row is not None
         return int(row[0])
@@ -81,7 +81,7 @@ async def test_a_cancelled_send_runs_no_statement_on_the_connection_after_the_ca
             written = await _runs_written(db_url)
         finally:
             await inner.close()
-    assert held.ran == [], f'horsies ran {len(held.ran)} statements on the connection after its caller had left'
+    assert held.ran == [], f'Perennial ran {len(held.ran)} statements on the connection after its caller had left'
     assert written == 0, 'a send of a rolled back transaction was committed'
 
 
@@ -91,15 +91,15 @@ async def test_a_send_that_is_cancelled_while_the_client_connects_writes_nothing
     db_url: str,
 ) -> None:
     async with await open_runtime(DEFINITIONS, db_url) as runtime:
-        assert isinstance(await runtime.app.send(_double, 0), horsies.Sent)  # the id range is open from here on
+        assert isinstance(await runtime.app.send(_double, 0), perennial.Sent)  # the id range is open from here on
         before = await _runs_written(db_url)
-        created = horsies.AsyncHorsies.create(DEFINITIONS, database=horsies.Database(url=db_url))
-        assert isinstance(created, horsies.Ok), created
+        created = perennial.AsyncPerennial.create(DEFINITIONS, database=perennial.Database(url=db_url))
+        assert isinstance(created, perennial.Ok), created
         blocker = await psycopg.AsyncConnection.connect(db_url)
         connection: Any = await cast('Any', asyncpg).connect(db_url)  # SAFETY: asyncpg has no type stubs in this environment
         try:
             async with created.value as app:
-                await blocker.execute('LOCK TABLE horsies.horsies_migrations, horsies.horsies_installation IN ACCESS EXCLUSIVE MODE')
+                await blocker.execute('LOCK TABLE perennial.perennial_migrations, perennial.perennial_installation IN ACCESS EXCLUSIVE MODE')
                 transaction = connection.transaction()
                 await transaction.start()
                 call = asyncio.create_task(app.transaction(connection).now.send(_double, 1))
@@ -110,7 +110,7 @@ async def test_a_send_that_is_cancelled_while_the_client_connects_writes_nothing
                     await call
                 await transaction.rollback()
                 await blocker.rollback()  # the connect of the client goes on now
-                assert isinstance(await app.ops.database_time(), horsies.Found)
+                assert isinstance(await app.ops.database_time(), perennial.Found)
                 await asyncio.sleep(1.0)
                 after = await _runs_written(db_url)
         finally:
@@ -140,14 +140,14 @@ async def test_a_keyboard_interrupt_in_a_statement_of_a_blocking_caller_transact
     outcomes: list[object] = []
 
     def work() -> None:
-        created = horsies.Horsies.create(DEFINITIONS, database=horsies.Database(url=db_url))
-        assert isinstance(created, horsies.Ok), created
+        created = perennial.Perennial.create(DEFINITIONS, database=perennial.Database(url=db_url))
+        assert isinstance(created, perennial.Ok), created
         with created.value as app:
             given: Any = connection  # SAFETY: the connection has the one method that the adapter calls
             outcomes.append(app.transaction(given).now.send(_double, 1))
 
     async with await open_runtime(DEFINITIONS, db_url) as runtime:
-        assert isinstance(await runtime.app.send(_double, 0), horsies.Sent)
+        assert isinstance(await runtime.app.send(_double, 0), perennial.Sent)
         with pytest.raises(KeyboardInterrupt):
             await asyncio.to_thread(work)
     assert outcomes == [], f'the interrupt became the outcome {outcomes}'

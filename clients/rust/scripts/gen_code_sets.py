@@ -1,7 +1,7 @@
-"""Generate horsies/src/code_sets.rs: the exact code types and the reason sets of the API specification, from the model.
+"""Generate perennial/src/code_sets.rs: the exact code types and the reason sets of the API specification, from the model.
 
 Input: the model (tools/model.py reads model/*.toml), model/forms-rust.toml (the split forms) and the variants of
-`AnyRefusal` in horsies/src/refusal_map.rs. Output, in one file:
+`AnyRefusal` in perennial/src/refusal_map.rs. Output, in one file:
 - `ReasonCode`: one variant per distinct code text over the ReasonCode catalog and the coded catalogs (flat; no
   variant wraps another enum).
 - `FailureCause` (BuiltInCode and WorkflowFailureCause) and `CallerStatementCause` (TransientCode and DeployCode):
@@ -31,9 +31,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` does no
 from rustfmt_text import formatted  # noqa: E402
 
 RUST_DIR = Path(__file__).resolve().parent.parent
-TARGET = RUST_DIR / "horsies" / "src" / "code_sets.rs"
+TARGET = RUST_DIR / "perennial" / "src" / "code_sets.rs"
 # The file of the enum `AnyRefusal`, which each reason set is read from. The enum is the one list of its variants.
-REFUSAL_MAP = RUST_DIR / "horsies" / "src" / "refusal_map.rs"
+REFUSAL_MAP = RUST_DIR / "perennial" / "src" / "refusal_map.rs"
 DEFAULT_API_DIR = Path(__file__).resolve().parents[3] / "spec"
 
 
@@ -529,7 +529,7 @@ def render_registries(code_sets: dict[str, CodeSet], reason_sets: list[ReasonSet
 
 
 def render_exports(code_sets: dict[str, CodeSet], reason_sets: list[ReasonSet]) -> list[str]:
-    """The two public parts of the module: what the root exports (the flat catalogs), and what `horsies::sets` exports
+    """The two public parts of the module: what the root exports (the flat catalogs), and what `perennial::sets` exports
     (the exact sets, `[sets_module]` in model/set-names.toml)."""
     table = set_names.load()
     names = {*code_sets, *(group.name for group in reason_sets), *FLAT_ENUMS}
@@ -537,7 +537,7 @@ def render_exports(code_sets: dict[str, CodeSet], reason_sets: list[ReasonSet]) 
     lines: list[str] = []
     for module, doc, members in (
         ("in_root", "What the root of the crate exports.", sorted(names - set(in_sets))),
-        ("in_sets", "What `horsies::sets` exports: the exact codes and reasons of each call.", in_sets),
+        ("in_sets", "What `perennial::sets` exports: the exact codes and reasons of each call.", in_sets),
     ):
         lines += ["", f"/// {doc}", f"pub mod {module} {{", "    pub use super::{", *wrap(members, "        "), "    };", "}"]
     return lines

@@ -12,16 +12,16 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   defineDurableFunction,
   defineTask,
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import type { RunRefOf } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import type { RunRefOf } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -61,7 +61,7 @@ const flow = defineDurableFunction({
 
 /** The URL of a module of the engine, as a text of the worker's source. Pure. */
 function engineModule(file: string): string {
-  return JSON.stringify(pathToFileURL(path.join(TS_ROOT, "horsies/src/engine", file)).href);
+  return JSON.stringify(pathToFileURL(path.join(TS_ROOT, "perennial/src/engine", file)).href);
 }
 
 /**
@@ -72,7 +72,7 @@ function engineModule(file: string): string {
  */
 const WORKER_SOURCE = `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { Definitions, Duration, Horsies, Retention, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
+import { Definitions, Duration, Perennial, Retention, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 import { getAddon } from ${engineModule("bridge.ts")};
 
 const WHERE = h.object({ directory: h.string() });
@@ -100,7 +100,7 @@ const definitions = Definitions({
       }
       writeFileSync(input.directory + "/process_ended", "");
       for (let count = 0; count < 5_000; count += 1) {
-        getAddon().logClientWarning("horsies.app", "a record that the end of the process writes");
+        getAddon().logClientWarning("perennial.app", "a record that the end of the process writes");
       }
       process.exit(9);
     }),
@@ -115,8 +115,8 @@ const definitions = Definitions({
   ],
 });
 
-const created = Horsies.create(definitions, {
-  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },
+const created = Perennial.create(definitions, {
+  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },
   worker: {
     name: "process-end-worker",
     sharedAsync: { count: 1, seatsPerProcess: ${String(2 * RUNS_OF_EACH_KIND + 1)}, maxDrainTime: Duration.seconds(5) },
@@ -137,8 +137,8 @@ const SENDER_DEFINITIONS = Definitions({
   workflows: [implement(flow, async () => ok(""))],
 });
 
-async function withWorker(program: string, run: (app: Horsies, directory: string) => Promise<void>): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-process-end-"));
+async function withWorker(program: string, run: (app: Perennial, directory: string) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-process-end-"));
 
   try {
     await withTempDatabase("process_end", async (databaseUrl) => {
@@ -146,7 +146,7 @@ async function withWorker(program: string, run: (app: Horsies, directory: string
 
       writeFileSync(scriptPath, WORKER_SOURCE, "utf8");
 
-      const app = assertOk(Horsies.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } }));
+      const app = assertOk(Perennial.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } }));
       const worker = spawnWorker([scriptPath], databaseUrl, {}, program);
 
       try {

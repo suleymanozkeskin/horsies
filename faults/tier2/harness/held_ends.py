@@ -1,7 +1,7 @@
-"""Held ends of the Tier 2 worker processes: ``horsies_finalize_held_ends`` read on the
+"""Held ends of the Tier 2 worker processes: ``perennial_finalize_held_ends`` read on the
 ``worker`` and the ``reaper`` container and summed.
 
-Both containers run ``horsies worker`` on the ``default`` queue (``faults/tier2/compose.yaml``),
+Both containers run ``perennial worker`` on the ``default`` queue (``faults/tier2/compose.yaml``),
 so either can claim a held run and hold its end. One sample holds a read of each container. A
 sample is a failed read, never a partial or a doubled sum, when:
 - either ``/metrics`` read fails: no answer, a non-200 answer, or an answer that does not give
@@ -22,9 +22,9 @@ from typing import Final, Literal, TypedDict, assert_never
 
 from faults.tier1.harness.metrics import WorkerMetricsClient
 
-HELD_ENDS_GAUGE: Final = 'horsies_end_path_held_ends'
-LEGACY_HELD_ENDS_GAUGE: Final = 'horsies_finalize_held_ends'
-WORKER_INFO_GAUGE: Final = 'horsies_worker_info'
+HELD_ENDS_GAUGE: Final = 'perennial_end_path_held_ends'
+LEGACY_HELD_ENDS_GAUGE: Final = 'perennial_finalize_held_ends'
+WORKER_INFO_GAUGE: Final = 'perennial_worker_info'
 # The longest line text that a refusal cause quotes.
 REFUSED_LINE_QUOTE_CHARS: Final = 120
 
@@ -73,7 +73,7 @@ def _sample_lines(lines: Sequence[str], metric: str) -> list[str]:
 
 
 def _worker_id_of_line(line: str) -> str | ExpositionRefused:
-    """The ``worker_id`` or ``profile`` label of one ``horsies_worker_info`` sample line. Pure."""
+    """The ``worker_id`` or ``profile`` label of one ``perennial_worker_info`` sample line. Pure."""
     labeled = _LABELED_SAMPLE_RE.match(line)
     if labeled is None:
         return ExpositionRefused(
@@ -87,7 +87,7 @@ def _worker_id_of_line(line: str) -> str | ExpositionRefused:
 
 
 def _single_worker_id(lines: Sequence[str]) -> str | ExpositionRefused:
-    """The one worker id that the answer names in ``horsies_worker_info``. Pure."""
+    """The one worker id that the answer names in ``perennial_worker_info``. Pure."""
     worker_ids: list[str] = []
     for line in _sample_lines(lines, WORKER_INFO_GAUGE):
         worker_id = _worker_id_of_line(line)
@@ -98,13 +98,13 @@ def _single_worker_id(lines: Sequence[str]) -> str | ExpositionRefused:
         case [worker_id]:
             return worker_id
         case []:
-            return ExpositionRefused(cause=f'no {WORKER_INFO_GAUGE} series: not a horsies worker answer')
+            return ExpositionRefused(cause=f'no {WORKER_INFO_GAUGE} series: not a Perennial worker answer')
         case _:
             return ExpositionRefused(cause=f'{len(worker_ids)} {WORKER_INFO_GAUGE} series')
 
 
 def _held_ends_of_line(line: str) -> int | ExpositionRefused:
-    """The value of the one ``horsies_finalize_held_ends`` sample line. Pure."""
+    """The value of the one ``perennial_finalize_held_ends`` sample line. Pure."""
     unlabeled = _UNLABELED_HELD_ENDS_RE.match(line)
     if unlabeled is None:
         return ExpositionRefused(
@@ -123,8 +123,8 @@ def _held_ends_of_line(line: str) -> int | ExpositionRefused:
 def parse_endpoint_held_ends(text: str) -> EndpointHeldEnds | ExpositionRefused:
     """The held ends and the worker id of one worker ``/metrics`` answer. Pure.
 
-    Refuses an answer that does not name exactly one worker id in ``horsies_worker_info``, does
-    not declare the ``horsies_finalize_held_ends`` gauge, or has more than one held-ends sample,
+    Refuses an answer that does not name exactly one worker id in ``perennial_worker_info``, does
+    not declare the ``perennial_finalize_held_ends`` gauge, or has more than one held-ends sample,
     a labeled one, or one whose value is not a finite non-negative whole number.
 
     A declared gauge with no sample reads 0: the endpoint serves before the worker builds its
@@ -156,7 +156,7 @@ def parse_endpoint_held_ends(text: str) -> EndpointHeldEnds | ExpositionRefused:
 
 @dataclass(frozen=True, slots=True)
 class HeldEndsSample:
-    """One read of ``horsies_finalize_held_ends`` on ``worker`` and on ``reaper``.
+    """One read of ``perennial_finalize_held_ends`` on ``worker`` and on ``reaper``.
 
     ``started_s`` is seconds after the row's fault start on the runner monotonic clock, taken
     before the first read. The two reads come from two different worker processes.
@@ -212,7 +212,7 @@ def scrape_held_ends_sample(
 ) -> HeldEndsSample | HeldEndsScrapeFailed:
     """Read the held ends of the ``worker`` and the ``reaper`` container. I/O.
 
-    Both containers run ``horsies worker`` on the held runs' queue, so either may claim a run
+    Both containers run ``perennial worker`` on the held runs' queue, so either may claim a run
     and hold its end. Returns ``HeldEndsScrapeFailed``, never a partial sum, when either read
     fails, and never a doubled sum when both answers name one worker id. Does not retry.
     """

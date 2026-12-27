@@ -4,12 +4,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { createAttempt, type AttemptOfBody } from "../../horsies/src/engine/attempt.ts";
-import type { NativeCoreAttempt, NativeStopWaitEnd } from "../../horsies/src/engine/bridge.ts";
-import { Definitions } from "../../horsies/src/engine/definitions.ts";
+import { OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { createAttempt, type AttemptOfBody } from "../../perennial/src/engine/attempt.ts";
+import type { NativeCoreAttempt, NativeStopWaitEnd } from "../../perennial/src/engine/bridge.ts";
+import { Definitions } from "../../perennial/src/engine/definitions.ts";
 // The app module registers the factory of `attempt.app`.
-import "../../horsies/src/engine/app.ts";
+import "../../perennial/src/engine/app.ts";
 
 interface PlayedAttempt extends AttemptOfBody {
   /** Ends the wait of the core with `end`, and lets the attempt take it. */

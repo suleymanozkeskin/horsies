@@ -21,7 +21,7 @@ use crate::worker::relay::RelayError;
 pub const RECOVERY_STEP_COUNT: usize = 17;
 
 /// One step of a reaper pass, in the order the pass runs them. The name of a
-/// step is the `step` label of `horsies.recovery.pass.failures`.
+/// step is the `step` label of `perennial.recovery.pass.failures`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RecoveryStep {
     /// The two-read declaration of stalled workers as dead.
@@ -52,7 +52,7 @@ pub enum RecoveryStep {
     PartitionAnalyze,
     /// The retention sweep of the operational tables.
     OperationalSweeps,
-    /// The relay of the held commands of the horsies database.
+    /// The relay of the held commands of the Perennial database.
     Relay,
     /// The wake of the waiters of changed values.
     ChangeWaiters,

@@ -1,4 +1,4 @@
-"""Writes horsies/_outcomes.py, horsies/_codes.py and horsies/_transaction_outcomes.py from the spec stubs.
+"""Writes perennial/_outcomes.py, perennial/_codes.py and perennial/_transaction_outcomes.py from the spec stubs.
 
 The stubs name every outcome class as properties plus `__match_args__`. This tool turns each of them into a frozen
 dataclass with the same fields, gives the dataclasses of the stubs slots, and copies the type aliases and enums unchanged. The methods that carry behaviour
@@ -26,8 +26,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable, LiteralString, Never, Self, cast, final
 
-from horsies._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, discard_outcome
-from horsies._reasons import HorsiesDefect
+from perennial._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, discard_outcome
+from perennial._reasons import PerennialDefect
 """
 
 
@@ -117,7 +117,7 @@ def render_held_subclass(cls: ast.ClassDef) -> str:
     for item in cls.body:
         if isinstance(item, ast.FunctionDef) and item.name == '_run_type':
             lines.append(f'    def _run_type(self) -> {unparse_required(item.returns, "_run_type")}:')
-            lines.append("        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')")
+            lines.append("        raise PerennialDefect('_run_type', 'a marker for the type checker; it has no value to give')")
     return '\n'.join(lines)
 
 
@@ -321,8 +321,8 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
             case _:
                 fail(f'unknown top-level node {type(node).__name__} at line {node.lineno}')
     if stub.name == '_outcomes.pyi':
-        # the held call keeps how its apply is read (`HeldCall._decoder`), a type of `horsies.core.held_calls`
-        type_checking.append('from horsies.core.held_calls import HeldApply')
+        # the held call keeps how its apply is read (`HeldCall._decoder`), a type of `perennial.core.held_calls`
+        type_checking.append('from perennial.core.held_calls import HeldApply')
     out.append('if TYPE_CHECKING:\n' + '\n'.join('    ' + line for line in '\n'.join(type_checking).splitlines()))
     out.append('\n\n'.join(body))
     return '\n\n'.join(out) + '\n'
@@ -334,18 +334,18 @@ def runtime_names_of_aliases(module_text: str, sources: tuple[str, ...], late_so
 
     The names of `sources` are imported at the end of the module (those modules do not import this one at run time, so
     the block makes no import cycle). The names of `late_sources` come from modules that import this one: the function
-    `bind_runtime_names` binds them, and `horsies/__init__.py` calls it once all modules are loaded."""
+    `bind_runtime_names` binds them, and `perennial/__init__.py` calls it once all modules are loaded."""
     lines: list[str] = ['', '', '# The names that the type aliases above read when the codec expands them at run time.']
     late: dict[str, list[str]] = {}
     for line in module_text.splitlines():
         stripped = line.strip()
         for source in sources:
             if stripped.startswith(f'from .{source} import '):
-                lines.append(stripped.replace(f'from .{source} import ', f'from horsies.{source} import ', 1) + '  # noqa: E402')
+                lines.append(stripped.replace(f'from .{source} import ', f'from perennial.{source} import ', 1) + '  # noqa: E402')
         for source in late_sources:
             if stripped.startswith(f'from .{source} import '):
                 names = stripped.removeprefix(f'from .{source} import ').split(', ')
-                late.setdefault(f'horsies.{source}', []).extend(n.strip() for n in names)
+                late.setdefault(f'perennial.{source}', []).extend(n.strip() for n in names)
     if late:
         lines += ['', '', '_LATE_NAMES: tuple[tuple[str, tuple[str, ...]], ...] = (']
         lines += [f'    ({module!r}, {tuple(sorted(set(names)))!r}),' for module, names in sorted(late.items())]
@@ -354,7 +354,7 @@ def runtime_names_of_aliases(module_text: str, sources: tuple[str, ...], late_so
             '',
             '',
             'def bind_runtime_names() -> None:',
-            '    """Binds the names of the late modules for the type aliases (called once by `horsies/__init__.py`)."""',
+            '    """Binds the names of the late modules for the type aliases (called once by `perennial/__init__.py`)."""',
             '    import importlib',
             '',
             '    namespace = globals()',

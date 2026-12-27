@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersG from "./helpers_g.ts";
@@ -55,7 +55,7 @@ const BEATS_THAT_PROVE_A_READ_DRAIN = 3;
 
 /** Wait until the worker `pid` has read a drain request that is already committed. `DRAIN_REQUESTED` in `ops.health()`
  * proves only the commit: until its next beat the worker may still claim. */
-async function waitDrainRead(app: H.Horsies, pid: number): Promise<void> {
+async function waitDrainRead(app: H.Perennial, pid: number): Promise<void> {
   const beats = new Set<number>();
 
   await harness.waitUntil(
@@ -108,7 +108,7 @@ function stepRunIdOf(step: H.StepFacts, subject: string): H.TaskRunId {
 }
 
 async function stepRefs(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   run: H.DurableRunRef<{ readonly batchId: string }, BatchDone, never>,
 ): Promise<Map<string, H.TaskRunRef<StepIn, StepDone, never>>> {
@@ -259,9 +259,9 @@ describe("FLT-05 rolling restart", () => {
             throw new Error(JSON.stringify(longAttempts));
           }
 
-          assert.equal(firstLong.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(firstLong));
+          assert.equal(firstLong.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(firstLong));
 
-          if (firstLong.end.kind !== "ATTEMPT_ENDED_BY_HORSIES") {
+          if (firstLong.end.kind !== "ATTEMPT_ENDED_BY_ENGINE") {
             throw new Error(JSON.stringify(firstLong));
           }
 
@@ -347,7 +347,7 @@ describe("FLT-05 rolling restart", () => {
  * A worker learns of a remote drain from its next beat; `ops.health` shows DRAIN_REQUESTED before that. A beat after the
  * request carries it, and the beat after that one shows that the worker ran with it.
  */
-async function waitUntilWorkerReadDrain(app: H.Horsies, worker: H.WorkerId, requestedAt: H.Instant): Promise<void> {
+async function waitUntilWorkerReadDrain(app: H.Perennial, worker: H.WorkerId, requestedAt: H.Instant): Promise<void> {
   let seen = requestedAt;
 
   for (let beatNumber = 0; beatNumber < 2; beatNumber += 1) {
@@ -436,7 +436,7 @@ for (const stop of ["sigterm", "remote_drain"] as const) {
         const first = helpersH.must((await invariants.attempts(app, held.run))[0], "no attempt of the held run");
 
         assert.ok(
-          first.kind === "ENDED" && first.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+          first.kind === "ENDED" && first.end.kind === "ATTEMPT_ENDED_BY_ENGINE"
             && first.end.code === "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
           JSON.stringify(first),
         );
@@ -445,7 +445,7 @@ for (const stop of ["sigterm", "remote_drain"] as const) {
           throw new Error(JSON.stringify(first));
         }
 
-        assert.ok(first.end.kind === "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(first));
+        assert.ok(first.end.kind === "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(first));
         const drainTook = first.end.endedAt.toDate().getTime() - stoppedAt.toDate().getTime();
         const limit = harness.durationMs(SHUTDOWN_WAIT_LIMIT);
 

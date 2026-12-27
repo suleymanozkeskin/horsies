@@ -2,27 +2,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptEnded, AttemptFacts, ChildProcessExitKind, RunEndKind, WakeUpEndCode,
     WorkerId,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
-use horsies_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
+use perennial_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::{
     DEATH_BOUND, check_fresh_completed, ended_attempt, fresh_producer, helper_pids, starts_of,
     wait_completed, wait_node_run_id, wait_process_gone,
 };
-use horsies_e2e::programs::render_jobs::{
+use perennial_e2e::programs::render_jobs::{
     self as program, HELPER_FOLDER_VARIABLE, HELPER_LIFETIME, KILL_GATE, KILLING_PAGE,
     NODES_PER_SHEET, NodeDone, PAGES_PER_JOB, RELEASE_GATE, RenderIn, Rendered, SheetIn, node_key,
     page_key,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const JOB: &str = "job-7";
@@ -68,17 +68,17 @@ fn check_first_attempt_end(mode: Mode, key: &BodyKey, attempt: &AttemptEnded, wo
         key.1, attempt.worker
     );
     let expected = match mode {
-        Mode::Isolated => horsies::BuiltInCode::AttemptCrashedItsChildProcess,
+        Mode::Isolated => perennial::BuiltInCode::AttemptCrashedItsChildProcess,
         Mode::SharedAsync | Mode::SharedThread => {
-            horsies::BuiltInCode::AttemptLostWithSharedChildProcess
+            perennial::BuiltInCode::AttemptLostWithSharedChildProcess
         }
     };
     match &attempt.end {
-        AttemptEnd::EndedByHorsies { code, .. } => {
+        AttemptEnd::EndedByEngine { code, .. } => {
             // guarantee: R10
             assert_eq!(
                 *code,
-                horsies::AttemptEndCode::BuiltIn(expected),
+                perennial::AttemptEndCode::BuiltIn(expected),
                 "{}: ended {code}, expected {expected}",
                 key.1
             )
@@ -127,7 +127,7 @@ async fn scenario(mode: Mode) {
         .expect("the scenario starts");
     let url = scenario.url.clone();
     let helpers = std::env::temp_dir().join(format!(
-        "horsies-mod01-helpers-{}-{}",
+        "perennial-mod01-helpers-{}-{}",
         std::process::id(),
         mode.name()
     ));

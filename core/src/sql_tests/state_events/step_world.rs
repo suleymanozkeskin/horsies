@@ -134,7 +134,7 @@ impl StepWorld {
 
     async fn start_the_owner(&self) -> StepSubject {
         // No open run is left, so the clock can go back to the server's.
-        self.execute("UPDATE horsies.horsies_test_clock SET offset_by = interval '0'")
+        self.execute("UPDATE perennial.perennial_test_clock SET offset_by = interval '0'")
             .await;
         let owner = self.h.start_graph(OWNER, OWNER_VERSION, b"{}").await;
         let first_turn = self.run_the_body(OwnerCode::AwaitsTheStep).await;

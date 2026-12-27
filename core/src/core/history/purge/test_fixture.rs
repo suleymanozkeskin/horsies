@@ -204,7 +204,7 @@ impl PinnedLeaf {
             .expect("a coverage pass");
         let now: DateTime<Utc> = self
             .client()
-            .query_one("SELECT horsies.horsies_now()", &[])
+            .query_one("SELECT perennial.perennial_now()", &[])
             .await
             .expect("read the database clock")
             .get(0);
@@ -355,7 +355,7 @@ pub(crate) fn purged_counts(outcomes: &[RangePurgeOutcome]) -> PurgedCounts {
 pub(crate) async fn members_of(client: &Client, root: Uuid) -> Members {
     let workflow_runs: Vec<Uuid> = client
         .query(
-            "SELECT id FROM horsies.horsies_workflow_runs WHERE root_workflow_run_id = $1 ORDER BY id",
+            "SELECT id FROM perennial.perennial_workflow_runs WHERE root_workflow_run_id = $1 ORDER BY id",
             &[&root],
         )
         .await
@@ -365,7 +365,7 @@ pub(crate) async fn members_of(client: &Client, root: Uuid) -> Members {
         .collect();
     let task_runs: Vec<Uuid> = client
         .query(
-            "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = ANY($1) ORDER BY id",
+            "SELECT id FROM perennial.perennial_task_runs WHERE workflow_run_id = ANY($1) ORDER BY id",
             &[&workflow_runs],
         )
         .await
@@ -391,7 +391,7 @@ pub(crate) async fn rows_of(client: &Client, members: &Members) -> i64 {
             false => &members.workflow_runs,
         };
         let sql = format!(
-            "SELECT count(*) FROM horsies.{} WHERE {} = ANY($1)",
+            "SELECT count(*) FROM perennial.{} WHERE {} = ANY($1)",
             spec.table_name, spec.id_column
         );
         let count: i64 = client
@@ -408,7 +408,7 @@ pub(crate) async fn rows_of(client: &Client, members: &Members) -> i64 {
 pub(crate) async fn range_of(client: &Client, run: Uuid, class: i16) -> (i16, bool) {
     let row = client
         .query_one(
-            "SELECT state, purged_at IS NOT NULL FROM horsies.horsies_partition_ranges \
+            "SELECT state, purged_at IS NOT NULL FROM perennial.perennial_partition_ranges \
              WHERE retention_class_id = $2 AND lower_id <= $1 AND upper_id > $1",
             &[&run, &class],
         )
@@ -422,7 +422,7 @@ pub(crate) async fn range_of(client: &Client, run: Uuid, class: i16) -> (i16, bo
 pub(crate) async fn range_id_of(client: &Client, run: Uuid, class: i16) -> i32 {
     client
         .query_one(
-            "SELECT range_id FROM horsies.horsies_partition_ranges \
+            "SELECT range_id FROM perennial.perennial_partition_ranges \
              WHERE retention_class_id = $2 AND lower_id <= $1 AND upper_id > $1",
             &[&run, &class],
         )
@@ -438,7 +438,7 @@ pub(crate) async fn valid_purge_indexes(client: &Client, class: i16) -> i64 {
             "SELECT count(*) FROM pg_index i \
              JOIN pg_class c ON c.oid = i.indexrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' AND c.relname LIKE $1 AND i.indisvalid",
+             WHERE n.nspname = 'perennial' AND c.relname LIKE $1 AND i.indisvalid",
             &[&format!("%\\_c{class}\\_%\\_purge\\_%")],
         )
         .await
@@ -532,7 +532,7 @@ impl BlockedPurge {
         holder.batch_execute("BEGIN").await.expect("begin");
         holder
             .query(
-                "SELECT id FROM horsies.horsies_task_runs WHERE id = $1 FOR UPDATE",
+                "SELECT id FROM perennial.perennial_task_runs WHERE id = $1 FOR UPDATE",
                 &[&victim],
             )
             .await

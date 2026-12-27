@@ -12,7 +12,7 @@ import {
   type h,
   type TaskResult,
   type WorkflowResult,
-} from "horsies";
+} from "perennial-engine";
 
 import {
   batch,

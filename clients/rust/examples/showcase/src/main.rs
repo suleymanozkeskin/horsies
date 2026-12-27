@@ -47,7 +47,7 @@ fn main() -> ExitCode {
 async fn run() -> ExitCode {
     if std::env::args()
         .nth(1)
-        .is_some_and(|argument| argument == "--horsies-child")
+        .is_some_and(|argument| argument == "--perennial-child")
     {
         return serve_worker().await;
     }
@@ -60,7 +60,7 @@ async fn run() -> ExitCode {
     };
     match command {
         Command::Seed => report(scenarios::seed::run().await),
-        Command::Check => match horsies::check(&definitions()) {
+        Command::Check => match perennial::check(&definitions()) {
             Ok(passed) => {
                 println!("{passed}");
                 ExitCode::SUCCESS

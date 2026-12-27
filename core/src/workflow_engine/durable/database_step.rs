@@ -1,5 +1,5 @@
 //! Durable database step execution (`kind = 3`, `invocation = 3`) on the
-//! horsies database: each attempt is one transaction (Transaction C) that
+//! Perennial database: each attempt is one transaction (Transaction C) that
 //! holds the user's writes, the row of the attempt, and, at the step's end, the
 //! outcome row, the step row and the step's hook runs. A database step never
 //! runs on a separate app database.
@@ -17,7 +17,7 @@
 //! The step takes one connection of its [`StepPool`] and holds it to its end.
 //! It waits for a free one until the time limit or the cancel of its wake-up:
 //! the step's own timeout starts with its body. The wait and the engine's own
-//! statements are a database call of horsies, so a time limit that passes in
+//! statements are a database call of Perennial, so a time limit that passes in
 //! them is not blamed on the run.
 //!
 //! One attempt:
@@ -32,7 +32,7 @@
 //! 3. **Body**: `statement_timeout` and `lock_timeout` to the budget and
 //!    `idle_in_transaction_session_timeout` above it, up to the end of the
 //!    transaction, the planner settings of the server in place of those of the core,
-//!    `SAVEPOINT horsies_db_step_body`, and a watchdog that fires at
+//!    `SAVEPOINT perennial_db_step_body`, and a watchdog that fires at
 //!    the budget, at the wake-up's cancel or at the stop of the run. After that fire no statement of
 //!    the body's own SQL starts, and the watchdog sends a cancel request for
 //!    the session when the body goes on. The request takes no connection of a
@@ -172,20 +172,20 @@ static READ_PG_BACKEND_PID: TypedStatement = TypedStatement::new(
 
 static LOCK_OPEN_DATABASE_STEP: TypedStatement = TypedStatement::new(
     "durable_db_step_lock_open_step",
-    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_db_step_lock_workflow_run_excl",
-    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_db_step_insert_task_run_with_feed",
     "WITH ins AS ( \
-         INSERT INTO horsies.horsies_task_runs ( \
+         INSERT INTO perennial.perennial_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -205,12 +205,12 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          1::smallint, \
-         horsies.horsies_feed_event( \
+         perennial.perennial_feed_event( \
              1::smallint, \
              ins.id, \
              ins.workflow_run_id, \
@@ -237,7 +237,7 @@ static INSERT_DB_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     ],
 );
 
-const SAVEPOINT_NAME: &str = "horsies_db_step_body";
+const SAVEPOINT_NAME: &str = "perennial_db_step_body";
 
 /// The last script before the body: the permit returns that the transaction owes, then the
 /// planner settings and the search path of the server, because the SQL of the body is the
@@ -255,13 +255,13 @@ static OPEN_BODY_SCOPE_SCRIPT: SqlScript = SqlScript::new(
         return_owed_permits!(),
         "; ",
         server_statement_settings!(),
-        "; SAVEPOINT horsies_db_step_body"
+        "; SAVEPOINT perennial_db_step_body"
     ),
 );
 
 static ROLLBACK_SAVEPOINT_SCRIPT: SqlScript = SqlScript::new(
     "durable_db_step_rollback_savepoint",
-    "ROLLBACK TO SAVEPOINT horsies_db_step_body",
+    "ROLLBACK TO SAVEPOINT perennial_db_step_body",
 );
 
 /// The last statement of a body that returned: it checks the deferred
@@ -319,7 +319,7 @@ pub(super) fn engine_session_sql(setup: &SessionSetup) -> String {
 // Public configuration, target, handle, and outcome types
 // ---------------------------------------------------------------------------
 
-/// The name of the app database entry on the horsies database that the
+/// The name of the app database entry on the Perennial database that the
 /// database steps of a wake-up send on.
 const DATABASE_STEP_APP_DATABASE: &str = "main";
 
@@ -346,12 +346,12 @@ pub(crate) enum StepPool {
 }
 
 /// Where a durable database step (`kind = 3`, `invocation = 3`) runs: the
-/// horsies database, in one atomic Transaction C.
+/// Perennial database, in one atomic Transaction C.
 #[derive(Clone)]
 pub struct DatabaseStepTarget {
     /// The pool that the step takes its connection from.
     pub pool: Arc<CorePool>,
-    /// The app database entry on the horsies database: the step's task sends
+    /// The app database entry on the Perennial database: the step's task sends
     /// are caller's-transaction calls of it.
     pub app_database: AppDatabaseName,
     /// Where the run ids that the step's calls mint come from: the wall
@@ -429,7 +429,7 @@ pub(crate) struct DatabaseStepCall<'a> {
 /// Transaction handle passed to durable database step user code.
 ///
 /// Wraps the active PostgreSQL transaction with `SET LOCAL statement_timeout`
-/// and `SET LOCAL lock_timeout` already applied inside `SAVEPOINT horsies_db_step_body`,
+/// and `SET LOCAL lock_timeout` already applied inside `SAVEPOINT perennial_db_step_body`,
 /// and exposes caller-transaction operations (`run_caller`, `run_caller_wire`)
 /// that commit or roll back atomically with the step.
 pub struct DatabaseStepTx<'a, 'tx> {
@@ -440,7 +440,7 @@ pub struct DatabaseStepTx<'a, 'tx> {
     fired: FireRecord,
     backend_pid: i32,
     remaining_ms: u64,
-    /// The app database entry on the horsies database whose calls the
+    /// The app database entry on the Perennial database whose calls the
     /// step's task sends are.
     app_database: AppDatabaseName,
     codec: &'a dyn ValueCodec,
@@ -568,7 +568,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// and it leaves the transaction able only to roll back
     /// ([`DatabaseStepTx::refuse_commit`]); a call that the client refused
     /// itself does the same and answers nothing.
-    /// A defect panics with a [`crate::refusal::HorsiesDefect`] payload.
+    /// A defect panics with a [`crate::refusal::PerennialDefect`] payload.
     pub async fn run_caller_wire(
         &mut self,
         call: crate::operations::wire::WireCall,
@@ -637,7 +637,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// Errors: the refusal of the call (or of its wire bounds / build), which
     /// leaves the transaction able only to roll back
     /// ([`DatabaseStepTx::refuse_commit`]). A defect panics with a
-    /// [`crate::refusal::HorsiesDefect`] payload.
+    /// [`crate::refusal::PerennialDefect`] payload.
     pub async fn run_caller<O: crate::operations::wire::operation::WireCallerOperation>(
         &mut self,
         request: O::Request,
@@ -936,7 +936,7 @@ impl BodyEnd {
             | Self::Returned(_)
             | Self::Failed(_)
             | Self::TransactionLost(_)
-            | Self::DeclaredCodeRefused(_) => WakeUpPhase::HorsiesDbCall,
+            | Self::DeclaredCodeRefused(_) => WakeUpPhase::PerennialDbCall,
         }
     }
 }
@@ -1022,7 +1022,7 @@ enum AttemptOpening {
 // ---------------------------------------------------------------------------
 
 /// Executes a durable database step (`kind = 3`, `invocation = 3`) on the
-/// horsies database: its attempts, each in its own transaction, until one
+/// Perennial database: its attempts, each in its own transaction, until one
 /// ends the step, a retry is due later, or the wake-up stops it. `body` runs
 /// once per attempt. A retry whose delay is zero runs in this wake-up while
 /// its time lasts; a later retry suspends the function to its due time.
@@ -1044,7 +1044,7 @@ where
         Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
     >,
 {
-    let _database_call = call.phase.enter(WakeUpPhase::HorsiesDbCall);
+    let _database_call = call.phase.enter(WakeUpPhase::PerennialDbCall);
     let Some(mut conn) = connection_of_step(call).await? else {
         return Ok(wake_up_time_limit(call));
     };
@@ -1122,9 +1122,14 @@ async fn prepare_step(
     let run = req.workflow_run_id;
     Ok(Some(PreparedStep {
         task_run_id,
-        run_leaf: retention_leaf_name("horsies_workflow_runs", run, class, meta)?,
-        steps_leaf: retention_leaf_name("horsies_workflow_run_steps", run, class, meta)?,
-        outcomes_leaf: retention_leaf_name("horsies_workflow_run_step_outcomes", run, class, meta)?,
+        run_leaf: retention_leaf_name("perennial_workflow_runs", run, class, meta)?,
+        steps_leaf: retention_leaf_name("perennial_workflow_run_steps", run, class, meta)?,
+        outcomes_leaf: retention_leaf_name(
+            "perennial_workflow_run_step_outcomes",
+            run,
+            class,
+            meta,
+        )?,
     }))
 }
 
@@ -1261,12 +1266,12 @@ impl RunRead {
             Self::OfTheOpen => format!(
                 "SELECT state, wake_up_state, wake_up_worker_id, wake_up_generation, \
                         {} AS stop_accepted \
-                 FROM horsies.{run_leaf} WHERE id = $1 AND retention_class_id = $2",
+                 FROM perennial.{run_leaf} WHERE id = $1 AND retention_class_id = $2",
                 stop_accepted_expression(run_leaf),
             ),
             Self::OfTheEnd => format!(
                 "SELECT next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-                 FROM horsies.{run_leaf} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE"
+                 FROM perennial.{run_leaf} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE"
             ),
         }
     }
@@ -1440,9 +1445,9 @@ async fn attempts_before_in(
 
 static READ_ATTEMPTS_BEFORE: TypedStatement = TypedStatement::new(
     "durable_db_step_attempts_before",
-    "SELECT horsies.horsies_clock_timestamp() AS db_now, count(*)::smallint AS attempts, \
+    "SELECT perennial.perennial_clock_timestamp() AS db_now, count(*)::smallint AS attempts, \
             max(retry_due_at) AS retry_due_at \
-     FROM horsies.horsies_task_run_superseded_attempts \
+     FROM perennial.perennial_task_run_superseded_attempts \
      WHERE task_run_id = $1 AND retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
@@ -1765,7 +1770,7 @@ fn classify_outbox_failure(error: OutboxError) -> BodyEnd {
         | OutboxError::InvalidCommandId { .. }
         | OutboxError::PayloadOverMaximum { .. }
         | OutboxError::AnswerDetailOverMaximum { .. }
-        | OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }
+        | OutboxError::SeparateDatabaseIsEngineDatabase { .. }
         | OutboxError::AppOutboxTableMissing
         | OutboxError::AppOutboxSchemaOld { .. }
         | OutboxError::OutboxOfAnotherInstallation { .. }
@@ -2316,7 +2321,7 @@ struct EndedAttemptRow {
     retry_due_at: Option<DateTime<Utc>>,
 }
 
-/// Writes the end of the attempt (`horsies_end_task_run_batch`, invocation
+/// Writes the end of the attempt (`perennial_end_task_run_batch`, invocation
 /// 3), with the task run at the step's first attempt: the run end of a
 /// final attempt, or the superseded attempt row of a retried one.
 async fn end_attempt_row_in(
@@ -2528,7 +2533,7 @@ async fn write_step_end_in(
         _ => end_started_step_in(tx, call, step, end, deadline).await?,
     }
     let outcome_sql = format!(
-        "INSERT INTO horsies.{} ( \
+        "INSERT INTO perennial.{} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, \
              error_code_id, outcome_kind, retention_class_id, envelope \
          ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)",
@@ -2617,9 +2622,9 @@ async fn insert_started_step_in(
     let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
     let sql = format!(
         "WITH step AS ( \
-             INSERT INTO horsies.{steps} ({STEP_ROW_COLUMNS}, state) \
-             VALUES ($1, $2, $3, $4, $10, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, $11, 3::smallint)) \
-         UPDATE horsies.{runs} SET open_steps = open_steps + 1 \
+             INSERT INTO perennial.{steps} ({STEP_ROW_COLUMNS}, state) \
+             VALUES ($1, $2, $3, $4, $10, $5, $6, perennial.perennial_step_span_id($1, $5), 3::smallint, $7, $8, $9, $11, 3::smallint)) \
+         UPDATE perennial.{runs} SET open_steps = open_steps + 1 \
          WHERE id = $1 AND retention_class_id = $7",
         steps = step.steps_leaf,
         runs = step.run_leaf,
@@ -2678,8 +2683,8 @@ async fn insert_ended_step_in(
     let req = call.req;
     let meta_bytes = DurableStepMetadata::for_target(&req.task_name).encode();
     let sql = format!(
-        "INSERT INTO horsies.{} ({STEP_ROW_COLUMNS}, state, ended_at, ended_rank) \
-         VALUES ($1, $2, $3, $4, $11, $5, $6, horsies.horsies_step_span_id($1, $5), 3::smallint, $7, $8, $9, $13, $10, $11, $12)",
+        "INSERT INTO perennial.{} ({STEP_ROW_COLUMNS}, state, ended_at, ended_rank) \
+         VALUES ($1, $2, $3, $4, $11, $5, $6, perennial.perennial_step_span_id($1, $5), 3::smallint, $7, $8, $9, $13, $10, $11, $12)",
         step.steps_leaf
     );
     let mut types = STEP_ROW_TYPES.to_vec();
@@ -2730,7 +2735,7 @@ async fn end_started_step_in(
 ) -> Result<(), DurableBodyError> {
     let req = call.req;
     let sql = format!(
-        "UPDATE horsies.{} SET state = $4, ended_at = $5, ended_rank = $6 \
+        "UPDATE perennial.{} SET state = $4, ended_at = $5, ended_rank = $6 \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
            AND state = 3 \
          RETURNING step_seq",
@@ -2792,7 +2797,7 @@ async fn count_step_end_in(
         _ => 1,
     };
     let sql = format!(
-        "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1, \
+        "UPDATE perennial.{} SET next_ended_rank = next_ended_rank + 1, \
              failed_steps = failed_steps + $3, open_steps = open_steps - $4 \
          WHERE id = $1 AND retention_class_id = $2",
         step.run_leaf

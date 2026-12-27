@@ -66,11 +66,11 @@ static LOAD_FIRE_PERIOD_LEAVES: TypedStatement = TypedStatement::new(
     "schedules_load_fire_period_leaves",
     "SELECT \
          p.retention_class_id, \
-         horsies.horsies_uuid_time(p.lower_id) AS lower_at, \
+         perennial.perennial_uuid_time(p.lower_id) AS lower_at, \
          p.lower_id, \
          p.upper_id \
-     FROM horsies.horsies_partition_ranges p \
-     JOIN horsies.horsies_retention_classes rc ON rc.retention_class_id = p.retention_class_id \
+     FROM perennial.perennial_partition_ranges p \
+     JOIN perennial.perennial_retention_classes rc ON rc.retention_class_id = p.retention_class_id \
      WHERE rc.family = $1 \
        AND rc.kind = 1 \
        AND p.state IN (1, 2, 5) \
@@ -81,7 +81,7 @@ static LOAD_FIRE_PERIOD_LEAVES: TypedStatement = TypedStatement::new(
 static LIST_SCHEDULE_FIRE_REFUSALS: TypedStatement = TypedStatement::new(
     "schedules_list_fire_refusals",
     "SELECT fire_time, refused_at, skipped_before, refusal_cause \
-     FROM horsies.horsies_schedule_fire_refusals \
+     FROM perennial.perennial_schedule_fire_refusals \
      WHERE schedule_name_id = $1 \
        AND ($2::timestamptz IS NULL OR fire_time >= $2) \
        AND ($3::timestamptz IS NULL OR fire_time <= $3) \
@@ -585,8 +585,8 @@ struct RunLeaf {
 }
 
 impl RunLeaf {
-    /// The leaf of `table` (`horsies_task_runs`, `horsies_task_run_ends` or
-    /// `horsies_workflow_runs`) for this class and span. Pure.
+    /// The leaf of `table` (`perennial_task_runs`, `perennial_task_run_ends` or
+    /// `perennial_workflow_runs`) for this class and span. Pure.
     ///
     /// Errors: the class id makes no leaf name.
     fn name(&self, table: &str) -> Result<SqlIdentifier, ContractBreach> {
@@ -693,19 +693,19 @@ fn task_leaf_sql(leaf: &RunLeaf) -> Result<String, ContractBreach> {
     Ok(format!(
         "SELECT t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, t.fired_by, \
                 t.fire_command_id, t.skipped_before, t.sent_at, \
-                horsies.horsies_uuid_time(t.id) AS fire_time, q.state AS live_state, \
+                perennial.perennial_uuid_time(t.id) AS fire_time, q.state AS live_state, \
                 e.outcome AS end_outcome, e.ended_at AS ended_at \
-         FROM horsies.{runs} t \
-         JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-         LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
-         LEFT JOIN horsies.{ends} e \
+         FROM perennial.{runs} t \
+         JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
+         LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = t.id \
+         LEFT JOIN perennial.{ends} e \
            ON e.task_run_id = t.id AND e.retention_class_id = t.retention_class_id \
          WHERE t.origin = 2 AND t.schedule_name_id = $1 AND t.retention_class_id = $2 \
            AND ($3::uuid IS NULL OR t.id >= $3) AND ($4::uuid IS NULL OR t.id < $4) \
          ORDER BY t.id DESC \
          LIMIT $5",
-        runs = leaf.name("horsies_task_runs")?,
-        ends = leaf.name("horsies_task_run_ends")?,
+        runs = leaf.name("perennial_task_runs")?,
+        ends = leaf.name("perennial_task_run_ends")?,
     ))
 }
 
@@ -717,15 +717,15 @@ fn workflow_leaf_sql(leaf: &RunLeaf) -> Result<String, ContractBreach> {
     Ok(format!(
         "SELECT r.id, r.retention_class_id, r.workflow_version_id, wf.name AS workflow_name, \
                 wv.version, r.fired_by, r.fire_command_id, r.skipped_before, r.started_at, \
-                horsies.horsies_uuid_time(r.id) AS fire_time, r.state, r.ended_at \
-         FROM horsies.{runs} r \
-         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
-         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+                perennial.perennial_uuid_time(r.id) AS fire_time, r.state, r.ended_at \
+         FROM perennial.{runs} r \
+         JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+         JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
          WHERE r.origin = 2 AND r.schedule_name_id = $1 AND r.retention_class_id = $2 \
            AND ($3::uuid IS NULL OR r.id >= $3) AND ($4::uuid IS NULL OR r.id < $4) \
          ORDER BY r.id DESC \
          LIMIT $5",
-        runs = leaf.name("horsies_workflow_runs")?,
+        runs = leaf.name("perennial_workflow_runs")?,
     ))
 }
 

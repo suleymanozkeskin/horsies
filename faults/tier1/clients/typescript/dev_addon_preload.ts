@@ -5,6 +5,6 @@
 // already be the kept first load of the process. This module makes that first load for the worker
 // parent, its children, and the other Node commands of the image.
 
-import { requireDevAddon } from "../../../../clients/typescript/horsies/src/native/dev-addon.ts";
+import { requireDevAddon } from "../../../../clients/typescript/perennial/src/native/dev-addon.ts";
 
 requireDevAddon();

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -54,7 +54,7 @@ const TWO_STEPS = H.Duration.milliseconds(2 * harness.durationMs(STEP_BOUND));
 const THREE_STEPS = H.Duration.milliseconds(3 * harness.durationMs(STEP_BOUND));
 
 async function queuedTaskSteps(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   count: number,
 ): Promise<boolean | undefined> {
@@ -64,7 +64,7 @@ async function queuedTaskSteps(
 }
 
 async function queueOf(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   number: number,
   definition: H.TaskDefinition<StepIn, Stepped, never>,
@@ -97,7 +97,7 @@ async function queueOf(
 }
 
 async function assertCompleted(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   outcome: unknown,
   subject: string,
@@ -114,7 +114,7 @@ async function assertCompleted(
   return value.value;
 }
 
-async function graphsDescription(app: H.Horsies, prog: Program): Promise<string> {
+async function graphsDescription(app: H.Perennial, prog: Program): Promise<string> {
   const graphs = await invariants.everyWorkflowRun(app, prog.reportGraph);
 
   assert.equal(graphs.kind, "FOUND", JSON.stringify(graphs));
@@ -132,7 +132,7 @@ async function graphsDescription(app: H.Horsies, prog: Program): Promise<string>
   return descriptions.join("; ").slice(0, 1500);
 }
 
-async function runQueues(app: H.Horsies, prog: Program, url: string, managed: harness.Workers, mode: Mode): Promise<void> {
+async function runQueues(app: H.Perennial, prog: Program, url: string, managed: harness.Workers, mode: Mode): Promise<void> {
   const oneSeat = managed.start(`queues_one_seat:${mode}`, { name: "w-one-seat" });
 
   await harness.liveWorkerId(app, oneSeat.pid);

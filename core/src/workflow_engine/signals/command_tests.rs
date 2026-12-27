@@ -73,7 +73,7 @@ async fn fixture() -> GraphTestHarness {
 }
 
 const STEP_ROWS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1";
 
 fn assert_quarantined(report: &DurableWakeUpReport, expected: QuarantineReason) {
     assert!(
@@ -321,14 +321,14 @@ async fn pauses_and_resumes(
     waits_for_ask(ctx).await
 }
 
-const COMMAND_ROWS: &str = "SELECT count(*) FROM horsies.horsies_operator_commands \
+const COMMAND_ROWS: &str = "SELECT count(*) FROM perennial.perennial_operator_commands \
      WHERE subject_id = $1 AND issued_by_run_id IS NOT NULL AND issued_by_step_seq IS NOT NULL";
 
 async fn state_change_codes(h: &GraphTestHarness, run: Uuid) -> Vec<i16> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query(
-            "SELECT code FROM horsies.horsies_workflow_run_events \
+            "SELECT code FROM perennial.perennial_workflow_run_events \
              WHERE workflow_run_id = $1 AND kind = 1 ORDER BY seq",
             &[&run],
         )
@@ -448,8 +448,8 @@ async fn a_recorded_command_records_a_refusal_and_an_absent_target_as_a_failed_s
     let client = crate::test_support::connect(h.db.url()).await;
     let codes: Vec<String> = client
         .query(
-            "SELECT c.code FROM horsies.horsies_workflow_run_step_outcomes o \
-             JOIN horsies.horsies_error_codes c ON c.error_code_id = o.error_code_id \
+            "SELECT c.code FROM perennial.perennial_workflow_run_step_outcomes o \
+             JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
              WHERE o.workflow_run_id = $1 ORDER BY o.step_seq",
             &[&boss],
         )
@@ -509,7 +509,7 @@ async fn current_quarantine(h: &GraphTestHarness, run: Uuid) -> QuarantineId {
     let client = crate::test_support::connect(h.db.url()).await;
     let seq: i64 = client
         .query_one(
-            "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -607,7 +607,7 @@ async fn a_recorded_command_of_a_run_older_than_the_operator_command_sweep_mark_
     let client = crate::test_support::connect(h.db.url()).await;
     let marked = client
         .execute(
-            "UPDATE horsies.horsies_sweep_marks SET deleted_below = now() + interval '1 day' \
+            "UPDATE perennial.perennial_sweep_marks SET deleted_below = now() + interval '1 day' \
              WHERE record_kind = 2",
             &[],
         )
@@ -696,7 +696,7 @@ async fn a_recorded_value_that_does_not_decode_quarantines_the_run_as_unreadable
     let client = crate::test_support::connect(h.db.url()).await;
     let broken = client
         .execute(
-            "UPDATE horsies.horsies_workflow_run_step_outcomes SET envelope = '\\xff'::bytea \
+            "UPDATE perennial.perennial_workflow_run_step_outcomes SET envelope = '\\xff'::bytea \
              WHERE workflow_run_id = $1",
             &[&run],
         )
@@ -871,11 +871,11 @@ async fn sends_and_cancels(
     waits_for_ask(ctx).await
 }
 
-const TASK_CANCEL_ROWS: &str = "SELECT count(*) FROM horsies.horsies_operator_commands \
+const TASK_CANCEL_ROWS: &str = "SELECT count(*) FROM perennial.perennial_operator_commands \
      WHERE issued_by_run_id = $1 AND kind = 9 AND answer = 1 AND issued_by_step_seq IS NOT NULL";
 
-const CANCELLED_BY_RUN_ENDS: &str = "SELECT count(*) FROM horsies.horsies_task_run_ends e \
-     JOIN horsies.horsies_task_runs t ON t.id = e.task_run_id \
+const CANCELLED_BY_RUN_ENDS: &str = "SELECT count(*) FROM perennial.perennial_task_run_ends e \
+     JOIN perennial.perennial_task_runs t ON t.id = e.task_run_id \
      WHERE t.sent_by_workflow_run_id = $1 AND e.ended_by = 7";
 
 #[tokio::test]

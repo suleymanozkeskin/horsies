@@ -280,7 +280,7 @@ fn completed_task() -> TaskDetailView {
             },
         )],
         output: TaskOutputView::Gone {
-            partition: "horsies_task_run_output_c1_20261223".to_owned(),
+            partition: "perennial_task_run_output_c1_20261223".to_owned(),
         },
         published_values: published_values(),
     }

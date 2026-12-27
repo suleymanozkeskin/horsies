@@ -1,6 +1,6 @@
 // The checks of the graph builder run: builder identity (NODE_OF_ANOTHER_BUILDER), the stand-in that throws
 // (NODE_VALUE_USED_OUTSIDE_INPUT) and the nesting walk (CHILD_NESTING_CANNOT_END).
-// Needs the addon: set HORSIES_NATIVE_ADDON_PATH.
+// Needs the addon: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -18,9 +18,9 @@ import {
   Queue,
   Retention,
   Retry,
-} from "../../horsies/src/index.ts";
-import { buildGraphBlueprintJson, GraphBuildMistake } from "../../horsies/src/engine/graph.ts";
-import type { GraphBody, Node } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import { buildGraphBlueprintJson, GraphBuildMistake } from "../../perennial/src/engine/graph.ts";
+import type { GraphBody, Node } from "../../perennial/src/index.ts";
 
 const queue = Queue("default", { priority: 1 });
 

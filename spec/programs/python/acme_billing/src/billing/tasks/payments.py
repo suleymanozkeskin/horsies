@@ -2,8 +2,8 @@
 
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AlreadySent,
     AsyncAttempt,
     Err,
@@ -51,7 +51,7 @@ from billing.shared import (
 # posts two times.
 
 
-@horsies.task(
+@perennial.task(
     "charge_card",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -83,7 +83,7 @@ async def charge_card(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[C
     return Ok(ChargeReceipt(charge_id=charge.id, amount_cents=input.amount_cents))
 
 
-@horsies.task(
+@perennial.task(
     "refund_charge",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -108,7 +108,7 @@ async def refund_charge(attempt: AsyncAttempt, input: RefundInput) -> TaskResult
     return Ok(RefundReceipt(refund_id=refund.id))
 
 
-@horsies.task(
+@perennial.task(
     "post_payment",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=20),
@@ -135,7 +135,7 @@ async def post_payment(attempt: AsyncAttempt, input: PaymentPosting) -> TaskResu
     return Ok(LedgerEntry(entry_id=posted.entry_id))
 
 
-@horsies.task(
+@perennial.task(
     "send_invoice_email",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=15),
@@ -148,7 +148,7 @@ async def send_invoice_email(attempt: AsyncAttempt, input: InvoiceEmailInput) ->
     return Ok(None)
 
 
-@horsies.task(
+@perennial.task(
     "sweep_overdue_invoices",
     execution=Execution.SHARED,
     timeout=timedelta(minutes=2),
@@ -181,7 +181,7 @@ async def sweep_overdue_invoices(attempt: AsyncAttempt, input: DunningSweepInput
     return Ok(DunningSummary(reminders_sent=sent, reminders_not_confirmed=not_confirmed))
 
 
-@horsies.task(
+@perennial.task(
     "emit_invoice_metrics",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=15),

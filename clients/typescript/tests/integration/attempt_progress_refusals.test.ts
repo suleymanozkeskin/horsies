@@ -1,6 +1,6 @@
 // A progress write of a task body (`attempt.output.write`, `attempt.publish`) that the call does not take, on the test
 // runtime: the write gives no outcome, so the refusal is a defect that ends the attempt. Needs the addon
-// (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -15,8 +15,8 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import type { Attempt } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { Attempt } from "../../perennial/src/index.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -77,7 +77,7 @@ describe("a progress write that the call does not take", () => {
       const end = await endOf((attempt) => attempt.output.write(new Uint8Array(size).fill(97)));
 
       assert.equal(end.code, "UNHANDLED_EXCEPTION");
-      assert.match(end.detail, /HorsiesDefect.*output\.write/u);
+      assert.match(end.detail, /PerennialDefect.*output\.write/u);
     });
   }
 
@@ -88,6 +88,6 @@ describe("a progress write that the call does not take", () => {
     });
 
     assert.equal(end.code, "UNHANDLED_EXCEPTION");
-    assert.match(end.detail, /HorsiesDefect.*attempt\.publish/u);
+    assert.match(end.detail, /PerennialDefect.*attempt\.publish/u);
   });
 });

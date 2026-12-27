@@ -99,7 +99,7 @@ impl NotDue {
         self.database
             .client()
             .query_one(
-                "SELECT wake_up_generation IS NOT NULL FROM horsies.horsies_workflow_runs \
+                "SELECT wake_up_generation IS NOT NULL FROM perennial.perennial_workflow_runs \
                  WHERE id = $1",
                 &[&self.run],
             )
@@ -113,9 +113,9 @@ impl NotDue {
     async fn entry_is_on_the_route_of(&self, column: &str) -> bool {
         let sql = format!(
             "SELECT coalesce(r.workflow_version_id = w.{column}, false) \
-             FROM horsies.horsies_wake_up_queue q \
-             JOIN horsies.horsies_claim_routes r USING (route_id) \
-             JOIN horsies.horsies_workflow_runs w ON w.id = q.workflow_run_id \
+             FROM perennial.perennial_wake_up_queue q \
+             JOIN perennial.perennial_claim_routes r USING (route_id) \
+             JOIN perennial.perennial_workflow_runs w ON w.id = q.workflow_run_id \
              WHERE q.workflow_run_id = $1"
         );
         self.database
@@ -341,7 +341,7 @@ async fn a_signal_wakes_a_run_that_began() {
             .database
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups \
+                "SELECT count(*) FROM perennial.perennial_workflow_run_wake_ups \
                  WHERE workflow_run_id = $1",
                 &[&began.run],
             )

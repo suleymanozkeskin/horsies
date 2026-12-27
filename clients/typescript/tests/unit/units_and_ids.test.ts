@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 
-import { HorsiesDefect } from "../../horsies/src/defect.ts";
+import { PerennialDefect } from "../../perennial/src/defect.ts";
 
 import {
   ChangeToken,
@@ -27,19 +27,19 @@ import {
   WorkflowRunId,
   DurableRunRef,
   GraphRunRef,
-} from "../../horsies/src/index.ts";
-import { waitBoundMicros } from "../../horsies/src/engine/units.ts";
-import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
-import { makeChildProcessIncidentId, makeEncodedValue } from "../../horsies/src/engine/ids.ts";
-import { decodeEncodedValue } from "../../horsies/src/engine/schema.ts";
+} from "../../perennial/src/index.ts";
+import { waitBoundMicros } from "../../perennial/src/engine/units.ts";
+import { getAddon, unwrapSync } from "../../perennial/src/engine/bridge.ts";
+import { makeChildProcessIncidentId, makeEncodedValue } from "../../perennial/src/engine/ids.ts";
+import { decodeEncodedValue } from "../../perennial/src/engine/schema.ts";
 import {
   durationFromMicros,
   durationToMicros,
   DurationNotWholeMicroseconds,
-} from "../../horsies/src/engine/units.ts";
+} from "../../perennial/src/engine/units.ts";
 
 const SAMPLE_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
-const CHECKSUM_DOMAIN = Buffer.from("horsies.text_form.v1\0", "utf8");
+const CHECKSUM_DOMAIN = Buffer.from("perennial.text_form.v1\0", "utf8");
 
 function encodeOpaqueTextForm(
   prefix: string,
@@ -93,17 +93,17 @@ describe("Duration unit constructors and validation", () => {
         error instanceof DurationNotWholeMicroseconds &&
         error.code === "DURATION_NOT_WHOLE_MICROSECONDS" &&
         error.field === "input" &&
-        !(error instanceof HorsiesDefect),
+        !(error instanceof PerennialDefect),
     );
   });
 
-  it("a non-finite value is a HorsiesDefect", () => {
+  it("a non-finite value is a PerennialDefect", () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-      assert.throws(() => Duration.milliseconds(bad), HorsiesDefect);
-      assert.throws(() => Duration.seconds(bad), HorsiesDefect);
-      assert.throws(() => Duration.minutes(bad), HorsiesDefect);
-      assert.throws(() => Duration.hours(bad), HorsiesDefect);
-      assert.throws(() => Duration.days(bad), HorsiesDefect);
+      assert.throws(() => Duration.milliseconds(bad), PerennialDefect);
+      assert.throws(() => Duration.seconds(bad), PerennialDefect);
+      assert.throws(() => Duration.minutes(bad), PerennialDefect);
+      assert.throws(() => Duration.hours(bad), PerennialDefect);
+      assert.throws(() => Duration.days(bad), PerennialDefect);
     }
   });
 
@@ -115,10 +115,10 @@ describe("Duration unit constructors and validation", () => {
     assert.equal(Duration.microseconds(7).microseconds, 7);
   });
 
-  it("a value outside the safe integer microsecond range is a HorsiesDefect", () => {
-    assert.throws(() => Duration.microseconds(Number.MAX_SAFE_INTEGER + 1), HorsiesDefect);
-    assert.throws(() => Duration.microseconds(-(Number.MAX_SAFE_INTEGER + 1)), HorsiesDefect);
-    assert.throws(() => Duration.days(1e12), HorsiesDefect);
+  it("a value outside the safe integer microsecond range is a PerennialDefect", () => {
+    assert.throws(() => Duration.microseconds(Number.MAX_SAFE_INTEGER + 1), PerennialDefect);
+    assert.throws(() => Duration.microseconds(-(Number.MAX_SAFE_INTEGER + 1)), PerennialDefect);
+    assert.throws(() => Duration.days(1e12), PerennialDefect);
   });
 
   it("preserves negative whole-millisecond durations so call/check boundaries can refuse them", () => {
@@ -147,7 +147,7 @@ describe("encoded-value text without a valid UTF-8 form", () => {
     assert.throws(
       () => makeEncodedValue(new Uint8Array([0xff, 0x41])),
       (error: Error) =>
-        error instanceof HorsiesDefect &&
+        error instanceof PerennialDefect &&
         error.subject === "EncodedValue" &&
         error.cause.includes("byte offset 0") &&
         error.cause.includes("0xff") &&
@@ -155,15 +155,15 @@ describe("encoded-value text without a valid UTF-8 form", () => {
     );
     assert.throws(
       () => makeEncodedValue(new Uint8Array([0x41, 0x80])),
-      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("byte offset 1"),
+      (error: Error) => error instanceof PerennialDefect && error.cause.includes("byte offset 1"),
     );
     assert.throws(
       () => makeEncodedValue(new Uint8Array([0xe2, 0x82])),
-      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("byte offset 0"),
+      (error: Error) => error instanceof PerennialDefect && error.cause.includes("byte offset 0"),
     );
     assert.throws(
       () => makeEncodedValue(new Uint8Array([0xed, 0xa0, 0x80])),
-      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("byte offset 0"),
+      (error: Error) => error instanceof PerennialDefect && error.cause.includes("byte offset 0"),
     );
   });
 
@@ -428,7 +428,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     ["batch", 4, taskDefinition, "SEND_BATCH_KEYED"],
     ["signal", 13, signalTarget, "SIGNAL"],
   ] as const) {
-    for (const [database, storage] of [["the horsies database", 2], ["an app database", 3]] as const) {
+    for (const [database, storage] of [["the Perennial database", 2], ["an app database", 3]] as const) {
       it(`gives the id that the text of a held ${name} of ${database} holds`, () => {
         const parsed = HeldCall.parse(heldCallText(verb, storage, definition, heldCallId));
 
@@ -477,7 +477,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
-  // A text above the bound of its kind is no text that horsies ever wrote. The core has a code of its own for it, which no
+  // A text above the bound of its kind is no text that Perennial ever wrote. The core has a code of its own for it, which no
   it("round-trips ChildProcessIncidentId over the whole range of the number, and rejects malformed or wrong-kind text", () => {
     for (const incident of [1n, 9_223_372_036_854_775_807n]) {
       const text = makeChildProcessIncidentId(incident).toText();
@@ -542,7 +542,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     addon.parseTaskRunId = () => ({ kind: "value", value: { ok: false, code: "NAME_INVALID", detail: "d" } });
 
     try {
-      assert.throws(() => TaskRunId.parse("tr_x"), { name: "HorsiesDefect", message: /NAME_INVALID/u });
+      assert.throws(() => TaskRunId.parse("tr_x"), { name: "PerennialDefect", message: /NAME_INVALID/u });
     } finally {
       addon.parseTaskRunId = parseTaskRunId;
     }

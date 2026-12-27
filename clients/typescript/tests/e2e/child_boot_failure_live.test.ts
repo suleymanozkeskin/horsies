@@ -9,12 +9,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from "../../perennial/src/index.ts";
 import {
   BIN_PATH,
   DEFAULT_TASKS_SOURCE,
   endedWithin,
-  HORSIES_INDEX_URL,
+  PERENNIAL_INDEX_URL,
   spawnWorker,
   TS_ROOT,
   untilLive,
@@ -25,7 +25,7 @@ import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
 const RUNTIMES = { bun: process.execPath, node: execFileSync("which", ["node"], { encoding: "utf8" }).trim() } as const;
-const CHILD_STATE_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_process_state.ts")).href;
+const CHILD_STATE_URL = pathToFileURL(path.join(TS_ROOT, "perennial/src/engine/child_process_state.ts")).href;
 const DEPLOYMENT_PROBLEM_EXIT_CODE = 3;
 
 /** The boots of a child after which a worker that serves nothing yet stops. */
@@ -44,11 +44,11 @@ const IN_A_CHILD = `import { readChildProcessState } from ${JSON.stringify(CHILD
 /** A program script with `serve`: the statement `fault` runs in a child only, before `app.serve()`. */
 function script(fault: string): string {
   return [
-    `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `${IN_A_CHILD} { ${fault} }`,
     DEFAULT_TASKS_SOURCE,
-    `const created = Horsies.create(Definitions({ tasks: implementations }), {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(Definitions({ tasks: implementations }), {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: { name: "boot-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) } },`,
     `});`,
     `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
@@ -137,7 +137,7 @@ const CASES: readonly BootCase[] = [
         `import { readChildProcessState } from ${JSON.stringify(CHILD_STATE_URL)};`,
         `let unreadable = false;`,
         `const readableAtFirst = (good) => new Proxy(good, { get(target, key) { if (unreadable) { throw new RangeError("planned in the definitions"); } return Reflect.get(target, key); } });`,
-        workerModuleSource(DEFAULT_TASKS_SOURCE).replace("Horsies.create(definitions, {", "Horsies.create(readableAtFirst(definitions), {"),
+        workerModuleSource(DEFAULT_TASKS_SOURCE).replace("Perennial.create(definitions, {", "Perennial.create(readableAtFirst(definitions), {"),
         `unreadable = readChildProcessState() !== undefined;`,
       ].join("\n"),
     },
@@ -157,7 +157,7 @@ const SENT_TASK = defineTask({
 });
 
 /** Sends one run when the worker has opened the id ranges of its new database, and waits for its end. */
-async function runOfTheWorker(client: Horsies, stderr: () => string): Promise<string> {
+async function runOfTheWorker(client: Perennial, stderr: () => string): Promise<string> {
   const deadline = Date.now() + WAIT_BOUND_MS;
   let last = "no send";
 
@@ -184,7 +184,7 @@ describe("a program whose settings hold the process id", () => {
 
   for (const [runtime, runtimePath] of Object.entries(RUNTIMES)) {
     test(`boots and serves [${runtime}]`, async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-process-id-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-process-id-"));
 
       try {
         await withTempDatabase(`process_id_${runtime}`, async (databaseUrl) => {
@@ -193,7 +193,7 @@ describe("a program whose settings hold the process id", () => {
           writeFileSync(entry, source, "utf8");
 
           const worker = spawnWorker([entry], databaseUrl, {}, runtimePath);
-          const created = Horsies.create(Definitions({ tasks: [implement(SENT_TASK, async () => ok(null))] }), { database: { url: databaseUrl } });
+          const created = Perennial.create(Definitions({ tasks: [implement(SENT_TASK, async () => ok(null))] }), { database: { url: databaseUrl } });
 
           assert.equal(created.kind, "OK");
 
@@ -217,7 +217,7 @@ describe("a child that cannot serve", () => {
   for (const [runtime, runtimePath] of Object.entries(RUNTIMES)) {
     for (const boot of CASES) {
       test(`${boot.name}: the worker names the cause [${runtime}]`, async () => {
-        const directory = mkdtempSync(path.join(tmpdir(), "horsies-boot-failure-"));
+        const directory = mkdtempSync(path.join(tmpdir(), "perennial-boot-failure-"));
 
         try {
           await withTempDatabase(`boot_failure_${runtime}`, async (databaseUrl) => {

@@ -9,7 +9,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios.conftest import Scenario, scenario
 from tests.e2e.scenarios.harness import open_app, serving_worker_id, when_range_open
 from tests.e2e.scenarios.helpers_k import direct_child_pids
@@ -17,8 +17,8 @@ from tests.e2e.statement_costs import programs, wide_child_app
 
 __all__ = ['scenario']
 
-RUNTIME_THREAD_NAME: Final = 'horsies-child-r'
-"""`horsies-child-runtime`, as Linux cuts the name of a thread to 15 bytes. The two threads that run the tasks of the
+RUNTIME_THREAD_NAME: Final = 'perennial-child-r'
+"""`perennial-child-runtime`, as Linux cuts the name of a thread to 15 bytes. The two threads that run the tasks of the
 runtime have it, and the threads of its blocking pool, which live for a short time (a lookup of a host name)."""
 
 
@@ -35,7 +35,7 @@ async def test_the_runtime_of_a_shared_child_does_not_grow_with_its_seats(scenar
     async with open_app(wide_child_app.DEFINITIONS, scenario.url) as app:
         await serving_worker_id(app, worker.pid)
         sent = await when_range_open(lambda: app.send(programs.echo, 1))
-        assert isinstance(sent, horsies.Sent), sent
-        assert isinstance(await app.wait(sent.run, max_wait=timedelta(seconds=30)), horsies.Completed)
+        assert isinstance(sent, perennial.Sent), sent
+        assert isinstance(await app.wait(sent.run, max_wait=timedelta(seconds=30)), perennial.Completed)
         (child,) = direct_child_pids(worker.pid)
         assert 0 < _runtime_threads(child) < wide_child_app.SEATS

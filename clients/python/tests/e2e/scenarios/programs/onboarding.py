@@ -20,9 +20,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Protocol, cast
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios.helpers_e import (
     GATED_TIMEOUT,
     database_step_worker,
@@ -151,7 +151,7 @@ class Smoked:
     services: tuple[str, ...]
 
 
-PHASE: Final = horsies.PublishedValue('cmp02_phase', str)
+PHASE: Final = perennial.PublishedValue('cmp02_phase', str)
 
 
 def host_of(tenant_id: str) -> str:
@@ -176,11 +176,11 @@ def service_key(value: _OfService) -> str:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    onboard_tenant: horsies.DurableFunction[Tenant, Onboarded, Any]
-    provision: horsies.Graph[ProvisionIn, Smoked]
-    configure_service: horsies.DurableFunction[ServiceIn, ServiceReady, Any]
-    migrate: horsies.Graph[MigrateIn, Migrated]
+    definitions: perennial.Definitions
+    onboard_tenant: perennial.DurableFunction[Tenant, Onboarded, Any]
+    provision: perennial.Graph[ProvisionIn, Smoked]
+    configure_service: perennial.DurableFunction[ServiceIn, ServiceReady, Any]
+    migrate: perennial.Graph[MigrateIn, Migrated]
     validate_tenant: Any
     allocate_dns: Any
     create_schema: Any
@@ -194,7 +194,7 @@ class Program:
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
-    loss_retry = horsies.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=LOSS_CODES)
+    loss_retry = perennial.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=LOSS_CODES)
 
     validate_tenant = sync_task(
         'cmp02_validate_tenant', mode,
@@ -242,145 +242,145 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.database_step_task('cmp02_create_tenant_row', timeout=DB_STEP_TIMEOUT)
-        def create_tenant_row(tx: horsies.CallerTransaction, value: TenantRef) -> horsies.DatabaseStepResult[RowCreated]:
+        @perennial.database_step_task('cmp02_create_tenant_row', timeout=DB_STEP_TIMEOUT)
+        def create_tenant_row(tx: perennial.CallerTransaction, value: TenantRef) -> perennial.DatabaseStepResult[RowCreated]:
             tx.connection.execute(INSERT_TENANT_ROW, (value.tenant_id,))
-            return horsies.Ok(RowCreated(tenant_id=value.tenant_id))
+            return perennial.Ok(RowCreated(tenant_id=value.tenant_id))
 
     else:
 
-        @horsies.database_step_task('cmp02_create_tenant_row', timeout=DB_STEP_TIMEOUT)
-        async def create_tenant_row(tx: horsies.AsyncCallerTransaction, value: TenantRef) -> horsies.DatabaseStepResult[RowCreated]:
+        @perennial.database_step_task('cmp02_create_tenant_row', timeout=DB_STEP_TIMEOUT)
+        async def create_tenant_row(tx: perennial.AsyncCallerTransaction, value: TenantRef) -> perennial.DatabaseStepResult[RowCreated]:
             await tx.connection.execute(INSERT_TENANT_ROW, (value.tenant_id,))
-            return horsies.Ok(RowCreated(tenant_id=value.tenant_id))
+            return perennial.Ok(RowCreated(tenant_id=value.tenant_id))
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp02_migrate', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(MigrateIn(tenant_id='check', name='db'),),
     )
-    def migrate(g: horsies.GraphBuilder, value: MigrateIn) -> horsies.GraphEnd[Migrated]:
+    def migrate(g: perennial.GraphBuilder, value: MigrateIn) -> perennial.GraphEnd[Migrated]:
         up = g.task('migrate_up', migrate_up, value)
-        check = g.task('verify', verify, value, waits_for=horsies.AllOf(up))
-        return g.end(output=check, completes_when=horsies.AllOf(check))
+        check = g.task('verify', verify, value, waits_for=perennial.AllOf(up))
+        return g.end(output=check, completes_when=perennial.AllOf(check))
 
     if mode.blocking:
 
-        @horsies.durable_function('cmp02_configure_service', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        def configure_service(ctx: horsies.WorkflowContext, value: ServiceIn) -> horsies.WorkflowResult[ServiceReady]:
+        @perennial.durable_function('cmp02_configure_service', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def configure_service(ctx: perennial.WorkflowContext, value: ServiceIn) -> perennial.WorkflowResult[ServiceReady]:
             step = ServiceStep(tenant_id=value.tenant_id, name=value.name, host=value.dns.host)
             schema = ctx.start_step(create_schema, step)
             seed = ctx.start_step(seed_data, step)
             # SAFETY: `wait_all` on pending steps returns the tuple of their outcomes
-            outcomes = cast('tuple[horsies.sets.StepOutcome[object, object], ...]', ctx.wait_all(schema, seed))
+            outcomes = cast('tuple[perennial.sets.StepOutcome[object, object], ...]', ctx.wait_all(schema, seed))
             for outcome in outcomes:
-                if isinstance(outcome, horsies.NotCompleted):
+                if isinstance(outcome, perennial.NotCompleted):
                     return outcome
             match ctx.run_child(migrate, MigrateIn(tenant_id=value.tenant_id, name=value.name)):
-                case horsies.Completed():
-                    return horsies.Ok(ServiceReady(tenant_id=value.tenant_id, name=value.name, host=value.dns.host))
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed():
+                    return perennial.Ok(ServiceReady(tenant_id=value.tenant_id, name=value.name, host=value.dns.host))
+                case perennial.NotCompleted() as failure:
                     return failure
 
     else:
 
-        @horsies.durable_function('cmp02_configure_service', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('cmp02_configure_service', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
         async def configure_service(
-            ctx: horsies.AsyncWorkflowContext, value: ServiceIn
-        ) -> horsies.WorkflowResult[ServiceReady]:
+            ctx: perennial.AsyncWorkflowContext, value: ServiceIn
+        ) -> perennial.WorkflowResult[ServiceReady]:
             step = ServiceStep(tenant_id=value.tenant_id, name=value.name, host=value.dns.host)
             schema = await ctx.start_step(create_schema, step)
             seed = await ctx.start_step(seed_data, step)
             for outcome in await ctx.wait_all(schema, seed):
-                if isinstance(outcome, horsies.NotCompleted):
+                if isinstance(outcome, perennial.NotCompleted):
                     return outcome
             match await ctx.run_child(migrate, MigrateIn(tenant_id=value.tenant_id, name=value.name)):
-                case horsies.Completed():
-                    return horsies.Ok(ServiceReady(tenant_id=value.tenant_id, name=value.name, host=value.dns.host))
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed():
+                    return perennial.Ok(ServiceReady(tenant_id=value.tenant_id, name=value.name, host=value.dns.host))
+                case perennial.NotCompleted() as failure:
                     return failure
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp02_provision', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(ProvisionIn(tenant_id='check', services=('db', 'cache')),),
     )
-    def provision(g: horsies.GraphBuilder, value: ProvisionIn) -> horsies.GraphEnd[Smoked]:
+    def provision(g: perennial.GraphBuilder, value: ProvisionIn) -> perennial.GraphEnd[Smoked]:
         dns = g.task('dns', allocate_dns, TenantRef(tenant_id=value.tenant_id))
         services = [
             g.child(
                 f'svc_{name}', configure_service,
                 ServiceIn(tenant_id=value.tenant_id, name=name, dns=dns.value()),
-                waits_for=horsies.AllOf(dns),
+                waits_for=perennial.AllOf(dns),
             )
             for name in value.services
         ]
         smoke = g.task(
             'smoke', smoke_test,
-            SmokeIn(tenant_id=value.tenant_id, ready=horsies.values_of(services)),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
-            waits_for=horsies.AllOf(*services),
+            SmokeIn(tenant_id=value.tenant_id, ready=perennial.values_of(services)),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
+            waits_for=perennial.AllOf(*services),
         )
-        return g.end(output=smoke, completes_when=horsies.AllOf(smoke))
+        return g.end(output=smoke, completes_when=perennial.AllOf(smoke))
 
     if mode.blocking:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'cmp02_onboard_tenant', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, published=(PHASE,)
         )
-        def onboard_tenant(ctx: horsies.WorkflowContext, value: Tenant) -> horsies.WorkflowResult[Onboarded]:
+        def onboard_tenant(ctx: perennial.WorkflowContext, value: Tenant) -> perennial.WorkflowResult[Onboarded]:
             tenant = TenantRef(tenant_id=value.tenant_id)
             match ctx.run_inline_step(validate_tenant, tenant):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
             match ctx.run_database_step(create_tenant_row, tenant):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
             match ctx.run_child(provision, ProvisionIn(tenant_id=value.tenant_id, services=value.services)):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
             ctx.publish(PHASE, PHASE_PROVISIONED)
             ctx.sleep(NOTIFY_SLEEP)
             match ctx.run_step(notify_owner, tenant):
-                case horsies.Completed():
-                    return horsies.Ok(Onboarded(tenant_id=value.tenant_id, services=value.services))
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed():
+                    return perennial.Ok(Onboarded(tenant_id=value.tenant_id, services=value.services))
+                case perennial.NotCompleted() as failure:
                     return failure
 
     else:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'cmp02_onboard_tenant', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, published=(PHASE,)
         )
-        async def onboard_tenant(ctx: horsies.AsyncWorkflowContext, value: Tenant) -> horsies.WorkflowResult[Onboarded]:
+        async def onboard_tenant(ctx: perennial.AsyncWorkflowContext, value: Tenant) -> perennial.WorkflowResult[Onboarded]:
             tenant = TenantRef(tenant_id=value.tenant_id)
             match await ctx.run_inline_step(validate_tenant, tenant):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
             match await ctx.run_database_step(create_tenant_row, tenant):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
             match await ctx.run_child(provision, ProvisionIn(tenant_id=value.tenant_id, services=value.services)):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
             await ctx.publish(PHASE, PHASE_PROVISIONED)
             await ctx.sleep(NOTIFY_SLEEP)
             match await ctx.run_step(notify_owner, tenant):
-                case horsies.Completed():
-                    return horsies.Ok(Onboarded(tenant_id=value.tenant_id, services=value.services))
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed():
+                    return perennial.Ok(Onboarded(tenant_id=value.tenant_id, services=value.services))
+                case perennial.NotCompleted() as failure:
                     return failure
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(
             validate_tenant, create_tenant_row, allocate_dns, create_schema, seed_data, migrate_up, verify, smoke_test,
             notify_owner,
@@ -411,12 +411,12 @@ def tenant_rows(url: str) -> list[str]:
         return sorted(r[0] for r in connection.execute('SELECT tenant FROM e2e_tenant_rows').fetchall())
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = database_step_worker(f'cmp02-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async, shared_thread)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

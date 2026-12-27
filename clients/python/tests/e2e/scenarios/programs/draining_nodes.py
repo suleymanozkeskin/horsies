@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs.common import LOSS_CODES, RETRY_DELAY, Mode, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gate_name, gated_task
 
@@ -37,11 +37,11 @@ def drain_gate(label: str) -> str:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    drain_retried: horsies.Graph[Label, Done]
-    drain_default: horsies.Graph[Label, Done]
-    retried_node: horsies.Task[Label, Done, Any]
-    default_node: horsies.Task[Label, Done, Any]
+    definitions: perennial.Definitions
+    drain_retried: perennial.Graph[Label, Done]
+    drain_default: perennial.Graph[Label, Done]
+    retried_node: perennial.Task[Label, Done, Any]
+    default_node: perennial.Task[Label, Done, Any]
 
 
 @functools.cache
@@ -49,39 +49,39 @@ def program(mode: Mode) -> Program:
     execution = mode.execution
     retried_node = gated_task(
         'flt02_retried_node', DRAIN_STAGE, mode, cooperative=False,
-        retry=horsies.Retry.fixed(max_attempts=RETRIED_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES),
+        retry=perennial.Retry.fixed(max_attempts=RETRIED_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES),
     )
     default_node = gated_task('flt02_default_node', DRAIN_STAGE, mode, cooperative=False)
 
-    @horsies.graph(
+    @perennial.graph(
         'flt02_drain_retried', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Label(label=RETRIED_LABEL),),
     )
-    def drain_retried(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+    def drain_retried(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         node = g.task('node', retried_node, value)
-        return g.end(output=node, completes_when=horsies.AllOf(node))
+        return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    @horsies.graph(
+    @perennial.graph(
         'flt02_drain_default', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Label(label=DEFAULT_LABEL),),
     )
-    def drain_default(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+    def drain_default(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         node = g.task('node', default_node, value)
-        return g.end(output=node, completes_when=horsies.AllOf(node))
+        return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    definitions = horsies.Definitions(tasks=(retried_node, default_node), workflows=(drain_retried, drain_default))
+    definitions = perennial.Definitions(tasks=(retried_node, default_node), workflows=(drain_retried, drain_default))
     return Program(
         mode=mode, definitions=definitions, drain_retried=drain_retried, drain_default=drain_default,
         retried_node=retried_node, default_node=default_node,
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'flt02-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in Mode:
         if name == f'app_{mode.value}':
             return _app(mode)

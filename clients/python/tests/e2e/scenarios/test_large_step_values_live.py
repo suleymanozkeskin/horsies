@@ -8,7 +8,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, when_range_open
 from tests.e2e.scenarios.helpers_a import live_worker_id, wait_for_end
@@ -27,6 +27,6 @@ async def test_a_step_of_a_durable_function_takes_a_value_up_to_the_declared_lim
         worker = scenario.workers.start(LOCATOR, name='w1')
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.large_steps, how))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         ended = await wait_for_end(app, started.run, bound=END_BOUND)
-    assert ended == horsies.Completed(TEXT_BYTES)
+    assert ended == perennial.Completed(TEXT_BYTES)

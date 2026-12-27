@@ -1,5 +1,5 @@
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     EndHookOf,
     Err,
     Found,
@@ -37,7 +37,7 @@ def workflow_state_label(status: WorkflowRunState) -> str:
             return f"ENDED ({end.value})"
 
 
-async def _link_workflow_run(app: AsyncHorsies, raw_id: str, wf_id: WorkflowRunId) -> LogRecordLink:
+async def _link_workflow_run(app: AsyncPerennial, raw_id: str, wf_id: WorkflowRunId) -> LogRecordLink:
     match await resolve_workflow_run(app, wf_id):
         case Ok((_, wf_state)):
             origin = wf_state.origin
@@ -86,7 +86,7 @@ async def _link_workflow_run(app: AsyncHorsies, raw_id: str, wf_id: WorkflowRunI
             )
 
 
-async def _link_task_run(app: AsyncHorsies, raw_id: str, task_id: TaskRunId) -> LogRecordLink:
+async def _link_task_run(app: AsyncPerennial, raw_id: str, task_id: TaskRunId) -> LogRecordLink:
     match await app.state(TaskRunRef.of_id(task_id)):
         case Found(task_state):
             pass
@@ -143,7 +143,7 @@ async def _link_task_run(app: AsyncHorsies, raw_id: str, task_id: TaskRunId) -> 
             )
 
 
-async def locate_from_log_line(app: AsyncHorsies, raw_id: str) -> LogRecordLink:
+async def locate_from_log_line(app: AsyncPerennial, raw_id: str) -> LogRecordLink:
     match WorkflowRunId.parse(raw_id):
         case Ok(wf_id):
             return await _link_workflow_run(app, raw_id, wf_id)

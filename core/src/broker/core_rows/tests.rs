@@ -1,22 +1,22 @@
 //! The statement log of `echo`: one INFO event per statement on the target
-//! `horsies.sql` with `echo` on, no event with `echo` off.
+//! `perennial.sql` with `echo` on, no event with `echo` off.
 
 use super::*;
 use crate::db::{ParameterType, SqlIdentifier};
 use crate::test_support::{CapturedEvent, LogCapture};
 
-const STATEMENT_LOG_TARGET: &str = "horsies.sql";
+const STATEMENT_LOG_TARGET: &str = "perennial.sql";
 
 static PROBE: TypedStatement = TypedStatement::new(
     "statement_log_probe",
-    "SELECT task_id FROM horsies_tasks WHERE queue_name = $1",
+    "SELECT task_id FROM perennial_tasks WHERE queue_name = $1",
     &[ParameterType::Text],
 );
 
 fn detach_ddl() -> PartitionDdl {
     PartitionDdl::DetachConcurrently {
-        parent: SqlIdentifier::parse("horsies_task_history").expect("a valid identifier"),
-        leaf: SqlIdentifier::parse("horsies_task_history_p20261117").expect("a valid identifier"),
+        parent: SqlIdentifier::parse("perennial_task_history").expect("a valid identifier"),
+        leaf: SqlIdentifier::parse("perennial_task_history_p20261117").expect("a valid identifier"),
     }
 }
 
@@ -34,7 +34,7 @@ fn the_one_statement_event(capture: &LogCapture) -> CapturedEvent {
 }
 
 #[test]
-fn echo_on_logs_each_statement_at_info_on_horsies_sql() {
+fn echo_on_logs_each_statement_at_info_on_perennial_sql() {
     let capture = LogCapture::new();
     let _default = capture.set_default();
 
@@ -49,7 +49,7 @@ fn echo_on_logs_each_statement_at_info_on_horsies_sql() {
 }
 
 #[test]
-fn echo_on_logs_each_partition_ddl_at_info_on_horsies_sql() {
+fn echo_on_logs_each_partition_ddl_at_info_on_perennial_sql() {
     let capture = LogCapture::new();
     let _default = capture.set_default();
     let ddl = detach_ddl();

@@ -4,18 +4,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, CrashPoint, EndedBy, RunEndKind, SignalOutcome,
     StartOutcome, TestRuntime, TestSettings, WaitAnswer, WakeUpEndCode, WorkerEntry,
     WorkflowRunEvent, sets::TestRuntimeReason,
 };
-use horsies_e2e::harness::Scenario;
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::Scenario;
+use perennial_e2e::invariants::{
     self, LostAttempts, StepAddress, body_key, completed_text, effect_set, failed_text, task_id,
     workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::programs::sweep::{
+use perennial_e2e::ledger;
+use perennial_e2e::programs::sweep::{
     self as program, APPROVED, Approved, BATCH_ID, Batch, BatchReport, DB_ROWS_SCHEMA, Order,
     OrderError, PackOrderRef, Shipment,
 };
@@ -291,12 +291,12 @@ async fn live_worker_ids(app: &Client) -> BTreeSet<String> {
         .workers
         .iter()
         .filter_map(|entry| match entry {
-            WorkerEntry::Reported(facts) if facts.state == horsies::WorkerStateCode::Live => {
+            WorkerEntry::Reported(facts) if facts.state == perennial::WorkerStateCode::Live => {
                 Some(facts.id.to_string())
             }
             WorkerEntry::Reported(_) => None,
             WorkerEntry::WithoutSnapshot { id, state, .. } => {
-                (*state == horsies::WorkerStateCode::Live).then(|| id.to_string())
+                (*state == perennial::WorkerStateCode::Live).then(|| id.to_string())
             }
         })
         .collect()
@@ -350,12 +350,12 @@ async fn drive(rt: &TestRuntime, root: &program::FulfilBatchRef) -> BatchReport 
     panic!("the batch is not ended after {DRIVE_ROUNDS} rounds");
 }
 
-async fn must_step<W: horsies::WorkflowRef>(
+async fn must_step<W: perennial::WorkflowRef>(
     app: &Client,
     run: &W,
     step: StepAddress<'_>,
     what: &str,
-) -> horsies::RunId {
+) -> perennial::RunId {
     match invariants::step_run_id(app, run, step).await {
         Some(made) => made,
         None => panic!("{what}: no run"),
@@ -366,7 +366,7 @@ async fn record<T, V, E>(
     map: &mut BTreeMap<String, Vec<AttemptFacts>>,
     app: &Client,
     label: String,
-    run: &horsies::TaskRunRef<T, V, E>,
+    run: &perennial::TaskRunRef<T, V, E>,
 ) {
     let _previous = map.insert(label, invariants::attempts(app, run).await);
 }
@@ -493,7 +493,7 @@ enum WfRun {
 }
 
 impl WfRun {
-    async fn history(&self, app: &Client) -> Vec<horsies::HistoryRow> {
+    async fn history(&self, app: &Client) -> Vec<perennial::HistoryRow> {
         match self {
             WfRun::Root(run) => invariants::history(app, run).await,
             WfRun::Durable(run) => invariants::history(app, run).await,
@@ -566,10 +566,10 @@ fn count_lost_attempts(
                     );
                     assert_eq!(attempt.number(), 1);
                 }
-                AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                AttemptEnd::EndedByEngine { code, ended_by, .. } => {
                     assert_eq!(
                         *code,
-                        horsies::AttemptEndCode::BuiltIn(expected_code),
+                        perennial::AttemptEndCode::BuiltIn(expected_code),
                         "{label}: {attempt}"
                     );
                     assert_eq!(*ended_by, expected_ended_by, "{label}: {attempt}");

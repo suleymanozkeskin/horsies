@@ -62,13 +62,13 @@ ignored-content/
 
 
 
-# horsies._core as a local maturin build places it next to the sources
-clients/python/horsies/_core.*.so
+# perennial._core as a local maturin build places it next to the sources
+clients/python/perennial/_core.*.so
 
 # Raw measurement samples: large, unreadable, uploaded as CI artifacts instead.
 crossclient/perf/results/raw/
 
-# Carried over from horsies-rust (its .gitignore applied to its whole tree)
+# Files of Rust tools and editors, in the whole tree
 .idea/
 *.swp
 *.swo

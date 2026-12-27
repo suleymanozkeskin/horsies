@@ -1,42 +1,42 @@
 ---
 title: Task Errors
-summary: Declare a closed error enum with HorsiesError and NoError, return AttemptStop from a task body, and read the built-in codes and reasons of failures.
+summary: Declare a closed error enum with PerennialError and NoError, return AttemptStop from a task body, and read the built-in codes and reasons of failures.
 related: [defining-tasks, retrieving-results, ../configuration/app-config, ../../tasks/errors]
-tags: [rust, errors, HorsiesError, AttemptStop, RunStop, NoError, BuiltInCode, Reason]
+tags: [rust, errors, PerennialError, AttemptStop, RunStop, NoError, BuiltInCode, Reason]
 ---
 
 # Task Errors
 
-A task body returns `Result<Output, AttemptStop<E>>`. `E` is the closed error enum of the task, or `NoError` when the task declares no error. The library records its own failures with the built-in codes, for example `TASK_TIMEOUT` or `ATTEMPT_LOST_WITH_WORKER`. The meaning of each code is on the shared [Errors Reference](/horsies/tasks/errors/).
+A task body returns `Result<Output, AttemptStop<E>>`. `E` is the closed error enum of the task, or `NoError` when the task declares no error. The library records its own failures with the built-in codes, for example `TASK_TIMEOUT` or `ATTEMPT_LOST_WITH_WORKER`. The meaning of each code is on the shared [Errors Reference](/perennial/tasks/errors/).
 
 ## The Code Type
 
-Derive `HorsiesError` on an enum that also derives `Serialize` and `Deserialize`. Each variant has `#[horsies(code = "CODE")]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. The derive writes `CODES`, `code(&self)` and one associated constant per variant typed `ErrorCode<Self>`: `ChargeError::CARD_DECLINED`.
+Derive `PerennialError` on an enum that also derives `Serialize` and `Deserialize`. Each variant has `#[perennial(code = "CODE")]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. The derive writes `CODES`, `code(&self)` and one associated constant per variant typed `ErrorCode<Self>`: `ChargeError::CARD_DECLINED`.
 
 ```rust
-use horsies::HorsiesError;
+use perennial::PerennialError;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum ChargeError {
-    #[horsies(code = "CARD_DECLINED")]
+    #[perennial(code = "CARD_DECLINED")]
     CardDeclined { decline_code: String },
-    #[horsies(code = "RATE_LIMITED")]
+    #[perennial(code = "RATE_LIMITED")]
     RateLimited,
 }
 ```
 
 These are compile errors:
 
-- a variant without `#[horsies(code = "CODE")]`;
+- a variant without `#[perennial(code = "CODE")]`;
 - a code that is not `A-Z` first, then `A-Z`, `0-9` or `_`, or a code longer than 64 bytes;
 - two variants with one code.
 
-A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `horsies check` with `ERROR_CODE_RESERVED`.
+A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `perennial check` with `ERROR_CODE_RESERVED`.
 
-For a task with no codes of its own, use `NoError`: `Result<T, NoError>` is always `Ok`. A hand-written `HorsiesError` impl keeps the same contract: `CODES` lists every code in variant order and `code()` returns the code text of the value.
+For a task with no codes of its own, use `NoError`: `Result<T, NoError>` is always `Ok`. A hand-written `PerennialError` impl keeps the same contract: `CODES` lists every code in variant order and `code()` returns the code text of the value.
 
-The `HorsiesError` derive and the required `#[horsies::task]` attribute are separate rules. `#[horsies::task]` must go on `impl Task` or `impl BlockingTask`. Without it rustc fails with E0046 and names the missing hidden item `TASK_ATTRIBUTE`; that error means the attribute is missing.
+The `PerennialError` derive and the required `#[perennial::task]` attribute are separate rules. `#[perennial::task]` must go on `impl Task` or `impl BlockingTask`. Without it rustc fails with E0046 and names the missing hidden item `TASK_ATTRIBUTE`; that error means the attribute is missing.
 
 ## AttemptStop and RunStop
 
@@ -44,10 +44,10 @@ The `HorsiesError` derive and the required `#[horsies::task]` attribute are sepa
 - `Err(error.into())` ends the attempt with the declared error. `Err(AttemptStop::Failed(error))` is the same.
 - `AttemptStop::CallFailed(failure)` is the failed outcome of a call in the body. `AttemptStop::Stopped(requested)` records the stop request that the body answered.
 - A write that can end in a lost reply gives a flat `#[must_use]` outcome enum, not a `Result`. `?` does not compile on it. The reason of a `NotSent` and the maybe of a keyed call convert into `AttemptStop` with `Err(value.into())`; the maybe of an unkeyed call does not compile.
-- `#[horsies::task]` puts `#[deny(unused_must_use)]` on `run`, so a dropped outcome fails to compile. `let _ = outcome;` is the documented deliberate discard. Do not discard a `Maybe...`.
+- `#[perennial::task]` puts `#[deny(unused_must_use)]` on `run`, so a dropped outcome fails to compile. `let _ = outcome;` is the documented deliberate discard. Do not discard a `Maybe...`.
 - A declared error converts into `AttemptStop<E>`, not into a `Maybe...` reason. The compiler checks the error type of each call against the body's error type.
 
-A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from the reason of a failed `ctx` call and from a declared error; a step with a declared error must be handled explicitly before `?`. `RunStop::ReturnedDeclaredError(error)` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
+A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from the reason of a failed `ctx` call and from a declared error; a step with a declared error must be handled explicitly before `?`. `RunStop::ReturnedDeclaredError(error)` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/).
 
 A cancel, a fail or a passed deadline of the run is no error of a `ctx` call. The next `ctx` call that starts a step or records a value suspends the body, and the next wake-up applies the stop. When the wake-up also lost its claim, the call gives the lost claim first. The closure of `ctx.record` can run after such a stop, and its value is dropped.
 
@@ -57,7 +57,7 @@ A cancel, a fail or a passed deadline of the run is no error of a `ctx` call. Th
 
 - `RetryCondition::SameCallAgain`: the call had a key or a dedup key; call it again. `app.repeat(maybe)` is safe too, for a `MaybeKeyed...` outcome.
 - `RetryCondition::OnlyAsRepeat`: the call had no key; call `app.repeat(maybe)`.
-- `RetryCondition::SameCallReadsTheState`: a command, a schedule write or a schedule fire; make the same call again. It finds the state that the first call set, or sets it now, and its answer says which state it found. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+- `RetryCondition::SameCallReadsTheState`: a command, a schedule write or a schedule fire; make the same call again. It finds the state that the first call set, or sets it now, and its answer says which state it found. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 - `RetryCondition::Later`: nothing was written; the same call later can work with no other change.
 - `RetryCondition::Never`: the target is gone for good or the run ended; a retry never helps.
 - `RetryCondition::AfterCallChange`: the same call is refused again; change the call or its input.
@@ -66,7 +66,7 @@ A cancel, a fail or a passed deadline of the run is no error of a `ctx` call. Th
 - `RetryCondition::ReconcileByIds`: no call can tell whether the first call committed; reconcile by the run ids that the reason holds.
 - `RetryCondition::AfterCallerTransactionRestart`: the caller transaction can only roll back; run the whole transaction again.
 
-Built-in codes are the variants of `BuiltInCode`; the full code catalog is `ReasonCode`. Examples of built-in codes are `UNHANDLED_EXCEPTION`, `TASK_TIMEOUT`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_WORKER` and `RESULT_TOO_LARGE`. The [Errors Reference](/horsies/tasks/errors/#failure-codes-builtincode) gives the meaning of each code. A policy retries a built-in code only when it lists that code with `Retry::on_built_in`. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause.
+Built-in codes are the variants of `BuiltInCode`; the full code catalog is `ReasonCode`. Examples of built-in codes are `UNHANDLED_EXCEPTION`, `TASK_TIMEOUT`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_WORKER` and `RESULT_TOO_LARGE`. The [Errors Reference](/perennial/tasks/errors/#failure-codes-builtincode) gives the meaning of each code. A policy retries a built-in code only when it lists that code with `Retry::on_built_in`. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause.
 
 A read or a wait gives `Result<answer, reason>` or a reason set:
 
@@ -102,8 +102,8 @@ The other repair is the same call again. That call has a run id of its own, so i
 
 ## Programmer Defects
 
-No horsies call panics. Only a defect of the program panics, with a `HorsiesDefect` payload that names the subject and the cause. A `HorsiesDefect` that unwinds prints its subject and cause as `horsies defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (the code `UNHANDLED_EXCEPTION`). Return `Err(error.into())` for an expected failure; do not use a panic for it.
+No Perennial call panics. Only a defect of the program panics, with a `PerennialDefect` payload that names the subject and the cause. A `PerennialDefect` that unwinds prints its subject and cause as `perennial defect at <subject>: <cause>` with the panic location, not `Box<dyn Any>`. `Client::create` installs the panic hook once per process; every other panic goes to the hook that was there before. A panic in a task body is stored as a run failure (the code `UNHANDLED_EXCEPTION`). Return `Err(error.into())` for an expected failure; do not use a panic for it.
 
 ## Reading a Stored Error
 
-A read returns the task's error inside `WaitError::Failed`; see [Retrieving Results](/horsies/rust/tasks/retrieving-results/). A stored error whose custom code `E` does not name cannot be read as the task's error type; the read fails with a `DeployError` whose code is `RUN_ERROR_CODE_UNKNOWN`, and the reason carries the stored code text.
+A read returns the task's error inside `WaitError::Failed`; see [Retrieving Results](/perennial/rust/tasks/retrieving-results/). A stored error whose custom code `E` does not name cannot be read as the task's error type; the read fails with a `DeployError` whose code is `RUN_ERROR_CODE_UNKNOWN`, and the reason carries the stored code text.

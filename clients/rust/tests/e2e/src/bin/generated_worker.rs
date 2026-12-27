@@ -1,14 +1,14 @@
-//! The live worker of a generated case: serves the palette of the mode in HORSIES_GEN_MODE on DATABASE_URL.
+//! The live worker of a generated case: serves the palette of the mode in PERENNIAL_GEN_MODE on DATABASE_URL.
 
 use std::process::ExitCode;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, Config, Database, IsolatedProcesses, SharedAsyncProcesses, SharedProcessSpec,
     SharedThreadProcesses, Worker, WorkflowPolicy,
 };
-use horsies_e2e::generated::case_model::Mode;
-use horsies_e2e::generated::palette;
+use perennial_e2e::generated::case_model::Mode;
+use perennial_e2e::generated::palette;
 
 const EXIT_STOPPED: u8 = 0;
 const EXIT_FAILED: u8 = 1;
@@ -37,19 +37,19 @@ fn live_worker(mode: Mode) -> Worker {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let mode = match std::env::var("HORSIES_GEN_MODE") {
+    let mode = match std::env::var("PERENNIAL_GEN_MODE") {
         Ok(text) => match text.as_str() {
             "isolated" => Mode::Isolated,
             "shared_async" => Mode::SharedAsync,
             "shared_thread" => Mode::SharedThread,
             "mixed" => Mode::Mixed,
             other => {
-                eprintln!("generated-worker: unknown HORSIES_GEN_MODE {other}");
+                eprintln!("generated-worker: unknown PERENNIAL_GEN_MODE {other}");
                 return ExitCode::from(EXIT_USAGE);
             }
         },
         Err(_) => {
-            eprintln!("generated-worker: HORSIES_GEN_MODE is not set");
+            eprintln!("generated-worker: PERENNIAL_GEN_MODE is not set");
             return ExitCode::from(EXIT_USAGE);
         }
     };

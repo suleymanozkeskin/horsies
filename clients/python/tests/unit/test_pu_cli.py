@@ -1,5 +1,5 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportPrivateUsage=false
-"""What `horsies check` prints and where, the app locator forms, and the message of an app that does not import."""
+"""What `perennial check` prints and where, the app locator forms, and the message of an app that does not import."""
 
 from __future__ import annotations
 
@@ -11,27 +11,27 @@ from datetime import timedelta
 
 import pytest
 
-import horsies
-from horsies.core import cli as cli_mod
+import perennial
+from perennial.core import cli as cli_mod
 from tests.flow_support import Num
 
 
-def _definitions(queue_name: str = 'pu_cli_q') -> horsies.Definitions:
-    @horsies.task(
+def _definitions(queue_name: str = 'pu_cli_q') -> perennial.Definitions:
+    @perennial.task(
         'pu_cli_task',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timedelta(seconds=5),
         cancel_grace=timedelta(seconds=1),
-        output_limit=horsies.OutputLimit.UNLIMITED,
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(1),
-        queue=horsies.Queue(queue_name, priority=1),
+        output_limit=perennial.OutputLimit.UNLIMITED,
+        retry=perennial.Retry.none(),
+        retention=perennial.Retention.days(1),
+        queue=perennial.Queue(queue_name, priority=1),
     )
-    async def pu_cli_task(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+    async def pu_cli_task(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(value.n)
+        return perennial.Ok(value.n)
 
-    return horsies.Definitions(tasks=(pu_cli_task,))
+    return perennial.Definitions(tasks=(pu_cli_task,))
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, name: str, **attributes: object) -> None:
@@ -117,7 +117,7 @@ def test_a_value_that_is_not_an_app_or_definitions_is_exit_64_and_names_its_type
     _install(monkeypatch, '_pu_cli_wrong', value=123)
     code = cli_mod.main(['check', '_pu_cli_wrong:value'])
     assert code == cli_mod.EXIT_USAGE_INVALID
-    assert 'expected AsyncHorsies, Horsies, or Definitions; got int' in capsys.readouterr().err
+    assert 'expected AsyncPerennial, Perennial, or Definitions; got int' in capsys.readouterr().err
 
 
 def test_the_exit_codes_are_the_named_numbers_and_a_usage_error_is_64() -> None:
@@ -144,7 +144,7 @@ def test_the_exit_codes_are_the_named_numbers_and_a_usage_error_is_64() -> None:
 )
 def test_the_command_run_as_a_module_exits_64_for_a_usage_error(arguments: list[str]) -> None:
     ran = subprocess.run(
-        [sys.executable, '-m', 'horsies.core.cli', *arguments],
+        [sys.executable, '-m', 'perennial.core.cli', *arguments],
         cwd=pathlib.Path(__file__).resolve().parents[2],
         capture_output=True,
         text=True,

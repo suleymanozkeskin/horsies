@@ -96,7 +96,7 @@ pub enum SubWorkflowParameters {
 
 impl SubWorkflowParameters {
     /// The value that a sub-workflow node row stores in
-    /// `horsies_graph_nodes.child_input_given`: `NOT_GIVEN` or `GIVEN`.
+    /// `perennial_graph_nodes.child_input_given`: `NOT_GIVEN` or `GIVEN`.
     /// A task node row stores `NULL`.
     pub fn as_stored(self) -> &'static str {
         match self {

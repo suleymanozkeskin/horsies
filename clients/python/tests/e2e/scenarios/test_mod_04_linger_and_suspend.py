@@ -10,7 +10,7 @@ from typing import Final, Never
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -49,7 +49,7 @@ OTHER_WORKER_BOUND: Final = timedelta(seconds=60)
 """Below the death span of a worker with the default liveness (185 s, see the program): a claim that the first worker still
 had would come free only after it."""
 
-type HeldRun = horsies.DurableRunRef[RunIn, Ran, Never]
+type HeldRun = perennial.DurableRunRef[RunIn, Ran, Never]
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ SUSPEND_CASES: Final = [
 ]
 
 
-async def start_with_held_step(app: horsies.AsyncHorsies, url: str, prog: Program, case: SuspendCase) -> HeldRun:
+async def start_with_held_step(app: perennial.AsyncPerennial, url: str, prog: Program, case: SuspendCase) -> HeldRun:
     """Start a run whose one step stands at its gate: the next write of its wake-up is the suspend after the linger."""
     run = await start_run(app, prog.run_held_step, RunIn(run=RUN), deadline=case.deadline)
     await wait_body_starts(url, 'held_step', RUN, 1)
@@ -76,18 +76,18 @@ async def start_with_held_step(app: horsies.AsyncHorsies, url: str, prog: Progra
 
 
 async def check_step_end_started_the_next_wake_up(
-    app: horsies.AsyncHorsies, url: str, prog: Program, run: HeldRun, held: Hold
+    app: perennial.AsyncPerennial, url: str, prog: Program, run: HeldRun, held: Hold
 ) -> None:
     """The held end was the suspend of the first wake-up, the two ends wrote in the order that the held row gives, and a second
     wake-up ended the run. Nothing but the step end can start the second wake-up: the wait has no time bound, and the run has no
     deadline or a far one."""
     end = await app.wait(run, max_wait=STEP_BOUND)
     # guarantee: D56p
-    assert end == horsies.Completed(Ran(run=RUN, steps=1)), f'the step end woke no wake-up: {end}: {await describe_run(app, run)}'
+    assert end == perennial.Completed(Ran(run=RUN, steps=1)), f'the step end woke no wake-up: {end}: {await describe_run(app, run)}'
     wake_ups = inv.check_wake_ups_serial(await inv.history(app, run))
     # guarantee: D56p
     assert [wake_up.ended_how for wake_up in wake_ups] == [
-        horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED
+        perennial.WakeUpEndCode.SUSPENDED, perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED
     ], wake_ups
     suspended, last = wake_ups
     assert suspended.generation == held.generation, f'the held end is not the suspend: {held}, {wake_ups}'
@@ -100,7 +100,7 @@ async def check_step_end_started_the_next_wake_up(
         case HeldRow.RUN:
             in_order = [attempt.end.ended_at, suspended.ended_at, last.began_at]
     assert in_order == sorted(in_order), f'the two ends wrote in the other order: {held}, {wake_ups}, {attempt}'
-    await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+    await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
     inv.check_effects_once(url, {'held_step': {RUN}})
     inv.check_body_starts(url, {('held_step', RUN): 1})
     await inv.check_no_stuck_run(app)
@@ -144,7 +144,7 @@ async def test_mod_04_a_step_end_that_commits_while_the_suspend_of_its_run_waits
             suspend = await waiting_statement(scenario.url, WAKE_UP_END, behind=held.backend_pid, bound=SUSPEND_BOUND)
             ledger.open_gate(scenario.url, held_gate(RUN))
             step_end = await app.wait(step, max_wait=STEP_BOUND)
-            assert step_end == horsies.Completed(Stepped(key=RUN)), step_end
+            assert step_end == perennial.Completed(Stepped(key=RUN)), step_end
             still_waiting = await statements_waiting(scenario.url, WAKE_UP_END, behind=held.backend_pid)
             assert still_waiting == [suspend], f'the suspend went on before the step end committed: {still_waiting}'
         await check_step_end_started_the_next_wake_up(app, scenario.url, prog, run, held)
@@ -160,11 +160,11 @@ async def test_mod_04_one_lingering_wake_up_takes_every_quick_step_end(scenario:
         await live_worker_id(app, worker.pid)
         run = await start_run(app, prog.run_quick_steps, RunIn(run=RUN))
         end = await app.wait(run, max_wait=STEP_BOUND)
-        assert end == horsies.Completed(Ran(run=RUN, steps=QUICK_STEPS)), f'{end}: {await describe_run(app, run)}'
+        assert end == perennial.Completed(Ran(run=RUN, steps=QUICK_STEPS)), f'{end}: {await describe_run(app, run)}'
         wake_ups = inv.check_wake_ups_serial(await inv.history(app, run))
         # Each step works far longer than its wake-up needs to reach the wait, so each step ended while the wake-up waited.
         # guarantee: D54p
-        assert [wake_up.ended_how for wake_up in wake_ups] == [horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED], (
+        assert [wake_up.ended_how for wake_up in wake_ups] == [perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED], (
             f'a step end began a new wake-up: {wake_ups}'
         )
         (wake_up,) = wake_ups
@@ -182,7 +182,7 @@ async def test_mod_04_one_lingering_wake_up_takes_every_quick_step_end(scenario:
         await check_attempts_match_ledger(
             app, scenario.url, {('quick_step', keys[number]): step for number, step in steps.items()}
         )
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         await inv.check_no_stuck_run(app)
 
 
@@ -200,14 +200,14 @@ async def test_mod_04_a_run_suspended_past_its_linger_wakes_on_another_worker_wh
         first_id = await live_worker_id(app, first.pid)
         # The queue of the step is paused: the step waits, due, while the wake-up lingers and then suspends.
         paused = await app.queues.pause(HELD_STEPS.name, reason='scenario')
-        assert isinstance(paused, horsies.Applied), paused
+        assert isinstance(paused, perennial.Applied), paused
         run = await start_run(app, prog.run_held_step, RunIn(run=RUN))
 
         async def suspended() -> bool | None:
             return True if await last_wake_up_suspended(app, run) else None
 
         await wait_until(suspended, bound=SUSPEND_BOUND, what='the wake-up of the first worker suspended')
-        (lingered,) = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        (lingered,) = inv.events_of(await inv.history(app, run), perennial.WakeUpEndedEvent)
         assert lingered.worker == first_id and lingered.ended_at - lingered.began_at >= SHORT_LINGER, lingered
 
         second = scenario.workers.start(locator, name='w2')
@@ -215,21 +215,21 @@ async def test_mod_04_a_run_suspended_past_its_linger_wakes_on_another_worker_wh
         first.stop_signal(signal.SIGSTOP)
         try:
             resumed = await app.queues.resume(HELD_STEPS.name, reason='scenario')
-            assert isinstance(resumed, horsies.Applied), resumed
+            assert isinstance(resumed, perennial.Applied), resumed
             step = await task_step_run(app, run, 1, prog.held_step)
             step_end = await app.wait(step, max_wait=STEP_BOUND)
-            assert step_end == horsies.Completed(Stepped(key=RUN)), step_end
+            assert step_end == perennial.Completed(Stepped(key=RUN)), step_end
             end = await app.wait(run, max_wait=OTHER_WORKER_BOUND)
             # guarantee: D55p
-            assert end == horsies.Completed(Ran(run=RUN, steps=1)), (
+            assert end == perennial.Completed(Ran(run=RUN, steps=1)), (
                 f'the frozen worker kept the claim of its suspended wake-up: {end}: {await describe_run(app, run)}'
             )
             wake_ups = inv.check_wake_ups_serial(await inv.history(app, run))
             assert [(wake_up.worker, wake_up.ended_how) for wake_up in wake_ups] == [
-                (first_id, horsies.WakeUpEndCode.SUSPENDED), (second_id, horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED)
+                (first_id, perennial.WakeUpEndCode.SUSPENDED), (second_id, perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED)
             ], wake_ups
         finally:
             first.stop_signal(signal.SIGCONT)
         inv.check_effects_once(scenario.url, {'held_step': {RUN}})
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         await inv.check_no_stuck_run(app)

@@ -353,7 +353,7 @@
         "attempts": [
           {
             "code": "UNHANDLED_EXCEPTION",
-            "end": "ended_by_horsies",
+            "end": "ended_by_engine",
             "n": 1
           }
         ],

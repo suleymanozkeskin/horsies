@@ -4,7 +4,7 @@
 //! settle task does with the item.
 
 use chrono::Utc;
-use horsies::{Attempt, AttemptStop, Execution, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{AcmeCode, Inspection, RestockDecision, ReturnCase, ReturnReceipt};
@@ -34,7 +34,7 @@ pub struct ReceiveReturnInput {
 /// is.
 pub struct ReceiveReturn;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReceiveReturn {
     const NAME: &'static str = "receive_return";
     type Input = ReceiveReturnInput;
@@ -82,7 +82,7 @@ pub struct InspectItemInput {
 /// item is reported as `DAMAGED_ITEM`, which is not retried.
 pub struct InspectItem;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for InspectItem {
     const NAME: &'static str = "inspect_item";
     type Input = InspectItemInput;
@@ -138,7 +138,7 @@ pub struct RestockOrWriteoffInput {
 /// Restock a returned item, or write it off.
 pub struct RestockOrWriteoff;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RestockOrWriteoff {
     const NAME: &'static str = "restock_or_writeoff";
     type Input = RestockOrWriteoffInput;

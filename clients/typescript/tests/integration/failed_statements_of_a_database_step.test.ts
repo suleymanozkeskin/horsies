@@ -16,7 +16,7 @@ import {
   implement,
   ok,
   type StatementFailureCause,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -129,12 +129,12 @@ describe("a failed statement of a database step", () => {
 
     assert.deepEqual(causes, [
       { kind: "REFUSED_BY_DATABASE", sqlstate: "22012" },
-      { kind: "REFUSED_BY_HORSIES", code: "TRANSACTION_ABORTED" },
+      { kind: "REFUSED_BY_ENGINE", code: "TRANSACTION_ABORTED" },
     ]);
     assert.equal(end, "STEP_TRANSACTION_ABORTED");
   });
 
-  test("that horsies refuses has the code of the rule", async () => {
+  test("that Perennial refuses has the code of the rule", async () => {
     const cycle: Record<string, unknown> = {};
 
     cycle["self"] = cycle;
@@ -149,12 +149,12 @@ describe("a failed statement of a database step", () => {
     ]);
 
     assert.deepEqual(causes, [
-      { kind: "REFUSED_BY_HORSIES", code: "TRANSACTION_CONTROL" },
-      { kind: "REFUSED_BY_HORSIES", code: "COLUMN_TYPE_NOT_SUPPORTED" },
-      { kind: "REFUSED_BY_HORSIES", code: "PARAMETER_REFUSED" },
-      { kind: "REFUSED_BY_HORSIES", code: "PARAMETER_REFUSED" },
-      { kind: "REFUSED_BY_HORSIES", code: "PARAMETER_REFUSED" },
-      { kind: "REFUSED_BY_HORSIES", code: "PARAMETER_REFUSED" },
+      { kind: "REFUSED_BY_ENGINE", code: "TRANSACTION_CONTROL" },
+      { kind: "REFUSED_BY_ENGINE", code: "COLUMN_TYPE_NOT_SUPPORTED" },
+      { kind: "REFUSED_BY_ENGINE", code: "PARAMETER_REFUSED" },
+      { kind: "REFUSED_BY_ENGINE", code: "PARAMETER_REFUSED" },
+      { kind: "REFUSED_BY_ENGINE", code: "PARAMETER_REFUSED" },
+      { kind: "REFUSED_BY_ENGINE", code: "PARAMETER_REFUSED" },
     ]);
     assert.equal(end, "[]");
   });
@@ -162,7 +162,7 @@ describe("a failed statement of a database step", () => {
   test("that comes after the timeout of the step names the timeout", async () => {
     const end = await stepEnd([], "LATE");
 
-    assert.deepEqual(causes, [{ kind: "REFUSED_BY_HORSIES", code: "STEP_TIMEOUT_PASSED" }]);
+    assert.deepEqual(causes, [{ kind: "REFUSED_BY_ENGINE", code: "STEP_TIMEOUT_PASSED" }]);
     assert.equal(end, "TASK_TIMEOUT");
   });
 

@@ -44,7 +44,7 @@ pub(crate) enum IncidentSuspectsError {
 static READ_INCIDENT_SUSPECTS: TypedStatement = TypedStatement::new(
     "feed_decode_read_incident_suspects",
     "SELECT incident_id AS id, suspects \
-     FROM horsies.horsies_child_process_incidents WHERE incident_id = ANY($1)",
+     FROM perennial.perennial_child_process_incidents WHERE incident_id = ANY($1)",
     &[ParameterType::Int8Array],
 );
 

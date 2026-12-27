@@ -1,9 +1,9 @@
 //! The producer, worker, scheduler and worker-profile manifest parsers: no
 //! panic and a typed refusal for every input.
 
-use horsies_core::manifest::parse_producer_manifest;
-use horsies_core::scheduler_manifest::parse_scheduler_manifest;
-use horsies_core::worker_manifest::{parse_worker_manifest, parse_worker_profiles};
+use perennial_core::manifest::parse_producer_manifest;
+use perennial_core::scheduler_manifest::parse_scheduler_manifest;
+use perennial_core::worker_manifest::{parse_worker_manifest, parse_worker_profiles};
 
 use crate::{targets::Outcome, Target};
 
@@ -24,7 +24,7 @@ pub const TARGET: Target = Target {
         b"\"tcp_keepalives\":{\"kind\":\"ON\",\"idle_seconds\":30,\"interval_seconds\":10,\"probes\":3}",
         b"\"tcp_user_timeout\":{\"kind\":\"AFTER\",\"microseconds\":30000000}",
         b"\"send\":{\"retain_rerun_input_default\":false}",
-        b"\"app_databases\":{\"core\":{\"kind\":\"SAME_AS_HORSIES_DATABASE\"}}",
+        b"\"app_databases\":{\"core\":{\"kind\":\"SAME_AS_ENGINE_DATABASE\"}}",
         b"\"schedules\":[]",
         b"\"profiles\":{}",
         b"\"name\":\"nightly\"",

@@ -12,14 +12,14 @@ import {
   Definitions,
   Duration,
   h,
-  Horsies,
+  Perennial,
   implement,
   ok,
   Retention,
   RunFilter,
   RunLimit,
   TestRuntime,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const LIMIT = RunLimit("list_other_limit", { initialMaxOpen: 10, whenFull: "REFUSE" });
@@ -89,7 +89,7 @@ test("the run lists show a workflow run that the app does not define", { timeout
       assert.ok(durable.kind === "STARTED" && graph.kind === "STARTED");
       assert.equal((await rt.runUntilIdle({ maxItems: 500 })).kind, "OK");
 
-      const operator = Horsies.create(NO_WORKFLOW, { database: { url: databaseUrl } });
+      const operator = Perennial.create(NO_WORKFLOW, { database: { url: databaseUrl } });
 
       assert.ok(operator.kind === "OK", JSON.stringify(operator));
 

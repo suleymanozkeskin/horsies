@@ -90,12 +90,12 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
     }
 }
 
-/// The fault of the horsies database that the refusal `kind` names, or none
+/// The fault of the Perennial database that the refusal `kind` names, or none
 /// for a refusal that is no such fault. A code that names a registration or a
 /// value of the call (`TASK_NOT_REGISTERED`, `SENDS_AND_STARTS_TURNED_OFF`,
 /// ...) is no fault of the database. Pure.
 ///
-/// A call inside the caller's transaction opens the horsies database before
+/// A call inside the caller's transaction opens the Perennial database before
 /// it runs a statement on the caller's connection. The refusal of that
 /// database leaves the caller's transaction able only to roll back, so the
 /// same call again is not an answer: it is a failure of the caller's
@@ -103,7 +103,7 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
 ///
 /// A call of the app reads it too: a fault of the database says nothing about
 /// an earlier try of the call ([`crate::operations::repair`]).
-pub(crate) fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
+pub(crate) fn perennial_database_fault(kind: &RefusalKind) -> Option<CallerStatementCause> {
     if let RefusalKind::Transient(code) = kind {
         return match code {
             TransientCode::DatabaseUnreachable
@@ -173,16 +173,16 @@ pub(crate) fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStateme
 }
 
 /// The failure of a call inside the caller's transaction that its steps on
-/// the horsies database gave: a fault of that database becomes
+/// the Perennial database gave: a fault of that database becomes
 /// [`RefusalKind::CallerTransactionFailed`] with its code as the cause; every
 /// other failure stays as it is. Pure.
-pub(crate) fn lift_horsies_database_fault(failure: Failure) -> Failure {
+pub(crate) fn lift_perennial_database_fault(failure: Failure) -> Failure {
     match failure {
         Failure::Refused {
             kind,
             detail,
             target,
-        } => match horsies_database_fault(&kind) {
+        } => match perennial_database_fault(&kind) {
             Some(cause) => Failure::Refused {
                 kind: RefusalKind::CallerTransactionFailed { cause },
                 detail,
@@ -199,9 +199,9 @@ pub(crate) fn lift_horsies_database_fault(failure: Failure) -> Failure {
 }
 
 /// The refusal of a call inside the caller's transaction, as
-/// [`lift_horsies_database_fault`] gives it for a failure. Pure.
+/// [`lift_perennial_database_fault`] gives it for a failure. Pure.
 pub(crate) fn lift_refusal(refusal: Refusal) -> Refusal {
-    match horsies_database_fault(&refusal.kind) {
+    match perennial_database_fault(&refusal.kind) {
         Some(cause) => Refusal {
             kind: RefusalKind::CallerTransactionFailed { cause },
             ..refusal
@@ -245,11 +245,11 @@ impl RefusalOf for CallerTxError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::refusal::HorsiesDefect;
+    use crate::refusal::PerennialDefect;
 
     fn defect_cause_of(sqlstate: SqlStateOf) -> DefectCause {
         match driver_failure(&sqlstate, "the driver failed the statement") {
-            Failure::Defect(HorsiesDefect { cause, .. }) => cause,
+            Failure::Defect(PerennialDefect { cause, .. }) => cause,
             Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),
         }
     }
@@ -259,14 +259,14 @@ mod tests {
     const CODE_OF_THE_INSTALL: DeployCode = DeployCode::DatabaseServerVersionUnsupported;
 
     #[test]
-    fn every_fault_of_the_horsies_database_is_the_cause_of_the_failed_transaction() {
+    fn every_fault_of_the_perennial_database_is_the_cause_of_the_failed_transaction() {
         let database_codes = DeployCode::ALL
             .iter()
             .copied()
             .filter(|code| code.as_str().starts_with("DATABASE_"));
         for code in database_codes {
             let fault = Failure::refused(RefusalKind::Deploy(code), "a fault of the database");
-            let Failure::Refused { kind, .. } = lift_horsies_database_fault(fault) else {
+            let Failure::Refused { kind, .. } = lift_perennial_database_fault(fault) else {
                 panic!("a refusal stays a refusal");
             };
             let expected = match code == CODE_OF_THE_INSTALL {
@@ -312,13 +312,13 @@ mod tests {
     /// Only the schema install reads the version of the server, and no call
     /// installs the schema. The connect of a call checks the session URL.
     #[test]
-    fn each_database_code_that_a_call_can_meet_is_a_fault_of_the_horsies_database() {
+    fn each_database_code_that_a_call_can_meet_is_a_fault_of_the_perennial_database() {
         for code in DeployCode::ALL {
             let names_the_database = code.as_str().starts_with("DATABASE_")
                 || code == DeployCode::SessionUrlKeepsNoSessionState;
             let met_by_a_call =
                 names_the_database && code != DeployCode::DatabaseServerVersionUnsupported;
-            let fault = horsies_database_fault(&RefusalKind::Deploy(code));
+            let fault = perennial_database_fault(&RefusalKind::Deploy(code));
             assert_eq!(
                 fault,
                 met_by_a_call.then_some(CallerStatementCause::Deploy(code)),

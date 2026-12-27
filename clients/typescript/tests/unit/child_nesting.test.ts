@@ -8,7 +8,7 @@ import {
   walkChildNesting,
   type NestedGraphRun,
   type NestingWalk,
-} from "../../horsies/src/check/child_nesting.ts";
+} from "../../perennial/src/check/child_nesting.ts";
 
 const runOf = (name: string): NestedGraphRun => ({ workflowName: name, version: 1, inputJson: "{}" });
 

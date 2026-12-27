@@ -290,7 +290,7 @@ async fn stage_and_policy(h: &GraphTestHarness, run_id: uuid::Uuid) -> (Option<i
     let row =
         h.db.client()
             .query_one(
-                "SELECT build_stage, ending_task_policy FROM horsies.horsies_workflow_runs \
+                "SELECT build_stage, ending_task_policy FROM perennial.perennial_workflow_runs \
              WHERE id = $1",
                 &[&run_id],
             )
@@ -407,7 +407,7 @@ async fn an_ending_parent_whose_started_child_step_names_no_child_fails_loud() {
     let erased =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workflow_run_steps SET child_workflow_run_id = NULL \
+                "UPDATE perennial.perennial_workflow_run_steps SET child_workflow_run_id = NULL \
              WHERE workflow_run_id = $1 AND kind = 4 AND state = 3",
                 &[&root_id],
             )

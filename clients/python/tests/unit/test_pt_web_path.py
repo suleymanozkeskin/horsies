@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from horsies.core import web as web_mod
+from perennial.core import web as web_mod
 
 
 def test_a_path_that_only_starts_like_the_mount_is_kept_whole() -> None:

@@ -1,7 +1,7 @@
 // A problem that the client finds carries the place in the source of the program that the author has to look at: the
 // definition, the `implement` call of a body, the call that made a graph node, or the line of a builder that threw. The
 // serializer hands the place to the core, which gives it back with the problem. The last case needs the addon of this
-// tree (HORSIES_NATIVE_ADDON_PATH). No database is opened.
+// tree (PERENNIAL_NATIVE_ADDON_PATH). No database is opened.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -9,10 +9,10 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
-import { raiseSite } from "../../horsies/src/engine/caller_site.ts";
-import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
-import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, ignore, implement, type KeyedRunLimit, ok, QuorumOf, RunLimit } from "../../horsies/src/index.ts";
+import { parseWithAcorn } from "../../perennial/src/check/acorn_parser.ts";
+import { raiseSite } from "../../perennial/src/engine/caller_site.ts";
+import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
+import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, ignore, implement, type KeyedRunLimit, ok, QuorumOf, RunLimit } from "../../perennial/src/index.ts";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const LINES = readFileSync(THIS_FILE, "utf8").split("\n");
@@ -148,14 +148,14 @@ describe("the place of a thrown value", () => {
   const withStack = (stack: string): Error => Object.assign(new Error("x"), { stack });
 
   it("is the first line of its stack in a file of the program", () => {
-    const horsiesFile = fileURLToPath(new URL("../../horsies/src/engine/graph.ts", import.meta.url));
+    const perennialFile = fileURLToPath(new URL("../../perennial/src/engine/graph.ts", import.meta.url));
 
     const rows = [
       "Error: x",
       "    at new Promise (<anonymous>)",
       "    at processTicksAndRejections (native:7:39)",
       "    at node:internal/process/task_queues:103:5",
-      `    at task (${horsiesFile}:10:3)`,
+      `    at task (${perennialFile}:10:3)`,
       "    at build (file:///srv/app/my%20graphs.ts:12:9)",
       "    at async Object.build [as run] (/srv/app/(admin)/graphs.ts:3:4)",
       "    at /srv/app/main.ts:1:1",

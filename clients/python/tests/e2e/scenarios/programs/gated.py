@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import GATED_BODY_TIMEOUT, Mode, facts_of
 
@@ -32,8 +32,8 @@ class Done:
     label: str
 
 
-def stop_requested(attempt: horsies.Attempt | horsies.AsyncAttempt) -> bool:
-    return isinstance(attempt.stop_request(), horsies.StopRequested)
+def stop_requested(attempt: perennial.Attempt | perennial.AsyncAttempt) -> bool:
+    return isinstance(attempt.stop_request(), perennial.StopRequested)
 
 
 def gate_name(stage: str, label: str) -> str:
@@ -41,42 +41,42 @@ def gate_name(stage: str, label: str) -> str:
 
 
 def gated_task(
-    name: str, stage: str, mode: Mode, *, retry: horsies.Retry | None = None, cooperative: bool = True
-) -> horsies.Task[Label, Done, Never]:
+    name: str, stage: str, mode: Mode, *, retry: perennial.Retry | None = None, cooperative: bool = True
+) -> perennial.Task[Label, Done, Never]:
     """The task `name` of the stage `stage`, on the seat kind of `mode` (a `def` body on thread seats). A body that is
     not `cooperative` never looks at its stop request: only the engine's forced stop ends it."""
     execution = mode.execution
-    policy = retry if retry is not None else horsies.Retry.none()
+    policy = retry if retry is not None else perennial.Retry.none()
     if mode.blocking:
 
-        @horsies.task(name, execution=execution, timeout=GATED_BODY_TIMEOUT, retry=policy)
-        def body(attempt: horsies.Attempt, value: Label) -> horsies.TaskResult[Done]:
+        @perennial.task(name, execution=execution, timeout=GATED_BODY_TIMEOUT, retry=policy)
+        def body(attempt: perennial.Attempt, value: Label) -> perennial.TaskResult[Done]:
             ledger.record_start(stage, value.label, facts_of(attempt))
             closed = ledger.wait_gate_or_stop(gate_name(stage, value.label), lambda: cooperative and stop_requested(attempt))
             match closed:
                 case ledger.GateStopped():
-                    return horsies.Ok(Done(stage=stage, label=value.label))
+                    return perennial.Ok(Done(stage=stage, label=value.label))
                 case ledger.GateTimedOut():
                     raise RuntimeError(f'{stage} {value.label}: the gate {closed.gate} was never opened')
                 case None:
                     pass
             ledger.apply_effect(stage, value.label, facts_of(attempt))
-            return horsies.Ok(Done(stage=stage, label=value.label))
+            return perennial.Ok(Done(stage=stage, label=value.label))
 
         return body
 
-    @horsies.task(name, execution=execution, timeout=GATED_BODY_TIMEOUT, retry=policy)
-    async def async_body(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task(name, execution=execution, timeout=GATED_BODY_TIMEOUT, retry=policy)
+    async def async_body(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         await ledger.record_start_async(stage, value.label, facts_of(attempt))
         closed = await ledger.wait_gate_or_stop_async(gate_name(stage, value.label), lambda: cooperative and stop_requested(attempt))
         match closed:
             case ledger.GateStopped():
-                return horsies.Ok(Done(stage=stage, label=value.label))
+                return perennial.Ok(Done(stage=stage, label=value.label))
             case ledger.GateTimedOut():
                 raise RuntimeError(f'{stage} {value.label}: the gate {closed.gate} was never opened')
             case None:
                 pass
         await ledger.apply_effect_async(stage, value.label, facts_of(attempt))
-        return horsies.Ok(Done(stage=stage, label=value.label))
+        return perennial.Ok(Done(stage=stage, label=value.label))
 
     return async_body

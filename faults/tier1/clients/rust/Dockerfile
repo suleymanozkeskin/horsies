@@ -5,8 +5,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-COPY tier1/dist/rust/horsies-fault-rust /usr/local/bin/horsies-fault-rust
-RUN chmod +x /usr/local/bin/horsies-fault-rust \
+COPY tier1/dist/rust/perennial-fault-rust /usr/local/bin/perennial-fault-rust
+RUN chmod +x /usr/local/bin/perennial-fault-rust \
     && mkdir -p /fault-shared
 
 WORKDIR /workspace

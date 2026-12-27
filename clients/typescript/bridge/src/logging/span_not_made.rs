@@ -4,7 +4,7 @@
 //! attempt that the worker ended; or the handler child could not hand a
 //! worker-ended span to JavaScript.
 //!
-//! - One form for every kind: one record at WARNING on `horsies.telemetry`
+//! - One form for every kind: one record at WARNING on `perennial.telemetry`
 //!   (the logger and the level of the Python client), through the core
 //!   subscriber of the process, so the thresholds, the text bound and the
 //!   sink of the core log apply. A field names the task or the workflow.
@@ -123,7 +123,7 @@ fn write_not_made(log: &LogBridge, span: &NotMadeSpan, cause: &str) {
     let text = not_made_text(span, cause);
     tracing::dispatcher::with_default(log.dispatch(), || match span {
         NotMadeSpan::WorkflowStart { workflow_id } => tracing::warn!(
-            target: "horsies.telemetry",
+            target: "perennial.telemetry",
             workflow_id = %workflow_id,
             "{text}"
         ),
@@ -131,7 +131,7 @@ fn write_not_made(log: &LogBridge, span: &NotMadeSpan, cause: &str) {
         | NotMadeSpan::Attempt { task_id }
         | NotMadeSpan::SeatAttempt { task_id }
         | NotMadeSpan::WorkerEnded { task_id } => tracing::warn!(
-            target: "horsies.telemetry",
+            target: "perennial.telemetry",
             task_id = %task_id,
             "{text}"
         ),

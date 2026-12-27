@@ -146,7 +146,7 @@ async fn a_second_create_of_the_same_definition_finds_the_schedule_and_writes_no
         }
     );
     let commands: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_operator_commands WHERE command_id = $1",
+        "SELECT count(*) FROM perennial.perennial_operator_commands WHERE command_id = $1",
     )
     .bind(again.command_id)
     .fetch_one(h.db.client())

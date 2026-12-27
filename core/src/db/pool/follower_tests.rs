@@ -203,7 +203,7 @@ fn a_pair_whose_statement_has_no_answer_tells_nothing_of_its_follower() {
 }
 
 /// Makes the two tables of the pair in the schema `public`. A session of the core
-/// searches only the schema of horsies and its temporary schema, so a table with no
+/// searches only the schema of Perennial and its temporary schema, so a table with no
 /// schema name would be a temporary table of this one session, and no other session
 /// of a test could read it.
 async fn make_the_tables(connection: &mut PooledConnection, pool: &CorePool) {

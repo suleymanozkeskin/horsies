@@ -1,7 +1,7 @@
-//! Due-schedule scan over `horsies_schedule_state` for the 0.9.0 scheduler.
+//! Due-schedule scan over `perennial_schedule_state` for the 0.9.0 scheduler.
 //!
-//! Uses `horsies_schedule_state_due (next_fire_at, schedule_name_id)` in keyset
-//! order with `horsies_now()`. Only active (`firing_state = 1`) rows are
+//! Uses `perennial_schedule_state_due (next_fire_at, schedule_name_id)` in keyset
+//! order with `perennial_now()`. Only active (`firing_state = 1`) rows are
 //! surfaced. A paused schedule (`firing_state = 2`) keeps its `next_fire_at`:
 //! the fire times that pass during the pause wait for the resume, where
 //! `catch_up` decides which of them fire. A row with no definition (a code
@@ -25,10 +25,10 @@ pub const MAX_DUE_SCAN_BATCH: usize = 1_000;
 static SCAN_DUE_SCHEDULES: TypedStatement = TypedStatement::new(
     "scheduler_scan_due_schedules",
     "SELECT s.schedule_name_id, n.name, s.next_fire_at, s.firing_state \
-     FROM horsies.horsies_schedule_state s \
-     JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = s.schedule_name_id \
-     JOIN horsies.horsies_schedule_definitions d ON d.schedule_name_id = s.schedule_name_id \
-     WHERE s.next_fire_at <= horsies.horsies_now() \
+     FROM perennial.perennial_schedule_state s \
+     JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = s.schedule_name_id \
+     JOIN perennial.perennial_schedule_definitions d ON d.schedule_name_id = s.schedule_name_id \
+     WHERE s.next_fire_at <= perennial.perennial_now() \
        AND s.firing_state = 1 \
        AND ($1::timestamptz IS NULL OR (s.next_fire_at, s.schedule_name_id) > ($1, $2)) \
      ORDER BY s.next_fire_at ASC, s.schedule_name_id ASC \
@@ -67,7 +67,7 @@ impl DueScheduleEntry {
 }
 
 /// Read up to `limit` (clamped to `1..=MAX_DUE_SCAN_BATCH`) due schedules from
-/// `horsies_schedule_state` ordered by `(next_fire_at ASC, schedule_name_id ASC)`.
+/// `perennial_schedule_state` ordered by `(next_fire_at ASC, schedule_name_id ASC)`.
 pub(crate) async fn read_due_schedules(
     pool: &CorePool,
     log: StatementLog,

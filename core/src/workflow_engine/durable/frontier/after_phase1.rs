@@ -56,7 +56,7 @@ pub(super) async fn end_after_phase1(
     turn: &TurnAfterPhase1<'_>,
     end: EndAfterPhase1,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    let _db_phase = turn.options.phase.enter(WakeUpPhase::HorsiesDbCall);
+    let _db_phase = turn.options.phase.enter(WakeUpPhase::PerennialDbCall);
     match end {
         EndAfterPhase1::Quarantine(detail) => quarantine_after_phase1(turn, &detail).await,
         EndAfterPhase1::ItemsLeft => {

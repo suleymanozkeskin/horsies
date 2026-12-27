@@ -6,7 +6,7 @@
 //! own keys). The core does not parse the map: the task child extracts it
 //! with the client's own propagator. The core checks bounds only, and stores
 //! the map as one canonical JSON text with the 16-byte trace id of the
-//! producer span (`horsies_tasks.trace_carrier`, `trace_id`).
+//! producer span (`perennial_tasks.trace_carrier`, `trace_id`).
 //!
 //! Telemetry never changes a send: a carrier that breaks a bound is not
 //! stored, the row gets no carrier, the send goes on, and the process logs
@@ -380,8 +380,8 @@ pub struct StoredTraceIdLength {
     pub bytes: usize,
 }
 
-/// The text of a stored trace id (`trace_id` of `horsies_tasks`,
-/// `horsies_runs` and `horsies_task_history`): [`trace_id_text`], or
+/// The text of a stored trace id (`trace_id` of `perennial_tasks`,
+/// `perennial_runs` and `perennial_task_history`): [`trace_id_text`], or
 /// `None` for a row with no trace. Pure.
 ///
 /// Errors: [`StoredTraceIdLength`] for a value that is not 16 bytes.

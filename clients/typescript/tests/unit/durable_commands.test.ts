@@ -1,16 +1,16 @@
 // The commands of a durable function on another run: a reason or a version that the wire cannot carry is refused as an
 // argument of the call, before the core gets it, and each good answer of the core is an outcome that the call declares. The
 // scripted core throws at a call past its last answer, so a refused call that reaches it fails the test. Needs the addon
-// for the ids: set HORSIES_NATIVE_ADDON_PATH.
+// for the ids: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { defineDurableFunction, defineTask } from "../../horsies/src/engine/definitions.ts";
-import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import type { WorkflowContext } from "../../horsies/src/engine/types.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { defineDurableFunction, defineTask } from "../../perennial/src/engine/definitions.ts";
+import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import type { WorkflowContext } from "../../perennial/src/engine/types.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { scriptedContext } from "../support/fake_durable_core.ts";
 
 const RUN_UUID = "01990000-0000-7000-8000-000000000001";
@@ -94,7 +94,7 @@ describe("a cancel of a durable function that names no scope or no running steps
     test(`${name}: the call is a defect that names the option, and nothing is stopped`, async () => {
       const { ctx, calls } = scriptedContext("commander");
 
-      await assert.rejects(command(ctx), { name: "HorsiesDefect", message: text });
+      await assert.rejects(command(ctx), { name: "PerennialDefect", message: text });
       assert.equal(calls.length, 0);
     });
   }

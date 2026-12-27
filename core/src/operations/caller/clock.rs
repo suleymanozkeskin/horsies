@@ -1,9 +1,9 @@
-//! The first statement of a call on a transaction of the horsies database: the
+//! The first statement of a call on a transaction of the Perennial database: the
 //! clock and the registered limit of a stored value, and the installation that
 //! the transaction is on.
 //!
 //! The caller chooses the connection of its transaction, so a call of a client
-//! can meet a horsies database that is not the one of the client. The statement
+//! can meet a Perennial database that is not the one of the client. The statement
 //! reads the installation id of the database that it runs on, and the call goes
 //! on only when that is the installation of its client
 //! ([`CallerRun::of_client`]): no other statement of the call runs on another
@@ -35,13 +35,13 @@ use crate::operations::caller::values::{column, read, read_opt};
 static READ_CALLER_CLOCK: TypedStatement = TypedStatement::new(
     "caller_read_clock",
     "SELECT \
-         horsies.horsies_now() AS db_now, \
-         horsies.horsies_clock_timestamp() AS called_at, \
+         perennial.perennial_now() AS db_now, \
+         perennial.perennial_clock_timestamp() AS called_at, \
          cs.stored_value_limit, \
          i.installation_id \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_cluster_settings cs ON true \
-     LEFT JOIN horsies.horsies_installation i ON true",
+     LEFT JOIN perennial.perennial_cluster_settings cs ON true \
+     LEFT JOIN perennial.perennial_installation i ON true",
     &[],
 );
 
@@ -67,7 +67,7 @@ impl<T: CallerTransaction> CallerRun<'_, T> {
     /// statement of the call, and it writes nothing.
     ///
     /// Errors: as [`CallerRun::one`]; [`CallerTxError::OtherInstallation`]
-    /// when a call of a client is on another horsies database than the client;
+    /// when a call of a client is on another Perennial database than the client;
     /// [`CallerTxError::InstallationNotRead`] when the client could not tell.
     pub(crate) async fn read_clock(&mut self) -> Result<CallerClock, CallerTxError> {
         let statement = CallerStatement::with_shape(

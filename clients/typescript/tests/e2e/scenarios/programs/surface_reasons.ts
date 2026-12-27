@@ -54,14 +54,14 @@ import {
   type Worker,
   type WorkflowContext,
   type WorkflowResult,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import { BODY_TIMEOUT, GATED_BODY_TIMEOUT, WORKFLOW_DEADLINE, factsOf, mixedWorker, scenarioDefinitions } from "./common.ts";
 
 export const WORKER_NAME = "surface-reasons";
 export const OUTBOX_NAME = "surface_outbox";
-export const OUTBOX_URL_VARIABLE = "HORSIES_SURFACE_OUTBOX_URL";
+export const OUTBOX_URL_VARIABLE = "PERENNIAL_SURFACE_OUTBOX_URL";
 export const SIGNAL_WINDOW = Duration.minutes(10);
 export const SHORT_WAIT = Duration.seconds(1);
 export const END_WINDOW = Duration.seconds(5);

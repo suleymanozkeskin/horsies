@@ -11,14 +11,14 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   defineTask,
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import { BIN_PATH, endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import { BIN_PATH, endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
@@ -40,12 +40,12 @@ const SENDER_DEFS = Definitions({
 function noticeWorkerScript(): string {
   return [
     `import { appendFileSync } from "node:fs";`,
-    `import { Definitions, Duration, Horsies, Retention, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `const logPath = process.env.HORSIES_NOTICE_TEST_LOG ?? "";`,
+    `import { Definitions, Duration, Perennial, Retention, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+    `const logPath = process.env.PERENNIAL_NOTICE_TEST_LOG ?? "";`,
     `const echo = defineTask({ name: "ts_notice_echo", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retention: Retention.days(1) });`,
     `export const definitions = Definitions({ tasks: [implement(echo, async (_a, n) => ok(n + 1))] });`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: {`,
     `    name: "ts-notice-worker",`,
     `    sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },`,
@@ -90,7 +90,7 @@ async function until(holds: () => boolean, label: string): Promise<void> {
 
 describe("TypeScript notice handler isolation", () => {
   test("a throwing handler takes the next event", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-notice-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-notice-"));
 
     try {
       await withTempDatabase("notice_throw_next", async (databaseUrl) => {
@@ -100,10 +100,10 @@ describe("TypeScript notice handler isolation", () => {
         writeFileSync(scriptPath, noticeWorkerScript(), "utf8");
 
         const worker = spawnWorker([BIN_PATH, "worker", scriptPath], databaseUrl, {
-          HORSIES_NOTICE_TEST_LOG: logPath,
+          PERENNIAL_NOTICE_TEST_LOG: logPath,
         });
 
-        const created = Horsies.create(SENDER_DEFS, { database: { url: databaseUrl } });
+        const created = Perennial.create(SENDER_DEFS, { database: { url: databaseUrl } });
 
         assert.equal(created.kind, "OK", JSON.stringify(created));
 

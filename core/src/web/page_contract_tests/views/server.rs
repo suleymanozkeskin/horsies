@@ -44,7 +44,7 @@ use crate::web::Actions;
 /// The facts of a page that may send commands.
 fn acting_meta() -> MetaResponse {
     MetaResponse {
-        horsies_version: "0.9.0".to_owned(),
+        perennial_version: "0.9.0".to_owned(),
         base_path: "/monitoring".to_owned(),
         actions: Actions::Enabled,
         can_act: true,
@@ -59,10 +59,10 @@ fn acting_meta() -> MetaResponse {
     }
 }
 
-/// The facts of a page on a database with no horsies schema.
+/// The facts of a page on a database with no Perennial schema.
 fn meta_without_schema() -> MetaResponse {
     MetaResponse {
-        horsies_version: "0.9.0".to_owned(),
+        perennial_version: "0.9.0".to_owned(),
         base_path: "/".to_owned(),
         actions: Actions::Disabled,
         can_act: false,

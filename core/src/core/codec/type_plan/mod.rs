@@ -46,7 +46,7 @@ pub enum IntRange {
     I64,
 }
 
-/// Which horsies opaque ID / token text form an `opaque_id` node checks.
+/// Which Perennial opaque ID / token text form an `opaque_id` node checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum OpaqueIdKind {
     TaskRunId,

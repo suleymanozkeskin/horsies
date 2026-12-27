@@ -4,7 +4,7 @@ use std::error::Error;
 use std::path::Path;
 
 use billing::app::create_api_app;
-use horsies_program_test_support::live::LiveApp;
+use perennial_program_test_support::live::LiveApp;
 
 pub type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 

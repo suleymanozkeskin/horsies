@@ -133,7 +133,7 @@ export function apiGet<T>(path: string, params?: QueryParams): Promise<T> {
 }
 
 /**
- * Every mutating call carries `X-Horsies-Intent: action`. The server rejects a
+ * Every mutating call carries `X-Perennial-Intent: action`. The server rejects a
  * POST without it with 403, which stops a cross-site form post from reaching an
  * action endpoint.
  */
@@ -143,7 +143,7 @@ export function apiPost<T>(path: string, body: unknown = {}): Promise<T> {
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      'X-Horsies-Intent': 'action',
+      'X-Perennial-Intent': 'action',
     },
     body: JSON.stringify(body),
   });

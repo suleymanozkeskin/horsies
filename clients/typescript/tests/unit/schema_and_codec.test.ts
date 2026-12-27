@@ -12,7 +12,7 @@ import {
   Queue,
   Retention,
   Retry,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import {
   checkSchemaBytes,
   decodeEncodedValue,
@@ -20,11 +20,11 @@ import {
   encodeSchemaBytes as encodeSchemaBytesResult,
   encodeSegmentInput,
   fromWireJsonValue as fromWireJsonValueResult,
-} from "../../horsies/src/engine/schema.ts";
+} from "../../perennial/src/engine/schema.ts";
 import { toWireJsonValue as toWireJsonValueResult } from "../support/schema_throwing.ts";
-import type { SchemaFailure, SchemaResult } from "../../horsies/src/engine/schema.ts";
-import { Instant, isInstant } from "../../horsies/src/engine/value_kinds.ts";
-import { runEndKindOf } from "../../horsies/src/engine/end_kind.ts";
+import type { SchemaFailure, SchemaResult } from "../../perennial/src/engine/schema.ts";
+import { Instant, isInstant } from "../../perennial/src/engine/value_kinds.ts";
+import { runEndKindOf } from "../../perennial/src/engine/end_kind.ts";
 
 /** The test adapter of a refused schema result: the failure that the schema named, thrown to the assertion. */
 class SchemaRefused extends Error {
@@ -403,7 +403,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     assert.throws(
       () => fromWireJsonValue(taskOutcomeSchema, { kind: "CANCELLED" }),
-      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+      { name: "PerennialDefect", subject: "h.nodeOutcome" },
     );
     assert.throws(
       () =>
@@ -411,7 +411,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
           kind: "CANCELLED",
           cause: "CANCELLED_BY_OPERATOR",
         }),
-      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+      { name: "PerennialDefect", subject: "h.nodeOutcome" },
     );
     assert.throws(
       () =>
@@ -419,12 +419,12 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
           kind: "CANCELLED",
           ended_at: "2026-06-15T10:05:00.000Z",
         }),
-      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+      { name: "PerennialDefect", subject: "h.nodeOutcome" },
     );
 
     assert.throws(
       () => fromWireJsonValue(taskOutcomeSchema, { kind: "DEADLINE_PASSED" }),
-      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+      { name: "PerennialDefect", subject: "h.nodeOutcome" },
     );
     assert.throws(
       () =>
@@ -432,7 +432,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
           kind: "DEADLINE_PASSED",
           cause: "DEADLINE_PASSED_BEFORE_ATTEMPT",
         }),
-      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+      { name: "PerennialDefect", subject: "h.nodeOutcome" },
     );
 
     assert.throws(
@@ -442,7 +442,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
           not_completed: ["s1"],
           total: 2,
         }),
-      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+      { name: "PerennialDefect", subject: "h.nodeOutcome" },
     );
   });
 
@@ -572,7 +572,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
   const STEP_ENDS: readonly (readonly [what: string, end: Record<string, unknown>, endKind: string, reason: string | undefined])[] = [
     ["a declared error", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "DECLINED", data: { reason: "no" } } }, "FAILED", undefined],
-    ["a failure of horsies", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "TASK_TIMEOUT", message: "m" } }, "FAILED", "BUILT_IN_FAILURE"],
+    ["a failure of Perennial", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "TASK_TIMEOUT", message: "m" } }, "FAILED", "BUILT_IN_FAILURE"],
     ["a returned failed outcome", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "FAILED_OUTCOME_RETURNED", data: RETURNED_OUTCOME } }, "FAILED", "FAILED_OUTCOME_RETURNED"],
     ["an unmet end join of a child graph", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "END_JOIN_NOT_MET", data: { not_completed_node_ids: ["a"], total_not_completed: 1 } } }, "FAILED", "END_JOIN_NOT_MET"],
     ["a fail command on the child run", { step_state: "FAILED", end_cause: { kind: "WORKFLOW_FAILURE", code: "FAILED_BY_OPERATOR", reason: "r" }, outcome: NO_OUTCOME }, "FAILED", "BUILT_IN_FAILURE"],
@@ -766,7 +766,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     assert.throws(
       () => fromWireJsonValue(runHookSchema, { ...fields, end_kind: "SIDEWAYS" }),
-      { name: "HorsiesDefect", subject: "RunEndHookInput" },
+      { name: "PerennialDefect", subject: "RunEndHookInput" },
     );
     assert.throws(
       () => fromWireJsonValue(runHookSchema, fields),
@@ -774,7 +774,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     );
     assert.throws(
       () => runEndKindOf("SIDEWAYS", "wire.step"),
-      { name: "HorsiesDefect", subject: "wire.step" },
+      { name: "PerennialDefect", subject: "wire.step" },
     );
     assert.equal(runEndKindOf("DEADLINE_PASSED", "wire.step"), "DEADLINE_PASSED");
   });

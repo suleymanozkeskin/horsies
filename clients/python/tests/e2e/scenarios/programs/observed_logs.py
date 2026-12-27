@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import Mode, mixed_worker
@@ -50,77 +50,77 @@ class LogOut:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    duty: horsies.DurableFunction[LogIn, LogOut, None]
-    slow: horsies.Task[LogIn, LogOut, None]
+    definitions: perennial.Definitions
+    duty: perennial.DurableFunction[LogIn, LogOut, None]
+    slow: perennial.Task[LogIn, LogOut, None]
 
 
 @functools.cache
 def program() -> Program:
     execution = Mode.SHARED_ASYNC.execution
 
-    @horsies.task('e13p_slow', execution=execution, timeout=STEP_TIMEOUT)
-    async def slow(attempt: horsies.AsyncAttempt, value: LogIn) -> horsies.TaskResult[LogOut]:
+    @perennial.task('e13p_slow', execution=execution, timeout=STEP_TIMEOUT)
+    async def slow(attempt: perennial.AsyncAttempt, value: LogIn) -> perennial.TaskResult[LogOut]:
         _ = attempt
         await asyncio.sleep(SLOW_SLEEP.total_seconds())
-        return horsies.Ok(LogOut(label=value.label, timed_out=False))
+        return perennial.Ok(LogOut(label=value.label, timed_out=False))
 
-    @horsies.durable_function('e13p_duty', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def duty(ctx: horsies.AsyncWorkflowContext, value: LogIn) -> horsies.WorkflowResult[LogOut]:
+    @perennial.durable_function('e13p_duty', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def duty(ctx: perennial.AsyncWorkflowContext, value: LogIn) -> perennial.WorkflowResult[LogOut]:
         match await ctx.run_step(slow, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted():
-                return horsies.Ok(LogOut(label=value.label, timed_out=True))
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted():
+                return perennial.Ok(LogOut(label=value.label, timed_out=True))
 
-    definitions = horsies.Definitions(tasks=(slow,), workflows=(duty,))
+    definitions = perennial.Definitions(tasks=(slow,), workflows=(duty,))
     return Program(definitions=definitions, duty=duty, slow=slow)
 
 
 @dataclass(frozen=True)
 class HeldProgram:
-    definitions: horsies.Definitions
-    held: horsies.DurableFunction[LogIn, LogOut, None]
+    definitions: perennial.Definitions
+    held: perennial.DurableFunction[LogIn, LogOut, None]
 
 
 @functools.cache
 def held_program() -> HeldProgram:
-    @horsies.durable_function(
+    @perennial.durable_function(
         'e13p_held', version=1, execution=Mode.ISOLATED.execution, deadline=WORKFLOW_DEADLINE
     )
-    async def held(ctx: horsies.AsyncWorkflowContext, value: LogIn) -> horsies.WorkflowResult[LogOut]:
+    async def held(ctx: perennial.AsyncWorkflowContext, value: LogIn) -> perennial.WorkflowResult[LogOut]:
         _ = ctx
         time.sleep(HELD_SLEEP.total_seconds())  # noqa: ASYNC251 -- the program under test blocks its child on purpose
-        return horsies.Ok(LogOut(label=value.label, timed_out=False))
+        return perennial.Ok(LogOut(label=value.label, timed_out=False))
 
-    return HeldProgram(definitions=horsies.Definitions(tasks=(), workflows=(held,)), held=held)
+    return HeldProgram(definitions=perennial.Definitions(tasks=(), workflows=(held,)), held=held)
 
 
-def _held_worker() -> horsies.Worker:
+def _held_worker() -> perennial.Worker:
     return build_worker(
         'e13p-held-worker',
         isolated=1,
         shared_async=None,
         shared_thread=None,
-        workflows=horsies.WorkflowPolicy(
+        workflows=perennial.WorkflowPolicy(
             wake_up_crash_limit=1, wake_up_time_limit=HELD_TIME_LIMIT, wake_up_time_slice=HELD_TIME_SLICE, linger=HELD_LINGER
         ),
     )
 
 
-def _app(definitions: horsies.Definitions, worker: horsies.Worker) -> horsies.AsyncHorsies:
+def _app(definitions: perennial.Definitions, worker: perennial.Worker) -> perennial.AsyncPerennial:
     logging.getLogger().setLevel(logging.INFO)
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         definitions,
-        database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
+        database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
         worker=worker,
-        telemetry=horsies.Telemetry(logs=horsies.LogFormat.JSON),
+        telemetry=perennial.Telemetry(logs=perennial.LogFormat.JSON),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_shared_async':
             return _app(program().definitions, mixed_worker('e13p-worker', isolated=1, shared_seats=2))

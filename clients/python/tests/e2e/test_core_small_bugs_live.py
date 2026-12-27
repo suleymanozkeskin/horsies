@@ -7,7 +7,7 @@ import pathlib
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e import integration_behaviour_apps as apps
 from tests.e2e.test_cluster_live import _locator, _sent, _wait_for_workers
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
@@ -27,10 +27,10 @@ async def test_a_rerun_of_a_rerun_runs_on_a_live_worker_and_its_body_sees_the_re
             first_end = await _end(app, first)
             second = await app.rerun(first, reason='again')
             # guarantee: C22
-            assert isinstance(second, horsies.Rerun), second
+            assert isinstance(second, perennial.Rerun), second
             second_end = await _end(app, second.run)
             third = await app.rerun(second.run, reason='and again')
-            assert isinstance(third, horsies.Rerun), third
+            assert isinstance(third, perennial.Rerun), third
             third_end = await _end(app, third.run)
     for end in (first_end, second_end, third_end):
         assert isinstance(end, apps.Boom), end
@@ -57,8 +57,8 @@ async def test_a_run_sent_to_the_default_queue_is_stored_with_the_default_queue_
             await _end(app, run)
     async with await psycopg.AsyncConnection.connect(db_url) as connection:
         cursor = await connection.execute(
-            'SELECT priority FROM horsies.horsies_task_runs WHERE id = %s', (run.id._uuid,)
+            'SELECT priority FROM perennial.perennial_task_runs WHERE id = %s', (run.id._uuid,)
         )
         row = await cursor.fetchone()
     assert row is not None
-    assert row[0] == horsies.Queue.DEFAULT._priority == 50
+    assert row[0] == perennial.Queue.DEFAULT._priority == 50

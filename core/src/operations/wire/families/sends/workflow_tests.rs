@@ -93,7 +93,7 @@ async fn a_wire_start_with_no_retention_uses_the_registered_version_class() {
         .db
         .client()
         .query_one(
-            "SELECT retention_class_id FROM horsies.horsies_retention_classes WHERE family = 2 ORDER BY retention_class_id LIMIT 1",
+            "SELECT retention_class_id FROM perennial.perennial_retention_classes WHERE family = 2 ORDER BY retention_class_id LIMIT 1",
             &[],
         )
         .await
@@ -101,7 +101,7 @@ async fn a_wire_start_with_no_retention_uses_the_registered_version_class() {
         .get(0);
     h.db.client()
         .execute(
-            "UPDATE horsies.horsies_workflow_versions SET retention_class_id = $1",
+            "UPDATE perennial.perennial_workflow_versions SET retention_class_id = $1",
             &[&class_id],
         )
         .await
@@ -112,7 +112,7 @@ async fn a_wire_start_with_no_retention_uses_the_registered_version_class() {
     let stored: i16 =
         h.db.client()
             .query_one(
-                "SELECT retention_class_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT retention_class_id FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -125,7 +125,7 @@ async fn a_wire_start_with_no_retention_uses_the_registered_version_class() {
 async fn stored_deadline(h: &GraphTestHarness, run: Uuid) -> Option<chrono::DateTime<chrono::Utc>> {
     h.db.client()
         .query_one(
-            "SELECT deadline FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT deadline FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -213,7 +213,10 @@ async fn a_wire_start_batch_with_a_refused_item_names_the_item_and_its_check_and
     }
     let runs: i64 =
         h.db.client()
-            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_workflow_runs",
+                &[],
+            )
             .await
             .expect("count the runs")
             .get(0);
@@ -303,7 +306,7 @@ async fn a_wire_rerun_of_a_run_whose_key_text_no_codec_reads_starts() {
     let written =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workflow_runs \
+                "UPDATE perennial.perennial_workflow_runs \
                  SET key_digest = gen_random_uuid(), key_text = '\\x01ff'::bytea WHERE id = $1",
                 &[&source],
             )

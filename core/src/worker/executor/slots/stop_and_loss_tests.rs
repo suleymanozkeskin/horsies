@@ -136,13 +136,15 @@ fn a_loss_whose_exit_was_not_seen_is_not_seen_for_any_cause() {
 fn unreachable_writer() -> OutcomeWriter {
     OutcomeWriter::new(
         Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            "postgresql://horsies@127.0.0.1:1/horsies",
+            "postgresql://perennial@127.0.0.1:1/perennial",
             1,
         )),
         crate::broker::core_rows::StatementLog::Off,
         1,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url("postgresql://horsies@127.0.0.1:1/horsies"),
+        crate::broker::pools::open_pools_for_test_url(
+            "postgresql://perennial@127.0.0.1:1/perennial",
+        ),
         crate::worker::held_ends::test_held_ends(),
     )
 }

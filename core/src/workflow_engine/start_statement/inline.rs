@@ -1,7 +1,7 @@
 //! The inline path of a root workflow start in a caller's transaction.
 //!
 //! [`apply_start_inline_in_caller`] writes one unkeyed run in the caller's open
-//! transaction on the horsies database: a start, or the rerun of a workflow
+//! transaction on the Perennial database: a start, or the rerun of a workflow
 //! run. [`apply_start_batch_inline_in_caller`] writes a batch of them with the
 //! same statements, all or none. Nothing of the workflow runs here: a worker
 //! builds the graph and runs the first wake-up after the commit. The path takes

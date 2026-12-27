@@ -96,7 +96,7 @@ async fn durable_at_its_suspend(h: &GraphTestHarness) -> (Uuid, BegunWakeUp) {
     let observer = h.db.connect().await;
     observer
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_wake_up_queue SET due_at = perennial.perennial_now() \
              WHERE workflow_run_id = $1",
             &[&run],
         )
@@ -112,7 +112,7 @@ async fn suspend_in_holder(holder: &Holder, begun: &BegunWakeUp) -> String {
     holder.begin().await;
     holder
         .query(
-            "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, $5::smallint, NULL, NULL, 0, NULL)",
+            "SELECT perennial.perennial_release_wake_up($1, $2, $3, $4, $5::smallint, NULL, NULL, 0, NULL)",
             &[
                 &begun.workflow_run_id,
                 &begun.retention_class_id,
@@ -131,7 +131,7 @@ async fn suspend_in_holder(holder: &Holder, begun: &BegunWakeUp) -> String {
 async fn wake_up_entry(observer: &Client, run: Uuid) -> Option<(i16, DateTime<Utc>)> {
     observer
         .query_opt(
-            "SELECT state, due_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state, due_at FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -141,7 +141,7 @@ async fn wake_up_entry(observer: &Client, run: Uuid) -> Option<(i16, DateTime<Ut
 
 async fn database_now(observer: &Client) -> DateTime<Utc> {
     observer
-        .query_one("SELECT horsies.horsies_now()", &[])
+        .query_one("SELECT perennial.perennial_now()", &[])
         .await
         .expect("the database time")
         .get(0)
@@ -173,7 +173,7 @@ async fn next_wait_takes(h: &GraphTestHarness, members: Vec<WaitMember>) -> Wait
 async fn unconsumed_signals(observer: &Client, run: Uuid) -> i64 {
     count(
         observer,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals \
          WHERE workflow_run_id = $1 AND accept_answer = 1 AND consumed_by_step_seq IS NULL",
         &[&run],
     )
@@ -197,7 +197,7 @@ async fn assert_the_signal_is_taken_once(h: &GraphTestHarness, run: Uuid) {
     assert_eq!(unconsumed_signals(&observer, run).await, 0);
     let consumed = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals \
          WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NOT NULL",
         &[&run],
     )
@@ -360,8 +360,8 @@ async fn assert_the_step_end_is_taken_once(h: &GraphTestHarness, run: Uuid) {
     );
     let ends = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_task_run_ends e \
-         JOIN horsies.horsies_task_runs t ON t.id = e.task_run_id WHERE t.workflow_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_run_ends e \
+         JOIN perennial.perennial_task_runs t ON t.id = e.task_run_id WHERE t.workflow_run_id = $1",
         &[&run],
     )
     .await;
@@ -559,7 +559,7 @@ async fn assert_one_outcome_of_the_wait(h: &GraphTestHarness, run: Uuid) -> i16 
     let observer = h.db.connect().await;
     let kinds: Vec<i16> = observer
         .query(
-            "SELECT outcome_kind FROM horsies.horsies_workflow_run_step_outcomes \
+            "SELECT outcome_kind FROM perennial.perennial_workflow_run_step_outcomes \
              WHERE workflow_run_id = $1 AND step_seq = 1",
             &[&run],
         )
@@ -571,7 +571,7 @@ async fn assert_one_outcome_of_the_wait(h: &GraphTestHarness, run: Uuid) -> i16 
     assert_eq!(kinds.len(), 1, "one outcome of the wait: {kinds:?}");
     let consumed = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals \
          WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NOT NULL",
         &[&run],
     )
@@ -632,8 +632,8 @@ async fn a_signal_that_races_the_timeout_of_a_graph_signal_wait_gives_one_outcom
     let times = observer
         .query_one(
             "SELECT s.arrived_at >= st.due_at AS arrived_after_due \
-             FROM horsies.horsies_workflow_run_signals s \
-             JOIN horsies.horsies_workflow_run_steps st \
+             FROM perennial.perennial_workflow_run_signals s \
+             JOIN perennial.perennial_workflow_run_steps st \
                ON st.workflow_run_id = s.workflow_run_id AND st.step_seq = 1 \
              WHERE s.workflow_run_id = $1",
             &[&run],

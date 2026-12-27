@@ -242,7 +242,7 @@ export async function spansOfEach(
   const deadline = Date.now() + waitMs;
 
   for (;;) {
-    const seen = new Set(collector.spans().map((span) => span.attributes.get("horsies.task.name")));
+    const seen = new Set(collector.spans().map((span) => span.attributes.get("perennial.task.name")));
 
     if (taskNames.every((name) => seen.has(name))) {
       break;
@@ -262,5 +262,5 @@ export async function spansOfEach(
 
   const spans = collector.spans();
 
-  return new Map(taskNames.map((name) => [name, spans.filter((span) => span.attributes.get("horsies.task.name") === name)]));
+  return new Map(taskNames.map((name) => [name, spans.filter((span) => span.attributes.get("perennial.task.name") === name)]));
 }

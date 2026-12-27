@@ -3,25 +3,25 @@
 //! Both [`send_task`] and [`send_task_batch`] execute in a single synchronous
 //! `READ COMMITTED` transaction following the locked advisory and row lock
 //! hierarchy:
-//! 1. Read database clock (`horsies_now()`) and `horsies_cluster_settings`.
+//! 1. Read database clock (`perennial_now()`) and `perennial_cluster_settings`.
 //! 2. Validate retention classes and admit period ranges via
-//!    `horsies_id_range_admit` (shared locks in namespace `1213354825`,
+//!    `perennial_id_range_admit` (shared locks in namespace `1213354825`,
 //!    ascending `range_id`).
-//! 3. Read `horsies_task_names`, `horsies_run_limits`, `horsies_queues`, and
-//!    `horsies_claim_routes` in the deciding transaction.
+//! 3. Read `perennial_task_names`, `perennial_run_limits`, `perennial_queues`, and
+//!    `perennial_claim_routes` in the deciding transaction.
 //! 4. Acquire limit-key advisory locks (namespace `1213354828`, ascending lock
 //!    key) for non-delayed limited items. Delayed limited items take no limit
 //!    key lock and enter state 7 (`arrives_at = due_at`).
-//! 5. Upsert `horsies_route_priorities` in ascending `(route_id, priority)`
-//!    order BEFORE locking any `horsies_idempotency_keys` row.
-//! 6. Claim or resolve `horsies_idempotency_keys` in ascending `key_digest`
+//! 5. Upsert `perennial_route_priorities` in ascending `(route_id, priority)`
+//!    order BEFORE locking any `perennial_idempotency_keys` row.
+//! 6. Claim or resolve `perennial_idempotency_keys` in ascending `key_digest`
 //!    order.
 //! 7. Drain due state-7 entries for each touched limit key, then arrive
 //!    non-replayed non-delayed limited items in batch order (`REFUSED` rolls
 //!    back the entire batch).
-//! 8. Batch-insert `horsies_task_runs` + packed feed event kind 1 into
-//!    `horsies_feed_pending` in ONE statement, batch-insert
-//!    `horsies_attempt_queue` in ascending `task_run_id` order, owe one route
+//! 8. Batch-insert `perennial_task_runs` + packed feed event kind 1 into
+//!    `perennial_feed_pending` in ONE statement, batch-insert
+//!    `perennial_attempt_queue` in ascending `task_run_id` order, owe one route
 //!    notice per distinct route with a state-1 entry, commit synchronously,
 //!    and drain the owed notices as the caller's [`NoticeDrain`] says.
 
@@ -87,12 +87,12 @@ pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
          END AS is_locked \
      ) \
      SELECT \
-         horsies.horsies_now() AS db_now, \
-         horsies.horsies_clock_timestamp() AS called_at, \
+         perennial.perennial_now() AS db_now, \
+         perennial.perennial_clock_timestamp() AS called_at, \
          cs.stored_value_limit, \
          call.is_locked \
      FROM call \
-     LEFT JOIN horsies.horsies_cluster_settings cs ON true",
+     LEFT JOIN perennial.perennial_cluster_settings cs ON true",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
@@ -106,7 +106,7 @@ pub(crate) static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
                 CASE WHEN c.kind = 2 THEN ",
         sql_missing_class_partitions!("$2", "c.retention_class_id"),
         " ELSE 0 END AS missing_partitions \
-         FROM horsies.horsies_retention_classes c \
+         FROM perennial.perennial_retention_classes c \
          WHERE c.retention_class_id = ANY($1::smallint[])",
     ),
     &[ParameterType::Int2Array, ParameterType::TextArray],
@@ -131,7 +131,7 @@ pub(crate) static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
 
 pub(crate) static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
     "enqueue_admit_id_ranges",
-    "SELECT horsies.horsies_id_range_admit($1::integer[]) AS not_open",
+    "SELECT perennial.perennial_id_range_admit($1::integer[]) AS not_open",
     &[ParameterType::Int4Array],
 );
 
@@ -148,8 +148,8 @@ pub(crate) static LOAD_TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
          t.run_limit_scope, \
          l.name AS run_limit_name, \
          l.key_field AS run_limit_key_field \
-     FROM horsies.horsies_task_names t \
-     LEFT JOIN horsies.horsies_run_limits l ON l.run_limit_id = t.run_limit_id \
+     FROM perennial.perennial_task_names t \
+     LEFT JOIN perennial.perennial_run_limits l ON l.run_limit_id = t.run_limit_id \
      WHERE t.name = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
@@ -157,7 +157,7 @@ pub(crate) static LOAD_TASK_REGISTRATIONS: TypedStatement = TypedStatement::new(
 pub(crate) static LOAD_QUEUES_BY_NAME: TypedStatement = TypedStatement::new(
     "enqueue_load_queues_by_name",
     "SELECT name, queue_id \
-     FROM horsies.horsies_queues \
+     FROM perennial.perennial_queues \
      WHERE name = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
@@ -165,7 +165,7 @@ pub(crate) static LOAD_QUEUES_BY_NAME: TypedStatement = TypedStatement::new(
 pub(crate) static LOAD_ATTEMPT_ROUTES: TypedStatement = TypedStatement::new(
     "enqueue_load_attempt_routes",
     "SELECT DISTINCT r.queue_id, r.execution_mode, r.route_id \
-     FROM horsies.horsies_claim_routes r \
+     FROM perennial.perennial_claim_routes r \
      JOIN unnest($1::smallint[], $2::smallint[]) AS p(queue_id, execution_mode) \
        ON r.kind = 1 \
       AND r.queue_id = p.queue_id \
@@ -176,7 +176,7 @@ pub(crate) static LOAD_ATTEMPT_ROUTES: TypedStatement = TypedStatement::new(
 static ACQUIRE_LIMIT_KEY_LOCKS_FOR_SEND: TypedStatement = TypedStatement::new(
     "enqueue_acquire_limit_key_locks",
     "WITH sorted AS MATERIALIZED ( \
-         SELECT DISTINCT horsies.horsies_run_limit_lock_key(u.limit_id, u.key_digest) AS k \
+         SELECT DISTINCT perennial.perennial_run_limit_lock_key(u.limit_id, u.key_digest) AS k \
          FROM unnest($2::integer[], $3::uuid[]) AS u(limit_id, key_digest) \
          ORDER BY k \
      ) \
@@ -190,7 +190,7 @@ static ACQUIRE_LIMIT_KEY_LOCKS_FOR_SEND: TypedStatement = TypedStatement::new(
 
 static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     "enqueue_upsert_route_priorities",
-    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+    "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
      SELECT DISTINCT p.route_id, p.priority \
      FROM unnest($1::integer[], $2::smallint[]) AS p(route_id, priority) \
      ORDER BY 1, 2 \
@@ -204,7 +204,7 @@ static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
 /// move or delete it before [`LOCK_CONFLICTING_KEYS`] reads it.
 static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
     "enqueue_insert_idempotency_keys",
-    "INSERT INTO horsies.horsies_idempotency_keys AS k ( \
+    "INSERT INTO perennial.perennial_idempotency_keys AS k ( \
          key_digest, subject_id, request_digest, expires_at, keep, \
          subject_kind, state, end_kind \
      ) \
@@ -242,8 +242,8 @@ static LOCK_CONFLICTING_KEYS: TypedStatement = TypedStatement::new(
               THEN expires_at \
               ELSE NULL \
          END AS expires_at, \
-         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies.horsies_clock_timestamp() < expires_at)) AS still_active \
-     FROM horsies.horsies_idempotency_keys \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND perennial.perennial_clock_timestamp() < expires_at)) AS still_active \
+     FROM perennial.perennial_idempotency_keys \
      WHERE key_digest = ANY($1::uuid[]) \
      ORDER BY key_digest \
      FOR UPDATE",
@@ -256,7 +256,7 @@ static REPLAYED_OWN_SEND_OUTCOME: TypedStatement = TypedStatement::new(
     "enqueue_replayed_own_send_outcome",
     "SELECT t.answer_due_at, t.deadline, t.route_id, t.run_limit_id, \
             t.answer_limit_kind, t.answer_limit_wait_seq, t.answer_limit_arrives_at \
-     FROM horsies.horsies_task_runs t \
+     FROM perennial.perennial_task_runs t \
      WHERE t.id = $1 AND t.retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
@@ -285,7 +285,7 @@ pub(crate) fn each_met_key_locked(
 /// lookup and not a join condition, so no plan compares each key with each row.
 static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     "enqueue_move_expired_keys",
-    "UPDATE horsies.horsies_idempotency_keys AS k \
+    "UPDATE perennial.perennial_idempotency_keys AS k \
      SET subject_id = u.subject_id, \
          request_digest = u.request_digest, \
          expires_at = NULL, \
@@ -305,14 +305,14 @@ static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
 
 static READ_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
     "enqueue_read_run_limit_max_open",
-    "SELECT max_open FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+    "SELECT max_open FROM perennial.perennial_run_limits WHERE run_limit_id = $1",
     &[ParameterType::Int4],
 );
 
 static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
     "enqueue_insert_task_runs_and_feed",
     "WITH inserted AS ( \
-         INSERT INTO horsies.horsies_task_runs ( \
+         INSERT INTO perennial.perennial_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -333,7 +333,7 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              CASE WHEN u.answer_limit_kind = 4 THEN u.answer_limit_arrives_at END, \
              1::smallint, u.input, \
              u.trace_carrier, u.key_text, \
-             CASE WHEN u.origin = 3 THEN nextval('horsies.horsies_rerun_epoch')::integer END \
+             CASE WHEN u.origin = 3 THEN nextval('perennial.perennial_rerun_epoch')::integer END \
          FROM unnest( \
              $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
              $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], $9::integer[], $10::integer[], \
@@ -357,13 +357,13 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          RETURNING id, origin, invocation, task_name_id, sent_at, schedule_name_id, \
                    rerun_of_task_run_id, sent_by_workflow_run_id, sent_by_step_seq \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          count(*)::smallint, \
          string_agg( \
-             horsies.horsies_feed_event( \
+             perennial.perennial_feed_event( \
                  1::smallint, \
                  i.id, \
                  i.sent_by_workflow_run_id, \
@@ -422,7 +422,7 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
 
 static INSERT_ATTEMPT_QUEUE_BATCH: TypedStatement = TypedStatement::new(
     "enqueue_insert_attempt_queue_batch",
-    "INSERT INTO horsies.horsies_attempt_queue ( \
+    "INSERT INTO perennial.perennial_attempt_queue ( \
          task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
          lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
          begun_at, stop_requested_at, deadline, route_id, worker_id, \
@@ -471,7 +471,7 @@ static INSERT_ATTEMPT_QUEUE_BATCH: TypedStatement = TypedStatement::new(
 /// `i`, in this order.
 static OWE_SEND_NOTICES: TypedStatement = TypedStatement::new(
     "enqueue_owe_send_notices",
-    "SELECT horsies.horsies_owe_notice(n.channel, n.payload) \
+    "SELECT perennial.perennial_owe_notice(n.channel, n.payload) \
      FROM ( \
          SELECT u.channel, u.payload \
          FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS u(channel, payload, place) \
@@ -512,7 +512,7 @@ impl SendNotices {
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "enqueue_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
@@ -558,7 +558,7 @@ pub struct ScheduleFireLineage {
     pub schedule_name_id: i32,
     /// `1` for automatic scheduler tick, `2` for manual `fire_slot` operator command.
     pub fired_by: i16,
-    /// Present exactly when `fired_by == 2` (`horsies_operator_commands`, kind `16`).
+    /// Present exactly when `fired_by == 2` (`perennial_operator_commands`, kind `16`).
     pub fire_command_id: Option<Uuid>,
     /// Number of schedule fire times skipped before this fire (`>= 0`).
     pub skipped_before: i32,
@@ -664,7 +664,7 @@ pub enum ReplayedRunEnd {
 pub struct UnknownRunEndCode(pub i16);
 
 impl ReplayedRunEnd {
-    /// Reads the stored `horsies_idempotency_keys.end_kind` of a key row.
+    /// Reads the stored `perennial_idempotency_keys.end_kind` of a key row.
     /// A code outside `RunEndKind` is refused; nothing is guessed.
     pub fn from_stored_code(code: Option<i16>) -> Result<Self, UnknownRunEndCode> {
         match code {
@@ -716,7 +716,7 @@ pub struct SendTaskBatchAnswer {
 pub enum SendTaskError {
     #[error(transparent)]
     Validation(#[from] SendValidationError),
-    #[error("cluster settings are not registered in horsies_cluster_settings")]
+    #[error("cluster settings are not registered in perennial_cluster_settings")]
     ClusterSettingsNotRegistered,
     #[error(
         "item {item_index} stored input of {actual_bytes} bytes exceeds registered limit of \
@@ -1139,7 +1139,7 @@ fn decode_route_pairs(
     Ok(pairs)
 }
 
-/// Pre-inserts `(route_id, priority)` pairs into `horsies_route_priorities` in
+/// Pre-inserts `(route_id, priority)` pairs into `perennial_route_priorities` in
 /// autocommit on `pool` BEFORE a caller transaction runs inline sends/batches,
 /// so the caller's transaction never inserts into shared route-priority rows.
 ///
@@ -1225,7 +1225,7 @@ pub(crate) async fn ensure_route_priorities_for_items(
     Ok(pairs.into_iter().collect())
 }
 
-/// Ensures `(route_id, priority)` pairs in `horsies_route_priorities` directly
+/// Ensures `(route_id, priority)` pairs in `perennial_route_priorities` directly
 /// inside the open transaction `tx` (used by database-step caller operations
 /// so an isolated child with a single-connection pool never checks out a
 /// second connection).
@@ -1412,7 +1412,7 @@ pub(crate) async fn apply_rerun_item_on_tx(
 
 /// Applies one scheduled task fire (`origin = 2`) inside an already-open
 /// `READ COMMITTED` transaction `tx`, sharing range admission, run-limit arrival,
-/// `horsies_task_runs` + feed event kind 1 insert, `horsies_attempt_queue` insert,
+/// `perennial_task_runs` + feed event kind 1 insert, `perennial_attempt_queue` insert,
 /// and route notice delivery.
 pub(crate) async fn apply_schedule_fire_item_on_tx(
     tx: &mut Transaction<'_>,
@@ -1424,7 +1424,7 @@ pub(crate) async fn apply_schedule_fire_item_on_tx(
     let lineages = [Some(SendTaskLineage::ScheduleFire(lineage))];
     // Schedule fire IDs carry the slot fire_time rather than client wall clock,
     // so SendMode::Repeat bypasses MAX_CLIENT_CLOCK_SKEW while keeping full
-    // horsies_id_range_admit enforcement.
+    // perennial_id_range_admit enforcement.
     apply_send_items_with_lineage_on_tx(
         tx,
         log,
@@ -1460,7 +1460,7 @@ async fn own_replayed_send_outcome_in_tx(
     let Some(row) = rows.first() else {
         return Err(ContractBreach::row_missing(
             format!("task run {}, which its key names,", item.task_run_id),
-            "horsies_task_runs",
+            "perennial_task_runs",
         )
         .into());
     };
@@ -1799,8 +1799,8 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         .map_err(BrokerError::from)?;
     }
 
-    // 5. Upsert horsies_route_priorities ascending (route_id, priority) BEFORE
-    //    touching horsies_idempotency_keys.
+    // 5. Upsert perennial_route_priorities ascending (route_id, priority) BEFORE
+    //    touching perennial_idempotency_keys.
     //    Inline caller transactions pre-insert these in autocommit before BEGIN.
     let route_priority_pairs: BTreeSet<(i32, i16)> = resolved
         .iter()
@@ -2139,7 +2139,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         }
     }
 
-    // 9. Batch-insert horsies_task_runs + packed feed event kind 1 in ONE statement.
+    // 9. Batch-insert perennial_task_runs + packed feed event kind 1 in ONE statement.
     let n = to_insert.len();
     let mut tr_ids = Vec::with_capacity(n);
     let mut tr_limit_keys = Vec::with_capacity(n);
@@ -2617,11 +2617,13 @@ mod tests {
 
     /// The owed rows of the doorbell channel of `route_id`.
     async fn owed_doorbells(fx: &TaskSendFixture, route_id: i32) -> i64 {
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1")
-            .bind(format!("horsies_route_{route_id}"))
-            .fetch_one(&fx.pool)
-            .await
-            .expect("count the owed doorbells")
+        sql::query_scalar(
+            "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1",
+        )
+        .bind(format!("perennial_route_{route_id}"))
+        .fetch_one(&fx.pool)
+        .await
+        .expect("count the owed doorbells")
     }
 
     /// The route of a sent item.
@@ -2710,10 +2712,10 @@ mod tests {
         };
         assert_eq!(task_run_id, prepared.task_run_id);
 
-        // Verify horsies_task_runs row.
+        // Verify perennial_task_runs row.
         let run_row = sql::query(
             "SELECT origin, invocation, priority, max_attempts, trace_id, trace_carrier, input \
-             FROM horsies.horsies_task_runs \
+             FROM perennial.perennial_task_runs \
              WHERE id = $1 AND retention_class_id = $2",
         )
         .bind(task_run_id)
@@ -2730,10 +2732,10 @@ mod tests {
         assert_eq!(stored_input[0], CODEC_HEADER_PLAIN);
         assert_eq!(&stored_input[1..], br#"{"x":42}"#);
 
-        // Verify horsies_attempt_queue row.
+        // Verify perennial_attempt_queue row.
         let q_row = sql::query(
             "SELECT state, route_id, priority, attempt, claims \
-             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+             FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(task_run_id)
         .fetch_one(&fx.pool)
@@ -2745,11 +2747,12 @@ mod tests {
         assert_eq!(q_row.get::<_, i16>("attempt"), 1);
         assert_eq!(q_row.get::<_, i16>("claims"), 0);
 
-        // Verify packed feed event kind 1 in horsies_feed_pending.
-        let feed_row = sql::query("SELECT event_count, events FROM horsies.horsies_feed_pending")
-            .fetch_one(&fx.pool)
-            .await
-            .expect("feed pending row exists");
+        // Verify packed feed event kind 1 in perennial_feed_pending.
+        let feed_row =
+            sql::query("SELECT event_count, events FROM perennial.perennial_feed_pending")
+                .fetch_one(&fx.pool)
+                .await
+                .expect("feed pending row exists");
         assert_eq!(feed_row.get::<_, i16>("event_count"), 1);
         let events: Vec<u8> = feed_row.get("events");
         assert_eq!(events.len(), 58);
@@ -2757,10 +2760,10 @@ mod tests {
         assert_eq!(&events[2..18], task_run_id.as_bytes());
         let _typed = crate::feed::support::assert_pending_events_known(fx.pool.url()).await;
 
-        // Verify owed notice on horsies_route_<route_id>.
-        let expected_channel = format!("horsies_route_{route_id}");
+        // Verify owed notice on perennial_route_<route_id>.
+        let expected_channel = format!("perennial_route_{route_id}");
         let notice_payload: String = sql::query_scalar(
-            "SELECT payload FROM horsies.horsies_notice_outbox WHERE channel = $1",
+            "SELECT payload FROM perennial.perennial_notice_outbox WHERE channel = $1",
         )
         .bind(&expected_channel)
         .fetch_one(&fx.pool)
@@ -2768,10 +2771,10 @@ mod tests {
         .expect("owed route notice exists");
         assert_eq!(notice_payload, "send");
 
-        // Verify horsies_route_priorities pair upserted.
+        // Verify perennial_route_priorities pair upserted.
         let pair_exists: bool = sql::query_scalar(
             "SELECT EXISTS ( \
-                 SELECT 1 FROM horsies.horsies_route_priorities WHERE route_id = $1 AND priority = 37 \
+                 SELECT 1 FROM perennial.perennial_route_priorities WHERE route_id = $1 AND priority = 37 \
              )",
         )
         .bind(route_id)
@@ -3106,14 +3109,15 @@ mod tests {
         .expect("1,000-item batch commits");
         assert_eq!(ans.items.len(), 1_000);
 
-        let task_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
-            .fetch_one(&fx.pool)
-            .await
-            .expect("count task runs");
+        let task_count: i64 =
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
+                .fetch_one(&fx.pool)
+                .await
+                .expect("count task runs");
         assert_eq!(task_count, 1_000);
 
         let queue_count: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies.horsies_attempt_queue")
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_attempt_queue")
                 .fetch_one(&fx.pool)
                 .await
                 .expect("count attempt queue");
@@ -3122,7 +3126,7 @@ mod tests {
         let feed_row = sql::query(
             "SELECT count(*) AS rows, sum(event_count)::bigint AS events, \
                     sum(octet_length(events))::bigint AS bytes \
-             FROM horsies.horsies_feed_pending",
+             FROM perennial.perennial_feed_pending",
         )
         .fetch_one(&fx.pool)
         .await
@@ -3172,7 +3176,7 @@ mod tests {
         .expect("fill refuse_whole limit");
 
         let baseline_runs: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
@@ -3213,13 +3217,13 @@ mod tests {
         ));
 
         let runs_after_conflict: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
         assert_eq!(runs_after_conflict, baseline_runs);
         let keys_after_conflict: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies.horsies_idempotency_keys")
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_idempotency_keys")
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
@@ -3258,13 +3262,13 @@ mod tests {
         ));
 
         let runs_after_refuse: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
         assert_eq!(runs_after_refuse, baseline_runs);
         let wait_keys: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_run_limit_keys WHERE run_limit_id = $1",
+            "SELECT count(*) FROM perennial.perennial_run_limit_keys WHERE run_limit_id = $1",
         )
         .bind(fx.ids.run_limits["wait_whole"])
         .fetch_one(&fx.pool)
@@ -3505,7 +3509,7 @@ mod tests {
         // Open key row has keep IS NULL and expires_at IS NULL.
         let open_row = sql::query(
             "SELECT state, keep IS NULL AS keep_is_null, expires_at IS NULL AS exp_is_null \
-             FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
+             FROM perennial.perennial_idempotency_keys WHERE key_digest = $1",
         )
         .bind(forever_digest)
         .fetch_one(&fx.pool)
@@ -3515,14 +3519,14 @@ mod tests {
         assert!(open_row.get::<_, bool>("keep_is_null"));
         assert!(open_row.get::<_, bool>("exp_is_null"));
 
-        // End via horsies_end_task_run -> expires_at = 'infinity'::timestamptz.
+        // End via perennial_end_task_run -> expires_at = 'infinity'::timestamptz.
         fx.end_task_run_completed(forever_id, fx.period_14d_class)
             .await;
 
         let closed_row = sql::query(
             "SELECT state, end_kind, keep IS NULL AS keep_is_null, \
                     expires_at = 'infinity'::timestamptz AS exp_is_inf \
-             FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
+             FROM perennial.perennial_idempotency_keys WHERE key_digest = $1",
         )
         .bind(forever_digest)
         .fetch_one(&fx.pool)
@@ -3701,7 +3705,7 @@ mod tests {
             panic!("expected Sent, got {:?}", sent.item);
         };
         let stored: DateTime<Utc> =
-            sql::query_scalar("SELECT sent_at FROM horsies.horsies_task_runs WHERE id = $1")
+            sql::query_scalar("SELECT sent_at FROM perennial.perennial_task_runs WHERE id = $1")
                 .bind(task_run_id)
                 .fetch_one(&fx.pool)
                 .await
@@ -3720,7 +3724,7 @@ mod linear_batch_tests {
     async fn the_key_statements_of_a_batch_of_sends_are_linear() {
         assert_linear_in_the_batch(
             "",
-            &["horsies_idempotency_keys"],
+            &["perennial_idempotency_keys"],
             &[
                 BatchStatement {
                     name: INSERT_IDEMPOTENCY_KEYS.name(),

@@ -12,34 +12,34 @@ A task returns `TaskResult[T]`: `Ok(value)` or `Err(error)`. A call that reads a
 
 An expected failure is a value that the caller must match. It is not an exception that the caller may forget.
 
-See [Getting Started](/horsies/quick-start/getting-started/) for the outcomes of `send` and `wait`.
+See [Getting Started](/perennial/quick-start/getting-started/) for the outcomes of `send` and `wait`.
 
 ## Why PostgreSQL only?
 
-Each guarantee of horsies is a PostgreSQL primitive:
+Each guarantee of Perennial is a PostgreSQL primitive:
 
 - **Claiming.** A claim statement takes entries with `FOR UPDATE ... SKIP LOCKED`. Each claim takes a new claim generation. A write that carries an old generation is refused.
 - **Ending a run.** One end function writes the run end in one transaction.
 - **Recovery.** All state is rows and timestamps. A reaper repairs the state of a dead worker from the rows.
-- **Workflows.** A graph and a durable function run on the same engine. Both keep their state in rows. See [Database Schema](/horsies/internals/database-schema/).
-- **Dispatch.** A write owes a `NOTIFY` and a drain sends it after the commit. On a direct or session-mode connection a send of one task sends its `NOTIFY` itself, in the same round trip, after its commit. A worker also polls every 5 s, so a lost notice delays a due entry by at most that time. See [Notifications](/horsies/internals/database-schema/#notifications).
+- **Workflows.** A graph and a durable function run on the same engine. Both keep their state in rows. See [Database Schema](/perennial/internals/database-schema/).
+- **Dispatch.** A write owes a `NOTIFY` and a drain sends it after the commit. On a direct or session-mode connection a send of one task sends its `NOTIFY` itself, in the same round trip, after its commit. A worker also polls every 5 s, so a lost notice delays a due entry by at most that time. See [Notifications](/perennial/internals/database-schema/#notifications).
 - **Inspection.** All state is plain tables. You can read it with SQL.
 
-A write that horsies makes to PostgreSQL is fenced. A write that task code makes to another system is not. Use the [fencing token](/horsies/concepts/fencing-token/) for such writes.
+A write that Perennial makes to PostgreSQL is fenced. A write that task code makes to another system is not. Use the [fencing token](/perennial/concepts/fencing-token/) for such writes.
 
 ## How does it handle retries?
 
-A task declares a retry policy. A policy lists the error codes that it retries. See [Retry Policy](/horsies/tasks/retry-policy/).
+A task declares a retry policy. A policy lists the error codes that it retries. See [Retry Policy](/perennial/tasks/retry-policy/).
 
 ## What happens to an exception in a task?
 
 A task body that raises is caught. The run ends with the code `UNHANDLED_EXCEPTION`, and the worker keeps running.
 
-## What does horsies check before the worker starts?
+## What does perennial check before the worker starts?
 
-`AsyncHorsies.create` returns `Err(InvalidConfig)` with every problem of the definitions and the settings, found with no database access. `horsies check <app>` prints the same problems and exits with 2 when it finds a problem. `horsies check <app> --live` also reads the database.
+`AsyncPerennial.create` returns `Err(InvalidConfig)` with every problem of the definitions and the settings, found with no database access. `perennial check <app>` prints the same problems and exits with 2 when it finds a problem. `perennial check <app> --live` also reads the database.
 
-See [CLI Reference](/horsies/cli/) for the exit codes.
+See [CLI Reference](/perennial/cli/) for the exit codes.
 
 ## What happens to other tasks when one task crashes or hangs?
 
@@ -48,35 +48,35 @@ It depends on the execution mode of the task.
 - `Execution.ISOLATED`: the run has a child process of its own. A crash, a memory kill or a timeout kill ends that child only.
 - `Execution.SHARED`: the run has a seat in a child process that other runs share. A crash of the child ends every run on its seats.
 
-When a shared child process dies with two or more runs in it, the culprit is not known, and the attempt of each run gets the code `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. A run whose retry policy lists that code runs again, alone in an isolated child. Otherwise the run ends failed. See [Execution Modes](/horsies/workers/execution-modes/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+When a shared child process dies with two or more runs in it, the culprit is not known, and the attempt of each run gets the code `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. A run whose retry policy lists that code runs again, alone in an isolated child. Otherwise the run ends failed. See [Execution Modes](/perennial/workers/execution-modes/) and [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
 
 ## What are the two workflow forms?
 
 - A graph: nodes with join rules, built with `GraphBuilder`.
 - A durable function: a function that records each call and replays it after a wake-up.
 
-Both run on one engine, and each can start the other as a child run. See [First Graph](/horsies/quick-start/first-graph/), [First Durable Function](/horsies/quick-start/first-durable-function/) and [Child Workflows](/horsies/concepts/workflows/subworkflows/).
+Both run on one engine, and each can start the other as a child run. See [First Graph](/perennial/quick-start/first-graph/), [First Durable Function](/perennial/quick-start/first-durable-function/) and [Child Workflows](/perennial/concepts/workflows/subworkflows/).
 
 ## Does it have a scheduler?
 
-Yes. The worker of an app that is created with a `Scheduler` runs it. More than one scheduler never fires the same slot twice, because every fire locks the schedule state row first. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/).
+Yes. The worker of an app that is created with a `Scheduler` runs it. More than one scheduler never fires the same slot twice, because every fire locks the schedule state row first. See [Scheduler Overview](/perennial/scheduling/scheduler-overview/).
 
 ## Does it have monitoring?
 
-Yes. Python: `app.ops.web_ui(allow_commands=...)` returns an ASGI app that you mount in your own server. TypeScript: `app.ops.webUi({ allowCommands })` returns a `WebUi` with `handle(request)`. Rust: `app.ops().web_ui(allow_commands)` returns a `WebUi` with `handle(method, path)`. See [Web UI Overview](/horsies/monitoring/web-ui-overview/).
+Yes. Python: `app.ops.web_ui(allow_commands=...)` returns an ASGI app that you mount in your own server. TypeScript: `app.ops.webUi({ allowCommands })` returns a `WebUi` with `handle(request)`. Rust: `app.ops().web_ui(allow_commands)` returns a `WebUi` with `handle(method, path)`. See [Web UI Overview](/perennial/monitoring/web-ui-overview/).
 
 ## Does it limit concurrency by queue in one deployment?
 
-Yes. A queue can have a cap. The cap counts claimed and running attempts and workflow wake-ups of the queue across all workers. See [Database Schema](/horsies/internals/database-schema/#horsies_queue_permit_pools).
+Yes. A queue can have a cap. The cap counts claimed and running attempts and workflow wake-ups of the queue across all workers. See [Database Schema](/perennial/internals/database-schema/#perennial_queue_permit_pools).
 
 ## How does it compare with Redis-backed or RabbitMQ-backed queues?
 
-Horsies spends database round trips on each run to keep fenced ownership, durable state, typed results, retries, deadlines and workflows. A usual send takes 1 round trip and the end of an attempt takes up to 5. This page states no throughput comparison. Measure both systems on your own workload.
+Perennial spends database round trips on each run to keep fenced ownership, durable state, typed results, retries, deadlines and workflows. A usual send takes 1 round trip and the end of an attempt takes up to 5. This page states no throughput comparison. Measure both systems on your own workload.
 
-The statements that horsies runs and the rows that it writes are in [Database Schema](/horsies/internals/database-schema/). The cost drivers are in [Performance](/horsies/internals/performance/).
+The statements that Perennial runs and the rows that it writes are in [Database Schema](/perennial/internals/database-schema/). The cost drivers are in [Performance](/perennial/internals/performance/).
 
 ## How do I get the most throughput?
 
 - Run workers close to PostgreSQL. Each claim and each end is a round trip.
-- Use direct database connections when the connection limit allows it. See [Broker Connections](/horsies/configuration/broker-connections/).
+- Use direct database connections when the connection limit allows it. See [Broker Connections](/perennial/configuration/broker-connections/).
 - Set `prefetch_buffer` on the `Worker` for a database with a high round-trip time.

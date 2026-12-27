@@ -3,7 +3,7 @@
 
 import { parentPort, workerData } from "node:worker_threads";
 
-import { attachSeatStopCell, readSeatStopCell } from "../../horsies/src/engine/seat_protocol.ts";
+import { attachSeatStopCell, readSeatStopCell } from "../../perennial/src/engine/seat_protocol.ts";
 
 interface ReaderInput {
   readonly cells: readonly SharedArrayBuffer[];

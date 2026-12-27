@@ -1,4 +1,4 @@
-//! The one renderer of `horsies check` and `horsies check --live` output:
+//! The one renderer of `perennial check` and `perennial check --live` output:
 //! every line, its stream (stdout or stderr), and the exit status.
 //!
 //! Python's command line text is the reference; the three clients print the

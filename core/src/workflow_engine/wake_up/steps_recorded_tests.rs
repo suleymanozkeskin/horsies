@@ -82,7 +82,7 @@ async fn run_with_a_dead_wake_up(h: &GraphTestHarness) -> (Uuid, BegunWakeUp) {
 async fn records_of(h: &GraphTestHarness, run: Uuid) -> Vec<(i16, i32)> {
     h.db.client()
         .query(
-            "SELECT ended_how, steps_recorded FROM horsies.horsies_workflow_run_wake_ups \
+            "SELECT ended_how, steps_recorded FROM perennial.perennial_workflow_run_wake_ups \
              WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
             &[&run],
         )
@@ -116,8 +116,8 @@ async fn the_reaper_records_the_steps_of_a_wake_up_whose_worker_is_lost_and_so_d
     let dead =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workers \
-                 SET dead_at = greatest(horsies.horsies_now(), alive_at) WHERE worker_id = $1",
+                "UPDATE perennial.perennial_workers \
+                 SET dead_at = greatest(perennial.perennial_now(), alive_at) WHERE worker_id = $1",
                 &[&begun.worker_id],
             )
             .await
@@ -222,7 +222,7 @@ async fn a_begin_that_writes_the_record_of_an_older_wake_up_counts_the_steps_of_
     let waits =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
+                "UPDATE perennial.perennial_wake_up_queue \
                  SET state = 1, worker_id = NULL, claim_generation = NULL, claimed_at = NULL \
                  WHERE workflow_run_id = $1",
                 &[&run],

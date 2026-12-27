@@ -263,7 +263,7 @@ async fn a_wait_for_the_task_run_of_an_inline_step_between_two_attempts_finds_it
         .db
         .client()
         .query_one(
-            "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -322,7 +322,7 @@ async fn hold_the_write_for_a_reader(fx: &DurableFixture, table: &str, held: &st
         .batch_execute(&format!(
             "CREATE FUNCTION public.wait_for_a_reader() RETURNS trigger LANGUAGE plpgsql AS $$ \
              BEGIN \
-                 LOCK TABLE horsies.{held} IN ACCESS EXCLUSIVE MODE; \
+                 LOCK TABLE perennial.{held} IN ACCESS EXCLUSIVE MODE; \
                  FOR look IN 1..{LOOKS} LOOP \
                      IF EXISTS ({waiting_reader} AND NOT l.granted) THEN \
                          RETURN NEW; \
@@ -331,7 +331,7 @@ async fn hold_the_write_for_a_reader(fx: &DurableFixture, table: &str, held: &st
                  END LOOP; \
                  RAISE EXCEPTION 'no reader waits for {held}'; \
              END $$; \
-             CREATE TRIGGER wait_for_a_reader BEFORE INSERT ON horsies.{table} \
+             CREATE TRIGGER wait_for_a_reader BEFORE INSERT ON perennial.{table} \
              FOR EACH ROW EXECUTE FUNCTION public.wait_for_a_reader()",
             every = LOOK_EVERY.as_secs_f64(),
         ))
@@ -370,7 +370,7 @@ async fn stored_state_beside_the_write(
 async fn task_run_of_the_step(client: &tokio_postgres::Client, run: Uuid) -> Uuid {
     client
         .query_one(
-            "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -438,8 +438,8 @@ async fn a_recorded_read_whose_run_is_purged_between_its_reads_finds_no_run() {
             looks_for_the_end += 1;
             client
                 .batch_execute(&format!(
-                    "DELETE FROM horsies.horsies_task_run_ends WHERE task_run_id = '{task_run}'; \
-                     DELETE FROM horsies.horsies_task_runs WHERE id = '{task_run}'"
+                    "DELETE FROM perennial.perennial_task_run_ends WHERE task_run_id = '{task_run}'; \
+                     DELETE FROM perennial.perennial_task_runs WHERE id = '{task_run}'"
                 ))
                 .await
                 .expect("delete the run as the purge does");
@@ -459,10 +459,10 @@ async fn a_recorded_read_whose_run_is_purged_between_its_reads_finds_no_run() {
 /// its task run and before it read the live attempt. The read gives the end.
 #[tokio::test]
 async fn a_recorded_read_whose_inline_attempt_ends_between_its_reads_gives_the_end() {
-    let held = "horsies_workflow_run_steps";
+    let held = "perennial_workflow_run_steps";
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
-    hold_the_write_for_a_reader(&fx, "horsies_task_run_ends", held).await;
+    hold_the_write_for_a_reader(&fx, "perennial_task_run_ends", held).await;
 
     let (ended, stored) = tokio::join!(
         turn(&fx, runs_an_inline_step(Ok(b"{\"y\":49}".to_vec()))),
@@ -483,7 +483,7 @@ async fn a_recorded_read_whose_inline_attempt_ends_between_its_reads_gives_the_e
 /// read gives the next attempt, which waits, and not that attempt as running.
 #[tokio::test]
 async fn a_recorded_read_whose_inline_attempt_retries_between_its_reads_gives_the_next_attempt() {
-    let held = "horsies_task_run_superseded_attempts";
+    let held = "perennial_task_run_superseded_attempts";
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
     hold_the_write_for_a_reader(&fx, held, held).await;

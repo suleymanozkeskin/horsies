@@ -128,7 +128,7 @@ async fn each_publish_step_shows_the_name_that_it_published() {
     let changed =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workflow_run_steps SET static_input = $2 \
+                "UPDATE perennial.perennial_workflow_run_steps SET static_input = $2 \
              WHERE workflow_run_id = $1 AND step_seq = 1",
                 &[&run, &b"no metadata".to_vec()],
             )

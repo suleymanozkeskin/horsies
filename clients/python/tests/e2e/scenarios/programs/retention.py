@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -26,17 +26,17 @@ from tests.e2e.scenarios.programs.common import (
 
 WORKFLOW_DEADLINE: Final = timedelta(days=60)
 HOLD_WINDOW: Final = timedelta(days=30)
-SHORT = horsies.Retention.days(1)
-KEYED_CLASS = horsies.Retention.days(2)
-PROBE_CLASS = horsies.Retention.days(3)
-FOREVER = horsies.Retention.forever()
+SHORT = perennial.Retention.days(1)
+KEYED_CLASS = perennial.Retention.days(2)
+PROBE_CLASS = perennial.Retention.days(3)
+FOREVER = perennial.Retention.forever()
 KEY_KEEP = timedelta(days=20)
 SIGNAL_NAME: Final = 'ret01_go'
 
 
-@horsies.signal(SIGNAL_NAME, buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal(SIGNAL_NAME, buffer_limit=4, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class Go(horsies.Signal):
+class Go(perennial.Signal):
     label: str
 
 
@@ -52,106 +52,106 @@ class RetOut:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    short_task: horsies.Task[RetIn, RetOut, Never]
-    forever_task: horsies.Task[RetIn, RetOut, Never]
-    probe_task: horsies.Task[RetIn, RetOut, Never]
-    keyed_task: horsies.Task[RetIn, RetOut, Never]
-    quick_task: horsies.Task[RetIn, RetOut, Never]
-    lone_flow: horsies.DurableFunction[RetIn, RetOut, Never]
-    keyed_flow: horsies.DurableFunction[RetIn, RetOut, Never]
-    hold: horsies.DurableFunction[RetIn, RetOut, Never]
-    parent: horsies.DurableFunction[RetIn, RetOut, Never]
+    definitions: perennial.Definitions
+    short_task: perennial.Task[RetIn, RetOut, Never]
+    forever_task: perennial.Task[RetIn, RetOut, Never]
+    probe_task: perennial.Task[RetIn, RetOut, Never]
+    keyed_task: perennial.Task[RetIn, RetOut, Never]
+    quick_task: perennial.Task[RetIn, RetOut, Never]
+    lone_flow: perennial.DurableFunction[RetIn, RetOut, Never]
+    keyed_flow: perennial.DurableFunction[RetIn, RetOut, Never]
+    hold: perennial.DurableFunction[RetIn, RetOut, Never]
+    parent: perennial.DurableFunction[RetIn, RetOut, Never]
 
 
 @functools.cache
 def program() -> Program:
     execution = Mode.SHARED_ASYNC.execution
 
-    async def task_body(attempt: horsies.AsyncAttempt, value: RetIn) -> horsies.TaskResult[RetOut]:
+    async def task_body(attempt: perennial.AsyncAttempt, value: RetIn) -> perennial.TaskResult[RetOut]:
         _ = attempt
-        return horsies.Ok(RetOut(label=value.label))
+        return perennial.Ok(RetOut(label=value.label))
 
-    async def flow_body(ctx: horsies.AsyncWorkflowContext, value: RetIn) -> horsies.WorkflowResult[RetOut]:
+    async def flow_body(ctx: perennial.AsyncWorkflowContext, value: RetIn) -> perennial.WorkflowResult[RetOut]:
         _ = ctx
-        return horsies.Ok(RetOut(label=value.label))
+        return perennial.Ok(RetOut(label=value.label))
 
-    task_body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': RetIn, 'return': horsies.TaskResult[RetOut]}
+    task_body.__annotations__ = {'attempt': perennial.AsyncAttempt, 'value': RetIn, 'return': perennial.TaskResult[RetOut]}
     flow_body.__annotations__ = {
-        'ctx': horsies.AsyncWorkflowContext,
+        'ctx': perennial.AsyncWorkflowContext,
         'value': RetIn,
-        'return': horsies.WorkflowResult[RetOut],
+        'return': perennial.WorkflowResult[RetOut],
     }
-    short_task = horsies.task(
+    short_task = perennial.task(
         'ret01_short_task', execution=execution, timeout=BODY_TIMEOUT, retention=SHORT
     )(task_body)
-    forever_task = horsies.task(
+    forever_task = perennial.task(
         'ret01_forever_task', execution=execution, timeout=BODY_TIMEOUT, retention=FOREVER
     )(task_body)
 
-    async def probe_body(attempt: horsies.AsyncAttempt, value: RetIn) -> horsies.TaskResult[RetOut]:
+    async def probe_body(attempt: perennial.AsyncAttempt, value: RetIn) -> perennial.TaskResult[RetOut]:
         await ledger.record_start_async('ret01_probe', value.label, facts_of(attempt))
         closed = await ledger.wait_gate_async('ret01_probe')
         if closed is not None:
             raise RuntimeError(f'ret01_probe {value.label}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('ret01_probe', value.label, facts_of(attempt))
-        return horsies.Ok(RetOut(label=value.label))
+        return perennial.Ok(RetOut(label=value.label))
 
-    probe_body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': RetIn, 'return': horsies.TaskResult[RetOut]}
-    probe_task = horsies.task(
+    probe_body.__annotations__ = {'attempt': perennial.AsyncAttempt, 'value': RetIn, 'return': perennial.TaskResult[RetOut]}
+    probe_task = perennial.task(
         'ret01_probe', execution=execution, timeout=GATED_BODY_TIMEOUT, retention=PROBE_CLASS
     )(probe_body)
 
-    async def keyed_body(attempt: horsies.AsyncAttempt, value: RetIn) -> horsies.TaskResult[RetOut]:
+    async def keyed_body(attempt: perennial.AsyncAttempt, value: RetIn) -> perennial.TaskResult[RetOut]:
         await ledger.record_start_async('ret01_keyed_task', value.label, facts_of(attempt))
-        return horsies.Ok(RetOut(label=value.label))
+        return perennial.Ok(RetOut(label=value.label))
 
-    keyed_body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': RetIn, 'return': horsies.TaskResult[RetOut]}
-    keyed_task = horsies.task(
+    keyed_body.__annotations__ = {'attempt': perennial.AsyncAttempt, 'value': RetIn, 'return': perennial.TaskResult[RetOut]}
+    keyed_task = perennial.task(
         'ret01_keyed_task', execution=execution, timeout=BODY_TIMEOUT, retention=SHORT
     )(keyed_body)
-    quick_task = horsies.task(
+    quick_task = perennial.task(
         'ret01_quick_task', execution=execution, timeout=BODY_TIMEOUT, retention=PROBE_CLASS
     )(task_body)
-    lone_flow = horsies.durable_function(
+    lone_flow = perennial.durable_function(
         'ret01_lone', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=SHORT
     )(flow_body)
-    keyed_flow = horsies.durable_function(
+    keyed_flow = perennial.durable_function(
         'ret01_keyed_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=KEYED_CLASS
     )(flow_body)
 
-    async def hold_body(ctx: horsies.AsyncWorkflowContext, value: RetIn) -> horsies.WorkflowResult[RetOut]:
+    async def hold_body(ctx: perennial.AsyncWorkflowContext, value: RetIn) -> perennial.WorkflowResult[RetOut]:
         match await ctx.wait(Go.arrival(match_key=value.label), until=HOLD_WINDOW):
-            case horsies.SignalReceived():
-                return horsies.Ok(RetOut(label=value.label))
-            case horsies.TimeReached():
+            case perennial.SignalReceived():
+                return perennial.Ok(RetOut(label=value.label))
+            case perennial.TimeReached():
                 raise RuntimeError(f'ret01_hold {value.label}: no signal within {HOLD_WINDOW}')
 
     hold_body.__annotations__ = {
-        'ctx': horsies.AsyncWorkflowContext,
+        'ctx': perennial.AsyncWorkflowContext,
         'value': RetIn,
-        'return': horsies.WorkflowResult[RetOut],
+        'return': perennial.WorkflowResult[RetOut],
     }
-    hold = horsies.durable_function(
+    hold = perennial.durable_function(
         'ret01_hold', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=SHORT,
         signals=(Go,),
     )(hold_body)
 
-    async def parent_body(ctx: horsies.AsyncWorkflowContext, value: RetIn) -> horsies.WorkflowResult[RetOut]:
-        await ctx.start_child(hold, value, when_parent_ends=horsies.ChildAtParentEnd.KEEP_RUNNING)
-        return horsies.Ok(RetOut(label=value.label))
+    async def parent_body(ctx: perennial.AsyncWorkflowContext, value: RetIn) -> perennial.WorkflowResult[RetOut]:
+        await ctx.start_child(hold, value, when_parent_ends=perennial.ChildAtParentEnd.KEEP_RUNNING)
+        return perennial.Ok(RetOut(label=value.label))
 
     parent_body.__annotations__ = {
-        'ctx': horsies.AsyncWorkflowContext,
+        'ctx': perennial.AsyncWorkflowContext,
         'value': RetIn,
-        'return': horsies.WorkflowResult[RetOut],
+        'return': perennial.WorkflowResult[RetOut],
     }
-    parent = horsies.durable_function(
+    parent = perennial.durable_function(
         'ret01_parent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, retention=SHORT,
         other_targets=(hold,),
     )(parent_body)
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(short_task, forever_task, probe_task, keyed_task, quick_task),
         workflows=(keyed_flow, hold, parent, lone_flow),
     )
@@ -169,11 +169,11 @@ def program() -> Program:
     )
 
 
-def _app() -> horsies.AsyncHorsies:
+def _app() -> perennial.AsyncPerennial:
     return worker_app(program().definitions, mixed_worker('ret01-worker', isolated=1, shared_seats=4))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_shared_async':
             return _app()

@@ -79,17 +79,17 @@ class HostCapabilities:
 
 
 def _docker_stack_available(repo_root: Path, env: Mapping[str, str]) -> bool:
-    if env.get('HORSIES_FAULTS_DOCKER_AVAILABLE') == '1':
+    if env.get('PERENNIAL_FAULTS_DOCKER_AVAILABLE') == '1':
         return True
     if shutil.which('docker') is None:
         return False
     if not (Path('/var/run/docker.sock').exists() or bool(env.get('DOCKER_HOST', '').strip())):
         return False
     dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
-    if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+    if dist_dir.is_dir() and any(dist_dir.glob('perennial_engine-*.whl')):
         return True
     probe = subprocess.run(
-        ['docker', 'image', 'inspect', 'horsies-fault-tier1:local'],
+        ['docker', 'image', 'inspect', 'perennial-fault-tier1:local'],
         capture_output=True,
         check=False,
         timeout=10,
@@ -98,7 +98,7 @@ def _docker_stack_available(repo_root: Path, env: Mapping[str, str]) -> bool:
 
 
 def _docker_tier2_stack_available(repo_root: Path, env: Mapping[str, str]) -> bool:
-    if env.get('HORSIES_FAULTS_DOCKER_TIER2_AVAILABLE') == '1':
+    if env.get('PERENNIAL_FAULTS_DOCKER_TIER2_AVAILABLE') == '1':
         return True
     if not (repo_root / 'faults' / 'tier2' / 'compose.yaml').is_file():
         return False
@@ -115,7 +115,7 @@ def detect_host_capabilities(
     """Probe the current host's environment and binaries."""
     addon_path = env.get(NATIVE_ADDON_PATH_ENV, '').strip()
     has_addon = (bool(addon_path) and Path(addon_path).is_file()) or (
-        env.get('HORSIES_E2E_ENTRY', '').strip() == 'package'
+        env.get('PERENNIAL_E2E_ENTRY', '').strip() == 'package'
     )
 
     return HostCapabilities(
@@ -124,8 +124,8 @@ def detect_host_capabilities(
         has_docker_toxiproxy=_docker_stack_available(repo_root, env),
         has_docker_tier2=_docker_tier2_stack_available(repo_root, env),
         profile=profile,
-        has_virt=env.get('HORSIES_FAULTS_VIRT', '').strip() == '1',
-        has_scale=env.get('HORSIES_FAULTS_SCALE', '').strip() == '1',
+        has_virt=env.get('PERENNIAL_FAULTS_VIRT', '').strip() == '1',
+        has_scale=env.get('PERENNIAL_FAULTS_SCALE', '').strip() == '1',
         has_native_addon=has_addon,
         has_bun=shutil.which('bun') is not None,
         has_cargo=shutil.which('cargo') is not None,
@@ -391,7 +391,7 @@ def _run_cargo_entry(
 ) -> EntryResult:
     crate, test_path = parse_cargo_entry_id(entry.id)
     cmd: list[str] = ['cargo', 'test', *cargo_package_selector(crate, entry.cargo_manifest)]
-    if env.get('HORSIES_CARGO_OFFLINE') == '1':
+    if env.get('PERENNIAL_CARGO_OFFLINE') == '1':
         cmd.append('--offline')
     if entry.cargo_features:
         cmd.extend(['--features', ','.join(entry.cargo_features)])
@@ -618,7 +618,7 @@ def _run_harness_rows_batch(
     host_out_dir.mkdir(parents=True, exist_ok=True)
 
     compose_env = dict(env)
-    compose_env['FAULT_COMPOSE_PROJECT'] = f'horsies-faults-{run_id}'
+    compose_env['FAULT_COMPOSE_PROJECT'] = f'perennial-faults-{run_id}'
     compose_env['FAULT_PROFILE'] = profile
 
     base_cmd = ['docker', 'compose', '-f', str(compose_file)]
@@ -636,14 +636,14 @@ def _run_harness_rows_batch(
             'web-python',
             'metrics-python',
         ]
-        if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+        if dist_dir.is_dir() and any(dist_dir.glob('perennial_engine-*.whl')):
             build_services.append('worker')
-        if (dist_dir / 'rust' / 'horsies-fault-rust').is_file():
+        if (dist_dir / 'rust' / 'perennial-fault-rust').is_file():
             build_services.append('worker-rust')
             create_services.extend(
                 ['worker-rust', 'reaper-rust', 'client-rust', 'web-rust', 'metrics-rust'],
             )
-        if (dist_dir / 'ts' / 'horsies.linux-x64-gnu.node').is_file():
+        if (dist_dir / 'ts' / 'perennial.linux-x64-gnu.node').is_file():
             build_services.append('worker-ts')
             create_services.extend(
                 ['worker-ts', 'reaper-ts', 'client-ts', 'web-ts', 'metrics-ts'],
@@ -794,7 +794,7 @@ def _build_tier1_base_image(
             '-f',
             str(repo_root / 'faults' / 'tier1' / 'Dockerfile'),
             '-t',
-            'horsies-fault-tier1:local',
+            'perennial-fault-tier1:local',
             str(repo_root / 'faults'),
         ],
         cwd=str(repo_root),
@@ -831,7 +831,7 @@ def _run_tier2_harness_rows_batch(
     host_out_dir.mkdir(parents=True, exist_ok=True)
 
     compose_env = dict(env)
-    compose_env['FAULT_COMPOSE_PROJECT'] = f'horsies-faults-t2-{run_id}'
+    compose_env['FAULT_COMPOSE_PROJECT'] = f'perennial-faults-t2-{run_id}'
     compose_env['FAULT_PROFILE'] = profile
 
     base_cmd = ['docker', 'compose', '-f', str(compose_file)]
@@ -864,7 +864,7 @@ def _run_tier2_harness_rows_batch(
         if setup_error is None:
             dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
             build_services: list[str] = []
-            if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+            if dist_dir.is_dir() and any(dist_dir.glob('perennial_engine-*.whl')):
                 build_services.append('worker')
             if 'pg-standby' in all_services:
                 build_services.append('pg-standby')

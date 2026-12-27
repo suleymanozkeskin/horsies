@@ -1,7 +1,7 @@
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     Definitions,
@@ -20,12 +20,12 @@ from .domain import EmailReceipt, WelcomeEmailInput
 EMAIL_QUEUE = Queue("newsletter_emails", priority=50)
 
 
-class MailProviderDownError(horsies.Error, code="MAIL_PROVIDER_DOWN"):
+class MailProviderDownError(perennial.Error, code="MAIL_PROVIDER_DOWN"):
     retry_after_seconds: int
     detail: str
 
 
-class MailAddressBouncedError(horsies.Error, code="MAIL_ADDRESS_BOUNCED"):
+class MailAddressBouncedError(perennial.Error, code="MAIL_ADDRESS_BOUNCED"):
     address: str
     smtp_reason: str
 
@@ -41,7 +41,7 @@ EMAIL_RETRY = Retry.exponential(
 )
 
 
-@horsies.task(
+@perennial.task(
     "send_welcome_email",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),

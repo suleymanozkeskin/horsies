@@ -10,12 +10,12 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, BuiltInCode, Definitions, DurableRunRef,
-    Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, HorsiesError,
-    MatchKeyRequired, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, Retry, RunStop, Signal,
+    Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, MatchKeyRequired,
+    NoError, NodeOutcome, NodeOutcomeValue, NodeValue, PerennialError, Retry, RunStop, Signal,
     Task, TaskRunRef, TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
@@ -118,9 +118,9 @@ pub struct Blocked {
     pub order_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum ApprovalExpired {
-    #[horsies(code = "APPROVAL_EXPIRED")]
+    #[perennial(code = "APPROVAL_EXPIRED")]
     ApprovalExpired { order_id: String },
 }
 
@@ -166,7 +166,7 @@ fn block_retry() -> Retry<NoError> {
 }
 
 pub struct HoldQuote;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for HoldQuote {
     const NAME: &'static str = "mix03_hold_quote";
     type Input = QuoteIn;
@@ -204,7 +204,7 @@ async_effect_task!(
 );
 
 pub struct SealBox;
-#[horsies::task]
+#[perennial::task]
 impl Task for SealBox {
     const NAME: &'static str = "mix03_seal_box";
     type Input = SealIn;
@@ -249,7 +249,7 @@ async_effect_task!(
 );
 
 pub struct Summarize;
-#[horsies::task]
+#[perennial::task]
 impl Task for Summarize {
     const NAME: &'static str = "mix03_summarize";
     type Input = SummaryIn;
@@ -272,7 +272,7 @@ impl Task for Summarize {
 }
 
 pub struct Blocker;
-#[horsies::task]
+#[perennial::task]
 impl Task for Blocker {
     const NAME: &'static str = "mix03_blocker";
     type Input = BlockIn;
@@ -296,7 +296,7 @@ impl Task for Blocker {
 }
 
 pub struct PackOrder;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for PackOrder {
     const NAME: &'static str = "mix03_pack_order";
     const VERSION: u16 = 1;
@@ -333,7 +333,7 @@ impl Graph for PackOrder {
             "seal",
             SealBox::node_call(SealIn {
                 order_id: value.order_id.clone(),
-                packed: horsies::values_of(&packs),
+                packed: perennial::values_of(&packs),
                 hold: value.hold_seal,
             }),
             AllOf::new().all_completed(&packs),
@@ -343,7 +343,7 @@ impl Graph for PackOrder {
 }
 
 pub struct Fulfil;
-#[horsies::workflow]
+#[perennial::workflow]
 impl BlockingDurableFunction for Fulfil {
     const NAME: &'static str = "mix03_fulfil";
     const VERSION: u16 = 1;
@@ -393,7 +393,7 @@ impl BlockingDurableFunction for Fulfil {
 }
 
 pub struct DispatchOrder;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for DispatchOrder {
     const NAME: &'static str = "mix03_dispatch";
     const VERSION: u16 = 1;
@@ -454,7 +454,7 @@ pub fn dispatch_call(input: Dispatch) -> GraphCall<Dispatch, Report> {
     DispatchOrder::call(input)
 }
 
-pub fn blocker_call(input: BlockIn) -> horsies::TaskCall<BlockIn, Blocked, NoError> {
+pub fn blocker_call(input: BlockIn) -> perennial::TaskCall<BlockIn, Blocked, NoError> {
     Blocker::call(input)
 }
 
@@ -468,46 +468,46 @@ pub type ShipRef = TaskRunRef<ShipIn, Shipment, NoError>;
 pub type SummaryRef = TaskRunRef<SummaryIn, Report, NoError>;
 pub type BlockerRef = TaskRunRef<BlockIn, Blocked, NoError>;
 
-pub fn dispatch_ref(id: horsies::WorkflowRunId) -> DispatchRef {
+pub fn dispatch_ref(id: perennial::WorkflowRunId) -> DispatchRef {
     DispatchOrder::ref_of(id)
 }
 
-pub fn fulfil_ref(id: horsies::WorkflowRunId) -> FulfilRef {
+pub fn fulfil_ref(id: perennial::WorkflowRunId) -> FulfilRef {
     Fulfil::ref_of(id)
 }
 
-pub fn pack_order_ref(id: horsies::WorkflowRunId) -> PackOrderRef {
+pub fn pack_order_ref(id: perennial::WorkflowRunId) -> PackOrderRef {
     PackOrder::ref_of(id)
 }
 
-pub fn quote_ref(id: horsies::TaskRunId) -> QuoteRef {
+pub fn quote_ref(id: perennial::TaskRunId) -> QuoteRef {
     HoldQuote::ref_of(id)
 }
 
-pub fn pack_item_ref(id: horsies::TaskRunId) -> PackItemRef {
+pub fn pack_item_ref(id: perennial::TaskRunId) -> PackItemRef {
     PackItem::ref_of(id)
 }
 
-pub fn seal_ref(id: horsies::TaskRunId) -> SealRef {
+pub fn seal_ref(id: perennial::TaskRunId) -> SealRef {
     SealBox::ref_of(id)
 }
 
-pub fn ship_ref(id: horsies::TaskRunId) -> ShipRef {
+pub fn ship_ref(id: perennial::TaskRunId) -> ShipRef {
     ShipOrder::ref_of(id)
 }
 
-pub fn summary_ref(id: horsies::TaskRunId) -> SummaryRef {
+pub fn summary_ref(id: perennial::TaskRunId) -> SummaryRef {
     Summarize::ref_of(id)
 }
 
-pub fn blocker_ref(id: horsies::TaskRunId) -> BlockerRef {
+pub fn blocker_ref(id: perennial::TaskRunId) -> BlockerRef {
     Blocker::ref_of(id)
 }
 
-pub fn fulfil_definition() -> horsies::DefinitionRef<FulfilRef> {
+pub fn fulfil_definition() -> perennial::DefinitionRef<FulfilRef> {
     Fulfil::definition()
 }
 
-pub fn pack_order_definition() -> horsies::DefinitionRef<PackOrderRef> {
+pub fn pack_order_definition() -> perennial::DefinitionRef<PackOrderRef> {
     PackOrder::definition()
 }

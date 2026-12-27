@@ -1,18 +1,18 @@
 //! The operations `StartWorkflowInCaller` and `StartWorkflowBatchInCaller`:
 //! a start in the caller's transaction.
 //!
-//! - Unkeyed on the horsies database: the runs are written inline in the
+//! - Unkeyed on the Perennial database: the runs are written inline in the
 //!   caller's transaction, so they exist when, and only when, it commits. A
 //!   refusal comes before the commit. The own-pool prelude writes the route
 //!   priority pairs first; a failure there leaves the caller's transaction
 //!   untouched.
-//! - Keyed on the horsies database: the call is held as one row, because other
+//! - Keyed on the Perennial database: the call is held as one row, because other
 //!   writers wait for a key row. The relay applies it after the caller's commit.
 //! - On a separate app database: the call is one outbox row there.
 //!
 //! The operations never commit and never roll back the caller's transaction.
 //!
-//! Each row has one form, by where it is written: a held row on the horsies
+//! Each row has one form, by where it is written: a held row on the Perennial
 //! database has the prepared form ([`encode_start_payload`],
 //! [`encode_start_batch_payload`]), and an outbox row has the names form that
 //! the call builds ([`OutboxRow`]): an outbox row stores names, and the relay
@@ -60,10 +60,10 @@ use crate::workflow_engine::start_statement::route_pairs::{
 use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
 use uuid::Uuid;
 
-/// Writes `items` as the held row `held` on the horsies database, with what
+/// Writes `items` as the held row `held` on the Perennial database, with what
 /// the caller's transaction owes at its commit: the relay notice of the row.
 /// `main_database` is the name that the held call record holds.
-async fn hold_on_horsies<T: CallerTransaction>(
+async fn hold_on_perennial<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     main_database: &AppDatabaseName,
     held: &HeldWrite<'_>,
@@ -113,7 +113,7 @@ fn one_start(starts: &[WrittenStart]) -> WrittenStart {
 }
 
 /// Writes the outbox row `row` on a separate app database. The caller's
-/// transaction owes no notice in `horsies_notice_outbox`.
+/// transaction owes no notice in `perennial_notice_outbox`.
 async fn defer<T: CallerTransaction>(
     row: OutboxRow,
     run: &mut CallerRun<'_, T>,
@@ -166,7 +166,7 @@ async fn write_route_pairs(
 /// forms).
 #[derive(Debug, Clone)]
 enum StartSource {
-    /// A start on the horsies database: written inline when it is unkeyed, held
+    /// A start on the Perennial database: written inline when it is unkeyed, held
     /// in the prepared form when it is keyed. `main_database` is the name that
     /// the held call record holds.
     Prepared {
@@ -186,8 +186,8 @@ pub struct StartWorkflowInCaller {
 }
 
 impl StartWorkflowInCaller {
-    /// The start of `prepared` in a transaction on the horsies database;
-    /// `main_database` is the name of the horsies database for its record.
+    /// The start of `prepared` in a transaction on the Perennial database;
+    /// `main_database` is the name of the Perennial database for its record.
     pub(crate) fn new(
         prepared: PreparedWorkflowStart,
         definition: RunDefinition,
@@ -217,7 +217,7 @@ impl StartWorkflowInCaller {
         self
     }
 
-    /// The start that this call writes inline: unkeyed, on the horsies
+    /// The start that this call writes inline: unkeyed, on the Perennial
     /// database. Pure.
     fn inline_item(&self) -> Option<&PreparedWorkflowStart> {
         match &self.source {
@@ -281,7 +281,7 @@ impl StartWorkflowInCaller {
                     definition,
                 };
                 let items = std::slice::from_ref(&prepared);
-                hold_on_horsies(&mut run, &main_database, &held, items).await
+                hold_on_perennial(&mut run, &main_database, &held, items).await
             }
             StartSource::Outbox(row) => defer(row, &mut run).await,
         };
@@ -332,7 +332,7 @@ impl CallerOperation for StartWorkflowInCaller {
 /// transaction (v9: `transaction.start_batch`).
 #[derive(Debug, Clone)]
 enum StartBatchSource {
-    /// A batch on the horsies database: written inline when every item is
+    /// A batch on the Perennial database: written inline when every item is
     /// unkeyed, held in the prepared form when any item is keyed.
     /// `main_database` is the name that the held call record holds.
     Prepared {
@@ -352,7 +352,7 @@ pub struct StartWorkflowBatchInCaller {
 }
 
 impl StartWorkflowBatchInCaller {
-    /// The start of the batch `prepared` in a transaction on the horsies
+    /// The start of the batch `prepared` in a transaction on the Perennial
     /// database.
     pub(crate) fn new(
         prepared: PreparedWorkflowStartBatch,
@@ -384,7 +384,7 @@ impl StartWorkflowBatchInCaller {
     }
 
     /// The starts that this call writes inline: every one unkeyed, on the
-    /// horsies database. Pure.
+    /// Perennial database. Pure.
     fn inline_items(&self) -> Option<&[PreparedWorkflowStart]> {
         match &self.source {
             StartBatchSource::Prepared { prepared, .. }
@@ -450,7 +450,7 @@ impl StartWorkflowBatchInCaller {
                     payload: &payload,
                     definition,
                 };
-                hold_on_horsies(&mut run, &main_database, &held, &prepared.items).await
+                hold_on_perennial(&mut run, &main_database, &held, &prepared.items).await
             }
             StartBatchSource::Outbox(row) => defer(row, &mut run).await,
         };

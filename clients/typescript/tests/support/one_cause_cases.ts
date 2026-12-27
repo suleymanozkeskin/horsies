@@ -1,6 +1,6 @@
 // Declarations with one cause that the core's check refuses, and the one problem that it gives for each: its code (the
 // spec, `model/catalog.toml`) and its subject (the subject that the core's rule writes). Shared by the integration test
-// of `TestRuntime.create` and `Horsies.create` and by the live test.
+// of `TestRuntime.create` and `Perennial.create` and by the live test.
 
 import {
   Definitions,
@@ -16,8 +16,8 @@ import {
   Schedule,
   ScheduleSet,
   SchedulePattern,
-} from "../../horsies/src/index.ts";
-import type { Cluster, ConfigProblem } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { Cluster, ConfigProblem } from "../../perennial/src/index.ts";
 
 /** One declaration and the one problem of its check. */
 export interface OneCauseCase {

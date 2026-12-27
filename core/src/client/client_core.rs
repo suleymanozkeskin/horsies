@@ -47,8 +47,8 @@ use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts, 
 use crate::operations::{dispatch_caller, CallCopy, CallName, CallerOperation, CoreOperation};
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
-    BoundedText, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
-    Refusal, RefusalDetail, RefusalKind, RefusalSubject,
+    BoundedText, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
+    PerennialDefect, Refusal, RefusalDetail, RefusalKind, RefusalSubject,
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use crate::worker::executor::protocol::{StoredValueLimitBytes, MAX_EVENT_HANDLERS};
@@ -258,7 +258,7 @@ impl ClientCore {
     /// refusal of a creating call on a client that turned off sends and
     /// starts; the lazy connect; the operation with the retry and the repair
     /// of `give_up_after`. A refusal is a value. A defect panics with a
-    /// [`HorsiesDefect`] payload.
+    /// [`PerennialDefect`] payload.
     pub async fn run<O: CoreOperation>(&self, op: O, form: CallForm) -> Result<O::Answer, Refusal> {
         self.run_waiting(
             op,
@@ -334,7 +334,7 @@ impl ClientCore {
     /// step leaves the transaction able only to roll back.
     ///
     /// Errors: the refusals of the two steps. A defect panics with a
-    /// [`HorsiesDefect`] payload.
+    /// [`PerennialDefect`] payload.
     pub async fn run_caller_request<
         O: crate::operations::wire::operation::WireCallerOperation,
         T: CallerTransaction,
@@ -476,7 +476,7 @@ impl ClientCore {
         guarded_subject(&self.shared, call, target, form)
     }
 
-    /// A connected value with the app codec and no horsies connection: an
+    /// A connected value with the app codec and no Perennial connection: an
     /// outbox call uses the caller's connection only.
     pub(crate) fn detached_connected(&self) -> Connected {
         let codec = value_codec_of(&self.shared.checked.config().codec);
@@ -644,7 +644,7 @@ impl ClientCore {
 
 /// Raises the defect `cause` at `subject`.
 pub(crate) fn raise_defect(subject: DefectSubject, cause: DefectCause) -> ! {
-    HorsiesDefect { subject, cause }.raise()
+    PerennialDefect { subject, cause }.raise()
 }
 
 #[cfg(test)]

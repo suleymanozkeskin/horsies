@@ -17,7 +17,7 @@ DEPLOY_ROOT: Final[Path] = REPOSITORY_ROOT / 'deploy'
 SCRAPE_LABELS: Final[frozenset[str]] = frozenset({'job', 'instance'})
 _HISTOGRAM_SUFFIXES: Final[tuple[str, ...]] = ('_bucket', '_sum', '_count')
 
-_NAME = re.compile(r'\bhorsies_[a-z0-9_]+')
+_NAME = re.compile(r'\bperennial_[a-z0-9_]+')
 _GROUPING = re.compile(r'\b(?:by|without)\s*\(([^)]*)\)')
 _MATCHER = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*"((?:[^"\\]|\\.)*)"')
 _LEGEND_LABEL = re.compile(r'\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}')
@@ -102,7 +102,7 @@ def load_catalog(path: Path = CATALOG_SNAPSHOT) -> dict[str, Series]:
 
 
 def names_in(query: str) -> list[str]:
-    """Every `horsies_*` name of a query, in order of appearance."""
+    """Every `perennial_*` name of a query, in order of appearance."""
     return _NAME.findall(query)
 
 

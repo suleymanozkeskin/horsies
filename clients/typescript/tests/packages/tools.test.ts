@@ -17,7 +17,7 @@ describe("runTool", () => {
   });
 
   test("NotStarted: a command that does not exist", () => {
-    const run = runTool("horsies-no-such-command", [], tmpdir());
+    const run = runTool("perennial-no-such-command", [], tmpdir());
 
     assert.ok(!run.ok && run.error.kind === "NotStarted");
     assert.match(toolFailedText(run.error), /did not start/u);

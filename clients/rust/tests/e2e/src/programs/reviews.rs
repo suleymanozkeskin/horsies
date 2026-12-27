@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, EndHook, Execution, NoError, OnStopRequest, Queue, RunEndHookInput, RunStop,
@@ -91,7 +91,7 @@ macro_rules! include_holds_async {
     (yes) => {
         pub struct HoldKilled;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for HoldKilled {
             const NAME: &'static str = "ctl04_hold_killed";
             type Input = Label;
@@ -127,7 +127,7 @@ macro_rules! include_holds_async {
 
         pub struct HoldLeft;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for HoldLeft {
             const NAME: &'static str = "ctl04_hold_left";
             type Input = Label;
@@ -204,7 +204,7 @@ macro_rules! async_program {
 
             pub struct Score;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Score {
                 const NAME: &'static str = "ctl04_score";
                 type Input = Label;
@@ -244,7 +244,7 @@ macro_rules! async_program {
 
             pub struct NotifyAnalyst;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for NotifyAnalyst {
                 const NAME: &'static str = "ctl04_notify_analyst";
                 type Input = Label;
@@ -305,7 +305,7 @@ macro_rules! async_program {
 
             pub struct ReviewCase;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ReviewCase {
                 const NAME: &'static str = "ctl04_review_case";
                 const VERSION: u16 = 1;
@@ -367,7 +367,7 @@ pub mod shared_thread {
 
     pub struct Score;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Score {
         const NAME: &'static str = "ctl04_score";
         type Input = Label;
@@ -407,7 +407,7 @@ pub mod shared_thread {
 
     pub struct NotifyAnalyst;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for NotifyAnalyst {
         const NAME: &'static str = "ctl04_notify_analyst";
         type Input = Label;
@@ -465,7 +465,7 @@ pub mod shared_thread {
 
     pub struct ReviewCase;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for ReviewCase {
         const NAME: &'static str = "ctl04_review_case";
         const VERSION: u16 = 1;
@@ -535,30 +535,30 @@ pub type ReviewRef = DurableRunRef<Label, Reviewed, NoError>;
 pub type TaskRef = TaskRunRef<Label, Done, NoError>;
 pub type ArchiveRef = TaskRunRef<ArchiveInput, Archived, NoError>;
 
-pub fn review_ref(id: horsies::WorkflowRunId) -> ReviewRef {
+pub fn review_ref(id: perennial::WorkflowRunId) -> ReviewRef {
     isolated::ReviewCase::ref_of(id)
 }
 
-pub fn score_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn score_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::Score::ref_of(id)
 }
 
-pub fn notify_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn notify_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::NotifyAnalyst::ref_of(id)
 }
 
-pub fn hold_killed_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn hold_killed_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::HoldKilled::ref_of(id)
 }
 
-pub fn hold_left_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn hold_left_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::HoldLeft::ref_of(id)
 }
 
-pub fn archive_ref(id: horsies::TaskRunId) -> ArchiveRef {
+pub fn archive_ref(id: perennial::TaskRunId) -> ArchiveRef {
     isolated::ArchiveCase::ref_of(id)
 }
 
-pub fn score_definition() -> horsies::DefinitionRef<TaskRef> {
+pub fn score_definition() -> perennial::DefinitionRef<TaskRef> {
     isolated::Score::definition()
 }

@@ -9,11 +9,11 @@ from typing import Final
 
 import pytest
 
-from horsies._reasons import HorsiesDefect
-from horsies.core.caller_tx import AsyncDriverRunner, run_in_caller_task
+from perennial._reasons import PerennialDefect
+from perennial.core.caller_tx import AsyncDriverRunner, run_in_caller_task
 
 type _WireReply = tuple[bool, bytes, bytes]
-# SAFETY: the generated stub of `horsies._core` types a statement and its answer this way.
+# SAFETY: the generated stub of `perennial._core` types a statement and its answer this way.
 type _BridgeDict = dict[str, object]
 
 _REPLY: Final[_WireReply] = (True, b'meta', b'values')
@@ -144,7 +144,7 @@ def _raises(error: BaseException) -> Callable[[_BridgeDict], Awaitable[_BridgeDi
 @pytest.mark.asyncio
 async def test_a_defect_of_the_driver_adapter_reaches_the_caller_and_the_core_gets_a_failure() -> None:
     answers: list[_BridgeDict] = []
-    with pytest.raises(HorsiesDefect, match='no row count'):
-        await run_in_caller_task(_raises(HorsiesDefect('caller_tx', 'no row count')), _core_call(['first', 'second'], answers))
+    with pytest.raises(PerennialDefect, match='no row count'):
+        await run_in_caller_task(_raises(PerennialDefect('caller_tx', 'no row count')), _core_call(['first', 'second'], answers))
     await _all_answered()
     assert [(answer['ok'], answer['lost_connection']) for answer in answers] == [(False, True), (False, True)]

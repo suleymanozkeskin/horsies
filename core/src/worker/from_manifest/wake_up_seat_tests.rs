@@ -438,7 +438,7 @@ async fn the_metric_of_recorded_steps_is_the_sum_of_the_wake_up_records_of_a_gra
         .client()
         .query_one(
             "SELECT count(*), sum(steps_recorded)::bigint \
-             FROM horsies.horsies_workflow_run_wake_ups",
+             FROM perennial.perennial_workflow_run_wake_ups",
             &[],
         )
         .await
@@ -448,11 +448,11 @@ async fn the_metric_of_recorded_steps_is_the_sum_of_the_wake_up_records_of_a_gra
     super::tests::until(
         "every wake-up in the metrics",
         super::tests::END_WAIT,
-        || async { counter_total(port, "horsies_workflow_wake_ups_total").await == wake_ups },
+        || async { counter_total(port, "perennial_workflow_wake_ups_total").await == wake_ups },
     )
     .await;
     assert_eq!(
-        counter_total(port, "horsies_workflow_steps_recorded_total").await,
+        counter_total(port, "perennial_workflow_steps_recorded_total").await,
         steps
     );
     pool.close();
@@ -564,7 +564,7 @@ async fn wake_up_lengths(database: &TestDatabase, run: Uuid) -> Vec<Duration> {
         .client()
         .query(
             "SELECT extract(epoch FROM ended_at - began_at)::float8 FROM \
-             horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1 \
+             perennial.perennial_workflow_run_wake_ups WHERE workflow_run_id = $1 \
              ORDER BY wake_up_generation",
             &[&run],
         )
@@ -584,16 +584,16 @@ async fn timeline_of(database: &TestDatabase, run: Uuid) -> String {
             "SELECT 'wake-up ' || w.wake_up_generation || ' ' || w.ended_how || ': ' || \
                     round(extract(epoch FROM w.began_at - r.started_at) * 1000) || ' to ' || \
                     round(extract(epoch FROM w.ended_at - r.started_at) * 1000) \
-             FROM horsies.horsies_workflow_run_wake_ups w \
-             JOIN horsies.horsies_workflow_runs r ON r.id = w.workflow_run_id \
+             FROM perennial.perennial_workflow_run_wake_ups w \
+             JOIN perennial.perennial_workflow_runs r ON r.id = w.workflow_run_id \
              WHERE w.workflow_run_id = $1 \
              UNION ALL \
              SELECT 'task claimed ' || round(extract(epoch FROM e.claimed_at - r.started_at) * 1000) || \
                     ' began ' || round(extract(epoch FROM e.began_at - r.started_at) * 1000) || \
                     ' ended ' || round(extract(epoch FROM e.ended_at - r.started_at) * 1000) \
-             FROM horsies.horsies_workflow_run_steps s \
-             JOIN horsies.horsies_task_run_ends e ON e.task_run_id = s.task_run_id \
-             JOIN horsies.horsies_workflow_runs r ON r.id = s.workflow_run_id \
+             FROM perennial.perennial_workflow_run_steps s \
+             JOIN perennial.perennial_task_run_ends e ON e.task_run_id = s.task_run_id \
+             JOIN perennial.perennial_workflow_runs r ON r.id = s.workflow_run_id \
              WHERE s.workflow_run_id = $1",
             &[&run],
         )
@@ -617,12 +617,12 @@ async fn first_wake_up_and_step_ends(
     let row = database
         .client()
         .query_one(
-            "SELECT (SELECT ended_at FROM horsies.horsies_workflow_run_wake_ups \
+            "SELECT (SELECT ended_at FROM perennial.perennial_workflow_run_wake_ups \
                      WHERE workflow_run_id = $1 \
                      ORDER BY wake_up_generation LIMIT 1), \
                     e.ended_at \
-             FROM horsies.horsies_workflow_run_steps s \
-             JOIN horsies.horsies_task_run_ends e ON e.task_run_id = s.task_run_id \
+             FROM perennial.perennial_workflow_run_steps s \
+             JOIN perennial.perennial_task_run_ends e ON e.task_run_id = s.task_run_id \
              WHERE s.workflow_run_id = $1",
             &[&run],
         )
@@ -692,8 +692,8 @@ async fn a_late_task_doorbell_leaves_a_lingering_wake_up_whose_step_runs() {
             .database
             .client()
             .query_opt(
-                "SELECT route_id, pg_notify('horsies_route_' || route_id::text, 'late-doorbell') \
-                 FROM horsies.horsies_attempt_queue \
+                "SELECT route_id, pg_notify('perennial_route_' || route_id::text, 'late-doorbell') \
+                 FROM perennial.perennial_attempt_queue \
                  WHERE workflow_run_id = $1 AND state = 3 \
                  LIMIT 1",
                 &[&run],
@@ -850,7 +850,7 @@ async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_
     let incident = client
         .query_one(
             "SELECT count(*), coalesce(sum(suspect_count), 0)::int8 \
-             FROM horsies.horsies_child_process_incidents",
+             FROM perennial.perennial_child_process_incidents",
             &[],
         )
         .await
@@ -862,8 +862,8 @@ async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_
     );
     let attempt_codes: Vec<Option<i16>> = client
         .query(
-            "SELECT e.ended_how FROM horsies.horsies_task_run_ends e \
-             JOIN horsies.horsies_workflow_run_steps s ON s.task_run_id = e.task_run_id \
+            "SELECT e.ended_how FROM perennial.perennial_task_run_ends e \
+             JOIN perennial.perennial_workflow_run_steps s ON s.task_run_id = e.task_run_id \
              WHERE s.workflow_run_id = $1",
             &[&run],
         )
@@ -878,7 +878,7 @@ async fn a_shared_child_that_dies_with_a_wake_up_and_a_task_is_settled_once_for_
     );
     let suspect: i16 = client
         .query_one(
-            "SELECT wake_up_suspect_count FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT wake_up_suspect_count FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await

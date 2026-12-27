@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, Config, Database, Definitions, Reason, SendOutcome, SharedAsyncProcesses,
     SharedProcessSpec, Task, WaitAnswer, WaitError, Worker,
 };
@@ -36,7 +36,7 @@ pub fn build_app() -> Client {
     let config = Config::new(Database::new(url)).worker(worker());
     match Client::create(definitions(), config) {
         Ok(app) => app,
-        Err(invalid) => exit_with(format!("invalid horsies config: {:?}", invalid.problems)),
+        Err(invalid) => exit_with(format!("invalid Perennial config: {:?}", invalid.problems)),
     }
 }
 

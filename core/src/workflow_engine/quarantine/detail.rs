@@ -16,7 +16,7 @@
 //!   [`render_quarantine_detail`].
 //!
 //! The crash-limit quarantine of the begin and the release is written by SQL
-//! (`horsies_crash_limit_detail`, `horsies_crash_limit_event_data`) in the same
+//! (`perennial_crash_limit_detail`, `perennial_crash_limit_event_data`) in the same
 //! two forms as [`QuarantineDetail::WakeUpCrashLimitReached`].
 
 #![deny(
@@ -922,7 +922,7 @@ fn render_refused_statement(
     message: &DetailText,
 ) -> String {
     format!(
-        "the database refused the statement `{}` of horsies with {sqlstate}: {}",
+        "the database refused the statement `{}` of Perennial with {sqlstate}: {}",
         statement.as_str(),
         message.as_str()
     )
@@ -981,7 +981,7 @@ const fn record_words(record: UnreadableRecord) -> &'static str {
         UnreadableRecord::RecordedCall => "the record of a recorded call",
         UnreadableRecord::WaitAnswer => "the answer of a wait",
         UnreadableRecord::ValueToStore => "a value to store",
-        UnreadableRecord::EngineRow => "a row that horsies keeps for the run",
+        UnreadableRecord::EngineRow => "a row that Perennial keeps for the run",
     }
 }
 
@@ -1088,7 +1088,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::ListenerSubscriptionLimitReached => 55,
         DeployCode::SchemaMigrationBlockedByOlderWorkers => 56,
         DeployCode::DatabaseDataCorrupted => 57,
-        DeployCode::AppDatabaseIsHorsiesDatabase => 58,
+        DeployCode::AppDatabaseIsEngineDatabase => 58,
         DeployCode::AppDatabaseOutboxSchemaOld => 59,
         DeployCode::DatabaseAuthorizationSpecificationInvalid => 60,
         DeployCode::DatabaseTableMissing => 61,

@@ -4,23 +4,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, EndHookNotStartedCause, EndHooksReadAnswer, Origin, PageRequest, RunEndKind, RunFilter,
     RunId, StartOutcome, StepError, WaitError, WorkflowRunEvent, WorkflowRunId,
     sets::DurableRunEndReason,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{
     self, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
-use horsies_e2e::programs::org_chart::{
+use perennial_e2e::programs::org_chart::{
     self as program, ChainRef, Depth, Done, LAST_LEVEL, Level, SHALLOW_START_LEVEL,
     TREE_DEPTH_LIMIT, Walk, WalkRef,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const MODE: Mode = Mode::SharedAsync;
@@ -29,7 +29,7 @@ const END_BOUND: Duration = Duration::from_secs(120);
 async fn wait_ended(
     app: &Client,
     run: &WalkRef,
-) -> Result<Depth, WaitError<horsies::NoError, DurableRunEndReason>> {
+) -> Result<Depth, WaitError<perennial::NoError, DurableRunEndReason>> {
     wait_for_end(app, run, END_BOUND).await
 }
 
@@ -53,8 +53,8 @@ async fn no_open_workflow_run(app: &Client) -> bool {
         .ops()
         .list_runs(
             RunFilter::open_workflow_runs().states(&[
-                horsies::OpenWorkflowRunState::Active,
-                horsies::OpenWorkflowRunState::Ending,
+                perennial::OpenWorkflowRunState::Active,
+                perennial::OpenWorkflowRunState::Ending,
             ]),
             PageRequest::first(PAGE_SIZE),
         )
@@ -135,7 +135,7 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
         .expect("the refused step");
     match refused.outcome {
         Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
-            horsies::sets::ChildStepEndReason::BuiltInFailure(failure) => assert_eq!(
+            perennial::sets::ChildStepEndReason::BuiltInFailure(failure) => assert_eq!(
                 failure.code.text(),
                 "CHILD_DEPTH_LIMIT_REACHED",
                 "the refused step"

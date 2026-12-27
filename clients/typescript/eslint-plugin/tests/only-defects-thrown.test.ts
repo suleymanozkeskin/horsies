@@ -25,40 +25,40 @@ const ruleTester = new RuleTester({
 });
 
 const classes = `
-class HorsiesDefect extends Error {
+class PerennialDefect extends Error {
   constructor(readonly subject: string, readonly why: string) {
     super(subject + ": " + why);
   }
 }
-class WireDecodeError extends HorsiesDefect {}
+class WireDecodeError extends PerennialDefect {}
 class DeeperDefect extends WireDecodeError {}
 class Unrelated extends Error {}
 `;
 
-const noBoundary = [{ defectClass: "HorsiesDefect", boundaries: [] }] as const;
+const noBoundary = [{ defectClass: "PerennialDefect", boundaries: [] }] as const;
 
 const suspendBoundary = [
   {
-    defectClass: "HorsiesDefect",
+    defectClass: "PerennialDefect",
     boundaries: [{ file: "fixtures/file.ts", function: "suspend", reason: "unwinds the body of the user at a wait" }],
   },
 ] as const;
 
 const privateBoundary = [
   {
-    defectClass: "HorsiesDefect",
+    defectClass: "PerennialDefect",
     boundaries: [{ file: "fixtures/file.ts", function: "#suspend", reason: "unwinds the body of the user at a wait" }],
   },
 ] as const;
 
 ruleTester.run("only-defects-thrown", onlyDefectsThrown, {
   valid: [
-    { name: "the defect class", code: `${classes}export function f(): never { throw new HorsiesDefect("s", "c"); }`, options: noBoundary },
+    { name: "the defect class", code: `${classes}export function f(): never { throw new PerennialDefect("s", "c"); }`, options: noBoundary },
     { name: "a subclass of the defect class", code: `${classes}export function f(): never { throw new WireDecodeError("s", "c"); }`, options: noBoundary },
     { name: "a subclass of a subclass", code: `${classes}export function f(): never { throw new DeeperDefect("s", "c"); }`, options: noBoundary },
     {
       name: "a function that returns a defect",
-      code: `${classes}function why(): HorsiesDefect { return new HorsiesDefect("s", "c"); }\nexport function f(): never { throw why(); }`,
+      code: `${classes}function why(): PerennialDefect { return new PerennialDefect("s", "c"); }\nexport function f(): never { throw why(); }`,
       options: noBoundary,
     },
     {
@@ -73,7 +73,7 @@ ruleTester.run("only-defects-thrown", onlyDefectsThrown, {
     },
     {
       name: "a defect thrown in a private method",
-      code: `${classes}export class Holder { #fail(): never { throw new HorsiesDefect("s", "c"); } run(): never { return this.#fail(); } }`,
+      code: `${classes}export class Holder { #fail(): never { throw new PerennialDefect("s", "c"); } run(): never { return this.#fail(); } }`,
       options: noBoundary,
     },
     {
@@ -92,13 +92,13 @@ ruleTester.run("only-defects-thrown", onlyDefectsThrown, {
       name: "an Error thrown in a private method that no boundary names",
       code: `${classes}export class Holder { #fail(): never { throw new Unrelated("no"); } run(): never { return this.#fail(); } }`,
       options: privateBoundary,
-      errors: [{ messageId: "notADefect", data: { defectClass: "HorsiesDefect", function: "#fail" } }],
+      errors: [{ messageId: "notADefect", data: { defectClass: "PerennialDefect", function: "#fail" } }],
     },
     {
       name: "an Error thrown in a private field arrow function that no boundary names",
       code: `${classes}export class Holder { #fail = (): never => { throw new Unrelated("no"); }; run(): never { return this.#fail(); } }`,
       options: privateBoundary,
-      errors: [{ messageId: "notADefect", data: { defectClass: "HorsiesDefect", function: "#fail" } }],
+      errors: [{ messageId: "notADefect", data: { defectClass: "PerennialDefect", function: "#fail" } }],
     },
     {
       name: "an Error",
@@ -132,7 +132,7 @@ ruleTester.run("only-defects-thrown", onlyDefectsThrown, {
     },
     {
       name: "a union of a defect and an Error",
-      code: `${classes}declare const either: HorsiesDefect | Error;\nexport function f(): never { throw either; }`,
+      code: `${classes}declare const either: PerennialDefect | Error;\nexport function f(): never { throw either; }`,
       options: noBoundary,
       errors: [{ messageId: "notADefect" }],
     },
@@ -140,7 +140,7 @@ ruleTester.run("only-defects-thrown", onlyDefectsThrown, {
       name: "a throw outside every function",
       code: `${classes}throw new Unrelated("no");`,
       options: noBoundary,
-      errors: [{ messageId: "notADefect", data: { defectClass: "HorsiesDefect", function: "<module>" } }],
+      errors: [{ messageId: "notADefect", data: { defectClass: "PerennialDefect", function: "<module>" } }],
     },
     {
       name: "a boundary of another function name",

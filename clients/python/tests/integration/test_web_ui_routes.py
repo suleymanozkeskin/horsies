@@ -11,11 +11,11 @@ from typing import Any
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.json_support import JsonObject, JsonValue, json_list, json_object, json_text, parse_json
 from tests.task_support import WEEK, shared_task
 
-INTENT = [(b'x-horsies-intent', b'action')]
+INTENT = [(b'x-perennial-intent', b'action')]
 """Every command carries this header; a request without it is refused before any command runs."""
 
 PAUSE_BODY = b'{"reason":"operator"}'
@@ -23,7 +23,7 @@ CANCEL_WORKFLOW_BODY = b'{"reason":"operator","running_steps":"LET_RUNNING_STEPS
 CANCEL_TASK_BODY = b'{"reason":"operator","scope":"ONLY_IF_NOT_RUNNING"}'
 
 
-class Failed(horsies.Error, code='WEB_FAILED'):
+class Failed(perennial.Error, code='WEB_FAILED'):
     why: str
 
 
@@ -33,37 +33,37 @@ class Num:
 
 
 @shared_task('web_double', retention=WEEK)
-async def _double(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+async def _double(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value.n * 2)
+    return perennial.Ok(value.n * 2)
 
 
 @shared_task('web_fails', retention=WEEK)
-async def _fails(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, Failed]:
+async def _fails(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int, Failed]:
     _ = attempt
-    return horsies.Err(Failed(why=f'no {value.n}'))
+    return perennial.Err(Failed(why=f'no {value.n}'))
 
 
-@horsies.graph(
+@perennial.graph(
     'web_graph',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=30),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
-def _graph(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
+def _graph(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]:
     only = g.task('only', _double, data)
-    return g.end(output=only, completes_when=horsies.AllOf(only))
+    return g.end(output=only, completes_when=perennial.AllOf(only))
 
 
-DEFS = horsies.Definitions(tasks=(_double, _fails), workflows=(_graph,))
+DEFS = perennial.Definitions(tasks=(_double, _fails), workflows=(_graph,))
 
 
 class Web:
     """One ASGI app of `ops.web_ui` and the calls on it."""
 
-    def __init__(self, asgi: horsies.AsgiApp) -> None:
+    def __init__(self, asgi: perennial.AsgiApp) -> None:
         self._asgi = asgi
 
     async def call(
@@ -136,25 +136,25 @@ async def _web(
     *,
     allow_commands: bool,
     give_up_after: timedelta | None = None,
-) -> tuple[horsies.AsyncHorsies, Web]:
-    created = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url=db_url), give_up_after=give_up_after)
-    assert isinstance(created, horsies.Ok), created
+) -> tuple[perennial.AsyncPerennial, Web]:
+    created = perennial.AsyncPerennial.create(DEFS, database=perennial.Database(url=db_url), give_up_after=give_up_after)
+    assert isinstance(created, perennial.Ok), created
     return created.value, Web(created.value.ops.web_ui(allow_commands=allow_commands))
 
 
-async def _open(db_url: str) -> horsies.TestRuntime:
-    created = await horsies.TestRuntime.create(DEFS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+async def _open(db_url: str) -> perennial.TestRuntime:
+    created = await perennial.TestRuntime.create(DEFS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-async def _idle(rt: horsies.TestRuntime) -> None:
-    assert isinstance(await rt.run_until_idle(max_items=500), horsies.Ok)
+async def _idle(rt: perennial.TestRuntime) -> None:
+    assert isinstance(await rt.run_until_idle(max_items=500), perennial.Ok)
 
 
 def _ids(db_url: str, table: str) -> list[str]:
     with psycopg.connect(db_url) as connection:
-        rows = connection.execute(f'SELECT id FROM horsies.{table} ORDER BY id').fetchall()  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
+        rows = connection.execute(f'SELECT id FROM perennial.{table} ORDER BY id').fetchall()  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
     return [str(row[0]) for row in rows]
 
 
@@ -178,7 +178,7 @@ async def test_a_database_with_no_schema_reports_it_absent_refuses_reads_and_com
     for status, answer in ((read_status, read), (command_status, command)):
         assert status == 409 and answer['code'] == 'DATABASE_SCHEMA_OBJECT_MISSING', answer
     with psycopg.connect(db_url) as connection:
-        schemas = connection.execute("SELECT count(*) FROM pg_namespace WHERE nspname = 'horsies'").fetchall()
+        schemas = connection.execute("SELECT count(*) FROM pg_namespace WHERE nspname = 'perennial'").fetchall()
     assert schemas == [(0,)]
 
 
@@ -188,9 +188,9 @@ async def test_tables_of_the_0x_layout_do_not_make_a_schema_the_web_app_reports_
     db_url: str,
 ) -> None:
     with psycopg.connect(db_url, autocommit=True) as connection:
-        connection.execute('CREATE TABLE public.horsies_schema_version (version integer)')
-        connection.execute('INSERT INTO public.horsies_schema_version VALUES (61)')
-        connection.execute('CREATE TABLE public.horsies_tasks (id uuid)')
+        connection.execute('CREATE TABLE public.perennial_schema_version (version integer)')
+        connection.execute('INSERT INTO public.perennial_schema_version VALUES (61)')
+        connection.execute('CREATE TABLE public.perennial_tasks (id uuid)')
     app, web = await _web(db_url, allow_commands=True)
     async with app:
         _, meta = await web.get_object('/api/meta')
@@ -199,8 +199,8 @@ async def test_tables_of_the_0x_layout_do_not_make_a_schema_the_web_app_reports_
     assert schema['state'] == 'ABSENT' and meta['actions'] == 'DISABLED', meta
     assert status == 409 and refusal['code'] == 'DATABASE_SCHEMA_OBJECT_MISSING', refusal
     with psycopg.connect(db_url) as connection:
-        assert connection.execute('SELECT version FROM public.horsies_schema_version').fetchall() == [(61,)]
-        assert connection.execute('SELECT count(*) FROM public.horsies_tasks').fetchall() == [(0,)]
+        assert connection.execute('SELECT version FROM public.perennial_schema_version').fetchall() == [(61,)]
+        assert connection.execute('SELECT count(*) FROM public.perennial_tasks').fetchall() == [(0,)]
 
 
 @pytest.mark.integration
@@ -232,20 +232,20 @@ async def test_a_later_migration_that_stays_compatible_is_a_match_and_a_later_on
     db_url: str,
 ) -> None:
     insert = (
-        'INSERT INTO horsies.horsies_migrations (version, description, installed_on, checksum, execution_time, '
+        'INSERT INTO perennial.perennial_migrations (version, description, installed_on, checksum, execution_time, '
         "min_compatible_version) VALUES (2, 'later', now(), '\\x01'::bytea, 1, {minimum})"
     )
     async with await _open(db_url) as rt:
         sent = await rt.app.send(_double, Num(1))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         app, web = await _web(db_url, allow_commands=True)
         async with app:
             with psycopg.connect(db_url, autocommit=True) as connection:
                 connection.execute(insert.format(minimum=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
             _, compatible = await web.get_object('/api/meta')
-            compatible_cancel, _ = await web.command(f'/api/tasks/{_ids(db_url, "horsies_task_runs")[0]}/cancel', CANCEL_TASK_BODY)
+            compatible_cancel, _ = await web.command(f'/api/tasks/{_ids(db_url, "perennial_task_runs")[0]}/cancel', CANCEL_TASK_BODY)
             with psycopg.connect(db_url, autocommit=True) as connection:
-                connection.execute('UPDATE horsies.horsies_migrations SET min_compatible_version = 2 WHERE version = 2')  # pyright: ignore[reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
+                connection.execute('UPDATE perennial.perennial_migrations SET min_compatible_version = 2 WHERE version = 2')  # pyright: ignore[reportCallIssue]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
         later_app, later_web = await _web(db_url, allow_commands=True)  # a new handle reads the schema again
         async with later_app:
             _, newer = await later_web.get_object('/api/meta')
@@ -264,7 +264,7 @@ async def test_a_later_migration_that_stays_compatible_is_a_match_and_a_later_on
 async def test_a_database_of_another_client_family_is_refused_for_every_route_with_the_family_code(db_url: str) -> None:
     async with await _open(db_url):
         with psycopg.connect(db_url, autocommit=True) as connection:
-            connection.execute("UPDATE horsies.horsies_client_family SET family = 'RUST'")
+            connection.execute("UPDATE perennial.perennial_client_family SET family = 'RUST'")
         app, web = await _web(db_url, allow_commands=True)
         async with app:
             answers = [
@@ -286,8 +286,8 @@ async def test_the_task_list_pages_by_size_and_filters_by_name_and_refuses_a_par
 ) -> None:
     async with await _open(db_url) as rt:
         for n in range(3):
-            assert isinstance(await rt.app.send(_double, Num(n)), horsies.Sent)
-        assert isinstance(await rt.app.send(_fails, Num(9)), horsies.Sent)
+            assert isinstance(await rt.app.send(_double, Num(n)), perennial.Sent)
+        assert isinstance(await rt.app.send(_fails, Num(9)), perennial.Sent)
         await _idle(rt)
         app, web = await _web(db_url, allow_commands=False)
         async with app:
@@ -314,7 +314,7 @@ async def test_the_task_detail_of_a_failed_task_names_its_queue_end_and_attempt_
     async with await _open(db_url) as rt:
         failed = await rt.app.send(_fails, Num(1))
         started = await rt.app.start(_graph, Num(2))
-        assert isinstance(failed, horsies.Sent) and isinstance(started, horsies.Started)
+        assert isinstance(failed, perennial.Sent) and isinstance(started, perennial.Started)
         await _idle(rt)
         app, web = await _web(db_url, allow_commands=False)
         async with app:
@@ -364,14 +364,14 @@ async def test_the_empty_lists_of_schedules_queues_and_quarantines_answer_with_t
 async def test_a_command_without_the_intent_header_is_refused_and_changes_nothing(db_url: str) -> None:
     async with await _open(db_url) as rt:
         sent = await rt.app.send(_double, Num(1))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         app, web = await _web(db_url, allow_commands=True)
         async with app:
-            task_id = _ids(db_url, 'horsies_task_runs')[0]
+            task_id = _ids(db_url, 'perennial_task_runs')[0]
             status, answer = await web.call('POST', f'/api/tasks/{task_id}/cancel', body=CANCEL_TASK_BODY)
             state = await rt.app.state(sent.run)
     assert status == 403 and json_object(answer)['code'] == 'INTENT_HEADER_MISSING', answer
-    assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
+    assert isinstance(state, perennial.Found) and isinstance(state.value.state, perennial.TaskRunOpen), state
 
 
 @pytest.mark.integration
@@ -379,10 +379,10 @@ async def test_a_command_without_the_intent_header_is_refused_and_changes_nothin
 async def test_a_task_cancel_ends_a_waiting_task_as_cancelled_and_is_a_conflict_for_an_ended_task(db_url: str) -> None:
     async with await _open(db_url) as rt:
         failed = await rt.app.send(_fails, Num(1))
-        assert isinstance(failed, horsies.Sent), failed
+        assert isinstance(failed, perennial.Sent), failed
         await _idle(rt)
         waiting = await rt.app.send(_double, Num(2))
-        assert isinstance(waiting, horsies.Sent), waiting
+        assert isinstance(waiting, perennial.Sent), waiting
         app, web = await _web(db_url, allow_commands=True)
         async with app:
             task_entries = [json_object(e) for e in json_list((await web.get_object('/api/tasks', query='size=10'))[1]['entries'])]
@@ -396,7 +396,7 @@ async def test_a_task_cancel_ends_a_waiting_task_as_cancelled_and_is_a_conflict_
     assert again_status == 409 and again['code'] == 'RUN_ALREADY_ENDED', again
     assert ended_status == 409 and ended['code'] == 'RUN_ALREADY_ENDED', ended
     assert bad_status == 400 and bad['code'] == 'INVALID_INPUT' and 'scope' in json_text(bad['detail']), bad
-    assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.Cancelled), end
+    assert isinstance(end, perennial.NotCompleted) and isinstance(end.reason, perennial.Cancelled), end
 
 
 @pytest.mark.integration
@@ -406,10 +406,10 @@ async def test_workflow_pause_resume_and_cancel_apply_to_a_live_run_and_conflict
 ) -> None:
     async with await _open(db_url) as rt:
         done = await rt.app.start(_graph, Num(1))
-        assert isinstance(done, horsies.Started), done
+        assert isinstance(done, perennial.Started), done
         await _idle(rt)
         live = await rt.app.start(_graph, Num(2))
-        assert isinstance(live, horsies.Started), live
+        assert isinstance(live, perennial.Started), live
         app, web = await _web(db_url, allow_commands=True)
         async with app:
             listing = [json_object(e) for e in json_list((await web.get_object('/api/workflows', query='size=10'))[1]['entries'])]
@@ -436,7 +436,7 @@ async def test_workflow_pause_resume_and_cancel_apply_to_a_live_run_and_conflict
     assert resume_again[0] == 200 and resume_again[1]['outcome'] == 'ALREADY_IN_TARGET_STATE', resume_again
     assert after_cancel[0] == 409 and after_cancel[1]['code'] == 'COMMAND_NOT_ALLOWED_IN_STATE', after_cancel
     assert missing_field[0] == 400 and 'running_steps' in json_text(missing_field[1]['detail']), missing_field
-    assert isinstance(end, horsies.NotCompleted), end
+    assert isinstance(end, perennial.NotCompleted), end
 
 
 @pytest.mark.integration
@@ -446,7 +446,7 @@ async def test_the_meta_route_reports_the_version_of_the_installed_package(db_ur
         app, web = await _web(db_url, allow_commands=False)
         async with app:
             _, meta = await web.get_object('/api/meta')
-    assert meta['horsies_version'] == horsies.__version__, meta
+    assert meta['perennial_version'] == perennial.__version__, meta
 
 
 @pytest.mark.integration
@@ -487,7 +487,7 @@ async def test_the_event_stream_answers_the_current_position_and_then_the_events
             start = await stream('')
             position = start.split('id: ')[1].split('\n')[0]
             sent = await rt.app.send(_double, Num(41))
-            assert isinstance(sent, horsies.Sent), sent
+            assert isinstance(sent, perennial.Sent), sent
             await _idle(rt)
             later = await stream(f'after={position}')
     assert 'event: position' in start and f'"position":"{position}"' in start, start

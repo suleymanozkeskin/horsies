@@ -5,7 +5,7 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use horsies_program_test_support::worker::{WorkerProcess, wait_for_workers};
+use perennial_program_test_support::worker::{WorkerProcess, wait_for_workers};
 
 use common::{TestResult, start_billing_worker};
 

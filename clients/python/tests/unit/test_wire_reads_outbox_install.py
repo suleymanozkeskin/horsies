@@ -8,11 +8,11 @@ import typing
 
 import pytest
 
-from horsies._outcomes import OutboxInstallOutcome, OutboxNotInstalled
-from horsies._reasons import HorsiesDefect, InvalidCall, InvalidCallCode
-from horsies.core.wire_reads import decode_install_outbox_reply
+from perennial._outcomes import OutboxInstallOutcome, OutboxNotInstalled
+from perennial._reasons import PerennialDefect, InvalidCall, InvalidCallCode
+from perennial.core.wire_reads import decode_install_outbox_reply
 
-_WIRE_READS_PATH = pathlib.Path(__file__).resolve().parents[2] / 'horsies' / 'core' / 'wire_reads.py'
+_WIRE_READS_PATH = pathlib.Path(__file__).resolve().parents[2] / 'perennial' / 'core' / 'wire_reads.py'
 
 
 def test_decode_install_outbox_reply_has_real_return_type_and_no_suppression() -> None:
@@ -48,5 +48,5 @@ def test_decode_install_outbox_reply_decodes_invalid_call_and_rejects_unexpected
             'detail': 'unexpected refusal for install_outbox',
         }
     ).encode('utf-8')
-    with pytest.raises(HorsiesDefect):
+    with pytest.raises(PerennialDefect):
         _ = decode_install_outbox_reply(False, unexpected_meta, b'')

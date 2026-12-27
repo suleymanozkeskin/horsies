@@ -1,5 +1,5 @@
 //! The rerun of a workflow run in a caller's transaction: its held form on
-//! the horsies database and its outbox form on a separate app database
+//! the Perennial database and its outbox form on a separate app database
 //! (caller command kind 8), and the answer of its inline form.
 //!
 //! A keyed rerun names a key row that other writers can name, so it never
@@ -11,7 +11,7 @@
 //! commit as a root start with the rerun lineage, and stores the answer that
 //! `call_answer` reads. The command id is the new run's id.
 //!
-//! An unkeyed rerun on the horsies database is written inline (no caller
+//! An unkeyed rerun on the Perennial database is written inline (no caller
 //! command row); its record is its run row, which `call_answer` probes here.
 //! Nothing in this module commits: the caller owns the transaction.
 
@@ -73,10 +73,10 @@ static PROBE_INLINE_WORKFLOW_RERUN: TypedStatement = TypedStatement::new(
          p.run_rows_lost_at \
      FROM unnest($3::integer[], $4::smallint[], $5::uuid[]) \
           AS u(item_index, retention_class_id, workflow_run_id) \
-     LEFT JOIN horsies.horsies_workflow_runs w \
+     LEFT JOIN perennial.perennial_workflow_runs w \
        ON w.retention_class_id = $1 \
       AND w.id = $2 \
-     LEFT JOIN horsies.horsies_retention_classes rc \
+     LEFT JOIN perennial.perennial_retention_classes rc \
        ON rc.retention_class_id = u.retention_class_id \
      LEFT JOIN ",
         range_of_id!("u.retention_class_id", "u.workflow_run_id"),
@@ -275,7 +275,7 @@ pub(super) fn read_workflow_rerun_key_replayed(
 /// Errors: a failed statement; a run row that breaks its contract
 /// ([`BrokerError::ReadContract`]).
 pub(super) async fn call_answer_inline_workflow_rerun(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     log: StatementLog,
     call: &DeferredCallRecord,
 ) -> Result<CallAnswerOutcome, OutboxError> {
@@ -283,9 +283,9 @@ pub(super) async fn call_answer_inline_workflow_rerun(
     let indexes = vec![0_i32];
     let classes = vec![class_id];
     let runs = vec![run_id];
-    let deadline = horsies_pool.caller_work_deadline();
+    let deadline = perennial_pool.caller_work_deadline();
     let probe = &PROBE_INLINE_WORKFLOW_RERUN;
-    let mut conn = checkout_batch(horsies_pool, probe, deadline).await?;
+    let mut conn = checkout_batch(perennial_pool, probe, deadline).await?;
     let statement = probe
         .bind()
         .value(&class_id)

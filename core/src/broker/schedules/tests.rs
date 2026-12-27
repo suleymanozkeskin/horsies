@@ -124,7 +124,7 @@ fn schedule_cursors_round_trip_and_reject_cross_list_cursors() {
 #[tokio::test]
 async fn a_schedule_write_with_no_cluster_settings_row_is_refused() {
     let fx = TaskSendFixture::new().await;
-    sql::query("DELETE FROM horsies.horsies_cluster_settings")
+    sql::query("DELETE FROM perennial.perennial_cluster_settings")
         .execute(&fx.pool)
         .await
         .expect("remove the cluster settings row");
@@ -147,10 +147,11 @@ async fn a_schedule_write_with_no_cluster_settings_row_is_refused() {
     .await
     .expect_err("no settings row refuses the write");
     assert!(matches!(error, ScheduleError::ClusterSettingsNotRegistered));
-    let schedules: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_schedule_state")
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count schedules");
+    let schedules: i64 =
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_schedule_state")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count schedules");
     assert_eq!(schedules, 0);
 }
 
@@ -285,7 +286,7 @@ async fn code_owned_registration_digest_update_ownership_rules_and_pause_resume(
         PauseScheduleOutcome::AlreadyInTargetState { .. }
     ));
     let cmd2_exists: bool = sql::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM horsies.horsies_operator_commands WHERE command_id = $1)",
+        "SELECT EXISTS (SELECT 1 FROM perennial.perennial_operator_commands WHERE command_id = $1)",
     )
     .bind(pause_cmd2)
     .fetch_one(&fx.pool)
@@ -310,7 +311,7 @@ async fn code_owned_registration_digest_update_ownership_rules_and_pause_resume(
 
     // 5. Register with CHANGED pattern on code.alpha and OMITTING code.beta:
     //    - code.alpha recalculates next_fire_at while staying paused
-    //    - code.beta is removed, keeping horsies_schedule_names so get_schedule returns ScheduleWasRemoved
+    //    - code.beta is removed, keeping perennial_schedule_names so get_schedule returns ScheduleWasRemoved
     let mut s1_changed = s1;
     s1_changed.pattern = interval_pattern(120);
     let _ids = declare_code_schedules(fx.pool.url(), fx.ids.worker_id, vec![s1_changed])
@@ -850,7 +851,7 @@ async fn multi_scheduler_concurrent_fire_creates_exactly_one_run_per_slot() {
     assert_eq!(not_due_count, 3, "3 losers observe NotDueYet");
 
     let run_count: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 2 AND schedule_name_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE origin = 2 AND schedule_name_id = $1",
     )
     .bind(sched_id)
     .fetch_one(&fx.pool)
@@ -951,10 +952,10 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
         other => panic!("expected Fired, got {other:?}"),
     };
 
-    // Verify horsies_task_runs provenance & horsies_operator_commands (kind=16, answer=3).
+    // Verify perennial_task_runs provenance & perennial_operator_commands (kind=16, answer=3).
     let tr_row = sql::query(
         "SELECT origin, schedule_name_id, fired_by, fire_command_id, skipped_before \
-         FROM horsies.horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
+         FROM perennial.perennial_task_runs WHERE id = $1 AND retention_class_id = $2",
     )
     .bind(run_id)
     .bind(fx.period_14d_class)
@@ -989,7 +990,7 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
 
     let op_row = sql::query(
         "SELECT kind, answer, subject_number, octet_length(answer_detail) AS detail_len \
-         FROM horsies.horsies_operator_commands WHERE command_id = $1",
+         FROM perennial.perennial_operator_commands WHERE command_id = $1",
     )
     .bind(fire_cmd)
     .fetch_one(&fx.pool)
@@ -1069,7 +1070,7 @@ async fn manual_fire_now_idempotency_paused_fire_and_completed_no_refire() {
         }
     );
     let cmd2_exists: bool = sql::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM horsies.horsies_operator_commands WHERE command_id = $1)",
+        "SELECT EXISTS (SELECT 1 FROM perennial.perennial_operator_commands WHERE command_id = $1)",
     )
     .bind(fire_cmd2)
     .fetch_one(&fx.pool)
@@ -1120,18 +1121,18 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     let secondary_queue_id = fx.ids.queues["secondary"];
     let worker_id = fx.ids.worker_id;
     let options_id: i32 =
-        sql::query_scalar("SELECT MIN(options_id) FROM horsies.horsies_task_options")
+        sql::query_scalar("SELECT MIN(options_id) FROM perennial.perennial_task_options")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
     let unserved_task_id: i32 = sql::query_scalar(
-        "SELECT COALESCE(MAX(task_name_id), 0) + 1 FROM horsies.horsies_task_names",
+        "SELECT COALESCE(MAX(task_name_id), 0) + 1 FROM perennial.perennial_task_names",
     )
     .fetch_one(&fx.pool)
     .await
     .unwrap();
     sql::query(
-        "INSERT INTO horsies.horsies_task_names ( \
+        "INSERT INTO perennial.perennial_task_names ( \
              task_name_id, options_id, registered_by, queue_id, kind, execution_mode, \
              name, run_limit_id, run_limit_scope, retention_class_id \
          ) VALUES ($1, $2, $3, $4, 1, 2, 'unserved_mode_task', NULL, NULL, $5)",
@@ -1291,7 +1292,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
     )
     .await
     .unwrap();
-    sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+    sql::query("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024")
         .execute(&fx.pool)
         .await
         .unwrap();
@@ -1313,7 +1314,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         other => panic!("expected ValueOverRegisteredLimit, got {other:?}"),
     }
     // Restore cluster stored_value_limit.
-    sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1048576")
+    sql::query("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1048576")
         .execute(&fx.pool)
         .await
         .unwrap();
@@ -1443,9 +1444,9 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
         other => panic!("expected Fired after the range opened, got {other:?}"),
     }
 
-    // Verify the 4 refused causes exist in horsies_schedule_fire_refusals.
+    // Verify the 4 refused causes exist in perennial_schedule_fire_refusals.
     let db_causes: Vec<i16> = sql::query_scalar(
-        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+        "SELECT refusal_cause FROM perennial.perennial_schedule_fire_refusals \
          WHERE schedule_name_id = $1 ORDER BY refusal_cause ASC",
     )
     .bind(sched_id)
@@ -1456,7 +1457,7 @@ async fn all_five_refused_fire_causes_feed_events_and_list_fires_pagination() {
 
     // Verify packed feed event kind 10 rows were written for the 4 refused fires.
     let feed_rows: Vec<Vec<u8>> = sql::query_scalar(
-        "SELECT events FROM horsies.horsies_feed_pending WHERE substring(events FROM 1 FOR 2) = $1",
+        "SELECT events FROM perennial.perennial_feed_pending WHERE substring(events FROM 1 FOR 2) = $1",
     )
     .bind(FEED_EVENT_SCHEDULE_FIRE_REFUSED.to_be_bytes().to_vec())
     .fetch_all(&fx.pool)
@@ -1617,10 +1618,10 @@ async fn approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_code
         }
     );
 
-    // Stored input in horsies_schedule_definitions must have CODEC_HEADER_CUSTOM (0x01)
+    // Stored input in perennial_schedule_definitions must have CODEC_HEADER_CUSTOM (0x01)
     // and must NOT contain plain payload bytes.
     let stored_def_input: Vec<u8> = sql::query_scalar(
-        "SELECT input FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+        "SELECT input FROM perennial.perennial_schedule_definitions WHERE schedule_name_id = $1",
     )
     .bind(sched_id)
     .fetch_one(&fx.pool)
@@ -1645,9 +1646,9 @@ async fn approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_code
         other => panic!("unexpected {other:?}"),
     };
 
-    // Verify stored deadline on horsies_task_runs equals first_fire_time + 400 days.
+    // Verify stored deadline on perennial_task_runs equals first_fire_time + 400 days.
     let db_deadline: DateTime<Utc> = sql::query_scalar(
-        "SELECT deadline FROM horsies.horsies_task_runs WHERE id = $1 AND retention_class_id = $2",
+        "SELECT deadline FROM perennial.perennial_task_runs WHERE id = $1 AND retention_class_id = $2",
     )
     .bind(first_run_id)
     .bind(fx.forever_class)
@@ -1704,7 +1705,7 @@ async fn approved_bounds_interval_1s_deadline_400d_catch_up_50000_and_value_code
         other => panic!("unexpected {other:?}"),
     };
     let stored_plain: Vec<u8> = sql::query_scalar(
-        "SELECT input FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+        "SELECT input FROM perennial.perennial_schedule_definitions WHERE schedule_name_id = $1",
     )
     .bind(plain_sched_id)
     .fetch_one(&fx.pool)
@@ -1832,12 +1833,13 @@ async fn a_scheduler_fire_of_a_task_with_an_input_field_limit_takes_the_key_from
     else {
         panic!("expected one fired task run, got {slots:?}");
     };
-    let stored: Option<Uuid> =
-        sql::query_scalar("SELECT limit_key_digest FROM horsies.horsies_task_runs WHERE id = $1")
-            .bind(task_run_id)
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+    let stored: Option<Uuid> = sql::query_scalar(
+        "SELECT limit_key_digest FROM perennial.perennial_task_runs WHERE id = $1",
+    )
+    .bind(task_run_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
     assert_eq!(
         stored,
         Some(
@@ -1899,7 +1901,7 @@ async fn a_deferred_schedule_fire_is_retried_when_the_id_range_opens() {
     };
     assert_eq!(next_fire_at, *fire_time);
     let refusals: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_schedule_fire_refusals WHERE schedule_name_id = $1",
+        "SELECT count(*) FROM perennial.perennial_schedule_fire_refusals WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .fetch_one(&fx.pool)
@@ -1940,7 +1942,7 @@ async fn a_deferred_schedule_fire_is_retried_when_the_id_range_opens() {
         .unwrap();
     assert_eq!(after_retry.skipped_since_fire, 0);
     let refusals: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_schedule_fire_refusals WHERE schedule_name_id = $1",
+        "SELECT count(*) FROM perennial.perennial_schedule_fire_refusals WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .fetch_one(&fx.pool)
@@ -2084,7 +2086,7 @@ async fn a_config_change_clears_a_deferred_fire() {
             if matches!(slots.as_slice(), [FireSlotOutcome::Deferred { .. }])
     ));
     let before: bool = sql::query_scalar(
-        "SELECT fire_deferred FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+        "SELECT fire_deferred FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .fetch_one(&fx.pool)
@@ -2112,7 +2114,7 @@ async fn a_config_change_clears_a_deferred_fire() {
     .await
     .expect("update schedule");
     let after: bool = sql::query_scalar(
-        "SELECT fire_deferred FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+        "SELECT fire_deferred FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .fetch_one(&fx.pool)
@@ -2170,7 +2172,7 @@ async fn a_deferred_fire_whose_pattern_has_no_next_time_fires_and_clears_deferre
     // A 999,999,999-day interval overflows chrono's representable date range,
     // so `next_fire_time_after` returns `None`.
     sql::query(
-        "UPDATE horsies.horsies_schedule_definitions SET pattern = $2 WHERE schedule_name_id = $1",
+        "UPDATE perennial.perennial_schedule_definitions SET pattern = $2 WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .bind(r#"{"kind":"interval","every":"P999999999D"}"#)
@@ -2195,7 +2197,7 @@ async fn a_deferred_fire_whose_pattern_has_no_next_time_fires_and_clears_deferre
     ));
     assert!(!has_more_due, "no next fire time remains due");
     let still_deferred: bool = sql::query_scalar(
-        "SELECT fire_deferred FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+        "SELECT fire_deferred FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .fetch_one(&fx.pool)
@@ -2296,7 +2298,7 @@ async fn a_stored_schedule_whose_target_limit_changed_writes_refused_fire_rows_a
     ));
 
     let causes: Vec<i16> = sql::query_scalar(
-        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+        "SELECT refusal_cause FROM perennial.perennial_schedule_fire_refusals \
          WHERE schedule_name_id = $1 ORDER BY fire_time ASC",
     )
     .bind(schedule)
@@ -2366,7 +2368,7 @@ async fn assert_refused_unreadable_and_advances(
             if matches!(slots.as_slice(), [FireSlotOutcome::Refused { .. }])
     ));
     let first_cause: i16 = sql::query_scalar(
-        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+        "SELECT refusal_cause FROM perennial.perennial_schedule_fire_refusals \
          WHERE schedule_name_id = $1 ORDER BY fire_time ASC LIMIT 1",
     )
     .bind(schedule)
@@ -2389,7 +2391,7 @@ async fn assert_refused_unreadable_and_advances(
             if matches!(slots.as_slice(), [FireSlotOutcome::Refused { .. }])
     ));
     let causes: Vec<i16> = sql::query_scalar(
-        "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+        "SELECT refusal_cause FROM perennial.perennial_schedule_fire_refusals \
          WHERE schedule_name_id = $1 ORDER BY fire_time ASC",
     )
     .bind(schedule)
@@ -2419,7 +2421,7 @@ async fn a_stored_schedule_whose_input_is_not_an_object_writes_stored_input_unre
     let mut stored = vec![CODEC_HEADER_PLAIN];
     stored.extend_from_slice(b"42");
     sql::query(
-        "UPDATE horsies.horsies_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
+        "UPDATE perennial.perennial_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .bind(stored)
@@ -2435,7 +2437,7 @@ async fn a_stored_schedule_whose_input_is_not_utf8_writes_stored_input_unreadabl
     let schedule = create_keyed_schedule(&fx, "unreadable.utf8", None).await;
     let stored = vec![CODEC_HEADER_PLAIN, 0xff, 0xfe];
     sql::query(
-        "UPDATE horsies.horsies_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
+        "UPDATE perennial.perennial_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .bind(stored)
@@ -2453,7 +2455,7 @@ async fn a_stored_schedule_whose_input_is_not_strict_json_writes_stored_input_un
     let mut stored = vec![CODEC_HEADER_PLAIN];
     stored.extend_from_slice(br#"{"tenant":"a","tenant":"b"}"#);
     sql::query(
-        "UPDATE horsies.horsies_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
+        "UPDATE perennial.perennial_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .bind(stored)

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
@@ -30,7 +30,7 @@ FAILING_STARTS: Final = 2
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 
 
-class RefundDeclined(horsies.Error, code='REFUND_DECLINED'):
+class RefundDeclined(perennial.Error, code='REFUND_DECLINED'):
     label: str
 
 
@@ -45,15 +45,15 @@ def _starts_before(body: str, label: str) -> int:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    refund_task: horsies.Task[Label, Refunded, RefundDeclined]
-    refund_node: horsies.Task[Label, Refunded, RefundDeclined]
-    flow_step: horsies.Task[Label, Done, Any]
-    refund_batch: horsies.Graph[Label, Refunded]
-    refund_flow: horsies.DurableFunction[Label, Done, Any]
+    definitions: perennial.Definitions
+    refund_task: perennial.Task[Label, Refunded, RefundDeclined]
+    refund_node: perennial.Task[Label, Refunded, RefundDeclined]
+    flow_step: perennial.Task[Label, Done, Any]
+    refund_batch: perennial.Graph[Label, Refunded]
+    refund_flow: perennial.DurableFunction[Label, Done, Any]
 
 
-def _origins(attempt: horsies.AsyncAttempt) -> str:
+def _origins(attempt: perennial.AsyncAttempt) -> str:
     return f'{attempt.origin!r}|{attempt.root_origin!r}'
 
 
@@ -61,45 +61,45 @@ def _origins(attempt: horsies.AsyncAttempt) -> str:
 def program() -> Program:
     execution = Mode.SHARED_ASYNC.execution
 
-    @horsies.task('ctl07_refund_task', execution=execution, timeout=BODY_TIMEOUT)
-    async def refund_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Refunded, RefundDeclined]:
+    @perennial.task('ctl07_refund_task', execution=execution, timeout=BODY_TIMEOUT)
+    async def refund_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Refunded, RefundDeclined]:
         before = await asyncio.to_thread(_starts_before, 'refund', value.label)
         await ledger.record_start_async('refund', value.label, facts_of(attempt))
         await ledger.apply_effect_async('origin', f'{value.label}:{before}:{_origins(attempt)}', facts_of(attempt))
         if before < FAILING_STARTS:
-            return horsies.Err(RefundDeclined(label=value.label))
+            return perennial.Err(RefundDeclined(label=value.label))
         await ledger.apply_effect_async('refund', value.label, facts_of(attempt))
-        return horsies.Ok(Refunded(label=value.label))
+        return perennial.Ok(Refunded(label=value.label))
 
-    @horsies.task('ctl07_refund_node', execution=execution, timeout=BODY_TIMEOUT)
-    async def refund_node(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Refunded, RefundDeclined]:
+    @perennial.task('ctl07_refund_node', execution=execution, timeout=BODY_TIMEOUT)
+    async def refund_node(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Refunded, RefundDeclined]:
         before = await asyncio.to_thread(_starts_before, 'pay', value.label)
         await ledger.record_start_async('pay', value.label, facts_of(attempt))
         await ledger.apply_effect_async('origin', f'{value.label}:{before}:{_origins(attempt)}', facts_of(attempt))
         if before < FAILING_STARTS:
-            return horsies.Err(RefundDeclined(label=value.label))
+            return perennial.Err(RefundDeclined(label=value.label))
         await ledger.apply_effect_async('refund', value.label, facts_of(attempt))
-        return horsies.Ok(Refunded(label=value.label))
+        return perennial.Ok(Refunded(label=value.label))
 
     flow_step = gated_task('ctl07_flow_step', 'flow', Mode.SHARED_ASYNC)
 
-    @horsies.graph(
+    @perennial.graph(
         'ctl07_refund_batch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Label(label='check'),),
     )
-    def refund_batch(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Refunded]:
+    def refund_batch(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Refunded]:
         pay = g.task('pay', refund_node, value)
-        return g.end(output=pay, completes_when=horsies.AllOf(pay))
+        return g.end(output=pay, completes_when=perennial.AllOf(pay))
 
-    @horsies.durable_function('ctl07_refund_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def refund_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+    @perennial.durable_function('ctl07_refund_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def refund_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
         match await ctx.run_step(flow_step, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(refund_task, refund_node, flow_step), workflows=(refund_batch, refund_flow)
     )
     return Program(
@@ -108,7 +108,7 @@ def program() -> Program:
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == 'app_shared_async':
         worker = mixed_worker('ctl07', isolated=2, shared_seats=8)
         return worker_app(program().definitions, worker)

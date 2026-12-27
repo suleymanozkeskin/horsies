@@ -366,7 +366,7 @@ pub(super) async fn plain_rows_of(client: &Client, ids: &[Uuid]) -> i64 {
     let mut total = 0_i64;
     for spec in TASK_FACT_TABLES {
         let sql = format!(
-            "SELECT count(*) FROM horsies.{} WHERE {} = ANY($1)",
+            "SELECT count(*) FROM perennial.{} WHERE {} = ANY($1)",
             spec.table_name, spec.id_column
         );
         let count: i64 = client
@@ -421,11 +421,11 @@ async fn a_drain_release_row_goes_with_its_run() {
     let class = fx.period_14d_class;
     let id = send_plain_task(&fx, class).await;
     let generation: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(id)
@@ -447,7 +447,7 @@ async fn a_drain_release_row_goes_with_its_run() {
         ReleaseBegunAttemptOutcome::Released
     );
     let before: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_attempt_drain_releases WHERE task_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_attempt_drain_releases WHERE task_run_id = $1",
     )
     .bind(id)
     .fetch_one(&fx.pool)
@@ -461,14 +461,14 @@ async fn a_drain_release_row_goes_with_its_run() {
     .await;
     let _outcomes = purge_until_idle(&fx.core, &PurgeOptions::default()).await;
     let after: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_attempt_drain_releases WHERE task_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_attempt_drain_releases WHERE task_run_id = $1",
     )
     .bind(id)
     .fetch_one(&fx.pool)
     .await
     .expect("count the release rows after the purge");
     let runs: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
             .bind(id)
             .fetch_one(&fx.pool)
             .await
@@ -536,10 +536,10 @@ async fn the_end_of_a_run_deletes_its_unread_inbox_row(leaf: &PinnedLeaf) {
     let unread = leaf.start_in_the_current_range().await;
     client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_inbox \
+            "INSERT INTO perennial.perennial_workflow_run_inbox \
              (workflow_run_id, seq, other_run_id, signal_seq, step_seq, kind, outcome_kind, \
               command, fact_kind, ending_task_policy) \
-             VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
+             VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, NULL, NULL, \
                      4, NULL, 1, NULL, NULL)",
             &[&unread],
         )
@@ -547,7 +547,7 @@ async fn the_end_of_a_run_deletes_its_unread_inbox_row(leaf: &PinnedLeaf) {
         .expect("write an unread inbox row");
     let end_status: String = client
         .query_one(
-            "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+            "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
             &[&unread, &leaf.h.workflow_class_id],
         )
         .await
@@ -556,7 +556,7 @@ async fn the_end_of_a_run_deletes_its_unread_inbox_row(leaf: &PinnedLeaf) {
     assert_eq!(end_status, "ENDED");
     let inbox_rows: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1",
             &[&unread],
         )
         .await
@@ -571,18 +571,18 @@ async fn the_end_of_a_run_deletes_its_unread_inbox_row(leaf: &PinnedLeaf) {
 #[tokio::test]
 async fn the_side_tables_hold_no_row_of_an_ended_tree() {
     const NAMING_TABLES: [(&str, &str); 12] = [
-        ("horsies_wake_up_queue", "workflow_run_id"),
-        ("horsies_attempt_queue", "task_run_id"),
-        ("horsies_workflow_run_inbox", "workflow_run_id"),
-        ("horsies_workflow_run_open_waits", "workflow_run_id"),
-        ("horsies_workflow_run_ready_steps", "workflow_run_id"),
-        ("horsies_workflow_run_wait_answers", "workflow_run_id"),
-        ("horsies_workflow_run_quarantines", "workflow_run_id"),
-        ("horsies_run_limit_places", "holder_id"),
-        ("horsies_run_limit_waiters", "subject_id"),
-        ("horsies_run_change_waiters", "target_id"),
-        ("horsies_run_change_waiters", "waiter_run_id"),
-        ("horsies_run_change_notices", "target_id"),
+        ("perennial_wake_up_queue", "workflow_run_id"),
+        ("perennial_attempt_queue", "task_run_id"),
+        ("perennial_workflow_run_inbox", "workflow_run_id"),
+        ("perennial_workflow_run_open_waits", "workflow_run_id"),
+        ("perennial_workflow_run_ready_steps", "workflow_run_id"),
+        ("perennial_workflow_run_wait_answers", "workflow_run_id"),
+        ("perennial_workflow_run_quarantines", "workflow_run_id"),
+        ("perennial_run_limit_places", "holder_id"),
+        ("perennial_run_limit_waiters", "subject_id"),
+        ("perennial_run_change_waiters", "target_id"),
+        ("perennial_run_change_waiters", "waiter_run_id"),
+        ("perennial_run_change_notices", "target_id"),
     ];
     let leaf = PinnedLeaf::new(2).await;
     let client = leaf.client();
@@ -591,7 +591,7 @@ async fn the_side_tables_hold_no_row_of_an_ended_tree() {
         let mut ids = members.workflow_runs.clone();
         ids.extend(members.task_runs.iter().copied());
         for (table, column) in NAMING_TABLES {
-            let sql = format!("SELECT count(*) FROM horsies.{table} WHERE {column} = ANY($1)");
+            let sql = format!("SELECT count(*) FROM perennial.{table} WHERE {column} = ANY($1)");
             let count: i64 = client
                 .query_one(&sql, &[&ids])
                 .await
@@ -601,7 +601,7 @@ async fn the_side_tables_hold_no_row_of_an_ended_tree() {
         }
         let open_keys: i64 = client
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_idempotency_keys \
+                "SELECT count(*) FROM perennial.perennial_idempotency_keys \
                  WHERE subject_id = ANY($1) AND state = 1",
                 &[&ids],
             )

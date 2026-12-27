@@ -88,12 +88,12 @@ const STREAM_PARAMETERS: &[&str] = &["after"];
 static READ_WINDOW: TypedStatement = TypedStatement::new(
     "web_feed_window",
     "WITH c AS MATERIALIZED ( \
-         SELECT dropped_below, next_position FROM horsies.horsies_feed_counter), \
+         SELECT dropped_below, next_position FROM perennial.perennial_feed_counter), \
      w AS MATERIALIZED ( \
          SELECT e.position, e.event_count, \
                 sum(e.event_count) OVER (ORDER BY e.position) AS running \
          FROM c CROSS JOIN LATERAL ( \
-             SELECT position, event_count FROM horsies.horsies_feed_events \
+             SELECT position, event_count FROM perennial.perennial_feed_events \
              WHERE position >= $1 AND NOT (c.dropped_below > $1) \
              ORDER BY position LIMIT $2) e) \
      SELECT c.dropped_below, c.next_position, g.position, g.sequenced_at, \
@@ -102,7 +102,7 @@ static READ_WINDOW: TypedStatement = TypedStatement::new(
      LEFT JOIN c ON true \
      LEFT JOIN LATERAL ( \
          SELECT e.position, e.sequenced_at, e.event_count, e.events \
-         FROM w JOIN horsies.horsies_feed_events e ON e.position = w.position \
+         FROM w JOIN perennial.perennial_feed_events e ON e.position = w.position \
          WHERE w.running - w.event_count < $3) g ON true \
      ORDER BY g.position",
     &[

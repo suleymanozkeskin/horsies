@@ -140,7 +140,7 @@ pub struct RequestParts {
     /// The query text after `?`, as it came on the wire; `None` when the
     /// request has none.
     pub raw_query: Option<String>,
-    /// The value of `X-Horsies-Intent`; `None` when the request has none.
+    /// The value of `X-Perennial-Intent`; `None` when the request has none.
     pub intent_header: Option<String>,
     /// The value of `Content-Type`; `None` when the request has none.
     pub content_type: Option<String>,
@@ -332,7 +332,7 @@ impl WebHandler {
     /// Panics on a defect of the host: a grant that does not answer the
     /// verdicts of [`route_access`](Self::route_access). A defect that a
     /// call of the client meets unwinds to the host with its
-    /// `HorsiesDefect` payload, as it does from any call of the client; two
+    /// `PerennialDefect` payload, as it does from any call of the client; two
     /// causes that a request can make are answers instead: a stored row that
     /// does not read back (500) and a command id used for another command
     /// (409).

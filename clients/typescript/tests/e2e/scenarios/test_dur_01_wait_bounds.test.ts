@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpers from "./helpers.ts";
@@ -59,7 +59,7 @@ const RUN_DEADLINE_MS = 6_000;
 type DeskRef = H.DurableRunRef<DeskIn, DeskOut, never>;
 
 /** The facts of the desk's wait with the short bound; `undefined` before the desk called it. */
-async function boundedWait(app: H.Horsies, desk: DeskRef, awaited: Awaited): Promise<H.StepFacts | undefined> {
+async function boundedWait(app: H.Perennial, desk: DeskRef, awaited: Awaited): Promise<H.StepFacts | undefined> {
   return (await invariants.steps(app, desk)).find((step) => step.number === BOUNDED_WAIT_STEP[awaited]);
 }
 
@@ -68,7 +68,7 @@ async function boundedWait(app: H.Horsies, desk: DeskRef, awaited: Awaited): Pro
  * Each read sends a task. Its notice starts a claim pass of the worker at once, so a wake-up that is due before its bound
  * also runs before it, and one that is due at its bound runs right after it. */
 async function ringUntilTheWaitsReturn(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   desks: Readonly<Record<Awaited, DeskRef>>,
 ): Promise<ReadonlyMap<Awaited, H.StepFacts>> {
@@ -101,7 +101,7 @@ async function ringUntilTheWaitsReturn(
 }
 
 /** The facts of the desk's wait with the short bound once it ended, or those that it has after `STEP_BOUND`. */
-async function returnedWait(app: H.Horsies, desk: DeskRef, awaited: Awaited): Promise<H.StepFacts | undefined> {
+async function returnedWait(app: H.Perennial, desk: DeskRef, awaited: Awaited): Promise<H.StepFacts | undefined> {
   const deadline = harness.monotonicMs() + harness.durationMs(harness.STEP_BOUND);
   let wait = await boundedWait(app, desk, awaited);
 

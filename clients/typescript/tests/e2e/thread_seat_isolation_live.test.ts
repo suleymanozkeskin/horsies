@@ -26,18 +26,18 @@ import { describe, test } from "node:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   Retry,
   defineTask,
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import {
   BIN_PATH,
   endedWithin,
-  HORSIES_INDEX_URL,
+  PERENNIAL_INDEX_URL,
   spawnWorker,
   TS_ROOT,
   untilLive,
@@ -45,8 +45,8 @@ import {
 } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
-const BRIDGE_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/bridge.ts")).href;
+const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "perennial/src/engine/child_host.ts")).href;
+const BRIDGE_URL = pathToFileURL(path.join(TS_ROOT, "perennial/src/engine/bridge.ts")).href;
 
 /** The task whose `attempt.metadata()` the worker script makes fail in the child, before its seat dispatch reads it. */
 const METADATA_FAULT_TASK = "seat_metadata_fault";
@@ -224,7 +224,7 @@ const METADATA_FAULT_SOURCE = [
 function workerScript(prologue: string, perProcess: string): string {
   return [
     `import { appendFileSync, existsSync, writeFileSync } from "node:fs";`,
-    `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `import { checkChildMode } from ${JSON.stringify(CHILD_HOST_URL)};`,
     `import { getAddon } from ${JSON.stringify(BRIDGE_URL)};`,
     prologue,
@@ -233,8 +233,8 @@ function workerScript(prologue: string, perProcess: string): string {
     `if (checkChildMode().mode === "CHILD") {`,
     METADATA_FAULT_SOURCE,
     `}`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: { name: "seat-isolation-worker", sharedThread: { count: 1, seatsPerProcess: ${perProcess}, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,
     `});`,
     `if (created.kind !== "OK") { process.stderr.write(JSON.stringify(created.error.problems)); process.exit(2); }`,
@@ -269,7 +269,7 @@ interface Ended {
   readonly reason?: { readonly code: string; readonly message?: string };
 }
 
-async function sendAndWait(client: Horsies, task: Parameters<Horsies["send"]>[0], input: unknown): Promise<Ended> {
+async function sendAndWait(client: Perennial, task: Parameters<Perennial["send"]>[0], input: unknown): Promise<Ended> {
   const sent = (await client.send(task, input as never)) as unknown as { readonly kind: string; readonly run: never };
 
   assert.equal(sent.kind, "SENT", JSON.stringify(sent));
@@ -278,7 +278,7 @@ async function sendAndWait(client: Horsies, task: Parameters<Horsies["send"]>[0]
 }
 
 interface LiveWorker {
-  readonly client: Horsies;
+  readonly client: Perennial;
   readonly directory: string;
   readonly stderr: () => string;
 }
@@ -292,7 +292,7 @@ async function withWorker(
   scriptSource: string,
   body: (worker: LiveWorker) => Promise<void>,
 ): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-seat-isolation-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-seat-isolation-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -301,7 +301,7 @@ async function withWorker(
       writeFileSync(scriptPath, scriptSource, "utf8");
 
       const worker = spawnWorker([...launch.before, scriptPath, ...launch.after], databaseUrl, launch.env, runtime.path);
-      const created = Horsies.create(CLIENT_DEFINITIONS, { database: { url: databaseUrl } });
+      const created = Perennial.create(CLIENT_DEFINITIONS, { database: { url: databaseUrl } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -475,7 +475,7 @@ for (const runtime of RUNTIMES) {
     });
 
     test("a child of a CLI worker ends with its parent while a seat body runs", { timeout: TIMEOUT_MS }, async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-seat-parent-gone-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-seat-parent-gone-"));
       let childPid = 0;
 
       try {
@@ -486,7 +486,7 @@ for (const runtime of RUNTIMES) {
           writeFileSync(modulePath, cliModuleSource(), "utf8");
 
           const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl, {}, runtime.path);
-          const created = Horsies.create(CLIENT_DEFINITIONS, { database: { url: databaseUrl } });
+          const created = Perennial.create(CLIENT_DEFINITIONS, { database: { url: databaseUrl } });
 
           assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -546,7 +546,7 @@ describe("a child whose seat setup is wrong", () => {
   test("ends before it is ready with the code BAD_ARGUMENTS when BUN_OPTIONS has a quote that is not closed", { timeout: TIMEOUT_MS }, async () => {
     assert.ok(bun !== undefined);
 
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-seat-setup-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-seat-setup-"));
 
     try {
       await withTempDatabase("seat_setup", async (databaseUrl) => {
@@ -576,11 +576,11 @@ describe("a child whose seat setup is wrong", () => {
   });
 });
 
-/** The module of a CLI worker (`horsies worker <module>`) that has the hold task and one thread seat. */
+/** The module of a CLI worker (`perennial worker <module>`) that has the hold task and one thread seat. */
 function cliModuleSource(): string {
   return [
     `import { appendFileSync } from "node:fs";`,
-    `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const sleep = (seconds) => new Promise((resolve) => setTimeout(resolve, Math.floor(seconds * 1000)));`,
     `const hold = defineTask({ name: "seat_hold", input: h.object({ path: h.string() }), output: h.int(), execution: "SHARED_THREAD", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
     `const implementations = [implement(hold, async (_attempt, input) => {`,
@@ -589,8 +589,8 @@ function cliModuleSource(): string {
     `  return ok(1);`,
     `})];`,
     `export const definitions = Definitions({ tasks: implementations });`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: { name: "seat-parent-gone", sharedThread: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(60) },`,
     `});`,
     `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
@@ -620,7 +620,7 @@ describe("a Bun seat worker keeps the preload files of its process", () => {
 
   for (const placing of ["command line flag", "BUN_OPTIONS with a quoted path that holds a blank"] as const) {
     test(`a preload given as a ${placing} runs in the seat worker`, { timeout: TIMEOUT_MS }, async () => {
-      const preloadFolder = mkdtempSync(path.join(tmpdir(), "horsies seat preload "));
+      const preloadFolder = mkdtempSync(path.join(tmpdir(), "Perennial seat preload "));
       const preloadPath = path.join(preloadFolder, "setup file.ts");
 
       mkdirSync(preloadFolder, { recursive: true });

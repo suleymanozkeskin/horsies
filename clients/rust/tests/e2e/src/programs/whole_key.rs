@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
     GraphRunRef, GraphSpec, NoError, NodeValue, RunLimit, Task, TaskCall, TaskRunRef, TaskSpec,
     WhenFull, Worker,
@@ -65,7 +65,7 @@ pub struct Worked {
 }
 
 pub struct Resolve;
-#[horsies::task]
+#[perennial::task]
 impl Task for Resolve {
     const NAME: &'static str = "lim05_resolve";
     type Input = AccountIn;
@@ -88,7 +88,7 @@ impl Task for Resolve {
 
 /// The input of `work` is the whole value of the node `resolve`: a stand-in at the build, the real `WorkIn` in the body.
 pub struct Work;
-#[horsies::task]
+#[perennial::task]
 impl Task for Work {
     const NAME: &'static str = "lim05_work";
     type Input = NodeValue<WorkIn>;
@@ -114,7 +114,7 @@ impl Task for Work {
 }
 
 pub struct AccountFlow;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for AccountFlow {
     const NAME: &'static str = "lim05_account_flow";
     const VERSION: u16 = 1;
@@ -178,6 +178,6 @@ pub type AccountFlowRef = GraphRunRef<AccountIn, Worked>;
 pub type WorkRef = TaskRunRef<NodeValue<WorkIn>, Worked, NoError>;
 pub type WorkCall = TaskCall<NodeValue<WorkIn>, Worked, NoError>;
 
-pub fn work_definition() -> horsies::DefinitionRef<WorkRef> {
+pub fn work_definition() -> perennial::DefinitionRef<WorkRef> {
     Work::definition()
 }

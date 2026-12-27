@@ -1022,7 +1022,7 @@ pub(super) async fn end_outcome(database: &TestDatabase, id: Uuid) -> Option<i16
     database
         .client()
         .query_opt(
-            "SELECT outcome FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT outcome FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
             &[&id],
         )
         .await
@@ -1034,7 +1034,7 @@ pub(super) async fn workflow_state(database: &TestDatabase, id: Uuid) -> Workflo
     let code: i16 = database
         .client()
         .query_one(
-            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&id],
         )
         .await
@@ -1056,7 +1056,7 @@ pub(super) async fn idle(runtime: &TestRuntime) -> u32 {
 async fn schema_exists(database: &TestDatabase) -> bool {
     database
         .client()
-        .query_one("SELECT to_regnamespace('horsies') IS NOT NULL", &[])
+        .query_one("SELECT to_regnamespace('perennial') IS NOT NULL", &[])
         .await
         .expect("read the catalog")
         .get(0)
@@ -1070,7 +1070,7 @@ async fn a_runtime_installs_a_marked_schema_and_close_drops_it() {
     let marker: bool = database
         .client()
         .query_one(
-            "SELECT obj_description('horsies'::regnamespace, 'pg_namespace') = 'horsies test runtime schema'",
+            "SELECT obj_description('perennial'::regnamespace, 'pg_namespace') = 'Perennial test runtime schema'",
             &[],
         )
         .await
@@ -1109,7 +1109,7 @@ async fn a_production_schema_is_refused_and_left_unchanged() {
     let database = TestDatabase::create().await;
     let relations =
         "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE n.nspname = 'horsies'";
+                     WHERE n.nspname = 'perennial'";
     let before: i64 = database
         .client()
         .query_one(relations, &[])
@@ -1142,9 +1142,9 @@ async fn a_marked_schema_without_a_clock_is_a_leftover_and_not_a_production_sche
     database
         .client()
         .batch_execute(
-            "CREATE SCHEMA horsies; \
-             COMMENT ON SCHEMA horsies IS 'horsies test runtime schema'; \
-             CREATE TABLE horsies.horsies_half_installed (only_column integer)",
+            "CREATE SCHEMA perennial; \
+             COMMENT ON SCHEMA perennial IS 'Perennial test runtime schema'; \
+             CREATE TABLE perennial.perennial_half_installed (only_column integer)",
         )
         .await
         .expect("make the half installed schema");
@@ -1152,7 +1152,7 @@ async fn a_marked_schema_without_a_clock_is_a_leftover_and_not_a_production_sche
     let leftover: bool = database
         .client()
         .query_one(
-            "SELECT to_regclass('horsies.horsies_half_installed') IS NOT NULL",
+            "SELECT to_regclass('perennial.perennial_half_installed') IS NOT NULL",
             &[],
         )
         .await
@@ -1172,7 +1172,10 @@ async fn a_leftover_test_schema_that_no_runtime_holds_is_replaced() {
     let second = runtime_on(&database).await;
     let rows: i64 = database
         .client()
-        .query_one("SELECT count(*) FROM horsies.horsies_attempt_queue", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_attempt_queue",
+            &[],
+        )
         .await
         .expect("count")
         .get(0);
@@ -1439,7 +1442,7 @@ impl DatabaseStepBody for CallerSendStepStandIn {
         mut tx: crate::workflow_engine::durable::database_step::DatabaseStepTx<'a, 'tx>,
         plain_input: Vec<u8>,
     ) -> crate::host::DatabaseStepFuture<'a> {
-        let args = json!({"database": {"kind": "horsies"}, "call": send_args(ECHO, b"2", None)});
+        let args = json!({"database": {"kind": "engine"}, "call": send_args(ECHO, b"2", None)});
         let call = WireCall {
             meta: serde_json::to_vec(&json!({"op": "send_task_in_caller", "args": args}))
                 .expect("the meta of the call"),
@@ -1606,7 +1609,7 @@ async fn a_reply_lost_once_is_repaired_inside_the_call_and_the_app_sees_the_succ
     );
     let runs: i64 = database
         .client()
-        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_task_runs", &[])
         .await
         .expect("count the runs")
         .get(0);
@@ -1655,7 +1658,7 @@ async fn a_lost_worker_is_declared_dead_and_reaped_and_the_runtime_goes_on() {
     let row = database
         .client()
         .query_one(
-            "SELECT dead_at IS NOT NULL, reaped_at IS NOT NULL FROM horsies.horsies_workers \
+            "SELECT dead_at IS NOT NULL, reaped_at IS NOT NULL FROM perennial.perennial_workers \
              WHERE worker_id = $1",
             &[&old],
         )

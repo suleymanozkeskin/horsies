@@ -1,7 +1,7 @@
 //! Scenario FLT-06: a poison wake-up and its neighbour.
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, NoError, RunStop, StepError, Task, TaskSpec, Worker, WorkflowContext,
@@ -45,7 +45,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct KillSelf;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for KillSelf {
                 const NAME: &'static str = "flt06_kill_self";
                 type Input = Label;
@@ -63,7 +63,7 @@ macro_rules! async_program {
             }
 
             pub struct HoldInline;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for HoldInline {
                 const NAME: &'static str = "flt06_hold_inline";
                 type Input = Label;
@@ -93,7 +93,7 @@ macro_rules! async_program {
             );
 
             pub struct Poison;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Poison {
                 const NAME: &'static str = "flt06_poison";
                 const VERSION: u16 = 1;
@@ -121,7 +121,7 @@ macro_rules! async_program {
             }
 
             pub struct Neighbour;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Neighbour {
                 const NAME: &'static str = "flt06_neighbour";
                 const VERSION: u16 = 1;
@@ -182,7 +182,7 @@ pub mod shared_thread {
     use super::*;
 
     pub struct KillSelf;
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for KillSelf {
         const NAME: &'static str = "flt06_kill_self";
         type Input = Label;
@@ -200,7 +200,7 @@ pub mod shared_thread {
     }
 
     pub struct HoldInline;
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for HoldInline {
         const NAME: &'static str = "flt06_hold_inline";
         type Input = Label;
@@ -230,7 +230,7 @@ pub mod shared_thread {
     );
 
     pub struct Poison;
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Poison {
         const NAME: &'static str = "flt06_poison";
         const VERSION: u16 = 1;
@@ -258,7 +258,7 @@ pub mod shared_thread {
     }
 
     pub struct Neighbour;
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Neighbour {
         const NAME: &'static str = "flt06_neighbour";
         const VERSION: u16 = 1;
@@ -340,9 +340,9 @@ pub fn neighbour_call(mode: Mode, value: Label) -> DurableFunctionCall<Label, Do
 }
 
 pub type RunRef = DurableRunRef<Label, Done, NoError>;
-pub fn poison_ref(id: horsies::WorkflowRunId) -> RunRef {
+pub fn poison_ref(id: perennial::WorkflowRunId) -> RunRef {
     isolated::Poison::ref_of(id)
 }
-pub fn neighbour_ref(id: horsies::WorkflowRunId) -> RunRef {
+pub fn neighbour_ref(id: perennial::WorkflowRunId) -> RunRef {
     isolated::Neighbour::ref_of(id)
 }

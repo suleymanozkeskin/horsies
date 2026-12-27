@@ -93,7 +93,7 @@ async fn raise_to(fx: &TaskSendFixture, max_open: i32) {
 
 /// The runs that wait for a place.
 async fn waiting_runs(observer: &Client) -> i64 {
-    let waiters = "SELECT count(*) FROM horsies.horsies_run_limit_waiters";
+    let waiters = "SELECT count(*) FROM perennial.perennial_run_limit_waiters";
     count(observer, waiters, &[]).await
 }
 
@@ -101,7 +101,7 @@ async fn waiting_runs(observer: &Client) -> i64 {
 async fn growth_cursors(observer: &Client) -> Vec<Option<Uuid>> {
     observer
         .query(
-            "SELECT grown_below FROM horsies.horsies_run_limit_growths ORDER BY run_limit_id",
+            "SELECT grown_below FROM perennial.perennial_run_limit_growths ORDER BY run_limit_id",
             &[],
         )
         .await
@@ -119,7 +119,7 @@ async fn gate_on_the_last_key(fx: &TaskSendFixture) -> Holder {
     gate.begin().await;
     let held = gate
         .query(
-            "SELECT key_digest FROM horsies.horsies_run_limit_keys \
+            "SELECT key_digest FROM perennial.perennial_run_limit_keys \
              ORDER BY key_digest DESC LIMIT 1 FOR UPDATE",
             &[],
         )
@@ -167,7 +167,7 @@ async fn one_recovery_turn_starts_every_run_that_a_raise_allows_on_more_keys_tha
         0,
         "each of the {tenants} tenants has two places for its two runs"
     );
-    let claimable = "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE state = 1";
+    let claimable = "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE state = 1";
     assert_eq!(
         usize::try_from(count(&observer, claimable, &[]).await).expect("a count"),
         2 * tenants
@@ -253,7 +253,7 @@ async fn a_grow_pass_beside_an_open_arrival_grows_every_key_that_it_sees_and_kee
     let limit: i32 = fx.ids.run_limits[LIMIT];
     let _key_of_no_tenant = arrival
         .query(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_run_limit_lock_key($2, $3))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_run_limit_lock_key($2, $3))",
             &[&LOCK_NS_LIMIT_KEY, &limit, &Uuid::nil()],
         )
         .await;
@@ -293,10 +293,10 @@ const SLOW_TENANTS: usize = 15;
 /// Each statement that writes a place takes 0.3 seconds more: a database that
 /// answers slowly.
 const SLOW_PLACES: &str = "\
-CREATE FUNCTION horsies.test_slow_place() RETURNS trigger LANGUAGE plpgsql AS $$ \
+CREATE FUNCTION perennial.test_slow_place() RETURNS trigger LANGUAGE plpgsql AS $$ \
 BEGIN PERFORM pg_sleep(0.3); RETURN NULL; END $$; \
-CREATE TRIGGER test_slow_place AFTER INSERT ON horsies.horsies_run_limit_places \
-FOR EACH STATEMENT EXECUTE FUNCTION horsies.test_slow_place();";
+CREATE TRIGGER test_slow_place AFTER INSERT ON perennial.perennial_run_limit_places \
+FOR EACH STATEMENT EXECUTE FUNCTION perennial.test_slow_place();";
 
 #[tokio::test]
 async fn a_raise_that_needs_more_time_than_one_pass_has_grows_over_several_passes() {

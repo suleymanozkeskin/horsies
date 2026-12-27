@@ -21,13 +21,13 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, BoundedWaitAnswer, CancelScope, ChangeOf, CommandApplied,
     CommandOutcome, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec,
-    HorsiesError, KeyedSent, MatchKeyRequired, NoError, Once, Origin, PublishedValue, QuarantineId,
-    RequestEndOutcome, RunStop, RunningSteps, Signal, StartOutcome, StepError, Task, TaskCall,
-    TaskRunRef, TaskSpec, VersionMoveOutcome, Worker, WorkflowContext, WorkflowRunId,
+    KeyedSent, MatchKeyRequired, NoError, Once, Origin, PerennialError, PublishedValue,
+    QuarantineId, RequestEndOutcome, RunStop, RunningSteps, Signal, StartOutcome, StepError, Task,
+    TaskCall, TaskRunRef, TaskSpec, VersionMoveOutcome, Worker, WorkflowContext, WorkflowRunId,
     sets::TaskRunEndReason,
 };
 use serde::{Deserialize, Serialize};
@@ -141,9 +141,9 @@ pub struct CommandReport {
     pub moved_run_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum SurfaceDeclined {
-    #[horsies(code = "SURFACE_DECLINED")]
+    #[perennial(code = "SURFACE_DECLINED")]
     Declined { label: String },
 }
 
@@ -192,7 +192,7 @@ fn recorded_command_text(outcome: Result<CommandApplied, impl std::fmt::Debug>) 
 
 pub struct SurfaceEcho;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SurfaceEcho {
     const NAME: &'static str = "surface_echo";
     type Input = Label;
@@ -214,7 +214,7 @@ impl Task for SurfaceEcho {
 
 pub struct SurfaceDecline;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SurfaceDecline {
     const NAME: &'static str = "surface_decline";
     type Input = Label;
@@ -234,7 +234,7 @@ impl Task for SurfaceDecline {
 
 pub struct SurfacePubTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SurfacePubTask {
     const NAME: &'static str = "surface_pub_task";
     type Input = Label;
@@ -254,7 +254,7 @@ impl Task for SurfacePubTask {
 
 pub struct SurfaceOriginTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SurfaceOriginTask {
     const NAME: &'static str = "surface_origin_task";
     type Input = OriginIn;
@@ -276,7 +276,7 @@ impl Task for SurfaceOriginTask {
 
 pub struct SurfaceGraph;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for SurfaceGraph {
     const NAME: &'static str = "surface_graph";
     const VERSION: u16 = 1;
@@ -308,7 +308,7 @@ impl Graph for SurfaceGraph {
 
 pub struct SurfaceQuick;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SurfaceQuick {
     const NAME: &'static str = "surface_quick";
     const VERSION: u16 = 1;
@@ -327,7 +327,7 @@ impl DurableFunction for SurfaceQuick {
 
 pub struct SurfaceVersioned1;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SurfaceVersioned1 {
     const NAME: &'static str = "surface_versioned";
     const VERSION: u16 = 1;
@@ -355,7 +355,7 @@ impl DurableFunction for SurfaceVersioned1 {
 
 pub struct SurfaceVersioned2;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SurfaceVersioned2 {
     const NAME: &'static str = "surface_versioned";
     const VERSION: u16 = 2;
@@ -383,7 +383,7 @@ impl DurableFunction for SurfaceVersioned2 {
 
 pub struct SurfaceQuarantine;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SurfaceQuarantine {
     const NAME: &'static str = "surface_quarantine";
     const VERSION: u16 = 1;
@@ -402,7 +402,7 @@ impl DurableFunction for SurfaceQuarantine {
 
 pub struct SurfacePublisher;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SurfacePublisher {
     const NAME: &'static str = "surface_publisher";
     const VERSION: u16 = 1;
@@ -432,7 +432,7 @@ impl DurableFunction for SurfacePublisher {
 
 pub struct SurfaceFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SurfaceFlow {
     const NAME: &'static str = "surface_flow";
     const VERSION: u16 = 1;
@@ -493,7 +493,7 @@ impl DurableFunction for SurfaceFlow {
             Err(reason) => panic!("ctx.state of a task run answered {reason:?}"),
         };
         let task_end = match ctx.wait(ChangeOf::end(&first), SIGNAL_WINDOW).await {
-            BoundedWaitAnswer::Member(Ok(horsies::RunEndAnswer::Ended(Ok(Done { label })))) => {
+            BoundedWaitAnswer::Member(Ok(perennial::RunEndAnswer::Ended(Ok(Done { label })))) => {
                 format!("Completed:{label}")
             }
             other => panic!("ChangeOf.end of a task run answered {other:?}"),
@@ -504,7 +504,7 @@ impl DurableFunction for SurfaceFlow {
             .unwrap_or_else(|error| panic!("the graph target id did not parse: {error:?}"));
         let graph_run = SurfaceGraph::ref_of(parsed_graph);
         let graph_end = match ctx.wait(ChangeOf::end(&graph_run), SIGNAL_WINDOW).await {
-            BoundedWaitAnswer::Member(Ok(horsies::RunEndAnswer::Ended(Ok(OriginOut {
+            BoundedWaitAnswer::Member(Ok(perennial::RunEndAnswer::Ended(Ok(OriginOut {
                 label,
                 ..
             })))) => {
@@ -532,7 +532,7 @@ impl DurableFunction for SurfaceFlow {
             other => panic!("ctx.cancel of a task answered {other:?}"),
         };
         let cancelled_end = match ctx.wait(ChangeOf::end(&slow), SIGNAL_WINDOW).await {
-            BoundedWaitAnswer::Member(Ok(horsies::RunEndAnswer::Ended(Err(
+            BoundedWaitAnswer::Member(Ok(perennial::RunEndAnswer::Ended(Err(
                 StepError::NotCompleted(not_completed),
             )))) => match not_completed.reason {
                 TaskRunEndReason::Cancelled(reason) => format!("Cancelled:{}", reason.code),
@@ -574,7 +574,7 @@ impl DurableFunction for SurfaceFlow {
 
 pub struct SurfaceAdminFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SurfaceAdminFlow {
     const NAME: &'static str = "surface_admin_flow";
     const VERSION: u16 = 1;
@@ -634,7 +634,7 @@ impl DurableFunction for SurfaceAdminFlow {
 
 pub struct SurfaceCommands;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SurfaceCommands {
     const NAME: &'static str = "surface_commands";
     type Input = CommandIn;
@@ -659,7 +659,7 @@ impl Task for SurfaceCommands {
             )
             .await
         {
-            horsies::SendOutcome::Sent(sent) => sent.run,
+            perennial::SendOutcome::Sent(sent) => sent.run,
             other => panic!("attempt.app.send answered {other:?}"),
         };
         let cancel_task = command_text(
@@ -868,19 +868,19 @@ pub type PublisherRef = DurableRunRef<Label, Done, NoError>;
 pub type FlowRef = DurableRunRef<FlowInput, FlowOut, NoError>;
 pub type AdminRef = DurableRunRef<AdminInput, AdminOut, NoError>;
 
-pub fn echo_ref(id: horsies::TaskRunId) -> EchoRef {
+pub fn echo_ref(id: perennial::TaskRunId) -> EchoRef {
     SurfaceEcho::ref_of(id)
 }
 
-pub fn decline_ref(id: horsies::TaskRunId) -> DeclineRef {
+pub fn decline_ref(id: perennial::TaskRunId) -> DeclineRef {
     SurfaceDecline::ref_of(id)
 }
 
-pub fn pub_task_ref(id: horsies::TaskRunId) -> PubTaskRef {
+pub fn pub_task_ref(id: perennial::TaskRunId) -> PubTaskRef {
     SurfacePubTask::ref_of(id)
 }
 
-pub fn commands_ref(id: horsies::TaskRunId) -> CommandsRef {
+pub fn commands_ref(id: perennial::TaskRunId) -> CommandsRef {
     SurfaceCommands::ref_of(id)
 }
 

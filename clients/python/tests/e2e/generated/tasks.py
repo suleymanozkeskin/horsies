@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.generated.bounds import RUN_LIMIT_PLACES
 from tests.e2e.generated.live_hold import PlantedBug, body_timeout, hold_async, hold_blocking, planted_bug
 from tests.e2e.generated.interpreter_support import HookLog, HookRecord
@@ -53,16 +53,16 @@ class ScriptedRaise(Exception):
     """A scripted `raises` entry: the attempt ends with an unhandled exception."""
 
 
-def scripted_result(value: WorkIn, number: int) -> horsies.Ok[WorkOut] | horsies.Err[GenError]:
+def scripted_result(value: WorkIn, number: int) -> perennial.Ok[WorkOut] | perennial.Err[GenError]:
     """The result that attempt `number` returns, from the script of the work. A `raises` entry raises."""
     assert value.script, f'{value.path}: an empty script'
     step = value.script[min(number, len(value.script)) - 1]
     match step.behaviour:
         case 'ok':
-            return horsies.Ok(WorkOut(path=value.path))
+            return perennial.Ok(WorkOut(path=value.path))
         case 'declared':
             assert step.error_code is not None, f'{value.path}: a declared entry without a code'
-            return horsies.Err(GenError(error_code=step.error_code, path=value.path, trail=()))
+            return perennial.Err(GenError(error_code=step.error_code, path=value.path, trail=()))
         case 'raises':
             raise ScriptedRaise(f'{value.path}: scripted raise on attempt {number}')
 
@@ -71,63 +71,63 @@ def _digest(value: WorkIn) -> str | None:
     return digest_of_bound(value.bind, value.values, value.outcomes)
 
 
-async def async_body(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
+async def async_body(attempt: perennial.AsyncAttempt, value: WorkIn) -> perennial.TaskResult[WorkOut, GenError]:
     facts = facts_of(attempt)
     await ledger.record_start_async(
         value.step_kind, value.path, facts, task_run_id=str(attempt.run_id), input_digest=_digest(value)
     )
     await hold_async('before_effect', value.path)
     result = scripted_result(value, attempt.number)
-    if isinstance(result, horsies.Ok):
+    if isinstance(result, perennial.Ok):
         await ledger.apply_effect_async(value.step_kind, value.path, facts)
         await hold_async('after_effect', value.path)
     return result
 
 
-def blocking_body(attempt: horsies.Attempt, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
+def blocking_body(attempt: perennial.Attempt, value: WorkIn) -> perennial.TaskResult[WorkOut, GenError]:
     facts = facts_of(attempt)
     ledger.record_start(value.step_kind, value.path, facts, task_run_id=str(attempt.run_id), input_digest=_digest(value))
     hold_blocking('before_effect', value.path)
     result = scripted_result(value, attempt.number)
-    if isinstance(result, horsies.Ok):
+    if isinstance(result, perennial.Ok):
         ledger.apply_effect(value.step_kind, value.path, facts)
         hold_blocking('after_effect', value.path)
     return result
 
 
 async def async_database_body(
-    tx: horsies.AsyncCallerTransaction, value: WorkIn
-) -> horsies.DatabaseStepResult[WorkOut, GenError]:
+    tx: perennial.AsyncCallerTransaction, value: WorkIn
+) -> perennial.DatabaseStepResult[WorkOut, GenError]:
     number = await ledger.record_counted_start_async('database', value.path, DB_STEP_FACTS)
     await tx.connection.execute(DB_ROW_INSERT, (value.path,))
     return scripted_result(value, number)
 
 
 def blocking_database_body(
-    tx: horsies.CallerTransaction, value: WorkIn
-) -> horsies.DatabaseStepResult[WorkOut, GenError]:
+    tx: perennial.CallerTransaction, value: WorkIn
+) -> perennial.DatabaseStepResult[WorkOut, GenError]:
     number = ledger.record_counted_start('database', value.path, DB_STEP_FACTS)
     tx.connection.execute(DB_ROW_INSERT, (value.path,))
     return scripted_result(value, number)
 
 
-def retry_of(name: PaletteTask) -> horsies.Retry:
+def retry_of(name: PaletteTask) -> perennial.Retry:
     """The retry policy of a palette task, built from `RETRY_SPECS` (jitter 0, so every delay is exact)."""
     spec = RETRY_SPECS[name]
     if spec.max_attempts == 1:
-        return horsies.Retry.none()
+        return perennial.Retry.none()
     on = _retry_on(spec)
     if planted_bug() is PlantedBug.NO_LOSS_RETRY and spec.retry_on & LOSS_ONLY:
-        return horsies.Retry.none()
+        return perennial.Retry.none()
     delay = TIME_UNIT * spec.delay_units if spec.delay_units else FAST_RETRY_DELAY
     if name == EXPONENTIAL_TASK:
-        return horsies.Retry.exponential(
+        return perennial.Retry.exponential(
             max_attempts=spec.max_attempts, base=FAST_RETRY_DELAY, max_delay=EXPONENTIAL_MAX_DELAY, jitter_pct=0, on=on
         )
-    return horsies.Retry.fixed(max_attempts=spec.max_attempts, delay=delay, on=on)
+    return perennial.Retry.fixed(max_attempts=spec.max_attempts, delay=delay, on=on)
 
 
-def _retry_on(spec: RetrySpec) -> tuple[type[horsies.Error] | horsies.BuiltInCode, ...]:
+def _retry_on(spec: RetrySpec) -> tuple[type[perennial.Error] | perennial.BuiltInCode, ...]:
     if spec.retry_on == DECLARED_ONLY:
         return (GenError,)
     if spec.retry_on == LOSS_ONLY:
@@ -136,14 +136,14 @@ def _retry_on(spec: RetrySpec) -> tuple[type[horsies.Error] | horsies.BuiltInCod
     return (GenError, *LOSS_CODES)
 
 
-FANOUT_LIMIT: Final = horsies.RunLimit('gen_fanout_places', initial_max_open=FANOUT_PLACES, when_full=horsies.WhenFull.WAIT)
-REFUSE_LIMIT: Final = horsies.RunLimit(
-    'gen_refuse_place', initial_max_open=RUN_LIMIT_PLACES, when_full=horsies.WhenFull.REFUSE
+FANOUT_LIMIT: Final = perennial.RunLimit('gen_fanout_places', initial_max_open=FANOUT_PLACES, when_full=perennial.WhenFull.WAIT)
+REFUSE_LIMIT: Final = perennial.RunLimit(
+    'gen_refuse_place', initial_max_open=RUN_LIMIT_PLACES, when_full=perennial.WhenFull.REFUSE
 )
-WAIT_LIMIT: Final = horsies.RunLimit('gen_wait_place', initial_max_open=RUN_LIMIT_PLACES, when_full=horsies.WhenFull.WAIT)
+WAIT_LIMIT: Final = perennial.RunLimit('gen_wait_place', initial_max_open=RUN_LIMIT_PLACES, when_full=perennial.WhenFull.WAIT)
 
 
-def run_limit_of(name: PaletteTask) -> horsies.RunLimit | horsies.KeyedRunLimit | None:
+def run_limit_of(name: PaletteTask) -> perennial.RunLimit | perennial.KeyedRunLimit | None:
     """The run limit that a palette task names (design 1.2)."""
     match name:
         case 'gen_task_fanout':
@@ -165,9 +165,9 @@ def run_limit_of(name: PaletteTask) -> horsies.RunLimit | horsies.KeyedRunLimit 
             return None
 
 
-def define_task(name: PaletteTask, placement: Placement) -> horsies.Task[WorkIn, WorkOut, GenError]:
+def define_task(name: PaletteTask, placement: Placement) -> perennial.Task[WorkIn, WorkOut, GenError]:
     """One queued palette task. The body form follows the placement."""
-    decorator = horsies.task(
+    decorator = perennial.task(
         name,
         execution=placement.execution,
         timeout=body_timeout(),
@@ -177,32 +177,32 @@ def define_task(name: PaletteTask, placement: Placement) -> horsies.Task[WorkIn,
     if placement.blocking:
 
         @decorator
-        def blocking_task(attempt: horsies.Attempt, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
+        def blocking_task(attempt: perennial.Attempt, value: WorkIn) -> perennial.TaskResult[WorkOut, GenError]:
             return blocking_body(attempt, value)
 
         return blocking_task
 
     @decorator
-    async def async_task(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
+    async def async_task(attempt: perennial.AsyncAttempt, value: WorkIn) -> perennial.TaskResult[WorkOut, GenError]:
         return await async_body(attempt, value)
 
     return async_task
 
 
-def define_database_task(name: PaletteTask, placement: Placement) -> horsies.DatabaseStepTask[WorkIn, WorkOut, GenError]:
+def define_database_task(name: PaletteTask, placement: Placement) -> perennial.DatabaseStepTask[WorkIn, WorkOut, GenError]:
     """One database step task. The body form follows the placement; a database step has no execution word."""
     assert name in DATABASE_TASKS, f'{name} is not a database step'
-    decorator = horsies.database_step_task(name, timeout=body_timeout(), retry=retry_of(name))
+    decorator = perennial.database_step_task(name, timeout=body_timeout(), retry=retry_of(name))
     if placement.blocking:
 
         @decorator
-        def blocking_step(tx: horsies.CallerTransaction, value: WorkIn) -> horsies.DatabaseStepResult[WorkOut, GenError]:
+        def blocking_step(tx: perennial.CallerTransaction, value: WorkIn) -> perennial.DatabaseStepResult[WorkOut, GenError]:
             return blocking_database_body(tx, value)
 
         return blocking_step
 
     @decorator
-    async def async_step(tx: horsies.AsyncCallerTransaction, value: WorkIn) -> horsies.DatabaseStepResult[WorkOut, GenError]:
+    async def async_step(tx: perennial.AsyncCallerTransaction, value: WorkIn) -> perennial.DatabaseStepResult[WorkOut, GenError]:
         return await async_database_body(tx, value)
 
     return async_step
@@ -211,47 +211,47 @@ def define_database_task(name: PaletteTask, placement: Placement) -> horsies.Dat
 @dataclass(frozen=True, slots=True)
 class TaskSet:
     """Every task of one palette, by the name of the palette spec. The interpreters call them as `tasks.<name>`, so the
-    body scan of `horsies check` finds each call by its name."""
+    body scan of `perennial check` finds each call by its name."""
 
-    gen_task_none: horsies.Task[WorkIn, WorkOut, GenError]
-    gen_task_declared: horsies.Task[WorkIn, WorkOut, GenError]
-    gen_task_loss: horsies.Task[WorkIn, WorkOut, GenError]
-    gen_task_exponential: horsies.Task[WorkIn, WorkOut, GenError]
-    gen_task_slow: horsies.Task[WorkIn, WorkOut, GenError]
-    gen_task_fanout: horsies.Task[WorkIn, WorkOut, GenError]
-    gen_task_refuse: horsies.Task[WorkIn, WorkOut, GenError]
-    gen_task_wait: horsies.Task[WorkIn, WorkOut, GenError]
-    gen_db_step: horsies.DatabaseStepTask[WorkIn, WorkOut, GenError]
-    gen_db_step_retry: horsies.DatabaseStepTask[WorkIn, WorkOut, GenError]
-    gen_hook_task: horsies.Task[horsies.StepEndHookInput[WorkIn, WorkOut, GenError], WorkOut, GenError]
+    gen_task_none: perennial.Task[WorkIn, WorkOut, GenError]
+    gen_task_declared: perennial.Task[WorkIn, WorkOut, GenError]
+    gen_task_loss: perennial.Task[WorkIn, WorkOut, GenError]
+    gen_task_exponential: perennial.Task[WorkIn, WorkOut, GenError]
+    gen_task_slow: perennial.Task[WorkIn, WorkOut, GenError]
+    gen_task_fanout: perennial.Task[WorkIn, WorkOut, GenError]
+    gen_task_refuse: perennial.Task[WorkIn, WorkOut, GenError]
+    gen_task_wait: perennial.Task[WorkIn, WorkOut, GenError]
+    gen_db_step: perennial.DatabaseStepTask[WorkIn, WorkOut, GenError]
+    gen_db_step_retry: perennial.DatabaseStepTask[WorkIn, WorkOut, GenError]
+    gen_hook_task: perennial.Task[perennial.StepEndHookInput[WorkIn, WorkOut, GenError], WorkOut, GenError]
 
 
-def define_hook_task(placement: Placement, hook_log: HookLog) -> horsies.Task[horsies.StepEndHookInput[WorkIn, WorkOut, GenError], WorkOut, GenError]:
+def define_hook_task(placement: Placement, hook_log: HookLog) -> perennial.Task[perennial.StepEndHookInput[WorkIn, WorkOut, GenError], WorkOut, GenError]:
     """The one end hook task (R56): a step end hook records its start and effect under `<subject>.hook`."""
-    decorator = horsies.task('gen_hook_task', execution=placement.execution, timeout=body_timeout(), retry=horsies.Retry.none())
+    decorator = perennial.task('gen_hook_task', execution=placement.execution, timeout=body_timeout(), retry=perennial.Retry.none())
     if placement.blocking:
 
         @decorator
-        def blocking_hook(attempt: horsies.Attempt, value: horsies.StepEndHookInput[WorkIn, WorkOut, GenError]) -> horsies.TaskResult[WorkOut, GenError]:
+        def blocking_hook(attempt: perennial.Attempt, value: perennial.StepEndHookInput[WorkIn, WorkOut, GenError]) -> perennial.TaskResult[WorkOut, GenError]:
             subject = value.input.path
             path = f'{subject}.hook'
-            hook_log.append(HookRecord(path, subject, horsies.TaskRunRef.of_id(attempt.run_id)))
+            hook_log.append(HookRecord(path, subject, perennial.TaskRunRef.of_id(attempt.run_id)))
             facts = facts_of(attempt)
             ledger.record_start('hook', path, facts, task_run_id=str(attempt.run_id), input_digest=None)
             ledger.apply_effect('hook', path, facts)
-            return horsies.Ok(WorkOut(path=path))
+            return perennial.Ok(WorkOut(path=path))
 
         return blocking_hook
 
     @decorator
-    async def async_hook(attempt: horsies.AsyncAttempt, value: horsies.StepEndHookInput[WorkIn, WorkOut, GenError]) -> horsies.TaskResult[WorkOut, GenError]:
+    async def async_hook(attempt: perennial.AsyncAttempt, value: perennial.StepEndHookInput[WorkIn, WorkOut, GenError]) -> perennial.TaskResult[WorkOut, GenError]:
         subject = value.input.path
         path = f'{subject}.hook'
-        hook_log.append(HookRecord(path, subject, horsies.TaskRunRef.of_id(attempt.run_id)))
+        hook_log.append(HookRecord(path, subject, perennial.TaskRunRef.of_id(attempt.run_id)))
         facts = facts_of(attempt)
         await ledger.record_start_async('hook', path, facts, task_run_id=str(attempt.run_id), input_digest=None)
         await ledger.apply_effect_async('hook', path, facts)
-        return horsies.Ok(WorkOut(path=path))
+        return perennial.Ok(WorkOut(path=path))
 
     return async_hook
 

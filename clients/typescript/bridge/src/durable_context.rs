@@ -2,16 +2,16 @@
 //! wake-ups and database step SQL statements + caller-transaction wire calls.
 
 use chrono::{DateTime, Utc};
-use horsies_core::db::CommandCount;
-use horsies_core::host::{
-    DurableContextHandle, HookSubject, StepParam, StepRow, StepStatement, StepStatementFailure,
-    StepStatementOutcome, StepStatementRefusal, StepStopCause, StepValue, WorkflowRunOrigin,
-};
-use horsies_core::operations::wire::{WireCall, WireReply};
-use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, RunId};
 use napi::bindgen_prelude::{BigInt, Object, Uint8Array};
 use napi::Env;
 use napi_derive::napi;
+use perennial_core::db::CommandCount;
+use perennial_core::host::{
+    DurableContextHandle, HookSubject, StepParam, StepRow, StepStatement, StepStatementFailure,
+    StepStatementOutcome, StepStatementRefusal, StepStopCause, StepValue, WorkflowRunOrigin,
+};
+use perennial_core::operations::wire::{WireCall, WireReply};
+use perennial_core::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect, RunId};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -257,7 +257,7 @@ impl CoreStepTx {
             move |_core| async move {
                 match send_step_caller_wire(&sender, call).await {
                     Some(reply) => NativeWireReply::from(reply),
-                    None => HorsiesDefect {
+                    None => PerennialDefect {
                         subject: DefectSubject::Component(CoreComponent::DurableContext),
                         cause: DefectCause::ClientUsedAfterClose,
                     }

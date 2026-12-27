@@ -1,4 +1,4 @@
-# horsies API v10: reads and waits (capability rows RD-*, WT-*). A read gives Found(value) or a named answer, or
+# Perennial API v10: reads and waits (capability rows RD-*, WT-*). A read gives Found(value) or a named answer, or
 # NotRead(reason). A wait gives the end of the run, StillOpen (or the wait's own "nothing yet" answer), or NotRead.
 # `@declared` stands for the declared errors E of the run's definition: they come as themselves.
 # `READ` in a reason list: RunNotFound, RunDroppedByRetention, RunDroppedOutsideRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition.

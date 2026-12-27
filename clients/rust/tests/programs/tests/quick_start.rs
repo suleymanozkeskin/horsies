@@ -4,10 +4,10 @@ mod common;
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     SendOutcome, Task, TestRuntime, TestSettings, WaitAnswer, WorkerEntry, WorkerStateCode,
 };
-use horsies_program_test_support::database::ScratchDatabase;
+use perennial_program_test_support::database::ScratchDatabase;
 use standard_programs::quick_start::domain::WelcomeEmailInput;
 use standard_programs::quick_start::main::definitions;
 use standard_programs::quick_start::tasks::SendWelcomeEmail;

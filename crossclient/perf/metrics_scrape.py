@@ -30,10 +30,10 @@ READ_TIMEOUT: Final = timedelta(seconds=2)
 MAX_EXPOSITION_BYTES: Final = 16 * 1024 * 1024
 """The most bytes of one ``/metrics`` answer that a read takes."""
 
-EVENTS_DROPPED: Final = 'horsies_telemetry_events_dropped_total'
-SERIES_DROPPED: Final = 'horsies_telemetry_series_dropped_total'
-HANDLER_DROPPED: Final = 'horsies_telemetry_handler_dropped_total'
-HANDLER_ERRORS: Final = 'horsies_telemetry_handler_errors_total'
+EVENTS_DROPPED: Final = 'perennial_telemetry_events_dropped_total'
+SERIES_DROPPED: Final = 'perennial_telemetry_series_dropped_total'
+HANDLER_DROPPED: Final = 'perennial_telemetry_handler_dropped_total'
+HANDLER_ERRORS: Final = 'perennial_telemetry_handler_errors_total'
 QUEUE_FULL_CAUSE: Final = 'queue_full'
 CHILD_DOWN_CAUSE: Final = 'child_down'
 

@@ -144,7 +144,7 @@ async fn a_run_hook_with_neither_a_run_nor_an_event_is_not_recorded() {
     let client = crate::test_support::connect(h.db.url()).await;
     let deleted = client
         .execute(
-            "DELETE FROM horsies.horsies_workflow_run_events \
+            "DELETE FROM perennial.perennial_workflow_run_events \
              WHERE workflow_run_id = $1 AND kind = 10",
             &[&run],
         )

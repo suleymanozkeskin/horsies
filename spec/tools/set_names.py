@@ -32,7 +32,7 @@ END_CODE_SET = re.compile(r"\w+End(Failure|Cancel|Deadline)")
 # The last word of every set name.
 SET_NAME = re.compile(rf"\w*(Outcome|Reason|Answer|{CODE_SET_SUFFIX})")
 SUFFIXES = {"python": (".py", ".pyi"), "typescript": (".ts",), "rust": (".rs",)}
-PROJECTIONS = {"python": "python/horsies", "typescript": "typescript", "rust": "rust/horsies/src"}
+PROJECTIONS = {"python": "python/perennial", "typescript": "typescript", "rust": "rust/perennial/src"}
 
 
 @dataclass(frozen=True)
@@ -199,7 +199,7 @@ def misplaced_names(language: str) -> list[tuple[str, str]]:
         case "rust":
             judged = [next(folder.rglob("code_sets.rs"))]
         case "typescript":
-            judged = [folder / "horsies.d.ts", folder / "sets.d.ts"]
+            judged = [folder / "perennial.d.ts", folder / "sets.d.ts"]
         case _:
             judged = [folder]
     declared = [name for path in judged for name in type_names(language, path)]

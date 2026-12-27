@@ -10,7 +10,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
     GraphRunRef, GraphSpec, MatchKeyRequired, NoError, RunLimit, RunStop, Signal, Task, TaskCall,
@@ -55,7 +55,7 @@ pub struct WorkOut {
 
 pub struct ObsStep;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ObsStep {
     const NAME: &'static str = "obs04_step";
     type Input = WorkIn;
@@ -73,7 +73,7 @@ impl Task for ObsStep {
 
 pub struct ObsChild;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ObsChild {
     const NAME: &'static str = "obs04_child";
     const VERSION: u16 = 1;
@@ -92,7 +92,7 @@ impl DurableFunction for ObsChild {
 
 pub struct ObsBad;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ObsBad {
     const NAME: &'static str = "obs04_bad";
     const VERSION: u16 = 1;
@@ -111,7 +111,7 @@ impl DurableFunction for ObsBad {
 
 pub struct ObsSegment;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ObsSegment {
     const NAME: &'static str = "obs04_segment";
     const VERSION: u16 = 1;
@@ -135,7 +135,7 @@ impl DurableFunction for ObsSegment {
 /// 3 recorded steps of a segment limit of 5: below the warning level of 4/5.
 pub struct ObsSegmentBelow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ObsSegmentBelow {
     const NAME: &'static str = "obs04_segment_below";
     const VERSION: u16 = 1;
@@ -158,7 +158,7 @@ impl DurableFunction for ObsSegmentBelow {
 /// 4 recorded steps of a segment limit of 5: at the warning level of 4/5.
 pub struct ObsSegmentAt;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ObsSegmentAt {
     const NAME: &'static str = "obs04_segment_at";
     const VERSION: u16 = 1;
@@ -180,7 +180,7 @@ impl DurableFunction for ObsSegmentAt {
 
 pub struct ObsHeldStep;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ObsHeldStep {
     const NAME: &'static str = "obs04_held_step";
     type Input = WorkIn;
@@ -201,7 +201,7 @@ impl Task for ObsHeldStep {
 /// Its inline step stands at the gate `HELD_GATE`, so its wake-up keeps its seat.
 pub struct ObsHeld;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ObsHeld {
     const NAME: &'static str = "obs04_held";
     const VERSION: u16 = 1;
@@ -220,7 +220,7 @@ impl DurableFunction for ObsHeld {
 
 pub struct ObsSleeper;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ObsSleeper {
     const NAME: &'static str = "obs04_sleeper";
     const VERSION: u16 = 1;
@@ -240,7 +240,7 @@ impl DurableFunction for ObsSleeper {
 
 pub struct ObsGraph;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for ObsGraph {
     const NAME: &'static str = "obs04_graph";
     const VERSION: u16 = 1;
@@ -283,7 +283,7 @@ impl Graph for ObsGraph {
 
 pub struct ObsWaitBad;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for ObsWaitBad {
     const NAME: &'static str = "obs04_wait_bad";
     const VERSION: u16 = 1;

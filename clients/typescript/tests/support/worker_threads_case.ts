@@ -9,11 +9,11 @@ interface ThreadInput {
 }
 
 async function runOneTask(databaseUrl: string): Promise<string> {
-  const { requireDevAddon } = await import("../../horsies/src/native/dev-addon.ts");
+  const { requireDevAddon } = await import("../../perennial/src/native/dev-addon.ts");
 
   requireDevAddon();
 
-  const { Definitions, defineTask, Duration, h, ignore, implement, ok, Retention, TestRuntime } = await import("../../horsies/src/index.ts");
+  const { Definitions, defineTask, Duration, h, ignore, implement, ok, Retention, TestRuntime } = await import("../../perennial/src/index.ts");
   const task = defineTask({ name: "thread_task", input: h.none(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retention: Retention.days(1) });
   const created = await TestRuntime.create(Definitions({ tasks: [implement(task, async () => ok(1))] }), { url: databaseUrl });
 

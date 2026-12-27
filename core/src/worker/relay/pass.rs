@@ -35,7 +35,7 @@
 //! with the transaction after its commit. When it stops before the end of the
 //! transaction, the rest waits for the next walk of any relay.
 //!
-//! A separate app database commits the command row on the horsies database
+//! A separate app database commits the command row on the Perennial database
 //! first and deletes the outbox row after. A failed delete leaves the outbox
 //! row; the next walk finds the applied command and deletes the row without
 //! applying it again.
@@ -178,12 +178,12 @@ pub struct CallOfNewerVersion {
 /// The step of a relayed command that failed, and what it left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelayFailedStep {
-    /// The apply transaction on the horsies database did not commit: the
+    /// The apply transaction on the Perennial database did not commit: the
     /// command stays queued (its held row in state 1, or its outbox row) with
     /// the later calls of its caller's transaction, and the next walk applies
     /// them.
     Apply,
-    /// The apply committed on the horsies database and the delete of the
+    /// The apply committed on the Perennial database and the delete of the
     /// outbox row on the app database failed: the outbox row stays, and the
     /// next walk finds the applied command and deletes the row without
     /// applying it again.
@@ -260,7 +260,7 @@ impl RelayError {
                 | OutboxError::InvalidCommandId { .. }
                 | OutboxError::PayloadOverMaximum { .. }
                 | OutboxError::AnswerDetailOverMaximum { .. }
-                | OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }
+                | OutboxError::SeparateDatabaseIsEngineDatabase { .. }
                 | OutboxError::AppOutboxTableMissing
                 | OutboxError::AppOutboxSchemaOld { .. }
                 | OutboxError::OutboxOfAnotherInstallation { .. }
@@ -431,8 +431,8 @@ impl RelayPassReport {
 // Same database: the held commands
 // ---------------------------------------------------------------------------
 
-/// Runs one pass of `walk` over the queued held commands of the horsies
-/// database (`horsies_caller_commands` with `applied_at IS NULL` and
+/// Runs one pass of `walk` over the queued held commands of the Perennial
+/// database (`perennial_caller_commands` with `applied_at IS NULL` and
 /// `kind IN (1, 2, 3, 4, 5, 6, 7, 8)`), oldest first, one command per engine
 /// transaction, within `limits`. A command that stays queued is reported, and
 /// the pass goes on behind its caller's transaction; a transaction that
@@ -445,7 +445,7 @@ impl RelayPassReport {
 /// counts and failures are not in the error, and the next walk meets each
 /// queued command again.
 pub(crate) async fn relay_held_commands(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     inputs: RelayInputs<'_>,
     limits: PassLimits<'_>,
     walk: &mut RelayWalk,
@@ -458,7 +458,8 @@ pub(crate) async fn relay_held_commands(
             break;
         }
         let position = walk.position();
-        let Some(read) = Box::pin(relay_next_held_command(horsies_pool, inputs, position)).await?
+        let Some(read) =
+            Box::pin(relay_next_held_command(perennial_pool, inputs, position)).await?
         else {
             end = WalkPassEnd::AtTheLastCommand;
             break;
@@ -478,7 +479,7 @@ pub(crate) async fn relay_held_commands(
 /// report of one pass. Errors: as [`relay_held_commands`].
 #[cfg(test)]
 pub(crate) async fn relay_same_db_commands(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
     codec: Option<&dyn ValueCodec>,
@@ -493,7 +494,7 @@ pub(crate) async fn relay_same_db_commands(
         stop: &CancellationToken::new(),
         most_tries: batch_limit,
     };
-    relay_held_commands(horsies_pool, inputs, limits, &mut RelayWalk::default()).await
+    relay_held_commands(perennial_pool, inputs, limits, &mut RelayWalk::default()).await
 }
 
 /// One queued held command, locked in the relay's transaction, and the
@@ -847,7 +848,7 @@ async fn end_without_commit(tx: Transaction<'_>, deadline: WorkDeadline) {
 
 /// Runs one pass of `walk` over the outbox `source` of a separate app database
 /// (its pool and its table), oldest first, within `limits`: each command
-/// commits on the horsies database before its outbox row is deleted. A row
+/// commits on the Perennial database before its outbox row is deleted. A row
 /// that stays queued is reported, and the pass goes on behind its caller's
 /// transaction (the module's rule). The pass reads one page of the outbox, and
 /// the next pass of `walk` goes on behind it.
@@ -860,7 +861,7 @@ async fn end_without_commit(tx: Transaction<'_>, deadline: WorkDeadline) {
 /// ([`OutboxError::OutboxOfAnotherInstallation`]). Every row not answered stays in the outbox,
 /// and the next pass reads the page again.
 pub(crate) async fn relay_outbox(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     source: (&CorePool, &AppOutbox),
     inputs: RelayInputs<'_>,
     limits: PassLimits<'_>,
@@ -868,7 +869,7 @@ pub(crate) async fn relay_outbox(
 ) -> Result<RelayPassReport, RelayError> {
     let (app_pool, outbox) = source;
     let page_relay = OutboxPageRelay {
-        horsies_pool,
+        perennial_pool,
         source,
         inputs,
         limits,
@@ -881,7 +882,7 @@ pub(crate) async fn relay_outbox(
         ..
     } = &page
     {
-        take_outbox(horsies_pool, app_pool, outbox, *owner, inputs.log).await?;
+        take_outbox(perennial_pool, app_pool, outbox, *owner, inputs.log).await?;
     }
     let mut report = RelayPassReport::default();
     let end = match &page {
@@ -899,7 +900,7 @@ pub(crate) async fn relay_outbox(
 /// report of one pass. Errors: as [`relay_outbox`].
 #[cfg(test)]
 pub(crate) async fn relay_app_outbox(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     app_pool: &CorePool,
     outbox: &AppOutbox,
     log: StatementLog,
@@ -918,7 +919,7 @@ pub(crate) async fn relay_app_outbox(
     };
     let source = (app_pool, outbox);
     relay_outbox(
-        horsies_pool,
+        perennial_pool,
         source,
         inputs,
         limits,
@@ -929,7 +930,7 @@ pub(crate) async fn relay_app_outbox(
 
 /// What the relay of one outbox page uses.
 struct OutboxPageRelay<'a> {
-    horsies_pool: &'a CorePool,
+    perennial_pool: &'a CorePool,
     source: (&'a CorePool, &'a AppOutbox),
     inputs: RelayInputs<'a>,
     limits: PassLimits<'a>,
@@ -960,7 +961,7 @@ impl OutboxPageRelay<'_> {
                 return WalkPassEnd::Cut;
             }
             let end = Box::pin(relay_outbox_row(
-                self.horsies_pool,
+                self.perennial_pool,
                 self.source,
                 self.inputs,
                 row,
@@ -1110,10 +1111,10 @@ fn decode_outbox_page(
     })
 }
 
-/// Applies one outbox row on the horsies database, then deletes it on the
-/// app database when the horsies database holds its command in state 2.
+/// Applies one outbox row on the Perennial database, then deletes it on the
+/// app database when the Perennial database holds its command in state 2.
 async fn relay_outbox_row(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     source: (&CorePool, &AppOutbox),
     inputs: RelayInputs<'_>,
     row: &AppOutboxRow,
@@ -1126,8 +1127,8 @@ async fn relay_outbox_row(
             cause,
         })
     };
-    let applied = apply_outbox_row_to_horsies(
-        horsies_pool,
+    let applied = apply_outbox_row_to_perennial(
+        perennial_pool,
         source,
         inputs.log,
         inputs.notice_pump,
@@ -1220,7 +1221,7 @@ fn claim_answer_of(relay_lock_held: bool, slot_claimed: bool) -> Result<ClaimAns
 enum ExistingCommand {
     /// State 2: an earlier relay applied the command; delete the outbox row.
     Applied,
-    /// State 1: a held command of the horsies database with the same id.
+    /// State 1: a held command of the Perennial database with the same id.
     Queued,
     /// The row was swept between the insert and the read.
     Absent,
@@ -1241,8 +1242,8 @@ const fn waits_for_range(missing: &RunsWithoutRange) -> OutboxApplyOutcome {
     }
 }
 
-/// Applies one separate app-DB [`AppOutboxRow`] to the horsies database in a
-/// single engine transaction, committing `horsies_caller_commands`
+/// Applies one separate app-DB [`AppOutboxRow`] to the Perennial database in a
+/// single engine transaction, committing `perennial_caller_commands`
 /// (`state = 2`) BEFORE the caller deletes the app-DB outbox row.
 ///
 /// The transaction of an outbox caller reads no id range, so a row can name a
@@ -1252,8 +1253,8 @@ const fn waits_for_range(missing: &RunsWithoutRange) -> OutboxApplyOutcome {
 /// transaction applies the row. A row that still has no range gives
 /// [`OutboxApplyOutcome::WaitsForRange`].
 ///
-/// If `horsies_caller_commands` already holds a committed `state = 2` record
-/// for `row.command_id` (crash replay after the horsies commit and before
+/// If `perennial_caller_commands` already holds a committed `state = 2` record
+/// for `row.command_id` (crash replay after the Perennial commit and before
 /// the app-DB delete, or another worker that applied the row), nothing is
 /// applied again and [`OutboxApplyOutcome::AlreadyApplied`] is returned.
 ///
@@ -1273,8 +1274,8 @@ const fn waits_for_range(missing: &RunsWithoutRange) -> OutboxApplyOutcome {
 /// rule. Nothing of the command committed, except after a commit failure whose
 /// outcome is unknown: then the next pass finds the command applied
 /// ([`OutboxApplyOutcome::AlreadyApplied`]) or applies it.
-pub(crate) async fn apply_outbox_row_to_horsies(
-    horsies_pool: &CorePool,
+pub(crate) async fn apply_outbox_row_to_perennial(
+    perennial_pool: &CorePool,
     source: (&CorePool, &AppOutbox),
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
@@ -1286,37 +1287,37 @@ pub(crate) async fn apply_outbox_row_to_horsies(
         notice_pump,
         codec,
     };
-    let first = Box::pin(try_outbox_row(horsies_pool, source, inputs, row)).await?;
+    let first = Box::pin(try_outbox_row(perennial_pool, source, inputs, row)).await?;
     let missing = match first {
         OutboxRowTry::Ended(outcome) => return Ok(outcome),
         OutboxRowTry::NoRange(missing) => missing,
     };
     // The first transaction ended and gave its connection back.
-    let made = Box::pin(make_ranges_of_runs(horsies_pool, log, &missing.runs))
+    let made = Box::pin(make_ranges_of_runs(perennial_pool, log, &missing.runs))
         .await
         .map_err(RelayError::IdRange)?;
     match made {
         RangesOfRuns::NoneBegan => return Ok(waits_for_range(&missing)),
         RangesOfRuns::Made => {}
     }
-    match Box::pin(try_outbox_row(horsies_pool, source, inputs, row)).await? {
+    match Box::pin(try_outbox_row(perennial_pool, source, inputs, row)).await? {
         OutboxRowTry::Ended(outcome) => Ok(outcome),
         OutboxRowTry::NoRange(still_missing) => Ok(waits_for_range(&still_missing)),
     }
 }
 
-/// One transaction of [`apply_outbox_row_to_horsies`].
+/// One transaction of [`apply_outbox_row_to_perennial`].
 ///
-/// Errors: as [`apply_outbox_row_to_horsies`].
+/// Errors: as [`apply_outbox_row_to_perennial`].
 async fn try_outbox_row(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     (app_pool, outbox): (&CorePool, &AppOutbox),
     inputs: RelayInputs<'_>,
     row: &AppOutboxRow,
 ) -> Result<OutboxRowTry, RelayError> {
     let log = inputs.log;
-    let deadline = horsies_pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(horsies_pool, &CLAIM_OUTBOX_COMMAND_SLOT, deadline).await?;
+    let deadline = perennial_pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(perennial_pool, &CLAIM_OUTBOX_COMMAND_SLOT, deadline).await?;
     let mut tx = conn
         .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
         .await

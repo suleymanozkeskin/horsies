@@ -3,20 +3,20 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use horsies::{AttemptEnd, AttemptEnded, RunEndKind, WakeUpEndCode};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
-use horsies_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::{
+use perennial::{AttemptEnd, AttemptEnded, RunEndKind, WakeUpEndCode};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer};
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
+use perennial_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::{
     attempts_of_run, check_fresh_completed, fresh_producer, is_clean_wake_up_end, wait_completed,
     wake_up_ends,
 };
-use horsies_e2e::programs::one_seat::{
+use perennial_e2e::programs::one_seat::{
     self as program, ChainIn, Chained, LINGER, STEP_TIMEOUT, STEPS_PER_RUN, step_key,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const RUNS: [&str; 2] = ["a", "b"];

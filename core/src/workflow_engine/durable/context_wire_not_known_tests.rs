@@ -110,10 +110,10 @@ impl NotKnownEnv {
         fx.db
             .client()
             .execute(
-                "INSERT INTO horsies.horsies_workflow_version_waits \
+                "INSERT INTO perennial.perennial_workflow_version_waits \
                     (workflow_version_id, edge_kind, target_kind, target_id) \
                  SELECT $1, 2::smallint, 1::smallint, task_name_id \
-                 FROM horsies.horsies_task_names WHERE name = 'work.echo'",
+                 FROM perennial.perennial_task_names WHERE name = 'work.echo'",
                 &[&fx.parent_vid],
             )
             .await
@@ -172,7 +172,7 @@ impl NotKnownEnv {
             .db
             .client()
             .query_one(
-                "SELECT range_id, lower_id FROM horsies.horsies_partition_ranges \
+                "SELECT range_id, lower_id FROM perennial.perennial_partition_ranges \
                  WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
                 &[&retention_class_id, &id],
             )
@@ -184,8 +184,8 @@ impl NotKnownEnv {
             .db
             .client()
             .execute(
-                "UPDATE horsies.horsies_partition_ranges \
-                 SET state = 2, closed_at = horsies.horsies_now(), purged_at = horsies.horsies_now() \
+                "UPDATE perennial.perennial_partition_ranges \
+                 SET state = 2, closed_at = perennial.perennial_now(), purged_at = perennial.perennial_now() \
                  WHERE range_id = $1",
                 &[&range_id],
             )
@@ -194,7 +194,7 @@ impl NotKnownEnv {
         if retention_class_id == self.wf_other_rc_id {
             let lower_date = crate::core::history::periods::uuid_utc_date(lower_id).expect("date");
             let leaf = crate::core::history::ddl::runtime_names::period_leaf_name(
-                "horsies_workflow_runs",
+                "perennial_workflow_runs",
                 retention_class_id,
                 lower_date,
             )
@@ -202,7 +202,7 @@ impl NotKnownEnv {
             self.fx
                 .db
                 .client()
-                .batch_execute(&format!("DROP TABLE horsies.{} CASCADE;", leaf.as_str()))
+                .batch_execute(&format!("DROP TABLE perennial.{} CASCADE;", leaf.as_str()))
                 .await
                 .expect("drop purged workflow leaf table");
         }
@@ -608,7 +608,7 @@ async fn not_known_recorded_read_replays_after_target_is_purged() {
         .db
         .client()
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '61 seconds')",
             &[],
         )
         .await
@@ -660,10 +660,10 @@ async fn list_workflow(env: &NotKnownEnv, name: &str) {
         .db
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_workflow_version_waits \
+            "INSERT INTO perennial.perennial_workflow_version_waits \
                 (workflow_version_id, edge_kind, target_kind, target_id) \
              SELECT $1, 2::smallint, 2::smallint, workflow_id \
-             FROM horsies.horsies_workflows WHERE name = $2 \
+             FROM perennial.perennial_workflows WHERE name = $2 \
              ON CONFLICT DO NOTHING",
             &[&env.fx.parent_vid, &name],
         )
@@ -711,7 +711,7 @@ async fn assert_each_call_on_a_run_is_refused(refs: Refs, found_task: Option<&st
         .db
         .client()
         .query_one(
-            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&wf_id],
         )
         .await
@@ -723,7 +723,7 @@ async fn assert_each_call_on_a_run_is_refused(refs: Refs, found_task: Option<&st
         .db
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
             &[&task_id],
         )
         .await
@@ -878,7 +878,7 @@ async fn the_start_of_a_refused_child_tells_the_refusal_and_a_replay_tells_the_s
         .db
         .client()
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '61 seconds')",
             &[],
         )
         .await

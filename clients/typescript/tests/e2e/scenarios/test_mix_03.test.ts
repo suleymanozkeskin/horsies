@@ -4,7 +4,7 @@
 // The blocked-loop tests run their worker on Node: Node's Promise hooks mark the run at each continuation, so the
 // host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
-// (horsies/src/engine/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
+// (perennial/src/engine/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 // Not ported: their point is a shared_thread wake-up that cannot be interrupted, and the TypeScript client refuses
 // SHARED_THREAD workflow wake-ups (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`); this scenario stays listed, not ported.
 // - mix_03_a_cancel_of_the_root_waits_for_the_inline_step_of_the_thread_wake_up
@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -60,7 +60,7 @@ function expectedStopsEffects(dispatchId: string): Record<string, Set<string>> {
 
 async function dispatchAtTheQuote(
   url: string,
-  app: H.Horsies,
+  app: H.Perennial,
   dispatchId: string,
   options: { readonly holdSeal?: boolean } = {},
 ): Promise<{
@@ -89,7 +89,7 @@ async function dispatchAtTheQuote(
 }
 
 async function waitForApproval(
-  app: H.Horsies,
+  app: H.Perennial,
   order: invariants.AnyWorkflowRunRef,
 ): Promise<void> {
   await harness.waitUntil(
@@ -110,7 +110,7 @@ async function waitForApproval(
 }
 
 async function approve(
-  app: H.Horsies,
+  app: H.Perennial,
   order: H.DurableRunRef<OrderIn, Shipment, ApprovalExpiredType>,
   dispatchId: string,
 ): Promise<void> {
@@ -121,7 +121,7 @@ async function approve(
 }
 
 async function packRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   order: invariants.AnyWorkflowRunRef,
 ): Promise<{
   readonly graph: H.GraphRunRef<PackIn, Packed>;
@@ -153,7 +153,7 @@ async function packRuns(
 }
 
 async function checkCompletedDispatch(
-  app: H.Horsies,
+  app: H.Perennial,
   root: H.GraphRunRef<Dispatch, Report>,
   order: H.DurableRunRef<OrderIn, Shipment, ApprovalExpiredType>,
   dispatchId: string,
@@ -354,9 +354,9 @@ describe("MIX-03 dispatch across two seat kinds under stops", () => {
         assert.equal(attempts.length, 2, JSON.stringify(attempts));
         const lost = helpersM.endedAttempt(attempts, 0, "pack a");
 
-        assert.equal(lost.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(lost));
+        assert.equal(lost.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(lost));
 
-        if (lost.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+        if (lost.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
           assert.equal(lost.end.code, "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", JSON.stringify(lost));
         }
 
@@ -386,17 +386,17 @@ describe("MIX-03 dispatch across two seat kinds under stops", () => {
       const found = await runBlockedDispatchEvent(url, workers, "d-block");
       const culpritEnd = found.culpritFirstAttempt.end;
 
-      assert.equal(culpritEnd.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(found.culpritFirstAttempt));
+      assert.equal(culpritEnd.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(found.culpritFirstAttempt));
 
-      if (culpritEnd.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+      if (culpritEnd.kind === "ATTEMPT_ENDED_BY_ENGINE") {
         assert.equal(culpritEnd.code, "TASK_BLOCKED_EVENT_LOOP", JSON.stringify(culpritEnd));
       }
 
       const neighbourEnd = found.neighbourFirstAttempt.end;
 
-      assert.equal(neighbourEnd.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(found.neighbourFirstAttempt));
+      assert.equal(neighbourEnd.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(found.neighbourFirstAttempt));
 
-      if (neighbourEnd.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+      if (neighbourEnd.kind === "ATTEMPT_ENDED_BY_ENGINE") {
         assert.equal(neighbourEnd.code, "NEIGHBOUR_BLOCKED_LOOP", JSON.stringify(neighbourEnd));
       }
 
@@ -415,17 +415,17 @@ describe("MIX-03 dispatch across two seat kinds under stops", () => {
       const found = await runBlockedDispatchEvent(url, workers, "d-name");
       const culpritEnd = found.culpritFirstAttempt.end;
 
-      assert.equal(culpritEnd.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(found.culpritFirstAttempt));
+      assert.equal(culpritEnd.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(found.culpritFirstAttempt));
 
-      if (culpritEnd.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+      if (culpritEnd.kind === "ATTEMPT_ENDED_BY_ENGINE") {
         assert.equal(culpritEnd.code, "TASK_BLOCKED_EVENT_LOOP", JSON.stringify(culpritEnd));
       }
 
       const neighbourEnd = found.neighbourFirstAttempt.end;
 
-      assert.equal(neighbourEnd.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(found.neighbourFirstAttempt));
+      assert.equal(neighbourEnd.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(found.neighbourFirstAttempt));
 
-      if (neighbourEnd.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+      if (neighbourEnd.kind === "ATTEMPT_ENDED_BY_ENGINE") {
         assert.equal(neighbourEnd.code, "NEIGHBOUR_BLOCKED_LOOP", JSON.stringify(neighbourEnd));
       }
     });

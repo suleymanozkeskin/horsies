@@ -51,14 +51,14 @@ const FIRST_LOOK_AFTER: Duration = Duration::from_secs(1);
 static READ_RUN_STOP: TypedStatement = TypedStatement::new(
     "durable_inline_read_run_stop",
     "SELECT (EXISTS ( \
-                 SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
+                 SELECT 1 FROM perennial.perennial_workflow_run_inbox i \
                  WHERE i.workflow_run_id = r.id AND i.kind = 4 AND i.command IN (3, 5) \
                    AND i.ending_task_policy = 2) \
              OR coalesce(least(r.deadline, r.end_window_ends_at) \
-                             <= horsies.horsies_now(), false)) AS asks_to_stop, \
+                             <= perennial.perennial_now(), false)) AS asks_to_stop, \
             (EXTRACT(EPOCH FROM least(r.deadline, r.end_window_ends_at) \
-                 - horsies.horsies_now()) * 1000000)::int8 AS time_left_in_micros \
-     FROM horsies.horsies_workflow_runs r \
+                 - perennial.perennial_now()) * 1000000)::int8 AS time_left_in_micros \
+     FROM perennial.perennial_workflow_runs r \
      WHERE r.id = $1 AND r.retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );

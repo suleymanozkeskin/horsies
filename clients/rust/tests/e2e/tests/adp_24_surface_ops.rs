@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     BatchStartOutcome, ChangeWaitAnswer, Client, CommandOutcome, FeedPosition, KeyedBatchItemSent,
     KeyedBatchItemStarted, KeyedBatchSendOutcome, KeyedBatchStartOutcome, KeyedRerunOutcome, Once,
     Origin, PublishedWaitAnswer, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps,
@@ -12,18 +12,18 @@ use horsies::{
     WorkflowRunState,
     sets::{DurableRunEndReason, KeyedBatchSendReason, KeyedBatchStartReason, TaskRunEndReason},
 };
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, check_task_origin};
-use horsies_e2e::ledger;
-use horsies_e2e::obs_ver_helpers::{quarantine_of, wait_quarantined, wait_suspended_in};
-use horsies_e2e::programs::fault_on_signal;
-use horsies_e2e::programs::surface_ops::{
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, check_task_origin};
+use perennial_e2e::ledger;
+use perennial_e2e::obs_ver_helpers::{quarantine_of, wait_quarantined, wait_suspended_in};
+use perennial_e2e::programs::fault_on_signal;
+use perennial_e2e::programs::surface_ops::{
     self as program, AdminInput, AdminOut, CommandIn, CommandReport, Done, FlowInput, FlowOut,
     GoPayload, Label, OriginOut, PUB, Versioned,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const BOUND: Duration = Duration::from_secs(90);
@@ -31,10 +31,10 @@ const APPEARS: Duration = Duration::from_millis(250);
 
 async fn task_done<E>(
     app: &Client,
-    run: &horsies::TaskRunRef<Label, Done, E>,
+    run: &perennial::TaskRunRef<Label, Done, E>,
 ) -> Result<Done, WaitError<E, TaskRunEndReason>>
 where
-    E: horsies::HorsiesError + serde::de::DeserializeOwned + 'static,
+    E: perennial::PerennialError + serde::de::DeserializeOwned + 'static,
 {
     match app.wait(run, BOUND).await {
         Ok(WaitAnswer::Completed(done)) => Ok(done),
@@ -45,9 +45,9 @@ where
     }
 }
 
-async fn expect_done<E>(app: &Client, run: &horsies::TaskRunRef<Label, Done, E>, label: &str)
+async fn expect_done<E>(app: &Client, run: &perennial::TaskRunRef<Label, Done, E>, label: &str)
 where
-    E: horsies::HorsiesError + serde::de::DeserializeOwned + std::fmt::Debug + 'static,
+    E: perennial::PerennialError + serde::de::DeserializeOwned + std::fmt::Debug + 'static,
 {
     match task_done(app, run).await {
         Ok(Done { label: got }) => assert_eq!(got, label),
@@ -137,7 +137,7 @@ async fn adp_24_batches_keyed_reruns_feed_position_and_registered_workflow() {
         .ops()
         .list_runs(
             RunFilter::open_task_runs(),
-            horsies::PageRequest::first(100),
+            perennial::PageRequest::first(100),
         )
         .await
         .unwrap_or_else(|reason| panic!("list task runs: {reason}"));
@@ -605,7 +605,7 @@ async fn adp_24_caller_change_and_published_waits() {
         "the bad run returned from wait while quarantined"
     );
     match app.wait_change_after(&bad, &watched_token, BOUND).await {
-        Err(horsies::sets::TokenChangeWaitReason::TokenOfAnotherRun(_)) => {}
+        Err(perennial::sets::TokenChangeWaitReason::TokenOfAnotherRun(_)) => {}
         other => panic!("wait_change_after token of another run: {other:?}"),
     }
     let published_one = match app.wait_published(watched, PUB, BOUND).await {
@@ -634,7 +634,7 @@ async fn adp_24_caller_change_and_published_waits() {
         )
         .await
     {
-        horsies::SignalOutcome::Signaled(_) => {}
+        perennial::SignalOutcome::Signaled(_) => {}
         other => panic!("signal watch: {other:?}"),
     }
     let published_two = match app
@@ -697,7 +697,7 @@ async fn adp_24_caller_change_and_published_waits() {
         .wait_published_after(&task_run, PUB, &published_two.token, BOUND)
         .await
     {
-        Err(horsies::sets::TokenPublishedWaitReason::TokenOfAnotherRun(_)) => {}
+        Err(perennial::sets::TokenPublishedWaitReason::TokenOfAnotherRun(_)) => {}
         other => panic!("wait_published cross token: {other:?}"),
     }
     expect_done(&app, &task_run, "pub-task").await;
@@ -843,7 +843,7 @@ async fn adp_24_durable_context_calls_and_task_body_commands() {
             // guarantee: R42p
             assert_eq!(
                 failure.code,
-                horsies::sets::WorkflowRunEndFailure::FailedByRun,
+                perennial::sets::WorkflowRunEndFailure::FailedByRun,
                 "{failure:?}"
             );
         }
@@ -930,7 +930,7 @@ async fn adp_24_durable_context_calls_and_task_body_commands() {
         )
         .await
     {
-        horsies::SignalOutcome::Signaled(_) => {}
+        perennial::SignalOutcome::Signaled(_) => {}
         other => panic!("signal admin move: {other:?}"),
     }
     match wait_for_end(&app, &admin_move_ref, BOUND).await {
@@ -1014,7 +1014,7 @@ async fn adp_24_durable_context_calls_and_task_body_commands() {
         )
         .await
     {
-        horsies::SignalOutcome::Signaled(_) => {}
+        perennial::SignalOutcome::Signaled(_) => {}
         other => panic!("signal moved run: {other:?}"),
     }
     match wait_for_end(&app, &moved_ref, BOUND).await {
@@ -1050,11 +1050,11 @@ async fn adp_24_durable_context_calls_and_task_body_commands() {
         "fail quarantined run: {failed_quarantined:?}"
     );
     let _ = wait_for_end(&app, &quarantine_run, BOUND).await;
-    horsies_e2e::invariants::check_workflow_not_completed(
+    perennial_e2e::invariants::check_workflow_not_completed(
         &app,
         &quarantine_run,
-        horsies::RunEndKind::Failed,
-        horsies::ReasonCode::FailedByOperator,
+        perennial::RunEndKind::Failed,
+        perennial::ReasonCode::FailedByOperator,
     )
     .await;
 
@@ -1127,7 +1127,7 @@ async fn quarantine_round(app: &Client, label: &str) -> QuarantineRound {
     };
     let ((change, returned_at), signaled) = tokio::join!(waiting, failing);
     assert!(
-        matches!(&signaled, horsies::SignalOutcome::Signaled(_)),
+        matches!(&signaled, perennial::SignalOutcome::Signaled(_)),
         "{label}: {signaled:?}"
     );
     // guarantee: R47p
@@ -1142,7 +1142,7 @@ async fn quarantine_round(app: &Client, label: &str) -> QuarantineRound {
     let quarantined_at = invariants::history(app, &run)
         .await
         .iter()
-        .find(|row| matches!(row.event, horsies::WorkflowRunEvent::Quarantined { .. }))
+        .find(|row| matches!(row.event, perennial::WorkflowRunEvent::Quarantined { .. }))
         .unwrap_or_else(|| panic!("{label}: no quarantine event"))
         .at;
     let still_open = app.wait(&run, APPEARS).await;

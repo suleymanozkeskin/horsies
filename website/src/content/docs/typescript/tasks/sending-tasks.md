@@ -14,7 +14,7 @@ A send writes one task run, or one batch of runs, to the database. Every send ca
 `tasks.ts` defines two tasks. `single_flight` has a run limit of one open run, with `whenFull: "REFUSE"`.
 
 ```ts title="tasks.ts"
-import { defineTask, Definitions, Duration, h, implement, ok, Retention, RunLimit, type TaskResult } from "horsies";
+import { defineTask, Definitions, Duration, h, implement, ok, Retention, RunLimit, type TaskResult } from "perennial-engine";
 
 const ONE_AT_A_TIME = RunLimit("one_at_a_time", { initialMaxOpen: 1, whenFull: "REFUSE" });
 
@@ -47,22 +47,22 @@ export const singleFlightBody = implement(singleFlight, async (_attempt, input):
 export const definitions = Definitions({ tasks: [echoBody, singleFlightBody] });
 ```
 
-`app.ts` is the app of the worker, as in [Defining Tasks](/horsies/typescript/tasks/defining-tasks/):
+`app.ts` is the app of the worker, as in [Defining Tasks](/perennial/typescript/tasks/defining-tasks/):
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
 export { definitions };
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: { name: "docs-worker", sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) } },
 });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 export const app = created.value;
@@ -71,14 +71,14 @@ export const app = created.value;
 `producer.ts` sends with a repair, a delay and a start bound, a key, a batch and a run limit.
 
 ```ts title="producer.ts"
-import { FirstAttempt, Duration, Horsies, Once } from "horsies";
+import { FirstAttempt, Duration, Perennial, Once } from "perennial-engine";
 
 import { definitions, echo, singleFlight } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 const app = created.value;
@@ -187,9 +187,9 @@ try {
 ```
 
 ```bash
-export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/horsies
-horsies check app.ts
-horsies worker app.ts
+export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/perennial
+perennial check app.ts
+perennial worker app.ts
 bun producer.ts
 ```
 
@@ -223,7 +223,7 @@ limit: second run refused by one_at_a_time, maxOpen 1
 | `app.sendBatch(task, items)` | 1 to 1,000 runs in one transaction | Each item is `{ input, ...options }`. No key. |
 | `app.sendBatchKeyed(task, items)` | 1 to 1,000 runs in one transaction | Each item has a `key`. |
 
-The input is checked against the type of the task at compile time. horsies checks it again against the schema at run time.
+The input is checked against the type of the task at compile time. Perennial checks it again against the schema at run time.
 
 Each call takes these options. Each item of a batch takes the same options.
 
@@ -235,7 +235,7 @@ Each call takes these options. Each item of a batch takes the same options.
 | `retention` | A `Retention` for this run. Absent: the call carries none and the core uses the retention class of the registered task definition. |
 | `queue` | A `Queue` that replaces the queue of the task for this run. |
 
-A call keeps repeating a lost write, always with the same run id, for the `giveUpAfter` time of `Horsies.create` (default 5 seconds). Then it gives `NOT_SENT` or `MAYBE_SENT`.
+A call keeps repeating a lost write, always with the same run id, for the `giveUpAfter` time of `Perennial.create` (default 5 seconds). Then it gives `NOT_SENT` or `MAYBE_SENT`.
 
 ## The Outcomes
 
@@ -254,7 +254,7 @@ Switch on `kind`. End the switch with `satisfies never`, so that the type checke
 
 ## Sends That Are Refused
 
-A send is refused with `NOT_SENT` when the deployment cannot take it. A deploy reason has `retry` `AFTER_DEPLOYMENT_CHANGE`. For example, `RETENTION_CLASS_NOT_REGISTERED` says that no worker has registered the retention of the task, and `TASK_NOT_REGISTERED` says that no worker has registered the task. Start a worker with the definitions, then send again. An input that does not fit its schema gives `INVALID_CALL` with the code `INPUT_REFUSED`, before any write. See [Wire Types](/horsies/typescript/tasks/wire-types/).
+A send is refused with `NOT_SENT` when the deployment cannot take it. A deploy reason has `retry` `AFTER_DEPLOYMENT_CHANGE`. For example, `RETENTION_CLASS_NOT_REGISTERED` says that no worker has registered the retention of the task, and `TASK_NOT_REGISTERED` says that no worker has registered the task. Start a worker with the definitions, then send again. An input that does not fit its schema gives `INVALID_CALL` with the code `INPUT_REFUSED`, before any write. See [Wire Types](/perennial/typescript/tasks/wire-types/).
 
 A batch commits every item or none. These reasons of a refused batch name the item (`item`, from 0) that stopped it:
 
@@ -288,6 +288,6 @@ Never answer `MAYBE_SENT` by sending again with no key. That can write the run t
 
 ## Next Steps
 
-- [Retrieving Results](/horsies/typescript/tasks/retrieving-results/)
-- [Errors Reference](/horsies/typescript/tasks/errors/)
-- [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/)
+- [Retrieving Results](/perennial/typescript/tasks/retrieving-results/)
+- [Errors Reference](/perennial/typescript/tasks/errors/)
+- [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/)

@@ -1,7 +1,7 @@
 // Scenario WRK-01: one CMP-01 batch program served by every TypeScript worker entry, with interpreter options, on
 // every seat kind.
 //
-// The TypeScript client is async-only: it has the CLI entry (`horsies worker <module>`) and the user-program entry
+// The TypeScript client is async-only: it has the CLI entry (`perennial worker <module>`) and the user-program entry
 // (`app.serve()`, `scenario_serve.ts`); it has no blocking entry (`serve_blocking`). Its shared_thread mode is listed,
 // not ported: it needs blocking entries and SHARED_THREAD workflow wake-ups, which the TypeScript client refuses. Its
 // entries pass runtime flags (`--no-warnings`, `--no-deprecation`), which every task body sees in `process.execArgv`
@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -113,7 +113,7 @@ function expectedBodyStarts(batch: Batch): readonly invariants.ExpectedBodyStart
 }
 
 async function orderRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   root: H.GraphRunRef<Batch, BatchReport>,
 ): Promise<Map<string, H.DurableRunRef<OrderIn, Shipment, OrderError>>> {

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry,
+use perennial::{
+    Attempt, AttemptStop, Execution, PROCESS_LOSS_CODES, PerennialError, Queue, Retention, Retry,
     StopCause, StopRequestAnswer, Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -11,13 +11,13 @@ use super::domain::{ExportReceipt, ExportRequest};
 
 pub const EXPORT_QUEUE: Queue = Queue::new("crm.exports", 60);
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum ExportError {
-    #[horsies(code = "STORAGE_UNAVAILABLE")]
+    #[perennial(code = "STORAGE_UNAVAILABLE")]
     StorageUnavailable { message: String },
-    #[horsies(code = "IO_FAILURE")]
+    #[perennial(code = "IO_FAILURE")]
     IoFailure { message: String },
-    #[horsies(code = "STOPPED_AFTER_CLEANUP")]
+    #[perennial(code = "STOPPED_AFTER_CLEANUP")]
     StoppedAfterCleanup { cause: String },
 }
 
@@ -45,7 +45,7 @@ fn stop_cause_label(cause: StopCause) -> &'static str {
 
 pub struct ExportCrmData;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ExportCrmData {
     const NAME: &'static str = "crm.export_data";
     type Input = ExportRequest;

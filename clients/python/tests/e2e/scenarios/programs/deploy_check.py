@@ -10,8 +10,8 @@
 - another service: version 2 of `permit_review` that declares the signal `Verdict` with no match key
   (`other_service_definitions`). It has no worker and no app module.
 
-`app` is the app of the build that `HORSIES_E2E_OBS02_BUILD` names, on the database `HORSIES_E2E_OBS02_URL`: the module
-that `horsies check <locator> --live` loads, and the worker app of build 3 (`horsies worker <locator>`). A URL that the
+`app` is the app of the build that `PERENNIAL_E2E_OBS02_BUILD` names, on the database `PERENNIAL_E2E_OBS02_URL`: the module
+that `perennial check <locator> --live` loads, and the worker app of build 3 (`perennial worker <locator>`). A URL that the
 configuration refuses makes the module raise, as an app module of a user does.
 """
 
@@ -23,7 +23,7 @@ from datetime import timedelta
 from collections.abc import Callable
 from typing import Any, Final, Never, Protocol
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -40,8 +40,8 @@ from tests.e2e.scenarios.programs.common import (
 )
 from tests import environment
 
-BUILD_VARIABLE: Final = 'HORSIES_E2E_OBS02_BUILD'
-URL_VARIABLE: Final = 'HORSIES_E2E_OBS02_URL'
+BUILD_VARIABLE: Final = 'PERENNIAL_E2E_OBS02_BUILD'
+URL_VARIABLE: Final = 'PERENNIAL_E2E_OBS02_URL'
 PERMIT_BUILD: Final = 1
 NOTICE_BUILD: Final = 2
 SHARED_WORKER_BUILD: Final = 3
@@ -53,15 +53,15 @@ VERDICT_SIGNAL: Final = 'obs02_verdict'
 SHARED_SEATS: Final = 6
 
 
-@horsies.signal(VERDICT_SIGNAL, buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal(VERDICT_SIGNAL, buffer_limit=2, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class Verdict(horsies.Signal):
+class Verdict(perennial.Signal):
     officer: str
 
 
-@horsies.signal(VERDICT_SIGNAL, buffer_limit=2)
+@perennial.signal(VERDICT_SIGNAL, buffer_limit=2)
 @dataclass(frozen=True)
-class VerdictWithNoKey(horsies.Signal):
+class VerdictWithNoKey(perennial.Signal):
     """The signal as another service declares it: the same name, and no match key."""
 
     officer: str
@@ -92,8 +92,8 @@ class FileIn:
 @dataclass(frozen=True)
 class Program:
     build: int
-    definitions: horsies.Definitions
-    permit_review: horsies.DurableFunction[Permit, Filed, Any] | None
+    definitions: perennial.Definitions
+    permit_review: perennial.DurableFunction[Permit, Filed, Any] | None
     isolated_report: Any | None
     lookup: Any | None
     file_permit: Any | None
@@ -107,34 +107,34 @@ class _OfPermit(Protocol):
 
 
 def _task[In: _OfPermit, T](
-    name: str, effect: str, input_type: type[In], output_type: type[T], result_of: Callable[[In], T], execution: horsies.Execution
-) -> horsies.Task[In, T, Never]:
-    async def body(attempt: horsies.AsyncAttempt, value: In) -> horsies.TaskResult[T]:
+    name: str, effect: str, input_type: type[In], output_type: type[T], result_of: Callable[[In], T], execution: perennial.Execution
+) -> perennial.Task[In, T, Never]:
+    async def body(attempt: perennial.AsyncAttempt, value: In) -> perennial.TaskResult[T]:
         await ledger.record_start_async(effect, value.permit_id, facts_of(attempt))
         await ledger.apply_effect_async(effect, value.permit_id, facts_of(attempt))
-        return horsies.Ok(result_of(value))
+        return perennial.Ok(result_of(value))
 
-    body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': input_type, 'return': horsies.TaskResult[output_type]}
-    return horsies.task(name, execution=execution, timeout=BODY_TIMEOUT)(body)
+    body.__annotations__ = {'attempt': perennial.AsyncAttempt, 'value': input_type, 'return': perennial.TaskResult[output_type]}
+    return perennial.task(name, execution=execution, timeout=BODY_TIMEOUT)(body)
 
 
 @functools.cache
 def program(build: int) -> Program:
     assert build in (PERMIT_BUILD, NOTICE_BUILD, SHARED_WORKER_BUILD), build
-    shared = horsies.Execution.SHARED
+    shared = perennial.Execution.SHARED
     if build == NOTICE_BUILD:
         note = _task('obs02_note', 'note', Permit, Stamped, lambda v: Stamped(permit_id=v.permit_id), shared)
 
-        @horsies.durable_function('obs02_notice_board', version=1, execution=shared, deadline=WORKFLOW_DEADLINE)
-        async def notice_board(ctx: horsies.AsyncWorkflowContext, value: Permit) -> horsies.WorkflowResult[Stamped]:
+        @perennial.durable_function('obs02_notice_board', version=1, execution=shared, deadline=WORKFLOW_DEADLINE)
+        async def notice_board(ctx: perennial.AsyncWorkflowContext, value: Permit) -> perennial.WorkflowResult[Stamped]:
             match await ctx.run_step(note, value):
-                case horsies.Completed(done):
-                    return horsies.Ok(done)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(done):
+                    return perennial.Ok(done)
+                case perennial.NotCompleted() as failure:
                     return failure
 
         return Program(
-            build=build, definitions=horsies.Definitions(tasks=(note,), workflows=(notice_board,)), permit_review=None,
+            build=build, definitions=perennial.Definitions(tasks=(note,), workflows=(notice_board,)), permit_review=None,
             isolated_report=None, lookup=None, file_permit=None,
         )
     lookup = _task('obs02_lookup', 'lookup', Permit, Stamped, lambda v: Stamped(permit_id=v.permit_id), shared)
@@ -143,59 +143,59 @@ def program(build: int) -> Program:
     )
     isolated_report = _task(
         'obs02_isolated_report', 'report', Permit, Stamped, lambda v: Stamped(permit_id=v.permit_id),
-        horsies.Execution.ISOLATED,
+        perennial.Execution.ISOLATED,
     )
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         PERMIT_WORKFLOW, version=1, execution=shared, deadline=WORKFLOW_DEADLINE, signals=(Verdict,)
     )
-    async def permit_review(ctx: horsies.AsyncWorkflowContext, value: Permit) -> horsies.WorkflowResult[Filed]:
+    async def permit_review(ctx: perennial.AsyncWorkflowContext, value: Permit) -> perennial.WorkflowResult[Filed]:
         match await ctx.run_step(lookup, value):
-            case horsies.NotCompleted() as failure:
+            case perennial.NotCompleted() as failure:
                 return failure
-            case horsies.Completed():
+            case perennial.Completed():
                 pass
         match await ctx.wait(Verdict.arrival(match_key=value.permit_id), until=VERDICT_WINDOW):
-            case horsies.SignalReceived(payload=Verdict(officer=officer)):
+            case perennial.SignalReceived(payload=Verdict(officer=officer)):
                 pass
-            case horsies.TimeReached():
+            case perennial.TimeReached():
                 raise RuntimeError(f'permit {value.permit_id}: no verdict within the window')
         match await ctx.run_step(file_permit, FileIn(permit_id=value.permit_id, officer=officer)):
-            case horsies.Completed(filed):
-                return horsies.Ok(filed)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(filed):
+                return perennial.Ok(filed)
+            case perennial.NotCompleted() as failure:
                 return failure
 
     tasks = (lookup, file_permit, isolated_report) if build == PERMIT_BUILD else (lookup, file_permit)
-    definitions = horsies.Definitions(tasks=tasks, workflows=(permit_review,))
+    definitions = perennial.Definitions(tasks=tasks, workflows=(permit_review,))
     return Program(
         build=build, definitions=definitions, permit_review=permit_review,
         isolated_report=isolated_report if build == PERMIT_BUILD else None, lookup=lookup, file_permit=file_permit,
     )
 
 
-def other_service_definitions() -> horsies.Definitions:
+def other_service_definitions() -> perennial.Definitions:
     """The definitions of a service that declares the verdict signal with another match key rule."""
 
-    @horsies.durable_function(
-        PERMIT_WORKFLOW, version=2, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE, signals=(VerdictWithNoKey,)
+    @perennial.durable_function(
+        PERMIT_WORKFLOW, version=2, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE, signals=(VerdictWithNoKey,)
     )
-    async def permit_review(ctx: horsies.AsyncWorkflowContext, value: Permit) -> horsies.WorkflowResult[Filed]:
+    async def permit_review(ctx: perennial.AsyncWorkflowContext, value: Permit) -> perennial.WorkflowResult[Filed]:
         match await ctx.wait(VerdictWithNoKey.arrival(), until=VERDICT_WINDOW):
-            case horsies.SignalReceived(payload=VerdictWithNoKey(officer=officer)):
-                return horsies.Ok(Filed(permit_id=value.permit_id, officer=officer))
-            case horsies.TimeReached():
+            case perennial.SignalReceived(payload=VerdictWithNoKey(officer=officer)):
+                return perennial.Ok(Filed(permit_id=value.permit_id, officer=officer))
+            case perennial.TimeReached():
                 raise RuntimeError(f'permit {value.permit_id}: no verdict within the window')
 
-    return horsies.Definitions(workflows=(permit_review,))
+    return perennial.Definitions(workflows=(permit_review,))
 
 
-def shared_async_worker(name: str) -> horsies.Worker:
+def shared_async_worker(name: str) -> perennial.Worker:
     """A worker with shared async children only: it serves no isolated route."""
-    return horsies.Worker(
+    return perennial.Worker(
         name,
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=SHARED_SEATS, max_drain_time=MAX_DRAIN_TIME),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=SHARED_SEATS, max_drain_time=MAX_DRAIN_TIME),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -204,29 +204,29 @@ def shared_async_worker(name: str) -> horsies.Worker:
     )
 
 
-def _app() -> horsies.AsyncHorsies:
+def _app() -> perennial.AsyncPerennial:
     build = int(environment.required_variable(BUILD_VARIABLE))
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         program(build).definitions,
-        database=horsies.Database(url=environment.required_variable(URL_VARIABLE)),
+        database=perennial.Database(url=environment.required_variable(URL_VARIABLE)),
         worker=shared_async_worker('obs02') if build == SHARED_WORKER_BUILD else None,
     )
     match created:
-        case horsies.Ok(app):
+        case perennial.Ok(app):
             return app
-        case horsies.Err(horsies.InvalidConfig() as invalid):
+        case perennial.Err(perennial.InvalidConfig() as invalid):
             causes = '; '.join(f'{problem.code.value} {problem.subject.text}: {problem.detail}' for problem in invalid.problems)
             raise RuntimeError(f'the app of OBS-02 is refused: {causes}')
 
 
-def _registrar_app() -> horsies.AsyncHorsies:
+def _registrar_app() -> perennial.AsyncPerennial:
     """The worker app of build 1 with an isolated child: it registers `isolated_report` (a task that no worker has
     registered cannot be sent), and the scenario stops it at once."""
     worker = mixed_worker('obs02-registrar', isolated=1, shared_seats=SHARED_SEATS)
     return worker_app(program(PERMIT_BUILD).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app`: the app of the build that the environment names; `registrar_app`: the registrar worker app."""
     if name == 'app':
         return _app()

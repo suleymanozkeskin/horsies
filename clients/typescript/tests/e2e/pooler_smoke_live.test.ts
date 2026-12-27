@@ -1,5 +1,5 @@
 // Live-worker PgBouncer transaction-mode tests for TypeScript (`pooler-support/smoke`).
-// Requires HORSIES_TEST_DATABASE_URL_TRANSACTION; runs a task and a graph through PgBouncer with
+// Requires PERENNIAL_TEST_DATABASE_URL_TRANSACTION; runs a task and a graph through PgBouncer with
 // direct `poolerSessionUrl` matching Python's `test_pgbouncer_smoke`, and starts workers whose LISTEN goes through
 // PgBouncer, which must refuse their start.
 
@@ -13,7 +13,7 @@ import {
   AllOf,
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   Retry,
   defineGraph,
@@ -21,13 +21,13 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { WORKER_BOOT_BOUND, WORKER_BOOT_BOUND_MS, whenRangeOpen } from "./scenarios/harness.ts";
 import { ofKind } from "./scenarios/helpers_o.ts";
 
-const POOLER_VAR = "HORSIES_TEST_DATABASE_URL_TRANSACTION";
+const POOLER_VAR = "PERENNIAL_TEST_DATABASE_URL_TRANSACTION";
 const TEST_TIMEOUT_MS = 120_000;
 
 const NUM_INPUT = h.object({ n: h.int() });
@@ -77,7 +77,7 @@ function poolerUrlFor(basePoolerUrl: string, dbUrl: string): string {
 
 function poolerWorkerScript(): string {
   return [
-    `import { AllOf, Definitions, Duration, Horsies, Retention, Retry, defineGraph, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { AllOf, Definitions, Duration, Perennial, Retention, Retry, defineGraph, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const numInput = h.object({ n: h.int() });`,
     `const doubleTask = defineTask({ name: "ts_pooler_double", input: numInput, output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) });`,
     `const doubleGraph = defineGraph({ name: "ts_pooler_double_graph", version: 1, input: numInput, output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(2), retention: Retention.days(1) });`,
@@ -85,12 +85,12 @@ function poolerWorkerScript(): string {
     `  tasks: [implement(doubleTask, async (_a, input) => ok(input.n * 2))],`,
     `  workflows: [implement(doubleGraph, { checkInputs: [{ n: 1 }], build: (g, input) => { const node = g.task("d", doubleTask, { n: input.n }); return g.end({ output: node, completesWhen: AllOf([node]) }); } })],`,
     `});`,
-    `const appUrl = process.env.HORSIES_POOLER_APP_DATABASE_URL;`,
-    `const appSessionUrl = process.env.HORSIES_POOLER_APP_SESSION_URL;`,
+    `const appUrl = process.env.PERENNIAL_POOLER_APP_DATABASE_URL;`,
+    `const appSessionUrl = process.env.PERENNIAL_POOLER_APP_SESSION_URL;`,
     `const relayWake = appSessionUrl === undefined ? { kind: "LISTEN_ON_DATABASE_URL" } : { kind: "LISTEN_ON_SESSION_URL", url: appSessionUrl };`,
-    `const sessionUrl = process.env.HORSIES_POOLER_SESSION_URL;`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "", ...(sessionUrl === undefined ? {} : { poolerSessionUrl: sessionUrl }) },`,
+    `const sessionUrl = process.env.PERENNIAL_POOLER_SESSION_URL;`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "", ...(sessionUrl === undefined ? {} : { poolerSessionUrl: sessionUrl }) },`,
     `  ...(appUrl === undefined ? {} : { appDatabases: [{ name: "pooler_app", url: appUrl, relayWake }] }),`,
     `  worker: {`,
     `    name: "ts-pooler-smoke-worker",`,
@@ -147,7 +147,7 @@ async function startOfAWorker(scriptPath: string, databaseUrl: string, env: Reco
 
 describe("TypeScript PgBouncer transaction-mode smoke", () => {
   // The pooler accepts a LISTEN and drops it at the end of its transaction, so no notice arrives. The worker finds that at
-  // its start and exits: for its own LISTEN on the horsies database, and for the LISTEN of the relay of an app database.
+  // its start and exits: for its own LISTEN on the Perennial database, and for the LISTEN of the relay of an app database.
   // The same relay with a direct session URL of the app database serves.
   test("a worker whose LISTEN goes through a transaction pooler refuses its start", async () => {
     const basePoolerUrl = process.env[POOLER_VAR];
@@ -156,7 +156,7 @@ describe("TypeScript PgBouncer transaction-mode smoke", () => {
       assert.fail(`${POOLER_VAR} is not set`);
     }
 
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-pooler-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-pooler-"));
 
     try {
       const scriptPath = path.join(directory, "pooler_worker.ts");
@@ -167,8 +167,8 @@ describe("TypeScript PgBouncer transaction-mode smoke", () => {
         // `create` refuses the same text for both URLs, so the session URL names another application: it still goes through
         // the pooler, and only the start of the worker can find that.
         const sessionUrl = new URL(throughPooler);
-        sessionUrl.searchParams.set("application_name", "horsies_listen");
-        const ownListen = await startOfAWorker(scriptPath, throughPooler, { HORSIES_POOLER_SESSION_URL: sessionUrl.toString() });
+        sessionUrl.searchParams.set("application_name", "perennial_listen");
+        const ownListen = await startOfAWorker(scriptPath, throughPooler, { PERENNIAL_POOLER_SESSION_URL: sessionUrl.toString() });
 
         // guarantee: O20p
         assert.equal(ownListen.decided, 3, `a worker that listens through the pooler: ${JSON.stringify(ownListen)}`);
@@ -177,7 +177,7 @@ describe("TypeScript PgBouncer transaction-mode smoke", () => {
 
         await withTempDatabase("pooler_listen_app", async (appUrl) => {
           const appThroughPooler = poolerUrlFor(basePoolerUrl, appUrl);
-          const relayListen = await startOfAWorker(scriptPath, dbUrl, { HORSIES_POOLER_APP_DATABASE_URL: appThroughPooler });
+          const relayListen = await startOfAWorker(scriptPath, dbUrl, { PERENNIAL_POOLER_APP_DATABASE_URL: appThroughPooler });
 
           // guarantee: O20p
           assert.equal(relayListen.decided, 3, `a relay that listens through the pooler: ${JSON.stringify(relayListen)}`);
@@ -185,11 +185,11 @@ describe("TypeScript PgBouncer transaction-mode smoke", () => {
           assert.ok(relayListen.stderr.includes("worker refused [APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED]"), relayListen.stderr);
 
           const direct = spawnWorker([scriptPath], dbUrl, {
-            HORSIES_POOLER_APP_DATABASE_URL: appThroughPooler,
-            HORSIES_POOLER_APP_SESSION_URL: appUrl,
+            PERENNIAL_POOLER_APP_DATABASE_URL: appThroughPooler,
+            PERENNIAL_POOLER_APP_SESSION_URL: appUrl,
           });
 
-          const created = Horsies.create(DEFS, { database: { url: dbUrl } });
+          const created = Perennial.create(DEFS, { database: { url: dbUrl } });
 
           assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -227,7 +227,7 @@ describe("TypeScript PgBouncer transaction-mode smoke", () => {
       assert.fail(`${POOLER_VAR} is not set`);
     }
 
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-pooler-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-pooler-"));
 
     try {
       await withTempDatabase("pooler_smoke", async (dbUrl) => {
@@ -237,10 +237,10 @@ describe("TypeScript PgBouncer transaction-mode smoke", () => {
         writeFileSync(scriptPath, poolerWorkerScript(), "utf8");
 
         const worker = spawnWorker([scriptPath], throughPooler, {
-          HORSIES_POOLER_SESSION_URL: dbUrl,
+          PERENNIAL_POOLER_SESSION_URL: dbUrl,
         });
 
-        const created = Horsies.create(DEFS, {
+        const created = Perennial.create(DEFS, {
           database: { url: throughPooler, poolerSessionUrl: dbUrl },
         });
 

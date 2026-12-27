@@ -121,8 +121,8 @@ use crate::worker_manifest::{
 };
 use crate::workflow_engine::wake_up::WakeUpPolicy;
 
-/// The process name of a worker in `horsies_workers`.
-pub(super) const WORKER_PROCESS_NAME: &str = "horsies-worker";
+/// The process name of a worker in `perennial_workers`.
+pub(super) const WORKER_PROCESS_NAME: &str = "perennial-worker";
 
 /// The longest the stop of the spawner waits for the exits of its
 /// children, after their pools stopped.
@@ -1092,7 +1092,7 @@ async fn start_relays_and_notices(
 /// Whether the worker starts with the app database of `check`. An app database
 /// that could not be read does not stop the start. Pure.
 ///
-/// Errors: [`WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase`],
+/// Errors: [`WorkerStartRefused::SeparateAppDatabaseIsEngineDatabase`],
 /// [`WorkerStartRefused::AppOutboxOfAnotherInstallation`].
 fn accept_app_database(check: &AppDatabaseInstallationCheck) -> Result<(), WorkerStartRefused> {
     let database = check.database.clone();
@@ -1101,7 +1101,7 @@ fn accept_app_database(check: &AppDatabaseInstallationCheck) -> Result<(), Worke
         | AppDatabaseInstallationOutcome::NotRecorded
         | AppDatabaseInstallationOutcome::Unreachable { .. } => Ok(()),
         AppDatabaseInstallationOutcome::Same { installation_id } => {
-            Err(WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase {
+            Err(WorkerStartRefused::SeparateAppDatabaseIsEngineDatabase {
                 database,
                 installation_id: *installation_id,
             })

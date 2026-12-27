@@ -2,61 +2,61 @@
 -- mechanisms of of that the two-session demonstrations and the new cases
 -- (amendments_v57.sql) run. Run after and v57_setup.sql. Each function is one transaction when it
 -- is called alone (psql autocommit); p_hold keeps the transaction open that many seconds after its writes, before its
--- commit. Every time read is horsies_now or horsies_clock_timestamp. Names start with z57_. A function that shows
+-- commit. Every time read is perennial_now or perennial_clock_timestamp. Names start with z57_. A function that shows
 -- a rejected form says so in its name or in a parameter (p_old_form). Every writer of a feed fact also writes its
--- group row into horsies_feed_pending in the same transaction (z57_feed1: one event per group here).
+-- group row into perennial_feed_pending in the same transaction (z57_feed1: one event per group here).
 
 -- Registries of the cases: the reserved end request name of the durable workflow only, a user signal of each
 -- workflow, a published value name of task 1 and of the durable workflow, two run limits of max_open 1 (1
 -- REFUSE, 2 WAIT) with one task name each, a newer version 3 of the durable workflow, a durable workflow 3
 -- whose version 4 names the REFUSE limit (one key), and two schedule names.
 CREATE FUNCTION z57_registry() RETURNS void LANGUAGE sql AS $$
-INSERT INTO horsies_signal_names (signal_name_id, workflow_id, buffer_limit, match_key_rule, name) VALUES
-    (1, 2, 1, 1, 'horsies.end_request'), (3, 2, 10, 1, 'go'), (4, 1, 10, 1, 'go')
+INSERT INTO perennial_signal_names (signal_name_id, workflow_id, buffer_limit, match_key_rule, name) VALUES
+    (1, 2, 1, 1, 'perennial.end_request'), (3, 2, 10, 1, 'go'), (4, 1, 10, 1, 'go')
 ON CONFLICT DO NOTHING;
-INSERT INTO horsies_value_names (value_name_id, workflow_id, task_name_id, owner_kind, name) VALUES
+INSERT INTO perennial_value_names (value_name_id, workflow_id, task_name_id, owner_kind, name) VALUES
     (1, NULL, 1, 1, 'progress'), (2, 2, NULL, 2, 'progress') ON CONFLICT DO NOTHING;
-INSERT INTO horsies_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope, initial_max_open) VALUES
+INSERT INTO perennial_run_limits (run_limit_id, max_open, place_reuse_after, when_full, name, key_field, scope, initial_max_open) VALUES
     (1, 1, NULL, 2, 'refuse.one', 'tenant', 2, 1), (2, 1, NULL, 1, 'wait.one', 'tenant', 2, 1) ON CONFLICT DO NOTHING;
-INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
+INSERT INTO perennial_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind, execution_mode,
     run_limit_scope, name, retention_class_id)
 VALUES (4, 1, 1, 1, 1, 1, 1, 2, 'bench.refused', 1), (5, 1, 1, 2, 1, 1, 1, 2, 'bench.waited', 1) ON CONFLICT DO NOTHING;
-INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
+INSERT INTO perennial_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
     wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
     run_deadline_kind, registered_at, retention_class_id)
-VALUES (3, 2, NULL, 2, 50, 2, 2, NULL, NULL, 2, horsies_now(), 3) ON CONFLICT DO NOTHING;
-INSERT INTO horsies_workflows VALUES (3, 2, 'bench.refused_flow') ON CONFLICT DO NOTHING;
-INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
+VALUES (3, 2, NULL, 2, 50, 2, 2, NULL, NULL, 2, perennial_now(), 3) ON CONFLICT DO NOTHING;
+INSERT INTO perennial_workflows VALUES (3, 2, 'bench.refused_flow') ON CONFLICT DO NOTHING;
+INSERT INTO perennial_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
     wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
     run_deadline_kind, registered_at, retention_class_id)
-VALUES (4, 3, 1, 2, 50, 1, 2, 2, NULL, 2, horsies_now(), 3) ON CONFLICT DO NOTHING;
-INSERT INTO horsies_claim_routes VALUES (7, 3, 2, 2, 2), (8, 4, 2, 2, 2) ON CONFLICT DO NOTHING;
-INSERT INTO horsies_route_priorities VALUES (7, 50), (8, 50) ON CONFLICT DO NOTHING;
-INSERT INTO horsies_schedule_names (schedule_name_id, name) VALUES (1, 'nightly'), (2, 'removed.one')
+VALUES (4, 3, 1, 2, 50, 1, 2, 2, NULL, 2, perennial_now(), 3) ON CONFLICT DO NOTHING;
+INSERT INTO perennial_claim_routes VALUES (7, 3, 2, 2, 2), (8, 4, 2, 2, 2) ON CONFLICT DO NOTHING;
+INSERT INTO perennial_route_priorities VALUES (7, 50), (8, 50) ON CONFLICT DO NOTHING;
+INSERT INTO perennial_schedule_names (schedule_name_id, name) VALUES (1, 'nightly'), (2, 'removed.one')
 ON CONFLICT DO NOTHING;
 $$;
 
 -- One feed group of one event: the writer's own transaction id and next group seq.
 CREATE FUNCTION z57_feed1(p_kind smallint, p_subject uuid, p_other uuid, p_code smallint, p_number bigint,
                           p_reason text DEFAULT NULL) RETURNS void LANGUAGE sql AS $$
-INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
-VALUES (pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), 1,
-    horsies_feed_event(p_kind, p_subject, p_other, p_code, NULL, p_number, horsies_now(), NULL, p_reason));
+INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
+VALUES (pg_current_xact_id()::text::bigint, nextval('perennial_feed_pending_seq'), 1,
+    perennial_feed_event(p_kind, p_subject, p_other, p_code, NULL, p_number, perennial_now(), NULL, p_reason));
 $$;
 
 -- A workflow run of class 3 of a version (form 2: a durable function, segment 1; form 1: a built graph), with a
 -- waiting wake-up entry on route p_route.
 CREATE FUNCTION z57_run(p_id uuid, p_form smallint DEFAULT 2, p_version int DEFAULT 2, p_route int DEFAULT 4,
                         p_gen bigint DEFAULT 1) RETURNS void LANGUAGE sql AS $$
-INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, wake_up_generation,
+INSERT INTO perennial_workflow_runs (id, root_workflow_run_id, request_digest, started_at, due_at, wake_up_generation,
     workflow_version_id, shape_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, state, form,
     depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin,
     retention_class_id, input, state_change_seq, run_trace_id, run_span_id)
-VALUES (p_id, p_id, md5(p_id::text)::uuid, horsies_now() - interval '1 minute', horsies_now() - interval '1 minute',
+VALUES (p_id, p_id, md5(p_id::text)::uuid, perennial_now() - interval '1 minute', perennial_now() - interval '1 minute',
     p_gen, p_version, CASE WHEN p_form = 1 THEN 1 END, 0, 0, 1, CASE WHEN p_form = 2 THEN 1 END,
-    CASE WHEN p_form = 2 THEN 0 END, 1, p_form, 0, 1, 0, 0, 1, CASE WHEN p_form = 1 THEN 1 END, 1, 3, '\x00', 1, horsies_mint_trace_id(), horsies_mint_span_id());
-INSERT INTO horsies_wake_up_queue (workflow_run_id, due_at, route_id, priority, state, retention_class_id)
-VALUES (p_id, horsies_now(), p_route, 50, 1, 3);
+    CASE WHEN p_form = 2 THEN 0 END, 1, p_form, 0, 1, 0, 0, 1, CASE WHEN p_form = 1 THEN 1 END, 1, 3, '\x00', 1, perennial_mint_trace_id(), perennial_mint_span_id());
+INSERT INTO perennial_wake_up_queue (workflow_run_id, due_at, route_id, priority, state, retention_class_id)
+VALUES (p_id, perennial_now(), p_route, 50, 1, 3);
 SELECT z57_feed1(4::smallint, p_id, NULL, 1::smallint, p_version::bigint);
 $$;
 
@@ -64,15 +64,15 @@ $$;
 -- claim generation p_gen (a live attempt that may publish).
 CREATE FUNCTION z57_task(p_id uuid, p_begun boolean DEFAULT false, p_gen bigint DEFAULT 1) RETURNS void
 LANGUAGE sql AS $$
-INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority,
+INSERT INTO perennial_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority,
     max_attempts, retention_class_id, origin, invocation, input)
-VALUES (p_id, md5(p_id::text)::uuid, horsies_now(), horsies_now(), 1, 1, 1, 50, 3, 1, 1, 1, '\x00');
-INSERT INTO horsies_attempt_queue (task_run_id, due_at, lease_until, claimed_at, claim_generation, begun_at, route_id,
+VALUES (p_id, md5(p_id::text)::uuid, perennial_now(), perennial_now(), 1, 1, 1, 50, 3, 1, 1, 1, '\x00');
+INSERT INTO perennial_attempt_queue (task_run_id, due_at, lease_until, claimed_at, claim_generation, begun_at, route_id,
     worker_id, task_name_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id)
-VALUES (p_id, horsies_now() - interval '1 second',
-    CASE WHEN p_begun THEN horsies_now() + interval '60 seconds' END,
-    CASE WHEN p_begun THEN horsies_now() - interval '1 second' END, CASE WHEN p_begun THEN p_gen END,
-    CASE WHEN p_begun THEN horsies_now() END, 1, CASE WHEN p_begun THEN 1 END, 1, 50,
+VALUES (p_id, perennial_now() - interval '1 second',
+    CASE WHEN p_begun THEN perennial_now() + interval '60 seconds' END,
+    CASE WHEN p_begun THEN perennial_now() - interval '1 second' END, CASE WHEN p_begun THEN p_gen END,
+    CASE WHEN p_begun THEN perennial_now() END, 1, CASE WHEN p_begun THEN 1 END, 1, 50,
     CASE WHEN p_begun THEN 3 ELSE 1 END, 1, CASE WHEN p_begun THEN 1 ELSE 0 END, 1, 0, 1);
 SELECT z57_feed1(1::smallint, p_id, NULL, 1::smallint, 1);
 $$;
@@ -90,45 +90,45 @@ $$;
 -- 'waits <arrival>' or the refusal.
 CREATE FUNCTION z57_arrive(p_limit int, p_key uuid, p_subject uuid, p_kind smallint, p_class smallint)
 RETURNS text LANGUAGE plpgsql AS $f$
-DECLARE k horsies_run_limit_keys%ROWTYPE; l horsies_run_limits%ROWTYPE; v_place int; v_seq bigint;
+DECLARE k perennial_run_limit_keys%ROWTYPE; l perennial_run_limits%ROWTYPE; v_place int; v_seq bigint;
         v_from timestamptz;
 BEGIN
-    PERFORM pg_advisory_xact_lock(1213354828, horsies_run_limit_lock_key(p_limit, p_key));
-    SELECT * INTO l FROM horsies_run_limits WHERE run_limit_id = p_limit;
-    SELECT * INTO k FROM horsies_run_limit_keys WHERE run_limit_id = p_limit AND key_digest = p_key FOR UPDATE;
+    PERFORM pg_advisory_xact_lock(1213354828, perennial_run_limit_lock_key(p_limit, p_key));
+    SELECT * INTO l FROM perennial_run_limits WHERE run_limit_id = p_limit;
+    SELECT * INTO k FROM perennial_run_limit_keys WHERE run_limit_id = p_limit AND key_digest = p_key FOR UPDATE;
     IF NOT FOUND THEN
-        INSERT INTO horsies_run_limit_keys (key_digest, idle_from, run_limit_id, places, holders, waiters)
+        INSERT INTO perennial_run_limit_keys (key_digest, idle_from, run_limit_id, places, holders, waiters)
         VALUES (p_key, NULL, p_limit, 1, 1, 0);
-        INSERT INTO horsies_run_limit_places (key_digest, holder_id, taken_from, reuse_from, run_limit_id, place,
-            holder_kind) VALUES (p_key, p_subject, horsies_now(), NULL, p_limit, 1, p_kind);
+        INSERT INTO perennial_run_limit_places (key_digest, holder_id, taken_from, reuse_from, run_limit_id, place,
+            holder_kind) VALUES (p_key, p_subject, perennial_now(), NULL, p_limit, 1, p_kind);
         RETURN 'holds 1';
     END IF;
     IF k.waiters = 0 AND k.holders < l.max_open THEN
-        SELECT place INTO v_place FROM horsies_run_limit_places
-        WHERE run_limit_id = p_limit AND key_digest = p_key AND holder_id IS NULL AND reuse_from <= horsies_now()
+        SELECT place INTO v_place FROM perennial_run_limit_places
+        WHERE run_limit_id = p_limit AND key_digest = p_key AND holder_id IS NULL AND reuse_from <= perennial_now()
         ORDER BY reuse_from LIMIT 1 FOR UPDATE;
         IF FOUND THEN
-            UPDATE horsies_run_limit_places SET holder_id = p_subject, holder_kind = p_kind, taken_from = horsies_now(),
+            UPDATE perennial_run_limit_places SET holder_id = p_subject, holder_kind = p_kind, taken_from = perennial_now(),
                 reuse_from = NULL
             WHERE run_limit_id = p_limit AND key_digest = p_key AND place = v_place;
-            UPDATE horsies_run_limit_keys SET holders = holders + 1, idle_from = NULL
+            UPDATE perennial_run_limit_keys SET holders = holders + 1, idle_from = NULL
             WHERE run_limit_id = p_limit AND key_digest = p_key;
             RETURN 'holds ' || v_place;
         ELSIF k.places < l.max_open THEN
-            INSERT INTO horsies_run_limit_places (key_digest, holder_id, taken_from, reuse_from, run_limit_id, place,
-                holder_kind) VALUES (p_key, p_subject, horsies_now(), NULL, p_limit, k.places + 1, p_kind);
-            UPDATE horsies_run_limit_keys SET places = places + 1, holders = holders + 1, idle_from = NULL
+            INSERT INTO perennial_run_limit_places (key_digest, holder_id, taken_from, reuse_from, run_limit_id, place,
+                holder_kind) VALUES (p_key, p_subject, perennial_now(), NULL, p_limit, k.places + 1, p_kind);
+            UPDATE perennial_run_limit_keys SET places = places + 1, holders = holders + 1, idle_from = NULL
             WHERE run_limit_id = p_limit AND key_digest = p_key;
             RETURN 'holds ' || (k.places + 1);
         ELSIF l.when_full = 1 THEN
-            SELECT place, reuse_from INTO v_place, v_from FROM horsies_run_limit_places
+            SELECT place, reuse_from INTO v_place, v_from FROM perennial_run_limit_places
             WHERE run_limit_id = p_limit AND key_digest = p_key AND holder_id IS NULL
             ORDER BY reuse_from LIMIT 1 FOR UPDATE;
             IF FOUND THEN
-                UPDATE horsies_run_limit_places SET holder_id = p_subject, holder_kind = p_kind, taken_from = v_from,
+                UPDATE perennial_run_limit_places SET holder_id = p_subject, holder_kind = p_kind, taken_from = v_from,
                     reuse_from = NULL
                 WHERE run_limit_id = p_limit AND key_digest = p_key AND place = v_place;
-                UPDATE horsies_run_limit_keys SET holders = holders + 1, idle_from = NULL
+                UPDATE perennial_run_limit_keys SET holders = holders + 1, idle_from = NULL
                 WHERE run_limit_id = p_limit AND key_digest = p_key;
                 RETURN 'holds ' || v_place || ' from its reuse time';
             END IF;
@@ -137,24 +137,24 @@ BEGIN
     IF l.when_full = 2 THEN
         RETURN 'refused: RUN_LIMIT_FULL';
     END IF;
-    v_seq := nextval('horsies_run_limit_arrival_seq');
-    INSERT INTO horsies_run_limit_waiters (subject_id, key_digest, arrival_seq, run_limit_id, subject_kind,
+    v_seq := nextval('perennial_run_limit_arrival_seq');
+    INSERT INTO perennial_run_limit_waiters (subject_id, key_digest, arrival_seq, run_limit_id, subject_kind,
         retention_class_id) VALUES (p_subject, p_key, v_seq, p_limit, p_kind, p_class);
-    UPDATE horsies_run_limit_keys SET waiters = waiters + 1 WHERE run_limit_id = p_limit AND key_digest = p_key;
+    UPDATE perennial_run_limit_keys SET waiters = waiters + 1 WHERE run_limit_id = p_limit AND key_digest = p_key;
     RETURN 'waits ' || v_seq;
 END $f$;
 
 -- The task run of a limited send and its attempt entry: state 1, state 6 (waits) or state 7 (arrives when due).
 CREATE FUNCTION z57_limited_rows(p_id uuid, p_task int, p_limit int, p_key uuid, p_state smallint, p_due timestamptz)
 RETURNS void LANGUAGE sql AS $f$
-INSERT INTO horsies_task_runs (id, limit_key_digest, request_digest, sent_at, due_at, task_name_id, route_id,
+INSERT INTO perennial_task_runs (id, limit_key_digest, request_digest, sent_at, due_at, task_name_id, route_id,
     options_id, run_limit_id, priority, max_attempts, retention_class_id, origin, invocation, input)
-VALUES (p_id, p_key, md5(p_id::text)::uuid, horsies_now(), p_due, p_task, 1, 1, p_limit, 50, 3, 1, 1, 1, '\x00');
-INSERT INTO horsies_attempt_queue (task_run_id, limit_key_digest, due_at, arrives_at, parked_at, limit_wait_seq,
+VALUES (p_id, p_key, md5(p_id::text)::uuid, perennial_now(), p_due, p_task, 1, 1, p_limit, 50, 3, 1, 1, 1, '\x00');
+INSERT INTO perennial_attempt_queue (task_run_id, limit_key_digest, due_at, arrives_at, parked_at, limit_wait_seq,
     route_id, task_name_id, run_limit_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id)
 VALUES (p_id, p_key, p_due, CASE WHEN p_state = 7 THEN p_due END,
-    CASE WHEN p_state IN (6, 7) THEN horsies_now() END,
-    CASE WHEN p_state = 6 THEN (SELECT arrival_seq FROM horsies_run_limit_waiters WHERE subject_id = p_id) END,
+    CASE WHEN p_state IN (6, 7) THEN perennial_now() END,
+    CASE WHEN p_state = 6 THEN (SELECT arrival_seq FROM perennial_run_limit_waiters WHERE subject_id = p_id) END,
     1, p_task, p_limit, 50, p_state, 1, 0, 1, 0, 1);
 SELECT z57_feed1(1::smallint, p_id, NULL, 1::smallint, p_task::bigint);
 $f$;
@@ -167,10 +167,10 @@ CREATE FUNCTION z57_limited_send(p_id uuid, p_task int, p_key uuid, p_delay inte
                                  p_hold float DEFAULT 0) RETURNS text LANGUAGE plpgsql AS $f$
 DECLARE v_limit int; v_full smallint; v text;
 BEGIN
-    SELECT t.run_limit_id, l.when_full INTO v_limit, v_full FROM horsies_task_names t
-    JOIN horsies_run_limits l ON l.run_limit_id = t.run_limit_id WHERE t.task_name_id = p_task;
+    SELECT t.run_limit_id, l.when_full INTO v_limit, v_full FROM perennial_task_names t
+    JOIN perennial_run_limits l ON l.run_limit_id = t.run_limit_id WHERE t.task_name_id = p_task;
     IF p_delay IS NOT NULL THEN
-        PERFORM z57_limited_rows(p_id, p_task, v_limit, p_key, 7::smallint, horsies_now() + p_delay);
+        PERFORM z57_limited_rows(p_id, p_task, v_limit, p_key, 7::smallint, perennial_now() + p_delay);
         PERFORM pg_sleep(p_hold);
         RETURN 'arrives when due';
     END IF;
@@ -180,8 +180,8 @@ BEGIN
         RETURN v;
     END IF;
     PERFORM z57_limited_rows(p_id, p_task, v_limit, p_key, CASE WHEN v LIKE 'waits%' THEN 6 ELSE 1 END::smallint,
-                             coalesce((SELECT taken_from FROM horsies_run_limit_places WHERE holder_id = p_id),
-                                      horsies_now()));
+                             coalesce((SELECT taken_from FROM perennial_run_limit_places WHERE holder_id = p_id),
+                                      perennial_now()));
     PERFORM pg_sleep(p_hold);
     RETURN v;
 END $f$;
@@ -191,29 +191,29 @@ END $f$;
 -- a full key: the run ends in this transaction, cancelled, with ended_by 8 and the error code REFUSED_BY_RUN_LIMIT
 -- (35): the entry deleted, the task run end with no attempt, and its feed group (kind 2). p_hold keeps it open.
 CREATE FUNCTION z57_arrive_entry(p_id uuid, p_hold float DEFAULT 0) RETURNS text LANGUAGE plpgsql AS $f$
-DECLARE e horsies_attempt_queue%ROWTYPE; v text; v_seq bigint;
+DECLARE e perennial_attempt_queue%ROWTYPE; v text; v_seq bigint;
 BEGIN
-    SELECT * INTO e FROM horsies_attempt_queue WHERE task_run_id = p_id;
+    SELECT * INTO e FROM perennial_attempt_queue WHERE task_run_id = p_id;
     IF NOT FOUND OR e.state <> 7 THEN RETURN 'not arriving'; END IF;
-    PERFORM pg_advisory_xact_lock(1213354828, horsies_run_limit_lock_key(e.run_limit_id, e.limit_key_digest));
-    SELECT * INTO e FROM horsies_attempt_queue WHERE task_run_id = p_id AND state = 7 FOR UPDATE;
+    PERFORM pg_advisory_xact_lock(1213354828, perennial_run_limit_lock_key(e.run_limit_id, e.limit_key_digest));
+    SELECT * INTO e FROM perennial_attempt_queue WHERE task_run_id = p_id AND state = 7 FOR UPDATE;
     IF NOT FOUND THEN RETURN 'not arriving'; END IF;
     v := z57_arrive(e.run_limit_id, e.limit_key_digest, p_id, 1::smallint, e.retention_class_id);
     IF v LIKE 'refused%' THEN
-        DELETE FROM horsies_attempt_queue WHERE task_run_id = p_id;
-        INSERT INTO horsies_task_run_ends (task_run_id, xact_id, ended_at, task_name_id, error_code_id, outcome, ended_by,
+        DELETE FROM perennial_attempt_queue WHERE task_run_id = p_id;
+        INSERT INTO perennial_task_run_ends (task_run_id, xact_id, ended_at, task_name_id, error_code_id, outcome, ended_by,
             retention_class_id, origin)
-        VALUES (p_id, pg_current_xact_id()::text::bigint, horsies_now(), e.task_name_id, 35, 3, 8, e.retention_class_id,
+        VALUES (p_id, pg_current_xact_id()::text::bigint, perennial_now(), e.task_name_id, 35, 3, 8, e.retention_class_id,
                 e.origin);
         PERFORM z57_feed1(2::smallint, p_id, NULL, 3::smallint, 35);
         PERFORM pg_sleep(p_hold);
         RETURN 'ended cancelled at its arrival: REFUSED_BY_RUN_LIMIT (ended_by 8)';
     ELSIF v LIKE 'waits%' THEN
         v_seq := substr(v, 7)::bigint;
-        UPDATE horsies_attempt_queue SET state = 6, arrives_at = NULL, limit_wait_seq = v_seq WHERE task_run_id = p_id;
+        UPDATE perennial_attempt_queue SET state = 6, arrives_at = NULL, limit_wait_seq = v_seq WHERE task_run_id = p_id;
     ELSE
-        UPDATE horsies_attempt_queue SET state = 1, arrives_at = NULL, parked_at = NULL,
-            due_at = (SELECT taken_from FROM horsies_run_limit_places WHERE holder_id = p_id)
+        UPDATE perennial_attempt_queue SET state = 1, arrives_at = NULL, parked_at = NULL,
+            due_at = (SELECT taken_from FROM perennial_run_limit_places WHERE holder_id = p_id)
         WHERE task_run_id = p_id;
     END IF;
     PERFORM pg_sleep(p_hold);
@@ -223,15 +223,15 @@ END $f$;
 -- A delayed root start of a run of the REFUSE-limited workflow version 4 (2.7.0): the run row and its wake-up entry in
 -- state 7 (arrives when due; no place).
 CREATE FUNCTION z57_limited_start_delayed(p_id uuid, p_key uuid) RETURNS void LANGUAGE sql AS $f$
-INSERT INTO horsies_workflow_runs (id, root_workflow_run_id, request_digest, limit_key_digest, started_at, due_at,
+INSERT INTO perennial_workflow_runs (id, root_workflow_run_id, request_digest, limit_key_digest, started_at, due_at,
     workflow_version_id, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, run_limit_id, state, form,
     depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, origin, retention_class_id,
     input, state_change_seq, run_trace_id, run_span_id)
-VALUES (p_id, p_id, md5(p_id::text)::uuid, p_key, horsies_now(), horsies_now(), 4, 0, 0, 1, 1, 0, 1, 1, 2, 0, 1, 0, 0, 1,
-        1, 3, '\x00', 1, horsies_mint_trace_id(), horsies_mint_span_id());
-INSERT INTO horsies_wake_up_queue (workflow_run_id, limit_key_digest, due_at, arrives_at, parked_at, route_id,
+VALUES (p_id, p_id, md5(p_id::text)::uuid, p_key, perennial_now(), perennial_now(), 4, 0, 0, 1, 1, 0, 1, 1, 2, 0, 1, 0, 0, 1,
+        1, 3, '\x00', 1, perennial_mint_trace_id(), perennial_mint_span_id());
+INSERT INTO perennial_wake_up_queue (workflow_run_id, limit_key_digest, due_at, arrives_at, parked_at, route_id,
     run_limit_id, priority, state, retention_class_id)
-VALUES (p_id, p_key, horsies_now(), horsies_now(), horsies_now(), 8, 1, 50, 7, 3);
+VALUES (p_id, p_key, perennial_now(), perennial_now(), perennial_now(), 8, 1, 50, 7, 3);
 SELECT z57_feed1(4::smallint, p_id, NULL, 1::smallint, 4);
 $f$;
 
@@ -241,29 +241,29 @@ $f$;
 -- wake-up entry deleted; the events of both state changes. (A run hook of the version would start here; version 4 has
 -- none.)
 CREATE FUNCTION z57_arrive_run(p_id uuid) RETURNS text LANGUAGE plpgsql AS $f$
-DECLARE e horsies_wake_up_queue%ROWTYPE; v text;
+DECLARE e perennial_wake_up_queue%ROWTYPE; v text;
 BEGIN
-    PERFORM 1 FROM horsies_workflow_runs WHERE id = p_id FOR UPDATE;
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_id));
-    SELECT * INTO e FROM horsies_wake_up_queue WHERE workflow_run_id = p_id AND state = 7;
+    PERFORM 1 FROM perennial_workflow_runs WHERE id = p_id FOR UPDATE;
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_id));
+    SELECT * INTO e FROM perennial_wake_up_queue WHERE workflow_run_id = p_id AND state = 7;
     IF NOT FOUND THEN RETURN 'not arriving'; END IF;
-    PERFORM pg_advisory_xact_lock(1213354828, horsies_run_limit_lock_key(e.run_limit_id, e.limit_key_digest));
+    PERFORM pg_advisory_xact_lock(1213354828, perennial_run_limit_lock_key(e.run_limit_id, e.limit_key_digest));
     v := z57_arrive(e.run_limit_id, e.limit_key_digest, p_id, 2::smallint, e.retention_class_id);
     IF v NOT LIKE 'refused%' THEN
-        UPDATE horsies_wake_up_queue SET state = 1, arrives_at = NULL, parked_at = NULL, due_at = horsies_now()
+        UPDATE perennial_wake_up_queue SET state = 1, arrives_at = NULL, parked_at = NULL, due_at = perennial_now()
         WHERE workflow_run_id = p_id;
         RETURN 'arrived: ' || v;
     END IF;
-    UPDATE horsies_workflow_runs SET state = 4, intended_end = 9, ending_started_at = horsies_now(), ending_task_policy = 2, ending_cause = 10
+    UPDATE perennial_workflow_runs SET state = 4, intended_end = 9, ending_started_at = perennial_now(), ending_task_policy = 2, ending_cause = 10
     WHERE id = p_id AND state = 1;
-    INSERT INTO horsies_workflow_run_events (workflow_run_id, seq, at, kind, code, retention_class_id)
-    VALUES (p_id, nextval('horsies_workflow_run_event_seq'), horsies_now(), 1, 23, 3);
-    UPDATE horsies_workflow_runs SET state = 9, intended_end = NULL, ended_at = horsies_now(),
+    INSERT INTO perennial_workflow_run_events (workflow_run_id, seq, at, kind, code, retention_class_id)
+    VALUES (p_id, nextval('perennial_workflow_run_event_seq'), perennial_now(), 1, 23, 3);
+    UPDATE perennial_workflow_runs SET state = 9, intended_end = NULL, ended_at = perennial_now(),
         ended_xact_id = pg_current_xact_id()::text::bigint
     WHERE id = p_id AND state = 4;
-    INSERT INTO horsies_workflow_run_events (workflow_run_id, seq, at, kind, code, retention_class_id)
-    VALUES (p_id, nextval('horsies_workflow_run_event_seq'), horsies_now(), 1, 18, 3);
-    DELETE FROM horsies_wake_up_queue WHERE workflow_run_id = p_id;
+    INSERT INTO perennial_workflow_run_events (workflow_run_id, seq, at, kind, code, retention_class_id)
+    VALUES (p_id, nextval('perennial_workflow_run_event_seq'), perennial_now(), 1, 18, 3);
+    DELETE FROM perennial_wake_up_queue WHERE workflow_run_id = p_id;
     PERFORM z57_feed1(8::smallint, p_id, NULL, 1::smallint, NULL);
     RETURN 'ended cancelled at its arrival: cause 23 (REFUSED_BY_RUN_LIMIT)';
 END $f$;
@@ -273,10 +273,10 @@ END $f$;
 CREATE FUNCTION z57_limited_send_batch(p_ids uuid[], p_task int, p_keys uuid[]) RETURNS text LANGUAGE plpgsql AS $f$
 DECLARE i int; v text; v_limit int;
 BEGIN
-    SELECT run_limit_id INTO v_limit FROM horsies_task_names WHERE task_name_id = p_task;
+    SELECT run_limit_id INTO v_limit FROM perennial_task_names WHERE task_name_id = p_task;
     BEGIN
         PERFORM pg_advisory_xact_lock(1213354828, k)
-        FROM (SELECT DISTINCT horsies_run_limit_lock_key(v_limit, x) AS k FROM unnest(p_keys) x ORDER BY 1) s;
+        FROM (SELECT DISTINCT perennial_run_limit_lock_key(v_limit, x) AS k FROM unnest(p_keys) x ORDER BY 1) s;
         FOR i IN 1 .. cardinality(p_ids) LOOP
             v := z57_limited_send(p_ids[i], p_task, p_keys[i]);
             IF v LIKE 'refused%' THEN
@@ -297,8 +297,8 @@ CREATE FUNCTION z57_held_apply(p_command uuid, p_task int, p_key uuid) RETURNS t
 DECLARE v text;
 BEGIN
     v := z57_limited_send(p_command, p_task, p_key);
-    INSERT INTO horsies_caller_commands (command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail)
-    VALUES (p_command, horsies_now(), horsies_now(), 3, 2, CASE WHEN v LIKE 'refused%' THEN 3 ELSE 1 END, NULL,
+    INSERT INTO perennial_caller_commands (command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail)
+    VALUES (p_command, perennial_now(), perennial_now(), 3, 2, CASE WHEN v LIKE 'refused%' THEN 3 ELSE 1 END, NULL,
             CASE WHEN v LIKE 'refused%' THEN int4send(34) END);
     RETURN 'stored answer: ' || CASE WHEN v LIKE 'refused%' THEN 'RUN_LIMIT_FULL' ELSE 'run ' || v END;
 END $f$;
@@ -310,11 +310,11 @@ CREATE FUNCTION z57_fire_limited(p_name_id int, p_fire_time timestamptz, p_task 
 LANGUAGE plpgsql AS $f$
 DECLARE v text; v_id uuid := uuidv7();
 BEGIN
-    PERFORM 1 FROM horsies_schedule_state WHERE schedule_name_id = p_name_id FOR UPDATE;
+    PERFORM 1 FROM perennial_schedule_state WHERE schedule_name_id = p_name_id FOR UPDATE;
     v := z57_limited_send(v_id, p_task, p_key);
     IF v LIKE 'refused%' THEN
-        INSERT INTO horsies_schedule_fire_refusals (fire_time, refused_at, schedule_name_id, skipped_before, refusal_cause)
-        VALUES (p_fire_time, horsies_now(), p_name_id, 0, 2);
+        INSERT INTO perennial_schedule_fire_refusals (fire_time, refused_at, schedule_name_id, skipped_before, refusal_cause)
+        VALUES (p_fire_time, perennial_now(), p_name_id, 0, 2);
         PERFORM z57_feed1(10::smallint, NULL, NULL, 2::smallint, p_name_id::bigint);
         RETURN 'refused fire, cause 2';
     END IF;
@@ -327,22 +327,22 @@ CREATE FUNCTION z57_step_start_limited(p_run uuid, p_step int, p_task int, p_key
 LANGUAGE plpgsql AS $f$
 DECLARE v text; v_id uuid := uuidv7(); v_rank int;
 BEGIN
-    PERFORM 1 FROM horsies_workflow_runs WHERE id = p_run FOR UPDATE;
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_run));
+    PERFORM 1 FROM perennial_workflow_runs WHERE id = p_run FOR UPDATE;
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_run));
     v := z57_limited_send(v_id, p_task, p_key);
     IF v LIKE 'refused%' THEN
-        SELECT next_ended_rank INTO v_rank FROM horsies_workflow_runs WHERE id = p_run;
-        INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
+        SELECT next_ended_rank INTO v_rank FROM perennial_workflow_runs WHERE id = p_run;
+        INSERT INTO perennial_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
             started_at, ended_at, ended_rank, span_id, wake_up_span_id)
-        VALUES (p_run, p_step, 1, 5, 3, 1, horsies_now(), horsies_now(), v_rank, horsies_mint_span_id(), horsies_mint_span_id());
-        INSERT INTO horsies_workflow_run_step_outcomes (workflow_run_id, recorded_at, step_seq, error_code_id,
-            outcome_kind, retention_class_id, envelope) VALUES (p_run, horsies_now(), p_step, 34, 2, 3, '\x00');
-        UPDATE horsies_workflow_runs SET next_ended_rank = next_ended_rank + 1, failed_steps = failed_steps + 1
+        VALUES (p_run, p_step, 1, 5, 3, 1, perennial_now(), perennial_now(), v_rank, perennial_mint_span_id(), perennial_mint_span_id());
+        INSERT INTO perennial_workflow_run_step_outcomes (workflow_run_id, recorded_at, step_seq, error_code_id,
+            outcome_kind, retention_class_id, envelope) VALUES (p_run, perennial_now(), p_step, 34, 2, 3, '\x00');
+        UPDATE perennial_workflow_runs SET next_ended_rank = next_ended_rank + 1, failed_steps = failed_steps + 1
         WHERE id = p_run;
         RETURN 'step ' || p_step || ' recorded failed: RUN_LIMIT_FULL';
     END IF;
-    INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_run_id, step_seq, kind, state, retention_class_id,
-        segment, started_at, span_id, wake_up_span_id) VALUES (p_run, v_id, p_step, 1, 3, 3, 1, horsies_now(), horsies_mint_span_id(), horsies_mint_span_id());
+    INSERT INTO perennial_workflow_run_steps (workflow_run_id, task_run_id, step_seq, kind, state, retention_class_id,
+        segment, started_at, span_id, wake_up_span_id) VALUES (p_run, v_id, p_step, 1, 3, 3, 1, perennial_now(), perennial_mint_span_id(), perennial_mint_span_id());
     RETURN 'step ' || p_step || ' started: ' || v;
 END $f$;
 
@@ -350,18 +350,18 @@ END $f$;
 CREATE FUNCTION z57_set_max_open(p_limit int, p_n int, p_command uuid) RETURNS text LANGUAGE plpgsql AS $f$
 DECLARE v_old int; v_over bigint;
 BEGIN
-    SELECT max_open INTO v_old FROM horsies_run_limits WHERE run_limit_id = p_limit FOR UPDATE;
+    SELECT max_open INTO v_old FROM perennial_run_limits WHERE run_limit_id = p_limit FOR UPDATE;
     IF NOT FOUND THEN RETURN 'refused: RUN_LIMIT_NOT_REGISTERED'; END IF;
     IF v_old = p_n THEN RETURN 'AlreadyInTargetState'; END IF;
-    UPDATE horsies_run_limits SET max_open = p_n WHERE run_limit_id = p_limit;
-    SELECT coalesce(sum(greatest(holders - p_n, 0)), 0) INTO v_over FROM horsies_run_limit_keys
+    UPDATE perennial_run_limits SET max_open = p_n WHERE run_limit_id = p_limit;
+    SELECT coalesce(sum(greatest(holders - p_n, 0)), 0) INTO v_over FROM perennial_run_limit_keys
     WHERE run_limit_id = p_limit;
     IF p_n > v_old THEN
-        INSERT INTO horsies_run_limit_growths (run_limit_id, command_id, grown_below) VALUES (p_limit, p_command, NULL)
+        INSERT INTO perennial_run_limit_growths (run_limit_id, command_id, grown_below) VALUES (p_limit, p_command, NULL)
         ON CONFLICT (run_limit_id) DO UPDATE SET command_id = excluded.command_id, grown_below = NULL;
     END IF;
-    INSERT INTO horsies_operator_commands (command_id, subject_id, applied_at, subject_number, kind, answer,
-        answer_detail, operator_reason) VALUES (p_command, NULL, horsies_now(), p_limit, 19, 1, NULL, 'operator reason');
+    INSERT INTO perennial_operator_commands (command_id, subject_id, applied_at, subject_number, kind, answer,
+        answer_detail, operator_reason) VALUES (p_command, NULL, perennial_now(), p_limit, 19, 1, NULL, 'operator reason');
     RETURN format('MaxOpenChanged %s -> %s; holders over the new maximum: %s', v_old, p_n, v_over);
 END $f$;
 
@@ -370,11 +370,11 @@ END $f$;
 CREATE FUNCTION z57_register_limit(p_limit int, p_seed int, p_reuse interval, p_when_full smallint, p_name text,
                                    p_key_field text DEFAULT NULL, p_scope smallint DEFAULT 1)
 RETURNS text LANGUAGE plpgsql AS $f$
-DECLARE l horsies_run_limits%ROWTYPE;
+DECLARE l perennial_run_limits%ROWTYPE;
 BEGIN
-    SELECT * INTO l FROM horsies_run_limits WHERE name = p_name;
+    SELECT * INTO l FROM perennial_run_limits WHERE name = p_name;
     IF NOT FOUND THEN
-        INSERT INTO horsies_run_limits VALUES (p_limit, p_seed, p_reuse, p_when_full, p_name, p_key_field, p_scope, p_seed,
+        INSERT INTO perennial_run_limits VALUES (p_limit, p_seed, p_reuse, p_when_full, p_name, p_key_field, p_scope, p_seed,
             CASE WHEN p_reuse IS NOT NULL THEN 1 END);
         RETURN 'registered';
     END IF;
@@ -391,25 +391,25 @@ END $f$;
 CREATE FUNCTION z57_limit_end(p_limit int, p_key uuid, p_holder uuid) RETURNS text LANGUAGE plpgsql AS $f$
 DECLARE k record; v_reuse interval;
 BEGIN
-    PERFORM pg_advisory_xact_lock(1213354828, horsies_run_limit_lock_key(p_limit, p_key));
-    PERFORM 1 FROM horsies_run_limit_keys WHERE run_limit_id = p_limit AND key_digest = p_key FOR UPDATE;
-    SELECT place_reuse_after INTO v_reuse FROM horsies_run_limits WHERE run_limit_id = p_limit;
-    UPDATE horsies_run_limit_places SET holder_id = NULL, holder_kind = NULL, taken_from = NULL,
-        reuse_from = greatest(horsies_now(), taken_from + coalesce(v_reuse, interval '0'))
+    PERFORM pg_advisory_xact_lock(1213354828, perennial_run_limit_lock_key(p_limit, p_key));
+    PERFORM 1 FROM perennial_run_limit_keys WHERE run_limit_id = p_limit AND key_digest = p_key FOR UPDATE;
+    SELECT place_reuse_after INTO v_reuse FROM perennial_run_limits WHERE run_limit_id = p_limit;
+    UPDATE perennial_run_limit_places SET holder_id = NULL, holder_kind = NULL, taken_from = NULL,
+        reuse_from = greatest(perennial_now(), taken_from + coalesce(v_reuse, interval '0'))
     WHERE holder_id = p_holder;
     IF NOT FOUND THEN RETURN 'no place held'; END IF;
-    UPDATE horsies_run_limit_keys SET holders = holders - 1,
+    UPDATE perennial_run_limit_keys SET holders = holders - 1,
         idle_from = CASE WHEN holders - 1 = 0 AND waiters = 0 THEN
-            (SELECT max(p.reuse_from) FROM horsies_run_limit_places p
+            (SELECT max(p.reuse_from) FROM perennial_run_limit_places p
              WHERE p.run_limit_id = p_limit AND p.key_digest = p_key) END
     WHERE run_limit_id = p_limit AND key_digest = p_key RETURNING holders, waiters INTO k;
-    DELETE FROM horsies_attempt_queue WHERE task_run_id = p_holder;
+    DELETE FROM perennial_attempt_queue WHERE task_run_id = p_holder;
     IF k.holders = 0 AND k.waiters = 0 AND v_reuse IS NOT NULL THEN
         RETURN 'place free from its reuse time; the key rows kept (idle_from set)';
     END IF;
     IF k.holders = 0 AND k.waiters = 0 THEN
-        DELETE FROM horsies_run_limit_places WHERE run_limit_id = p_limit AND key_digest = p_key;
-        DELETE FROM horsies_run_limit_keys WHERE run_limit_id = p_limit AND key_digest = p_key;
+        DELETE FROM perennial_run_limit_places WHERE run_limit_id = p_limit AND key_digest = p_key;
+        DELETE FROM perennial_run_limit_keys WHERE run_limit_id = p_limit AND key_digest = p_key;
         RETURN 'place free; the key rows deleted';
     END IF;
     RETURN 'place free';
@@ -423,28 +423,28 @@ CREATE FUNCTION z57_end_with_hook(p_run uuid, p_hook_index smallint, p_task int,
 LANGUAGE plpgsql AS $f$
 DECLARE v text; v_hook uuid := uuidv7(); v_limit int;
 BEGIN
-    PERFORM 1 FROM horsies_workflow_runs WHERE id = p_run FOR UPDATE;
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_run));
-    UPDATE horsies_workflow_runs SET state = 7, ended_at = horsies_now(), ended_xact_id = pg_current_xact_id()::text::bigint,
+    PERFORM 1 FROM perennial_workflow_runs WHERE id = p_run FOR UPDATE;
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_run));
+    UPDATE perennial_workflow_runs SET state = 7, ended_at = perennial_now(), ended_xact_id = pg_current_xact_id()::text::bigint,
         wake_up_state = 1, wake_up_span_id = NULL, wake_up_began_at = NULL, wake_up_worker_id = NULL
     WHERE id = p_run AND state IN (1, 2, 3, 4, 5, 6);
     IF NOT FOUND THEN RETURN 'already ended'; END IF;
-    DELETE FROM horsies_wake_up_queue WHERE workflow_run_id = p_run;
-    SELECT run_limit_id INTO v_limit FROM horsies_task_names WHERE task_name_id = p_task;
+    DELETE FROM perennial_wake_up_queue WHERE workflow_run_id = p_run;
+    SELECT run_limit_id INTO v_limit FROM perennial_task_names WHERE task_name_id = p_task;
     v := z57_arrive(v_limit, p_key, v_hook, 1::smallint, 3::smallint);
     IF v LIKE 'refused%' THEN
-        INSERT INTO horsies_workflow_run_events (workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data)
-        VALUES (p_run, nextval('horsies_workflow_run_event_seq'), horsies_now(), NULL, 10, 2, 3, int2send(p_hook_index));
+        INSERT INTO perennial_workflow_run_events (workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data)
+        VALUES (p_run, nextval('perennial_workflow_run_event_seq'), perennial_now(), NULL, 10, 2, 3, int2send(p_hook_index));
         PERFORM z57_feed1(8::smallint, p_run, NULL, 10::smallint, NULL);
         RETURN 'ended (state 7); hook ' || p_hook_index || ' not started: RUN_LIMIT_FULL (event kind 10, code 2)';
     END IF;
-    INSERT INTO horsies_task_runs (id, workflow_run_id, limit_key_digest, sent_at, due_at, task_name_id, route_id,
+    INSERT INTO perennial_task_runs (id, workflow_run_id, limit_key_digest, sent_at, due_at, task_name_id, route_id,
         options_id, run_limit_id, priority, max_attempts, retention_class_id, origin, hook_index, invocation, input)
-    VALUES (v_hook, p_run, p_key, horsies_now(), horsies_now(), p_task, 1, 1, v_limit, 50, 3, 3, 6, p_hook_index, 1,
+    VALUES (v_hook, p_run, p_key, perennial_now(), perennial_now(), p_task, 1, 1, v_limit, 50, 3, 3, 6, p_hook_index, 1,
             '\x00');
-    INSERT INTO horsies_attempt_queue (task_run_id, workflow_run_id, limit_key_digest, due_at, route_id, task_name_id,
+    INSERT INTO perennial_attempt_queue (task_run_id, workflow_run_id, limit_key_digest, due_at, route_id, task_name_id,
         run_limit_id, priority, state, attempt, claims, origin, suspect_count, retention_class_id)
-    VALUES (v_hook, p_run, p_key, horsies_now(), 1, p_task, v_limit, 50, 1, 1, 0, 6, 0, 3);
+    VALUES (v_hook, p_run, p_key, perennial_now(), 1, p_task, v_limit, 50, 1, 1, 0, 6, 0, 3);
     PERFORM z57_feed1(1::smallint, v_hook, p_run, 6::smallint, p_task::bigint);
     RETURN 'ended (state 7); hook ' || p_hook_index || ' started: ' || v;
 END $f$;
@@ -458,12 +458,12 @@ END $f$;
 -- request with its end kind and refuses another; after the window the call makes a new run and moves the key.
 CREATE FUNCTION z57_key_call(p_key uuid, p_digest uuid, p_keep interval, p_at timestamptz DEFAULT NULL,
                              p_hold float DEFAULT 0) RETURNS text LANGUAGE plpgsql AS $f$
-DECLARE k horsies_idempotency_keys%ROWTYPE; v_new uuid := uuidv7(); v_at timestamptz := coalesce(p_at, horsies_now());
+DECLARE k perennial_idempotency_keys%ROWTYPE; v_new uuid := uuidv7(); v_at timestamptz := coalesce(p_at, perennial_now());
     v text;
 BEGIN
-    SELECT * INTO k FROM horsies_idempotency_keys WHERE key_digest = p_key FOR UPDATE;
+    SELECT * INTO k FROM perennial_idempotency_keys WHERE key_digest = p_key FOR UPDATE;
     IF NOT FOUND THEN
-        INSERT INTO horsies_idempotency_keys (key_digest, subject_id, request_digest, expires_at, keep, subject_kind,
+        INSERT INTO perennial_idempotency_keys (key_digest, subject_id, request_digest, expires_at, keep, subject_kind,
             state, end_kind) VALUES (p_key, v_new, p_digest, NULL, p_keep, 1, 1, NULL);
         v := 'new run';
     ELSIF k.state = 1 THEN
@@ -471,7 +471,7 @@ BEGIN
     ELSIF v_at < k.expires_at THEN
         v := CASE WHEN k.request_digest = p_digest THEN 'KEY_REPLAYED (end ' || k.end_kind || ')' ELSE 'KEY_CONFLICT' END;
     ELSE
-        UPDATE horsies_idempotency_keys SET subject_id = v_new, request_digest = p_digest, expires_at = NULL,
+        UPDATE perennial_idempotency_keys SET subject_id = v_new, request_digest = p_digest, expires_at = NULL,
             keep = p_keep, state = 1, end_kind = NULL WHERE key_digest = p_key;
         v := 'new run; the key moved';
     END IF;
@@ -484,8 +484,8 @@ END $f$;
 CREATE FUNCTION z57_key_end(p_key uuid, p_end_kind smallint DEFAULT 1, p_at timestamptz DEFAULT NULL,
                             p_hold float DEFAULT 0) RETURNS text LANGUAGE plpgsql AS $f$
 BEGIN
-    UPDATE horsies_idempotency_keys SET state = 2, end_kind = p_end_kind,
-        expires_at = coalesce(p_at, horsies_now()) + keep
+    UPDATE perennial_idempotency_keys SET state = 2, end_kind = p_end_kind,
+        expires_at = coalesce(p_at, perennial_now()) + keep
     WHERE key_digest = p_key AND state = 1;
     IF NOT FOUND THEN RETURN 'no open key'; END IF;
     PERFORM pg_sleep(p_hold);
@@ -499,10 +499,10 @@ END $f$;
 -- An open durable wait for first (kind 13, state 3) with signal members and an until, and its open wait row.
 CREATE FUNCTION z57_open_wait(p_run uuid, p_step int, p_names int[], p_until timestamptz) RETURNS void
 LANGUAGE sql AS $$
-INSERT INTO horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
+INSERT INTO perennial_workflow_run_steps (workflow_run_id, step_seq, kind, state, retention_class_id, segment,
     started_at, due_at, signal_name_ids, span_id, wake_up_span_id)
-VALUES (p_run, p_step, 13, 3, 3, 1, horsies_now(), p_until, p_names, horsies_mint_span_id(), horsies_mint_span_id());
-INSERT INTO horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind)
+VALUES (p_run, p_step, 13, 3, 3, 1, perennial_now(), p_until, p_names, perennial_mint_span_id(), perennial_mint_span_id());
+INSERT INTO perennial_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind)
 VALUES (p_run, p_until, p_step, 13);
 $$;
 
@@ -514,12 +514,12 @@ DECLARE
     s record;
     v_wait int;
 BEGIN
-    FOR s IN SELECT g.signal_name_id AS name, g.arrived_at, false AS is_new FROM horsies_workflow_run_signals g
+    FOR s IN SELECT g.signal_name_id AS name, g.arrived_at, false AS is_new FROM perennial_workflow_run_signals g
              WHERE g.workflow_run_id = p_run AND g.consumed_by_step_seq IS NULL
              UNION ALL SELECT p_name, p_arrived, true
              ORDER BY is_new, arrived_at LOOP
-        SELECT o.step_seq INTO v_wait FROM horsies_workflow_run_open_waits o
-        JOIN horsies_workflow_run_steps st ON st.workflow_run_id = o.workflow_run_id AND st.step_seq = o.step_seq
+        SELECT o.step_seq INTO v_wait FROM perennial_workflow_run_open_waits o
+        JOIN perennial_workflow_run_steps st ON st.workflow_run_id = o.workflow_run_id AND st.step_seq = o.step_seq
         WHERE o.workflow_run_id = p_run AND o.kind IN (6, 13, 14) AND s.name = ANY (st.signal_name_ids)
           AND NOT (o.step_seq = ANY (v_taken)) AND (o.due_at IS NULL OR o.due_at > s.arrived_at)
         ORDER BY o.step_seq LIMIT 1;
@@ -542,19 +542,19 @@ DECLARE
     v_at timestamptz;
     v_buffered bigint;
 BEGIN
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_run));
-    v_at := horsies_clock_timestamp();
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_run));
+    v_at := perennial_clock_timestamp();
     v_wait := z57_match_new(p_run, p_name, v_at);
     PERFORM pg_sleep(p_hold);
-    v_seq := nextval('horsies_workflow_run_signal_seq');
-    INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq,
+    v_seq := nextval('perennial_workflow_run_signal_seq');
+    INSERT INTO perennial_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq,
         arrived_at, signal_name_id, retention_class_id, accept_answer, buffered_count, payload)
     VALUES (p_run, md5('request id|' || v_seq)::uuid, uuidv7(), md5('\x01')::uuid, v_seq, v_at, p_name, 3,
             CASE WHEN v_wait IS NULL THEN 2 ELSE 1 END, CASE WHEN v_wait IS NULL THEN 1 ELSE NULL END, '\x01');
-    INSERT INTO horsies_workflow_run_inbox (workflow_run_id, seq, signal_seq, kind)
-    VALUES (p_run, nextval('horsies_workflow_run_inbox_seq'), v_seq, 2);
+    INSERT INTO perennial_workflow_run_inbox (workflow_run_id, seq, signal_seq, kind)
+    VALUES (p_run, nextval('perennial_workflow_run_inbox_seq'), v_seq, 2);
     PERFORM z57_feed1(5::smallint, p_run, NULL, CASE WHEN v_wait IS NULL THEN 2 ELSE 1 END::smallint, v_seq);
-    SELECT count(*) INTO v_buffered FROM horsies_workflow_run_signals
+    SELECT count(*) INTO v_buffered FROM perennial_workflow_run_signals
     WHERE workflow_run_id = p_run AND signal_name_id = p_name AND consumed_by_step_seq IS NULL;
     RETURN CASE WHEN v_wait IS NULL THEN 'Buffered (buffered ' || v_buffered || ')'
                 ELSE 'Delivered (to wait ' || v_wait || ')' END;
@@ -578,40 +578,40 @@ DECLARE
     v_wait int;
     v_answer smallint;
 BEGIN
-    SELECT form INTO v_form FROM horsies_workflow_runs WHERE id = p_run;
+    SELECT form INTO v_form FROM perennial_workflow_runs WHERE id = p_run;
     IF NOT FOUND THEN RETURN 'refused: RUN_NOT_FOUND'; END IF;
     IF v_form = 1 THEN
         PERFORM pg_sleep(p_hold);
         RETURN 'refused: RUN_OF_ANOTHER_DEFINITION (nothing written)';
     END IF;
-    SELECT r.state, v.workflow_id INTO v_state, v_workflow FROM horsies_workflow_runs r
-    JOIN horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id WHERE r.id = p_run FOR UPDATE OF r;
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_run));
-    IF EXISTS (SELECT 1 FROM horsies_operator_commands WHERE command_id = p_command) THEN
+    SELECT r.state, v.workflow_id INTO v_state, v_workflow FROM perennial_workflow_runs r
+    JOIN perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id WHERE r.id = p_run FOR UPDATE OF r;
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_run));
+    IF EXISTS (SELECT 1 FROM perennial_operator_commands WHERE command_id = p_command) THEN
         RETURN 'AlreadyApplied';
     END IF;
     IF v_state BETWEEN 7 AND 10 THEN
         RETURN 'refused: command target ended';
     END IF;
-    IF EXISTS (SELECT 1 FROM horsies_workflow_run_signals WHERE workflow_run_id = p_run AND dedup_digest = v_dedup) THEN
+    IF EXISTS (SELECT 1 FROM perennial_workflow_run_signals WHERE workflow_run_id = p_run AND dedup_digest = v_dedup) THEN
         PERFORM pg_sleep(p_hold);
         RETURN 'EndAlreadyRequested';
     END IF;
-    SELECT signal_name_id INTO v_name FROM horsies_signal_names
-    WHERE workflow_id = v_workflow AND name = 'horsies.end_request';
-    UPDATE horsies_workflow_runs SET end_window_ends_at = coalesce(end_window_ends_at, horsies_now() + p_window)
+    SELECT signal_name_id INTO v_name FROM perennial_signal_names
+    WHERE workflow_id = v_workflow AND name = 'perennial.end_request';
+    UPDATE perennial_workflow_runs SET end_window_ends_at = coalesce(end_window_ends_at, perennial_now() + p_window)
     WHERE id = p_run;
-    INSERT INTO horsies_operator_commands (command_id, subject_id, applied_at, kind, answer, operator_reason)
-    VALUES (p_command, p_run, horsies_now(), 11, 1, 'demo reason');
-    v_wait := z57_match_new(p_run, v_name, horsies_clock_timestamp());
+    INSERT INTO perennial_operator_commands (command_id, subject_id, applied_at, kind, answer, operator_reason)
+    VALUES (p_command, p_run, perennial_now(), 11, 1, 'demo reason');
+    v_wait := z57_match_new(p_run, v_name, perennial_clock_timestamp());
     v_answer := CASE WHEN v_wait IS NULL THEN 2 ELSE 1 END;
-    v_seq := nextval('horsies_workflow_run_signal_seq');
-    INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq,
+    v_seq := nextval('perennial_workflow_run_signal_seq');
+    INSERT INTO perennial_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq,
         arrived_at, signal_name_id, retention_class_id, accept_answer, buffered_count, payload)
-    VALUES (p_run, v_dedup, p_command, md5('EndRequest|' || p_command::text)::uuid, v_seq, horsies_clock_timestamp(),
+    VALUES (p_run, v_dedup, p_command, md5('EndRequest|' || p_command::text)::uuid, v_seq, perennial_clock_timestamp(),
             v_name, 3, v_answer, CASE WHEN v_answer = 2 THEN 1 ELSE NULL END, convert_to('EndRequest ' || p_command::text, 'UTF8'));
-    INSERT INTO horsies_workflow_run_inbox (workflow_run_id, seq, signal_seq, kind)
-    VALUES (p_run, nextval('horsies_workflow_run_inbox_seq'), v_seq, 2);
+    INSERT INTO perennial_workflow_run_inbox (workflow_run_id, seq, signal_seq, kind)
+    VALUES (p_run, nextval('perennial_workflow_run_inbox_seq'), v_seq, 2);
     PERFORM z57_feed1(5::smallint, p_run, NULL, v_answer, v_seq, 'demo reason');
     PERFORM pg_sleep(p_hold);
     RETURN 'EndRequestRecorded (' || CASE WHEN v_answer = 1 THEN 'delivered to step ' || v_wait ELSE 'buffered' END || ')';
@@ -622,12 +622,12 @@ END $$;
 -- transaction that records the step.
 CREATE FUNCTION z57_consume(p_run uuid, p_step int, p_signal_seq bigint) RETURNS text LANGUAGE plpgsql AS $$
 BEGIN
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_run));
-    UPDATE horsies_workflow_run_signals SET consumed_by_step_seq = p_step
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_run));
+    UPDATE perennial_workflow_run_signals SET consumed_by_step_seq = p_step
     WHERE workflow_run_id = p_run AND signal_seq = p_signal_seq AND consumed_by_step_seq IS NULL;
     IF NOT FOUND THEN RETURN 'no buffered signal'; END IF;
-    INSERT INTO horsies_workflow_run_events (workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data)
-    VALUES (p_run, nextval('horsies_workflow_run_event_seq'), horsies_now(), p_step, 11, NULL, 3, int8send(p_signal_seq));
+    INSERT INTO perennial_workflow_run_events (workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data)
+    VALUES (p_run, nextval('perennial_workflow_run_event_seq'), perennial_now(), p_step, 11, NULL, 3, int8send(p_signal_seq));
     PERFORM z57_feed1(6::smallint, p_run, NULL, NULL, p_signal_seq);
     RETURN 'consumed by step ' || p_step || '; event kind 11 written';
 END $$;
@@ -638,20 +638,20 @@ END $$;
 CREATE FUNCTION z57_end_window_timer(p_run uuid) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE v_cause smallint;
 BEGIN
-    PERFORM 1 FROM horsies_workflow_runs WHERE id = p_run FOR UPDATE;
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_run));
-    SELECT CASE WHEN EXISTS (SELECT 1 FROM horsies_queue_pauses qp
-                             JOIN horsies_workflow_versions v ON v.wake_up_queue_id = qp.queue_id
+    PERFORM 1 FROM perennial_workflow_runs WHERE id = p_run FOR UPDATE;
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_run));
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM perennial_queue_pauses qp
+                             JOIN perennial_workflow_versions v ON v.wake_up_queue_id = qp.queue_id
                              WHERE v.workflow_version_id = r.workflow_version_id) THEN 2 ELSE 19 END
-    INTO v_cause FROM horsies_workflow_runs r WHERE r.id = p_run;
-    UPDATE horsies_workflow_runs SET state = 4, intended_end = 9, ending_started_at = horsies_now(),
+    INTO v_cause FROM perennial_workflow_runs r WHERE r.id = p_run;
+    UPDATE perennial_workflow_runs SET state = 4, intended_end = 9, ending_started_at = perennial_now(),
         ending_task_policy = 2, ending_cause = 10, pause_reason = NULL, pause_event_seq = NULL, pending_version_id = NULL
-    WHERE id = p_run AND state IN (1, 2, 3, 6) AND end_window_ends_at <= horsies_now() AND quarantine_reason IS NULL;
+    WHERE id = p_run AND state IN (1, 2, 3, 6) AND end_window_ends_at <= perennial_now() AND quarantine_reason IS NULL;
     IF NOT FOUND THEN
         RETURN 'window not passed';
     END IF;
-    INSERT INTO horsies_workflow_run_events (workflow_run_id, seq, at, kind, code, retention_class_id)
-    VALUES (p_run, nextval('horsies_workflow_run_event_seq'), horsies_now(), 1, v_cause, 3);
+    INSERT INTO perennial_workflow_run_events (workflow_run_id, seq, at, kind, code, retention_class_id)
+    VALUES (p_run, nextval('perennial_workflow_run_event_seq'), perennial_now(), 1, v_cause, 3);
     PERFORM z57_feed1(8::smallint, p_run, NULL, 1::smallint, NULL);
     RETURN 'ending by the end window (cause ' || v_cause || ')';
 END $$;
@@ -669,22 +669,22 @@ CREATE FUNCTION z57_publish_task(p_task uuid, p_attempt smallint, p_gen bigint, 
 DECLARE v_count int; v_n int;
 BEGIN
     IF NOT p_old_form THEN
-        PERFORM 1 FROM horsies_attempt_queue
+        PERFORM 1 FROM perennial_attempt_queue
         WHERE task_run_id = p_task AND attempt = p_attempt AND claim_generation = p_gen AND state IN (3, 5)
         FOR NO KEY UPDATE;
         IF NOT FOUND THEN
             RETURN 'refused: the attempt does not hold its claim (stale attempt; nothing written)';
         END IF;
     END IF;
-    INSERT INTO horsies_task_run_published_values (task_run_id, published_at, claim_generation, value_name_id,
+    INSERT INTO perennial_task_run_published_values (task_run_id, published_at, claim_generation, value_name_id,
         publish_count, attempt, retention_class_id, value)
-    VALUES (p_task, horsies_now(), p_gen, p_value, 1, p_attempt, 1, '\x2a')
+    VALUES (p_task, perennial_now(), p_gen, p_value, 1, p_attempt, 1, '\x2a')
     ON CONFLICT (task_run_id, value_name_id, retention_class_id) DO UPDATE
-        SET publish_count = horsies_task_run_published_values.publish_count + 1, published_at = excluded.published_at,
+        SET publish_count = perennial_task_run_published_values.publish_count + 1, published_at = excluded.published_at,
             claim_generation = excluded.claim_generation, attempt = excluded.attempt, value = excluded.value
     RETURNING publish_count INTO v_count;
-    INSERT INTO horsies_run_change_notices (target_id, noticed_at, value_name_id, target_kind, fact_kind)
-    SELECT DISTINCT w.target_id, horsies_now(), p_value, 1, 3 FROM horsies_run_change_waiters w
+    INSERT INTO perennial_run_change_notices (target_id, noticed_at, value_name_id, target_kind, fact_kind)
+    SELECT DISTINCT w.target_id, perennial_now(), p_value, 1, 3 FROM perennial_run_change_waiters w
     WHERE w.target_id = p_task AND w.fact_kind = 3 AND w.value_name_id = p_value
     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
     GET DIAGNOSTICS v_n = ROW_COUNT;
@@ -699,16 +699,16 @@ CREATE FUNCTION z57_register_task_value(p_waiter uuid, p_step int, p_task uuid, 
                                         p_hold float DEFAULT 0) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE v_inv smallint; v_count int; v text;
 BEGIN
-    SELECT invocation INTO v_inv FROM horsies_task_runs WHERE id = p_task;
+    SELECT invocation INTO v_inv FROM perennial_task_runs WHERE id = p_task;
     IF NOT FOUND THEN RETURN 'refused: RunNotFoundMayStillCommit'; END IF;
     IF v_inv IN (2, 3) THEN RETURN 'refused: WAIT_TARGET_RUNS_INSIDE_A_WAKE_UP'; END IF;
-    PERFORM 1 FROM horsies_attempt_queue WHERE task_run_id = p_task FOR SHARE;
-    SELECT publish_count INTO v_count FROM horsies_task_run_published_values
+    PERFORM 1 FROM perennial_attempt_queue WHERE task_run_id = p_task FOR SHARE;
+    SELECT publish_count INTO v_count FROM perennial_task_run_published_values
     WHERE task_run_id = p_task AND value_name_id = p_value;
     IF coalesce(v_count, 0) <> p_seen THEN
         v := 'answered: PublishedValueChanged (count ' || coalesce(v_count, 0) || ')';
     ELSE
-        INSERT INTO horsies_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id,
+        INSERT INTO perennial_run_change_waiters (target_id, waiter_run_id, waiter_step_seq, value_name_id,
             seen_publish_count, waiter_retention_class_id, target_kind, fact_kind)
         VALUES (p_task, p_waiter, p_step, p_value, p_seen, 3, 1, 3)
         ON CONFLICT (target_id, fact_kind, value_name_id, waiter_run_id)
@@ -725,25 +725,25 @@ END $$;
 CREATE FUNCTION z57_pass(p_notices int, p_waiters int) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE v_notice record; v_waiter record; v_items int := 0; v_deleted int := 0; v_n int;
 BEGIN
-    FOR v_notice IN SELECT target_id, fact_kind, value_name_id FROM horsies_run_change_notices
+    FOR v_notice IN SELECT target_id, fact_kind, value_name_id FROM perennial_run_change_notices
                     ORDER BY noticed_at, target_id LIMIT p_notices LOOP
-        FOR v_waiter IN SELECT w.waiter_run_id FROM horsies_run_change_waiters w
+        FOR v_waiter IN SELECT w.waiter_run_id FROM perennial_run_change_waiters w
                         WHERE w.target_id = v_notice.target_id AND w.fact_kind = v_notice.fact_kind
                           AND w.value_name_id = v_notice.value_name_id
-                        ORDER BY horsies_workflow_run_lock_key(w.waiter_run_id) LIMIT p_waiters LOOP
-            PERFORM pg_advisory_xact_lock_shared(1213354823, horsies_workflow_run_lock_key(v_waiter.waiter_run_id));
-            DELETE FROM horsies_run_change_waiters
+                        ORDER BY perennial_workflow_run_lock_key(w.waiter_run_id) LIMIT p_waiters LOOP
+            PERFORM pg_advisory_xact_lock_shared(1213354823, perennial_workflow_run_lock_key(v_waiter.waiter_run_id));
+            DELETE FROM perennial_run_change_waiters
             WHERE target_id = v_notice.target_id AND fact_kind = v_notice.fact_kind
               AND value_name_id = v_notice.value_name_id AND waiter_run_id = v_waiter.waiter_run_id;
-            INSERT INTO horsies_workflow_run_inbox (workflow_run_id, seq, other_run_id, kind, fact_kind)
-            VALUES (v_waiter.waiter_run_id, nextval('horsies_workflow_run_inbox_seq'), v_notice.target_id, 5,
+            INSERT INTO perennial_workflow_run_inbox (workflow_run_id, seq, other_run_id, kind, fact_kind)
+            VALUES (v_waiter.waiter_run_id, nextval('perennial_workflow_run_inbox_seq'), v_notice.target_id, 5,
                     v_notice.fact_kind);
             v_items := v_items + 1;
         END LOOP;
-        DELETE FROM horsies_run_change_notices n
+        DELETE FROM perennial_run_change_notices n
         WHERE n.target_id = v_notice.target_id AND n.fact_kind = v_notice.fact_kind
           AND n.value_name_id = v_notice.value_name_id
-          AND NOT EXISTS (SELECT 1 FROM horsies_run_change_waiters w
+          AND NOT EXISTS (SELECT 1 FROM perennial_run_change_waiters w
                           WHERE w.target_id = n.target_id AND w.fact_kind = n.fact_kind
                             AND w.value_name_id = n.value_name_id);
         GET DIAGNOSTICS v_n = ROW_COUNT;
@@ -763,17 +763,17 @@ SELECT CASE WHEN n.schedule_name_id IS NULL THEN 'refused: SCHEDULE_NOT_REGISTER
             WHEN d.schedule_name_id IS NULL THEN 'refused: SCHEDULE_WAS_REMOVED'
             ELSE 'found (owner ' || d.owner || ')' END
 FROM (SELECT p_name AS name) q
-LEFT JOIN horsies_schedule_names n ON n.name = q.name
-LEFT JOIN horsies_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id
+LEFT JOIN perennial_schedule_names n ON n.name = q.name
+LEFT JOIN perennial_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id
 $$;
 
 -- The state row of a schedule (firing state 1), as a registration or a create writes it.
 CREATE FUNCTION z57_schedule_state(p_name_id int) RETURNS void LANGUAGE sql AS $$
-INSERT INTO horsies_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at,
+INSERT INTO perennial_schedule_state (schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at,
     last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash, updated_at,
     fire_deferred)
-VALUES (p_name_id, horsies_now() - interval '1 second', NULL, NULL, NULL, NULL, NULL, 0, 0, 1,
-        sha256('\x00'::bytea), horsies_now(), false);
+VALUES (p_name_id, perennial_now() - interval '1 second', NULL, NULL, NULL, NULL, NULL, 0, 0, 1,
+        sha256('\x00'::bytea), perennial_now(), false);
 $$;
 
 -- The pause of a schedule: the state row FOR UPDATE first; firing
@@ -783,25 +783,25 @@ CREATE FUNCTION z57_schedule_pause(p_name_id int, p_command uuid, p_hold float D
 LANGUAGE plpgsql AS $$
 DECLARE v_state smallint;
 BEGIN
-    SELECT firing_state INTO v_state FROM horsies_schedule_state WHERE schedule_name_id = p_name_id FOR UPDATE;
+    SELECT firing_state INTO v_state FROM perennial_schedule_state WHERE schedule_name_id = p_name_id FOR UPDATE;
     IF NOT FOUND THEN RETURN 'refused: SCHEDULE_NOT_REGISTERED'; END IF;
     IF v_state = 2 THEN RETURN 'AlreadyInTargetState'; END IF;
-    UPDATE horsies_schedule_state SET firing_state = 2, paused_at = horsies_now(), pause_command_id = p_command,
-        updated_at = horsies_now() WHERE schedule_name_id = p_name_id;
-    INSERT INTO horsies_operator_commands (command_id, applied_at, subject_number, kind, answer, operator_reason)
-    VALUES (p_command, horsies_now(), p_name_id, 14, 1, 'pause');
+    UPDATE perennial_schedule_state SET firing_state = 2, paused_at = perennial_now(), pause_command_id = p_command,
+        updated_at = perennial_now() WHERE schedule_name_id = p_name_id;
+    INSERT INTO perennial_operator_commands (command_id, applied_at, subject_number, kind, answer, operator_reason)
+    VALUES (p_command, perennial_now(), p_name_id, 14, 1, 'pause');
     PERFORM pg_sleep(p_hold);
     RETURN 'paused';
 END $$;
 
 CREATE FUNCTION z57_schedule_resume(p_name_id int, p_command uuid) RETURNS text LANGUAGE plpgsql AS $$
 BEGIN
-    UPDATE horsies_schedule_state SET firing_state = 1, paused_at = NULL, pause_command_id = NULL,
-        resumed_at = horsies_now(), updated_at = horsies_now()
+    UPDATE perennial_schedule_state SET firing_state = 1, paused_at = NULL, pause_command_id = NULL,
+        resumed_at = perennial_now(), updated_at = perennial_now()
     WHERE schedule_name_id = p_name_id AND firing_state = 2;
     IF NOT FOUND THEN RETURN 'AlreadyInTargetState'; END IF;
-    INSERT INTO horsies_operator_commands (command_id, applied_at, subject_number, kind, answer, operator_reason)
-    VALUES (p_command, horsies_now(), p_name_id, 15, 1, 'resume');
+    INSERT INTO perennial_operator_commands (command_id, applied_at, subject_number, kind, answer, operator_reason)
+    VALUES (p_command, perennial_now(), p_name_id, 15, 1, 'resume');
     RETURN 'resumed';
 END $$;
 
@@ -809,26 +809,26 @@ END $$;
 -- wait, PostgreSQL returns the newest version of the row), so a pause that committed while the fire waited is seen. A
 -- paused schedule fires nothing and counts the fire time as skipped; else one task run of task 1 and its entry.
 CREATE FUNCTION z57_fire(p_name_id int, p_hold float DEFAULT 0) RETURNS text LANGUAGE plpgsql AS $$
-DECLARE s horsies_schedule_state%ROWTYPE; v_id uuid := uuidv7();
+DECLARE s perennial_schedule_state%ROWTYPE; v_id uuid := uuidv7();
 BEGIN
-    SELECT * INTO s FROM horsies_schedule_state WHERE schedule_name_id = p_name_id FOR UPDATE;
+    SELECT * INTO s FROM perennial_schedule_state WHERE schedule_name_id = p_name_id FOR UPDATE;
     IF s.firing_state = 2 THEN
-        UPDATE horsies_schedule_state SET skipped_since_fire = skipped_since_fire + 1, next_fire_at = horsies_now()
-            + interval '1 minute', updated_at = horsies_now() WHERE schedule_name_id = p_name_id;
+        UPDATE perennial_schedule_state SET skipped_since_fire = skipped_since_fire + 1, next_fire_at = perennial_now()
+            + interval '1 minute', updated_at = perennial_now() WHERE schedule_name_id = p_name_id;
         PERFORM pg_sleep(p_hold);
         RETURN 'paused: no run (skipped ' || (s.skipped_since_fire + 1) || ')';
     END IF;
-    INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id,
+    INSERT INTO perennial_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id,
         schedule_name_id, skipped_before, priority, max_attempts, retention_class_id, origin, fired_by, invocation, input)
-    VALUES (v_id, md5(v_id::text)::uuid, horsies_now(), horsies_now(), 1, 1, 1, p_name_id, s.skipped_since_fire, 50, 3,
+    VALUES (v_id, md5(v_id::text)::uuid, perennial_now(), perennial_now(), 1, 1, 1, p_name_id, s.skipped_since_fire, 50, 3,
             1, 2, 1, 1, '\x00');
-    INSERT INTO horsies_attempt_queue (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims,
+    INSERT INTO perennial_attempt_queue (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims,
         origin, suspect_count, retention_class_id)
-    VALUES (v_id, horsies_now(), 1, 1, 50, 1, 1, 0, 2, 0, 1);
+    VALUES (v_id, perennial_now(), 1, 1, 50, 1, 1, 0, 2, 0, 1);
     PERFORM z57_feed1(1::smallint, v_id, NULL, 2::smallint, 1);
-    UPDATE horsies_schedule_state SET last_fire_at = horsies_now(), last_fire_subject_id = v_id,
-        fire_count = fire_count + 1, skipped_since_fire = 0, next_fire_at = horsies_now() + interval '1 minute',
-        updated_at = horsies_now() WHERE schedule_name_id = p_name_id;
+    UPDATE perennial_schedule_state SET last_fire_at = perennial_now(), last_fire_subject_id = v_id,
+        fire_count = fire_count + 1, skipped_since_fire = 0, next_fire_at = perennial_now() + interval '1 minute',
+        updated_at = perennial_now() WHERE schedule_name_id = p_name_id;
     PERFORM pg_sleep(p_hold);
     RETURN 'fired one run';
 END $$;
@@ -836,7 +836,7 @@ END $$;
 -- the version that an end hook's workflow target starts: the hook target row's workflow_version_id (the
 -- newest registered version of its workflow).
 CREATE FUNCTION z57_hook_run_version(p_target int) RETURNS int LANGUAGE sql STABLE AS $$
-SELECT workflow_version_id FROM horsies_hook_targets WHERE hook_target_id = p_target AND kind = 2
+SELECT workflow_version_id FROM perennial_hook_targets WHERE hook_target_id = p_target AND kind = 2
 $$;
 
 -- The sweep of applied caller commands: it deletes past the window and
@@ -844,14 +844,14 @@ $$;
 CREATE FUNCTION z57_sweep_caller_commands(p_below timestamptz) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE v_n int;
 BEGIN
-    DELETE FROM horsies_caller_commands WHERE applied_at < p_below;
+    DELETE FROM perennial_caller_commands WHERE applied_at < p_below;
     GET DIAGNOSTICS v_n = ROW_COUNT;
-    UPDATE horsies_sweep_marks SET deleted_below = greatest(deleted_below, p_below) WHERE record_kind = 1;
-    RETURN 'deleted ' || v_n || '; mark ' || (SELECT deleted_below FROM horsies_sweep_marks WHERE record_kind = 1);
+    UPDATE perennial_sweep_marks SET deleted_below = greatest(deleted_below, p_below) WHERE record_kind = 1;
+    RETURN 'deleted ' || v_n || '; mark ' || (SELECT deleted_below FROM perennial_sweep_marks WHERE record_kind = 1);
 END $$;
 
 ------------------------------------------------------------------------------------------------------------------------
--- : horsies_limit_wait_cycle and the registration
+-- : perennial_limit_wait_cycle and the registration
 ------------------------------------------------------------------------------------------------------------------------
 
 -- The function, unchanged (the joins of read every version ever registered), under the name z56_... for the
@@ -859,15 +859,15 @@ END $$;
 CREATE FUNCTION z56_limit_wait_cycle() RETURNS text LANGUAGE sql STABLE AS $$
 WITH RECURSIVE
 defs AS (
-    SELECT 1 AS dk, task_name_id AS did, run_limit_id, run_limit_scope FROM horsies_task_names
+    SELECT 1 AS dk, task_name_id AS did, run_limit_id, run_limit_scope FROM perennial_task_names
     UNION ALL
-    SELECT 2, workflow_version_id, run_limit_id, run_limit_scope FROM horsies_workflow_versions),
+    SELECT 2, workflow_version_id, run_limit_id, run_limit_scope FROM perennial_workflow_versions),
 edges AS (
     SELECT 2 AS fk, w.workflow_version_id AS fid, 1 AS tk, w.target_id AS tid, w.edge_kind
-    FROM horsies_workflow_version_waits w WHERE w.target_kind = 1
+    FROM perennial_workflow_version_waits w WHERE w.target_kind = 1
     UNION ALL
     SELECT 2, w.workflow_version_id, 2, v.workflow_version_id, w.edge_kind
-    FROM horsies_workflow_version_waits w JOIN horsies_workflow_versions v ON v.workflow_id = w.target_id
+    FROM perennial_workflow_version_waits w JOIN perennial_workflow_versions v ON v.workflow_id = w.target_id
     WHERE w.target_kind = 2),
 reach AS (
     SELECT d.run_limit_id AS from_limit, e.tk, e.tid, (e.edge_kind = 1) AS all_create
@@ -885,7 +885,7 @@ lreach AS (
     SELECT l.start_limit, e.b FROM lreach l JOIN limit_edges e ON e.a = l.node)
 SELECT string_agg(format('%s -> %s', la.name, lb.name), '; ' ORDER BY la.name, lb.name)
 FROM limit_edges e JOIN lreach l ON l.start_limit = e.b AND l.node = e.a
-JOIN horsies_run_limits la ON la.run_limit_id = e.a JOIN horsies_run_limits lb ON lb.run_limit_id = e.b
+JOIN perennial_run_limits la ON la.run_limit_id = e.a JOIN perennial_run_limits lb ON lb.run_limit_id = e.b
 WHERE NOT e.safe
 $$;
 
@@ -895,17 +895,17 @@ $$;
 -- edge of kind 1 to workflow A with lowest_target_version 1. A gets its edge to workflow B by the case: kind 1 with lowest_target_version 2 (B was the newest
 -- version of B when A registered), or kind 2 (no lowest version: an observed run can be of any version).
 CREATE FUNCTION z57_cycle_base(p_edge_kind smallint) RETURNS void LANGUAGE sql AS $$
-INSERT INTO horsies_run_limits VALUES (11, 1, NULL, 1, 'L1', NULL, 1, 1), (12, 1, NULL, 1, 'L2', NULL, 1, 1);
-INSERT INTO horsies_workflows VALUES (10, 2, 'cycle.A'), (11, 2, 'cycle.B');
-INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
+INSERT INTO perennial_run_limits VALUES (11, 1, NULL, 1, 'L1', NULL, 1, 1), (12, 1, NULL, 1, 'L2', NULL, 1, 1);
+INSERT INTO perennial_workflows VALUES (10, 2, 'cycle.A'), (11, 2, 'cycle.B');
+INSERT INTO perennial_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
     wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids,
     run_deadline_kind, registered_at, retention_class_id)
-VALUES (111, 11, 11, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3), (112, 11, NULL, 2, 50, 2, 2, NULL, NULL, 2, horsies_now(), 3),
-       (110, 10, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3);
-INSERT INTO horsies_workflow_version_waits (workflow_version_id, target_id, edge_kind, target_kind, lowest_target_version)
+VALUES (111, 11, 11, 2, 50, 1, 2, 1, NULL, 2, perennial_now(), 3), (112, 11, NULL, 2, 50, 2, 2, NULL, NULL, 2, perennial_now(), 3),
+       (110, 10, 12, 2, 50, 1, 2, 1, NULL, 2, perennial_now(), 3);
+INSERT INTO perennial_workflow_version_waits (workflow_version_id, target_id, edge_kind, target_kind, lowest_target_version)
 VALUES (111, 10, 1, 2, 1), (110, 11, p_edge_kind, 2, CASE WHEN p_edge_kind = 1 THEN 2::smallint END);
 -- worker 1 serves the newest version of each workflow
-INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (110, 1), (112, 1);
+INSERT INTO perennial_worker_workflow_versions (workflow_version_id, worker_id) VALUES (110, 1), (112, 1);
 $$;
 
 -- A worker's registration: the registry order lock (alone in its transaction), its versions written, the
@@ -917,9 +917,9 @@ DECLARE v text;
 BEGIN
     PERFORM pg_advisory_xact_lock(1213354829, 0);
     BEGIN
-        INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id)
+        INSERT INTO perennial_worker_workflow_versions (workflow_version_id, worker_id)
         SELECT unnest(p_versions), p_worker ON CONFLICT DO NOTHING;
-        v := horsies_limit_wait_cycle();
+        v := perennial_limit_wait_cycle();
         IF v IS NOT NULL THEN
             RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'RUN_LIMIT_WAIT_CYCLE: ' || v;
         END IF;
@@ -942,18 +942,18 @@ DECLARE v text;
 BEGIN
     PERFORM pg_advisory_xact_lock(1213354829, 0);
     BEGIN
-        INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
+        INSERT INTO perennial_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id,
             wake_up_priority, version, execution_mode, run_limit_scope, hook_target_ids, run_deadline_kind, registered_at, retention_class_id)
-        VALUES (p_version, p_workflow, p_limit, 2, 50, p_number, 2, CASE WHEN p_limit IS NOT NULL THEN 1 END, NULL, 2, horsies_now(), 3);
-        INSERT INTO horsies_workflow_version_waits (workflow_version_id, target_id, edge_kind, target_kind,
+        VALUES (p_version, p_workflow, p_limit, 2, 50, p_number, 2, CASE WHEN p_limit IS NOT NULL THEN 1 END, NULL, 2, perennial_now(), 3);
+        INSERT INTO perennial_workflow_version_waits (workflow_version_id, target_id, edge_kind, target_kind,
             lowest_target_version)
         SELECT p_version, t.target_id, p_edge_kind, 2,
                CASE WHEN p_edge_kind = 1 THEN
-                   (SELECT coalesce(max(wv.version), 1)::smallint FROM horsies_workflow_versions wv
+                   (SELECT coalesce(max(wv.version), 1)::smallint FROM perennial_workflow_versions wv
                     WHERE wv.workflow_id = t.target_id AND wv.workflow_version_id <> p_version) END
         FROM unnest(p_edges) AS t(target_id);
-        INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (p_version, 1);
-        v := horsies_limit_wait_cycle();
+        INSERT INTO perennial_worker_workflow_versions (workflow_version_id, worker_id) VALUES (p_version, 1);
+        v := perennial_limit_wait_cycle();
         IF v IS NOT NULL THEN
             RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'RUN_LIMIT_WAIT_CYCLE: ' || v;
         END IF;

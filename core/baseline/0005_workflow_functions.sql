@@ -1,52 +1,52 @@
--- horsies 0.9.0 workflow-path SQL functions.
+-- Perennial 0.9.0 workflow-path SQL functions.
 -- Target: PostgreSQL 16 to 18.
 --
 -- Scope:
---   1. Leaf-name resolution helper (`horsies_workflow_fact_leaf_name`) for the
+--   1. Leaf-name resolution helper (`perennial_workflow_fact_leaf_name`) for the
 --      eight partitioned workflow-family fact tables, and the rule of a wake-up
---      that runs no code of its run (`horsies_next_wake_up_runs_no_code`).
---   2. Queue/cluster permit return helper (`horsies_return_wake_up_permits`) in
+--      that runs no code of its run (`perennial_next_wake_up_runs_no_code`).
+--   2. Queue/cluster permit return helper (`perennial_return_wake_up_permits`) in
 --      ascending `(pool_id, stripe)` order.
---   3. Wake-up queue lifecycle helpers (`horsies_next_wake_up_route`,
---      `horsies_steps_recorded_since`,
---      `horsies_arm_wake_up`, `horsies_begin_wake_up`,
---      `horsies_release_wake_up`,
---      `horsies_keep_wake_up_for_fresh_confirmation`,
---      `horsies_release_unreached_wake_up`,
---      `horsies_give_back_unbegun_wake_up`).
---   4. Single authoritative workflow-run terminalizer (`horsies_end_workflow_run`).
+--   3. Wake-up queue lifecycle helpers (`perennial_next_wake_up_route`,
+--      `perennial_steps_recorded_since`,
+--      `perennial_arm_wake_up`, `perennial_begin_wake_up`,
+--      `perennial_release_wake_up`,
+--      `perennial_keep_wake_up_for_fresh_confirmation`,
+--      `perennial_release_unreached_wake_up`,
+--      `perennial_give_back_unbegun_wake_up`).
+--   4. Single authoritative workflow-run terminalizer (`perennial_end_workflow_run`).
 --   5. State-7 delayed/transactional run-limit arrival helper for wake-up entries
---      (`horsies_run_limit_arrive_wake_up_locked`).
---   6. The claim of a call that an inline step makes (`horsies_hold_claim_of_inline_step`).
+--      (`perennial_run_limit_arrive_wake_up_locked`).
+--   6. The claim of a call that an inline step makes (`perennial_hold_claim_of_inline_step`).
 --
 -- Rules enforced throughout:
---   - Every clock read goes through `horsies_now()` or `horsies_clock_timestamp()`.
---   - A function that takes the workflow run lock `1213354823` reads its time with `horsies_clock_timestamp()` after it
+--   - Every clock read goes through `perennial_now()` or `perennial_clock_timestamp()`.
+--   - A function that takes the workflow run lock `1213354823` reads its time with `perennial_clock_timestamp()` after it
 --     holds the lock, once, and writes that time in every row: two operations that wait for the lock together get times
---     in the order in which they held it. `horsies_now()` is the start of the transaction, before the wait. A caller
+--     in the order in which they held it. `perennial_now()` is the start of the transaction, before the wait. A caller
 --     that holds the lock already and writes rows of its own passes its time as `p_run_locked_at`.
---   - Strict lock order: `horsies_workflow_runs` leaf row `FOR UPDATE` ->
+--   - Strict lock order: `perennial_workflow_runs` leaf row `FOR UPDATE` ->
 --     workflow run advisory lock `1213354823` -> limit key advisory lock
---     `1213354828` -> in-flight rows (`horsies_wake_up_queue`,
---     `horsies_queue_permit_stripes` in ascending `(pool_id, stripe)` order,
---     `horsies_idempotency_keys`, `horsies_run_limit_*`).
---   - Every insert into `horsies_workflow_run_wake_ups` and
---     `horsies_workflow_run_events` pairs with `horsies_feed_pending` via
---     `horsies_feed_event(...)` in the same SQL statement.
+--     `1213354828` -> in-flight rows (`perennial_wake_up_queue`,
+--     `perennial_queue_permit_stripes` in ascending `(pool_id, stripe)` order,
+--     `perennial_idempotency_keys`, `perennial_run_limit_*`).
+--   - Every insert into `perennial_workflow_run_wake_ups` and
+--     `perennial_workflow_run_events` pairs with `perennial_feed_pending` via
+--     `perennial_feed_event(...)` in the same SQL statement.
 --   - Every `INSERT` supplies every column explicitly (no column defaults).
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Leaf-name resolution helper for partitioned workflow-family fact tables
 ------------------------------------------------------------------------------------------------------------------------
 
-CREATE FUNCTION horsies_workflow_fact_leaf_name(
+CREATE FUNCTION perennial_workflow_fact_leaf_name(
     p_table text,
     p_retention_class_id smallint,
     p_id uuid
 ) RETURNS text
 LANGUAGE plpgsql
 STABLE
-AS $horsies$
+AS $perennial$
 DECLARE
     v_kind smallint;
     v_leaf_days smallint;
@@ -56,21 +56,21 @@ DECLARE
     v_lower date;
 BEGIN
     IF p_table NOT IN (
-        'horsies_workflow_runs',
-        'horsies_workflow_run_steps',
-        'horsies_workflow_run_step_outcomes',
-        'horsies_workflow_run_signals',
-        'horsies_workflow_run_signal_replies',
-        'horsies_workflow_run_published_values',
-        'horsies_workflow_run_wake_ups',
-        'horsies_workflow_run_events'
+        'perennial_workflow_runs',
+        'perennial_workflow_run_steps',
+        'perennial_workflow_run_step_outcomes',
+        'perennial_workflow_run_signals',
+        'perennial_workflow_run_signal_replies',
+        'perennial_workflow_run_published_values',
+        'perennial_workflow_run_wake_ups',
+        'perennial_workflow_run_events'
     ) THEN
         RETURN NULL;
     END IF;
 
     SELECT rc.kind, rc.leaf_days
     INTO v_kind, v_leaf_days
-    FROM horsies.horsies_retention_classes rc
+    FROM perennial.perennial_retention_classes rc
     WHERE rc.retention_class_id = p_retention_class_id
       AND rc.family = 2;
 
@@ -83,7 +83,7 @@ BEGIN
     END IF;
 
     BEGIN
-        v_birth_date := (horsies.horsies_uuid_time(p_id) AT TIME ZONE 'UTC')::date;
+        v_birth_date := (perennial.perennial_uuid_time(p_id) AT TIME ZONE 'UTC')::date;
     EXCEPTION WHEN datetime_field_overflow THEN
         RETURN NULL;
     END;
@@ -93,7 +93,7 @@ BEGIN
     v_lower := DATE '1970-01-01' + ((floor(v_days::numeric / v_width)::integer) * v_width);
     RETURN p_table || '_c' || p_retention_class_id || '_' || to_char(v_lower, 'YYYYMMDD');
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The rule of a wake-up that runs no code of its run
@@ -104,21 +104,21 @@ $horsies$;
 -- a fail (commands 3 and 5) waits in its inbox, which the wake-up applies before any code of the run. Such a wake-up
 -- needs no child process of its own and no fresh one, whatever happened to an older one: it takes the declared route,
 -- also when the placement of the run is ISOLATED. No worker may have an isolated child.
-CREATE FUNCTION horsies_next_wake_up_runs_no_code(p_workflow_run_id uuid, p_state smallint) RETURNS boolean
+CREATE FUNCTION perennial_next_wake_up_runs_no_code(p_workflow_run_id uuid, p_state smallint) RETURNS boolean
 LANGUAGE plpgsql
 STABLE
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 BEGIN
     RETURN p_state IN (3, 4, 5, 6) OR EXISTS (
         SELECT 1
-        FROM horsies_workflow_run_inbox i
+        FROM perennial_workflow_run_inbox i
         WHERE i.workflow_run_id = p_workflow_run_id
           AND i.kind = 4
           AND i.command IN (3, 5)
     );
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Internal helper: return held wake-up queue/cluster permit stripes in ascending (pool_id, stripe) order
@@ -127,22 +127,22 @@ $horsies$;
 -- The active wake-up span id of a workflow run, for a step or wait row written inside a wake-up. The run row
 -- stores the active wake-up span id while wake_up_state = 2. A row written outside an active wake-up (a direct SQL
 -- test insert) gets a fresh nonzero id.
-CREATE FUNCTION horsies_active_wake_up_span_id(
+CREATE FUNCTION perennial_active_wake_up_span_id(
     p_workflow_run_id uuid,
     p_retention_class_id smallint
 ) RETURNS bigint
 LANGUAGE plpgsql VOLATILE
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_leaf text;
     v_span bigint;
 BEGIN
-    v_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    v_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_leaf IS NULL OR to_regclass(format('%I', v_leaf)) IS NULL THEN
-        RETURN horsies_mint_span_id();
+        RETURN perennial_mint_span_id();
     END IF;
     EXECUTE format(
         'SELECT wake_up_span_id FROM %I WHERE id = $1 AND retention_class_id = $2',
@@ -150,39 +150,39 @@ BEGIN
     )
     INTO v_span
     USING p_workflow_run_id, p_retention_class_id;
-    RETURN coalesce(v_span, horsies_mint_span_id());
+    RETURN coalesce(v_span, perennial_mint_span_id());
 END;
-$horsies$;
+$perennial$;
 
-CREATE FUNCTION horsies_return_wake_up_permits(
+CREATE FUNCTION perennial_return_wake_up_permits(
     p_route_id integer,
     p_queue_stripe smallint,
     p_cluster_stripe smallint
 ) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 BEGIN
     IF p_queue_stripe IS NULL AND p_cluster_stripe IS NULL THEN
         RETURN;
     END IF;
 
-    PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(1))
+    PERFORM perennial_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(1))
     FROM (
         SELECT p.pool_id, p_queue_stripe AS stripe
-        FROM horsies_claim_routes r
-        JOIN horsies_queue_permit_pools p
+        FROM perennial_claim_routes r
+        JOIN perennial_queue_permit_pools p
           ON p.kind = 1 AND p.queue_id = r.queue_id
         WHERE p_queue_stripe IS NOT NULL
           AND r.route_id = p_route_id
         UNION ALL
         SELECT p.pool_id, p_cluster_stripe AS stripe
-        FROM horsies_queue_permit_pools p
+        FROM perennial_queue_permit_pools p
         WHERE p_cluster_stripe IS NOT NULL
           AND p.kind = 2
     ) h;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The route and the priority of the next wake-up of a run
@@ -200,10 +200,10 @@ $horsies$;
 --     version takes the wake-up priority of that version.
 --   p_start_priority: the priority that the start of the run gave (start_priority of its row; NULL: none). It holds for
 --     each wake-up of the run, on each version.
--- Writes the pair (route, priority) when it does not exist. A claim reads the pairs of horsies_route_priorities, so it
+-- Writes the pair (route, priority) when it does not exist. A claim reads the pairs of perennial_route_priorities, so it
 -- never finds an entry whose pair does not exist.
 -- Raises for an unknown p_seat, and for a version with no such route: a registration writes both routes of a version.
-CREATE FUNCTION horsies_next_wake_up_route(
+CREATE FUNCTION perennial_next_wake_up_route(
     p_version_id integer,
     p_seat text,
     p_entry_route_id integer,
@@ -213,8 +213,8 @@ CREATE FUNCTION horsies_next_wake_up_route(
     OUT next_priority smallint
 )
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_entry_version_id integer;
     v_entry_alone boolean;
@@ -222,8 +222,8 @@ DECLARE
 BEGIN
     SELECT r.workflow_version_id, r.execution_mode = 1 AND v.execution_mode <> 1
     INTO v_entry_version_id, v_entry_alone
-    FROM horsies_claim_routes r
-    JOIN horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
+    FROM perennial_claim_routes r
+    JOIN perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
     WHERE r.route_id = p_entry_route_id;
 
     v_alone := CASE p_seat
@@ -232,7 +232,7 @@ BEGIN
         WHEN 'AS_THE_ENTRY' THEN v_entry_alone
     END;
     IF v_alone IS NULL THEN
-        RAISE EXCEPTION 'horsies_next_wake_up_route: no seat % for an entry on route %', p_seat, p_entry_route_id;
+        RAISE EXCEPTION 'perennial_next_wake_up_route: no seat % for an entry on route %', p_seat, p_entry_route_id;
     END IF;
 
     SELECT r.route_id,
@@ -241,30 +241,30 @@ BEGIN
                CASE WHEN v.workflow_version_id = v_entry_version_id THEN p_priority ELSE v.wake_up_priority END
            )
     INTO next_route_id, next_priority
-    FROM horsies_workflow_versions v
-    JOIN horsies_claim_routes r
+    FROM perennial_workflow_versions v
+    JOIN perennial_claim_routes r
       ON r.kind = 2
      AND r.workflow_version_id = v.workflow_version_id
      AND r.queue_id = v.wake_up_queue_id
      AND r.execution_mode = CASE WHEN v_alone THEN 1::smallint ELSE v.execution_mode END
     WHERE v.workflow_version_id = p_version_id;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_next_wake_up_route: workflow version % has no wake-up route for the seat %',
+        RAISE EXCEPTION 'perennial_next_wake_up_route: workflow version % has no wake-up route for the seat %',
             p_version_id, p_seat;
     END IF;
 
     IF NOT EXISTS (
         SELECT 1
-        FROM horsies_route_priorities rp
+        FROM perennial_route_priorities rp
         WHERE rp.route_id = next_route_id
           AND rp.priority = next_priority
     ) THEN
-        INSERT INTO horsies_route_priorities (route_id, priority)
+        INSERT INTO perennial_route_priorities (route_id, priority)
         VALUES (next_route_id, next_priority)
         ON CONFLICT (route_id, priority) DO NOTHING;
     END IF;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The steps that a wake-up recorded, counted from the steps table
@@ -279,24 +279,24 @@ $horsies$;
 --     one range of the primary key.
 --   p_began_at: the begin of the wake-up.
 -- Raises when the steps leaf does not exist: the leaves of one class and period are made together.
-CREATE FUNCTION horsies_steps_recorded_since(
+CREATE FUNCTION perennial_steps_recorded_since(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_segment_first_seq integer,
     p_began_at timestamptz
 ) RETURNS integer
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_steps_leaf text;
     v_steps integer;
 BEGIN
-    v_steps_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_run_steps', p_retention_class_id, p_workflow_run_id
+    v_steps_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_run_steps', p_retention_class_id, p_workflow_run_id
     );
     IF v_steps_leaf IS NULL OR to_regclass(format('%I', v_steps_leaf)) IS NULL THEN
-        RAISE EXCEPTION 'horsies_steps_recorded_since: missing steps leaf for class % run %',
+        RAISE EXCEPTION 'perennial_steps_recorded_since: missing steps leaf for class % run %',
             p_retention_class_id, p_workflow_run_id;
     END IF;
 
@@ -310,29 +310,29 @@ BEGIN
     USING p_workflow_run_id, p_retention_class_id, coalesce(p_segment_first_seq, 0), p_began_at;
     RETURN v_steps;
 END;
-$horsies$;
+$perennial$;
 
 -- How many wake-ups of a run directly before the wake-up p_claim_generation ended with an engine that stopped (ended_how
 -- 26, 28, 29 or 30), at most p_at_most. A wake-up that ended in another way ends the row. The records of the run hold it. Only
 -- the delay of the next wake-up reads this row: the crash limit counts by wake_up_crash_count of the run.
-CREATE FUNCTION horsies_failed_wake_ups_in_a_row(
+CREATE FUNCTION perennial_failed_wake_ups_in_a_row(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_claim_generation bigint,
     p_at_most integer
 ) RETURNS integer
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_wake_leaf text;
     v_failures integer;
 BEGIN
-    v_wake_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+    v_wake_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
     );
     IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
-        RAISE EXCEPTION 'horsies_failed_wake_ups_in_a_row: missing wake-up leaf for class % run %',
+        RAISE EXCEPTION 'perennial_failed_wake_ups_in_a_row: missing wake-up leaf for class % run %',
             p_retention_class_id, p_workflow_run_id;
     END IF;
 
@@ -355,7 +355,7 @@ BEGIN
     USING p_workflow_run_id, p_retention_class_id, p_claim_generation, p_at_most;
     RETURN v_failures;
 END;
-$horsies$;
+$perennial$;
 
 -- The delay before the next wake-up of a run whose wake-up p_claim_generation ended with an engine that stopped: a failed
 -- database call (ended_how 26), a refused statement (28), an unreadable record (29) or a value codec that failed on the end
@@ -365,15 +365,15 @@ $horsies$;
 -- the row again. For a cause that can clear (26) the run is retried for as long as the failure lasts: the largest delay
 -- only bounds the load on a database in trouble (engine tuning: a larger one finds the healthy database later, a smaller
 -- one asks more often).
-CREATE FUNCTION horsies_database_failure_delay(
+CREATE FUNCTION perennial_database_failure_delay(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_claim_generation bigint,
     p_ended_how smallint
 ) RETURNS interval
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     c_longest_delay CONSTANT interval := interval '30 seconds';
     v_failures_before integer;
@@ -383,7 +383,7 @@ BEGIN
     END IF;
 
     -- Six failures before this one give the largest delay already, so no more records are read.
-    v_failures_before := horsies_failed_wake_ups_in_a_row(
+    v_failures_before := perennial_failed_wake_ups_in_a_row(
         p_workflow_run_id, p_retention_class_id, p_claim_generation, 6
     );
     RETURN CASE v_failures_before
@@ -391,7 +391,7 @@ BEGIN
         ELSE least(interval '1 second' * power(2, v_failures_before - 1), c_longest_delay)
     END;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Wake-up queue arm helper (caller holds workflow run lock 1213354823 when run is live)
@@ -401,7 +401,7 @@ $horsies$;
 -- p_route_id: the route of the run's version and placement. A wake-up that runs no code of its run takes the declared
 -- route of that version in its place.
 
-CREATE FUNCTION horsies_arm_wake_up(
+CREATE FUNCTION perennial_arm_wake_up(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_route_id integer,
@@ -411,13 +411,13 @@ CREATE FUNCTION horsies_arm_wake_up(
     p_limit_key_digest uuid DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_entry perennial_wake_up_queue%ROWTYPE;
     v_attempt integer := 0;
-    v_run_leaf text := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    v_run_leaf text := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     v_version_id integer;
     v_is_alone boolean;
@@ -427,17 +427,17 @@ DECLARE
     v_priority smallint := p_priority;
 BEGIN
     IF (p_run_limit_id IS NULL) <> (p_limit_key_digest IS NULL) THEN
-        RAISE EXCEPTION 'horsies_arm_wake_up: run_limit_id and limit_key_digest must be paired';
+        RAISE EXCEPTION 'perennial_arm_wake_up: run_limit_id and limit_key_digest must be paired';
     END IF;
 
     SELECT r.workflow_version_id, r.execution_mode = 1 AND v.execution_mode <> 1
     INTO v_version_id, v_is_alone
-    FROM horsies_claim_routes r
-    JOIN horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
+    FROM perennial_claim_routes r
+    JOIN perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
     WHERE r.route_id = p_route_id;
     IF v_is_alone THEN
         EXECUTE format(
-            'SELECT horsies_next_wake_up_runs_no_code(r.id, r.state)
+            'SELECT perennial_next_wake_up_runs_no_code(r.id, r.state)
              FROM %I r WHERE r.id = $1 AND r.retention_class_id = $2',
             v_run_leaf
         )
@@ -446,18 +446,18 @@ BEGIN
         IF v_runs_no_code THEN
             SELECT n.next_route_id
             INTO v_own_route_id
-            FROM horsies_next_wake_up_route(v_version_id, 'DECLARED', p_route_id, p_priority) n;
+            FROM perennial_next_wake_up_route(v_version_id, 'DECLARED', p_route_id, p_priority) n;
         END IF;
     END IF;
     v_route_id := v_own_route_id;
 
     IF NOT EXISTS (
         SELECT 1
-        FROM horsies_route_priorities rp
+        FROM perennial_route_priorities rp
         WHERE rp.route_id = v_own_route_id
           AND rp.priority = p_priority
     ) THEN
-        INSERT INTO horsies_route_priorities (route_id, priority)
+        INSERT INTO perennial_route_priorities (route_id, priority)
         VALUES (v_own_route_id, p_priority)
         ON CONFLICT (route_id, priority) DO NOTHING;
     END IF;
@@ -465,7 +465,7 @@ BEGIN
     LOOP
         v_attempt := v_attempt + 1;
 
-        INSERT INTO horsies_wake_up_queue (
+        INSERT INTO perennial_wake_up_queue (
             workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at,
             parked_at, claim_generation, limit_wait_seq, deadline, route_id,
             worker_id, run_limit_id, priority, state, retention_class_id,
@@ -480,14 +480,14 @@ BEGIN
         ON CONFLICT (workflow_run_id) DO NOTHING;
 
         IF FOUND THEN
-            PERFORM horsies_owe_notice('horsies_route_' || v_own_route_id, p_workflow_run_id::text);
+            PERFORM perennial_owe_notice('perennial_route_' || v_own_route_id, p_workflow_run_id::text);
             RETURN 'ARMED';
         END IF;
 
         -- FOR NO KEY UPDATE, the lock of the updates below: an arm ends no claim, so it passes beside a call of an
         -- inline step of the run, which holds the claimed entry FOR KEY SHARE.
         SELECT * INTO v_entry
-        FROM horsies_wake_up_queue
+        FROM perennial_wake_up_queue
         WHERE workflow_run_id = p_workflow_run_id
         FOR NO KEY UPDATE;
 
@@ -498,7 +498,7 @@ BEGIN
                 -- stays on an ISOLATED route, unless the wake-up runs no code of the run.
                 IF v_own_route_id <> v_entry.route_id THEN
                     EXECUTE format(
-                        'SELECT horsies_next_wake_up_runs_no_code(r.id, r.state)
+                        'SELECT perennial_next_wake_up_runs_no_code(r.id, r.state)
                          FROM %I r WHERE r.id = $1 AND r.retention_class_id = $2',
                         v_run_leaf
                     )
@@ -507,8 +507,8 @@ BEGIN
 
                     SELECT n.next_route_id, n.next_priority
                     INTO v_route_id, v_priority
-                    FROM horsies_claim_routes r
-                    CROSS JOIN LATERAL horsies_next_wake_up_route(
+                    FROM perennial_claim_routes r
+                    CROSS JOIN LATERAL perennial_next_wake_up_route(
                         r.workflow_version_id,
                         CASE
                             WHEN r.execution_mode = 1 THEN 'ISOLATED'
@@ -525,33 +525,33 @@ BEGIN
                 IF p_due_at < v_entry.due_at
                    OR v_route_id <> v_entry.route_id
                    OR v_priority <> v_entry.priority THEN
-                    UPDATE horsies_wake_up_queue
+                    UPDATE perennial_wake_up_queue
                     SET due_at = least(due_at, p_due_at),
                         route_id = v_route_id,
                         priority = v_priority
                     WHERE workflow_run_id = p_workflow_run_id
                       AND state = 1;
 
-                    PERFORM horsies_owe_notice('horsies_route_' || v_route_id, p_workflow_run_id::text);
+                    PERFORM perennial_owe_notice('perennial_route_' || v_route_id, p_workflow_run_id::text);
                     RETURN 'UPDATED';
                 END IF;
                 -- a claim passes over an entry that another transaction holds locked: the entry rings
                 -- again, so a claim that met this lock is followed by one after the commit
-                PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
+                PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, p_workflow_run_id::text);
                 RETURN 'ALREADY_ARMED';
             ELSIF v_entry.state = 2 THEN
                 -- a claimed entry owes its worker a notice on the entry's route: the worker
                 -- routes it to the seat that holds the wake-up, which may linger for this work. No
                 -- claim can take the entry, so the claim loops pass over a payload of this form
-                PERFORM horsies_owe_notice(
-                    'horsies_route_' || v_entry.route_id, 'held:' || p_workflow_run_id::text
+                PERFORM perennial_owe_notice(
+                    'perennial_route_' || v_entry.route_id, 'held:' || p_workflow_run_id::text
                 );
                 RETURN 'ALREADY_CLAIMED';
             ELSE
                 -- an entry that waits for its limit place, or for its arrival at the limit, takes
                 -- the route of a version move: the place puts it on the route that the entry names
                 IF v_own_route_id <> v_entry.route_id OR p_priority <> v_entry.priority THEN
-                    UPDATE horsies_wake_up_queue
+                    UPDATE perennial_wake_up_queue
                     SET route_id = v_own_route_id,
                         priority = p_priority
                     WHERE workflow_run_id = p_workflow_run_id
@@ -568,10 +568,10 @@ BEGIN
     -- times while the caller held the run's lock, which every delete of a live run's entry also
     -- takes. No claimed entry was read, so no seat lingers on it and no notice is owed; the
     -- broken lock rule is a defect, not an answer.
-    RAISE EXCEPTION 'horsies_arm_wake_up: the wake-up entry of workflow run % was neither inserted nor read in % tries',
+    RAISE EXCEPTION 'perennial_arm_wake_up: the wake-up entry of workflow run % was neither inserted nor read in % tries',
         p_workflow_run_id, v_attempt;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The event "version move refused" (kind 8) of a move to ending: the move to ending clears a pending version move, and
@@ -579,7 +579,7 @@ $horsies$;
 -- and the run's version id and the pending version id (4 bytes each, big-endian) as its data, with its feed group.
 ------------------------------------------------------------------------------------------------------------------------
 
-CREATE FUNCTION horsies_insert_version_move_refused_at_ending(
+CREATE FUNCTION perennial_insert_version_move_refused_at_ending(
     p_event_leaf text,
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
@@ -589,8 +589,8 @@ CREATE FUNCTION horsies_insert_version_move_refused_at_ending(
     p_xact_id bigint
 ) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 BEGIN
     EXECUTE format(
         'WITH ev AS (
@@ -598,16 +598,16 @@ BEGIN
                 workflow_run_id, seq, at, step_seq, kind, code,
                 retention_class_id, data, operator_reason
             )
-            VALUES ($1, nextval(''horsies_workflow_run_event_seq''), $2, NULL, 8::smallint, 3::smallint,
+            VALUES ($1, nextval(''perennial_workflow_run_event_seq''), $2, NULL, 8::smallint, 3::smallint,
                     $3, int4send($4) || int4send($5), NULL)
             RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
         )
-        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
         SELECT
             $6,
-            nextval(''horsies_feed_pending_seq''),
+            nextval(''perennial_feed_pending_seq''),
             1::smallint,
-            horsies_feed_event(
+            perennial_feed_event(
                 8::smallint,
                 ev.workflow_run_id,
                 NULL::uuid,
@@ -615,7 +615,7 @@ BEGIN
                 ev.code,
                 ev.seq,
                 ev.at,
-                horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
+                perennial_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
                 ev.operator_reason
             )
         FROM ev',
@@ -629,7 +629,7 @@ BEGIN
         p_pending_version_id,
         p_xact_id;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The detail and the event data of a quarantine at the wake-up crash limit (reason 4, WAKE_UP_CRASH_LIMIT_REACHED).
@@ -638,10 +638,10 @@ $horsies$;
 -- its detail and its event data from the core.
 ------------------------------------------------------------------------------------------------------------------------
 
-CREATE FUNCTION horsies_crash_limit_detail(p_crash_count smallint, p_crash_limit smallint) RETURNS bytea
+CREATE FUNCTION perennial_crash_limit_detail(p_crash_count smallint, p_crash_limit smallint) RETURNS bytea
 LANGUAGE sql IMMUTABLE STRICT
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
     SELECT convert_to(
         json_build_object(
             'reason', 'WAKE_UP_CRASH_LIMIT_REACHED',
@@ -650,13 +650,13 @@ AS $horsies$
         )::text,
         'UTF8'
     );
-$horsies$;
+$perennial$;
 
-CREATE FUNCTION horsies_crash_limit_event_data(p_crash_count smallint, p_crash_limit smallint) RETURNS bytea
+CREATE FUNCTION perennial_crash_limit_event_data(p_crash_count smallint, p_crash_limit smallint) RETURNS bytea
 LANGUAGE sql IMMUTABLE STRICT
-AS $horsies$
+AS $perennial$
     SELECT int2send(p_crash_count) || int2send(p_crash_limit);
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Wake-up begin helper (strict lock order: run row -> 1213354823 -> wake_up_queue)
@@ -664,10 +664,10 @@ $horsies$;
 
 -- A worker begins its claimed wake-ups one after the other, so the wait for one run holds back the others. Each lock wait
 -- of the begin ends after 1 s with lock_not_available (55P03), and nothing is written: the worker gives that claim back
--- (horsies_give_back_unbegun_wake_up) and goes on. The bound is engine tuning: a shorter one gives back a claim whose lock
+-- (perennial_give_back_unbegun_wake_up) and goes on. The bound is engine tuning: a shorter one gives back a claim whose lock
 -- was about to come free, a longer one holds the other wake-ups longer.
 
-CREATE FUNCTION horsies_begin_wake_up(
+CREATE FUNCTION perennial_begin_wake_up(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_worker_id integer,
@@ -693,17 +693,17 @@ CREATE FUNCTION horsies_begin_wake_up(
     wake_up_span_id bigint
 )
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
+SET search_path = perennial, pg_temp
 SET lock_timeout = '1s'
-AS $horsies$
+AS $perennial$
 DECLARE
     v_now timestamptz;
     v_xact_id bigint;
     v_run_leaf text;
     v_wake_leaf text;
     v_event_leaf text;
-    v_run horsies_workflow_runs%ROWTYPE;
-    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_run perennial_workflow_runs%ROWTYPE;
+    v_entry perennial_wake_up_queue%ROWTYPE;
     v_rowcount integer;
     v_had_older_defect boolean := false;
     v_effective_version integer;
@@ -734,8 +734,8 @@ BEGIN
     END IF;
     v_xact_id := pg_current_xact_id()::text::bigint;
 
-    v_run_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    v_run_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
         RETURN QUERY SELECT
@@ -764,11 +764,11 @@ BEGIN
     END IF;
 
     -- Lock order step 2: workflow run advisory lock X(R).
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
-    v_now := horsies_clock_timestamp();
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_workflow_run_id));
+    v_now := perennial_clock_timestamp();
 
     SELECT * INTO v_entry
-    FROM horsies_wake_up_queue
+    FROM perennial_wake_up_queue
     WHERE workflow_run_id = p_workflow_run_id
     FOR UPDATE;
     IF NOT FOUND
@@ -786,11 +786,11 @@ BEGIN
 
     -- Closed case 1: run already ended; remove stale wake-up entry and return permits.
     IF v_run.state BETWEEN 7 AND 10 OR v_run.ended_at IS NOT NULL THEN
-        DELETE FROM horsies_wake_up_queue
+        DELETE FROM perennial_wake_up_queue
         WHERE workflow_run_id = p_workflow_run_id
           AND state = 2;
 
-        PERFORM horsies_return_wake_up_permits(
+        PERFORM perennial_return_wake_up_permits(
             v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
         );
 
@@ -806,7 +806,7 @@ BEGIN
     -- The version whose code this wake-up runs: the worker takes the code by the route that it claimed on.
     SELECT r.workflow_version_id
     INTO v_entry_version
-    FROM horsies_claim_routes r
+    FROM perennial_claim_routes r
     WHERE r.route_id = v_entry.route_id;
 
     -- Closed case 2: already begun by this worker and generation (idempotent replay). The pending version is the one
@@ -815,7 +815,7 @@ BEGIN
     IF v_run.wake_up_state = 2
        AND v_run.wake_up_generation = p_claim_generation
        AND v_run.wake_up_worker_id = p_worker_id THEN
-        PERFORM horsies_commit_waits_for_replication();
+        PERFORM perennial_commit_waits_for_replication();
 
         RETURN QUERY SELECT
             'ALREADY_BEGUN'::text, v_run.wake_up_began_at, v_run.state, v_run.workflow_version_id,
@@ -834,7 +834,7 @@ BEGIN
        OR (v_run.wake_up_state = 2
            AND v_run.wake_up_generation = p_claim_generation
            AND v_run.wake_up_worker_id IS DISTINCT FROM p_worker_id) THEN
-        UPDATE horsies_wake_up_queue
+        UPDATE perennial_wake_up_queue
         SET state = 1::smallint,
             worker_id = NULL,
             claim_generation = NULL,
@@ -844,11 +844,11 @@ BEGIN
         WHERE workflow_run_id = p_workflow_run_id
           AND state = 2;
 
-        PERFORM horsies_return_wake_up_permits(
+        PERFORM perennial_return_wake_up_permits(
             v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
         );
 
-        PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
+        PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, p_workflow_run_id::text);
 
         RETURN QUERY SELECT
             'DEFECT'::text, NULL::timestamptz, v_run.state, v_run.workflow_version_id,
@@ -865,11 +865,11 @@ BEGIN
        AND v_run.wake_up_generation < p_claim_generation THEN
         v_had_older_defect := true;
 
-        v_wake_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+        v_wake_leaf := perennial_workflow_fact_leaf_name(
+            'perennial_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
         );
         IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
-            RAISE EXCEPTION 'horsies_begin_wake_up: missing wake-up leaf for class % run %',
+            RAISE EXCEPTION 'perennial_begin_wake_up: missing wake-up leaf for class % run %',
                 p_retention_class_id, p_workflow_run_id;
         END IF;
 
@@ -881,16 +881,16 @@ BEGIN
                     exit_kind, retention_class_id, span_id
                 )
                 VALUES ($1, $2, $3, $4, $5, $9, NULL, 15::smallint, NULL, $6,
-                        coalesce($8, horsies_mint_span_id()))
+                        coalesce($8, perennial_mint_span_id()))
                 RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
                           worker_id, steps_recorded, exit_value, ended_how, exit_kind
             )
-            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
             SELECT
                 $7,
-                nextval(''horsies_feed_pending_seq''),
+                nextval(''perennial_feed_pending_seq''),
                 1::smallint,
-                horsies_feed_event(
+                perennial_feed_event(
                     7::smallint,
                     wu.workflow_run_id,
                     NULL::uuid,
@@ -916,7 +916,7 @@ BEGIN
             p_retention_class_id,
             v_xact_id,
             v_run.wake_up_span_id,
-            horsies_steps_recorded_since(
+            perennial_steps_recorded_since(
                 p_workflow_run_id, p_retention_class_id, v_run.segment_first_seq, v_run.wake_up_began_at
             );
     END IF;
@@ -943,10 +943,10 @@ BEGIN
 
         SELECT n.next_route_id, n.next_priority
         INTO v_target_route, v_target_priority
-        FROM horsies_next_wake_up_route(
+        FROM perennial_next_wake_up_route(
             v_effective_version,
             CASE
-                WHEN horsies_next_wake_up_runs_no_code(p_workflow_run_id, v_run.state) THEN 'DECLARED'
+                WHEN perennial_next_wake_up_runs_no_code(p_workflow_run_id, v_run.state) THEN 'DECLARED'
                 WHEN v_run.wake_up_placement = 2 THEN 'ISOLATED'
                 ELSE 'AS_THE_ENTRY'
             END,
@@ -955,7 +955,7 @@ BEGIN
             v_run.start_priority
         ) n;
 
-        UPDATE horsies_wake_up_queue
+        UPDATE perennial_wake_up_queue
         SET state = 1::smallint,
             worker_id = NULL,
             claim_generation = NULL,
@@ -967,11 +967,11 @@ BEGIN
         WHERE workflow_run_id = p_workflow_run_id
           AND state = 2;
 
-        PERFORM horsies_return_wake_up_permits(
+        PERFORM perennial_return_wake_up_permits(
             v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
         );
 
-        PERFORM horsies_owe_notice('horsies_route_' || v_target_route, p_workflow_run_id::text);
+        PERFORM perennial_owe_notice('perennial_route_' || v_target_route, p_workflow_run_id::text);
 
         RETURN QUERY SELECT
             'RELEASED_TO_VERSION_ROUTE'::text, NULL::timestamptz, v_run.state,
@@ -997,21 +997,21 @@ BEGIN
             END IF;
 
             -- Qualified: an output column of the function may share a column name.
-            DELETE FROM horsies_workflow_run_quarantines q
+            DELETE FROM perennial_workflow_run_quarantines q
             WHERE q.quarantine_reason = v_run.quarantine_reason
               AND q.workflow_version_id = v_run.workflow_version_id
               AND q.quarantined_at = v_run.quarantined_at
               AND q.workflow_run_id = v_run.id;
 
-            v_event_leaf := horsies_workflow_fact_leaf_name(
-                'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
+            v_event_leaf := perennial_workflow_fact_leaf_name(
+                'perennial_workflow_run_events', p_retention_class_id, p_workflow_run_id
             );
             IF v_event_leaf IS NULL OR to_regclass(format('%I', v_event_leaf)) IS NULL THEN
-                RAISE EXCEPTION 'horsies_begin_wake_up: missing event leaf for class % run %',
+                RAISE EXCEPTION 'perennial_begin_wake_up: missing event leaf for class % run %',
                     p_retention_class_id, p_workflow_run_id;
             END IF;
 
-            v_event_seq := nextval('horsies_workflow_run_event_seq');
+            v_event_seq := nextval('perennial_workflow_run_event_seq');
 
             EXECUTE format(
                 'WITH ev AS (
@@ -1022,12 +1022,12 @@ BEGIN
                     VALUES ($1, $2, $3, NULL, 1::smallint, $4, $5, NULL, NULL)
                     RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
                 )
-                INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+                INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
                 SELECT
                     $6,
-                    nextval(''horsies_feed_pending_seq''),
+                    nextval(''perennial_feed_pending_seq''),
                     1::smallint,
-                    horsies_feed_event(
+                    perennial_feed_event(
                         8::smallint,
                         ev.workflow_run_id,
                         NULL::uuid,
@@ -1035,7 +1035,7 @@ BEGIN
                         ev.code,
                         ev.seq,
                         ev.at,
-                        horsies_feed_workflow_event_data(ev.data, ev.step_seq, 4::smallint),
+                        perennial_feed_workflow_event_data(ev.data, ev.step_seq, 4::smallint),
                         ev.operator_reason
                     )
                 FROM ev',
@@ -1050,14 +1050,14 @@ BEGIN
                 v_xact_id;
 
             IF v_run.pending_version_id IS NOT NULL THEN
-                PERFORM horsies_insert_version_move_refused_at_ending(
+                PERFORM perennial_insert_version_move_refused_at_ending(
                     v_event_leaf, p_workflow_run_id, p_retention_class_id, v_run.workflow_version_id,
                     v_run.pending_version_id, v_now, v_xact_id
                 );
             END IF;
 
             v_began_at := greatest(v_now, v_entry.claimed_at);
-            v_wake_up_span_id := horsies_mint_span_id();
+            v_wake_up_span_id := perennial_mint_span_id();
 
             EXECUTE format(
                 'UPDATE %I
@@ -1095,17 +1095,17 @@ BEGIN
                 v_event_code,
                 v_wake_up_span_id;
 
-            INSERT INTO horsies_run_change_notices (
+            INSERT INTO perennial_run_change_notices (
                 target_id, noticed_at, value_name_id, target_kind, fact_kind
             )
             SELECT DISTINCT w.target_id, v_now, 0, 2::smallint, 2::smallint
-            FROM horsies_run_change_waiters w
+            FROM perennial_run_change_waiters w
             WHERE w.target_id = p_workflow_run_id
               AND w.target_kind = 2
               AND w.fact_kind = 2
             ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
 
-            PERFORM horsies_owe_run_change(p_workflow_run_id);
+            PERFORM perennial_owe_run_change(p_workflow_run_id);
 
             RETURN QUERY SELECT
                 'BEGUN'::text, v_began_at, 4::smallint, v_run.workflow_version_id,
@@ -1130,7 +1130,7 @@ BEGIN
         END IF;
 
         IF v_run.state IN (3, 6) AND v_timer IS NOT NULL THEN
-            UPDATE horsies_wake_up_queue
+            UPDATE perennial_wake_up_queue
             SET state = 1::smallint,
                 worker_id = NULL,
                 claim_generation = NULL,
@@ -1141,17 +1141,17 @@ BEGIN
             WHERE workflow_run_id = p_workflow_run_id
               AND state = 2;
 
-            PERFORM horsies_return_wake_up_permits(
+            PERFORM perennial_return_wake_up_permits(
                 v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
             );
 
-            PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
+            PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, p_workflow_run_id::text);
         ELSE
-            DELETE FROM horsies_wake_up_queue
+            DELETE FROM perennial_wake_up_queue
             WHERE workflow_run_id = p_workflow_run_id
               AND state = 2;
 
-            PERFORM horsies_return_wake_up_permits(
+            PERFORM perennial_return_wake_up_permits(
                 v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
             );
         END IF;
@@ -1176,7 +1176,7 @@ BEGIN
                v_run.state IN (1, 2)
                AND NOT EXISTS (
                    SELECT 1
-                   FROM horsies_workflow_run_inbox i
+                   FROM perennial_workflow_run_inbox i
                    WHERE i.workflow_run_id = p_workflow_run_id
                      AND i.kind = 4
                      AND i.command = 3
@@ -1188,13 +1188,13 @@ BEGIN
             WHEN 2 THEN 6::smallint
             ELSE 5::smallint
         END;
-        v_q_seq := nextval('horsies_workflow_run_event_seq');
+        v_q_seq := nextval('perennial_workflow_run_event_seq');
 
-        v_event_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
+        v_event_leaf := perennial_workflow_fact_leaf_name(
+            'perennial_workflow_run_events', p_retention_class_id, p_workflow_run_id
         );
         IF v_event_leaf IS NULL OR to_regclass(format('%I', v_event_leaf)) IS NULL THEN
-            RAISE EXCEPTION 'horsies_begin_wake_up: missing event leaf for class % run %',
+            RAISE EXCEPTION 'perennial_begin_wake_up: missing event leaf for class % run %',
                 p_retention_class_id, p_workflow_run_id;
         END IF;
 
@@ -1207,12 +1207,12 @@ BEGIN
                 VALUES ($1, $2, $3, NULL, 2::smallint, 4::smallint, $4, $6, NULL)
                 RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
             )
-            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
             SELECT
                 $5,
-                nextval(''horsies_feed_pending_seq''),
+                nextval(''perennial_feed_pending_seq''),
                 1::smallint,
-                horsies_feed_event(
+                perennial_feed_event(
                     8::smallint,
                     ev.workflow_run_id,
                     NULL::uuid,
@@ -1220,7 +1220,7 @@ BEGIN
                     ev.code,
                     ev.seq,
                     ev.at,
-                    horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
+                    perennial_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
                     ev.operator_reason
                 )
             FROM ev',
@@ -1232,9 +1232,9 @@ BEGIN
             v_now,
             p_retention_class_id,
             v_xact_id,
-            horsies_crash_limit_event_data(v_run.wake_up_crash_count, p_crash_limit);
+            perennial_crash_limit_event_data(v_run.wake_up_crash_count, p_crash_limit);
 
-        INSERT INTO horsies_workflow_run_quarantines (
+        INSERT INTO perennial_workflow_run_quarantines (
             workflow_run_id, quarantined_at, quarantine_event_seq,
             workflow_version_id, quarantine_reason, retention_class_id
         )
@@ -1265,17 +1265,17 @@ BEGIN
             v_q_state,
             v_q_seq,
             v_now,
-            horsies_crash_limit_detail(v_run.wake_up_crash_count, p_crash_limit);
+            perennial_crash_limit_detail(v_run.wake_up_crash_count, p_crash_limit);
 
         v_timer := least(v_run.deadline, v_run.end_window_ends_at);
         IF v_q_state IN (3, 6) AND v_timer IS NOT NULL THEN
             SELECT n.next_route_id, n.next_priority
             INTO v_target_route, v_target_priority
-            FROM horsies_next_wake_up_route(
+            FROM perennial_next_wake_up_route(
                 v_effective_version, 'DECLARED', v_entry.route_id, v_entry.priority, v_run.start_priority
             ) n;
 
-            UPDATE horsies_wake_up_queue
+            UPDATE perennial_wake_up_queue
             SET state = 1::smallint,
                 worker_id = NULL,
                 claim_generation = NULL,
@@ -1288,32 +1288,32 @@ BEGIN
             WHERE workflow_run_id = p_workflow_run_id
               AND state = 2;
 
-            PERFORM horsies_return_wake_up_permits(
+            PERFORM perennial_return_wake_up_permits(
                 v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
             );
 
-            PERFORM horsies_owe_notice('horsies_route_' || v_target_route, p_workflow_run_id::text);
+            PERFORM perennial_owe_notice('perennial_route_' || v_target_route, p_workflow_run_id::text);
         ELSE
-            DELETE FROM horsies_wake_up_queue
+            DELETE FROM perennial_wake_up_queue
             WHERE workflow_run_id = p_workflow_run_id
               AND state = 2;
 
-            PERFORM horsies_return_wake_up_permits(
+            PERFORM perennial_return_wake_up_permits(
                 v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
             );
         END IF;
 
-        INSERT INTO horsies_run_change_notices (
+        INSERT INTO perennial_run_change_notices (
             target_id, noticed_at, value_name_id, target_kind, fact_kind
         )
         SELECT DISTINCT w.target_id, v_now, 0, 2::smallint, 2::smallint
-        FROM horsies_run_change_waiters w
+        FROM perennial_run_change_waiters w
         WHERE w.target_id = p_workflow_run_id
           AND w.target_kind = 2
           AND w.fact_kind = 2
         ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
 
-        PERFORM horsies_owe_run_change(p_workflow_run_id);
+        PERFORM perennial_owe_run_change(p_workflow_run_id);
 
         RETURN QUERY SELECT
             'QUARANTINED_AT_CRASH_LIMIT'::text, NULL::timestamptz, v_q_state,
@@ -1340,7 +1340,7 @@ BEGIN
                 v_event_code := 13::smallint;
             END IF;
 
-            PERFORM horsies_enter_workflow_ending(
+            PERFORM perennial_enter_workflow_ending(
                 p_workflow_run_id, p_retention_class_id, v_intended_end, 2::smallint, v_event_code,
                 p_run_locked_at => v_now
             );
@@ -1351,7 +1351,7 @@ BEGIN
     END IF;
 
     v_began_at := greatest(v_now, v_entry.claimed_at);
-    v_wake_up_span_id := horsies_mint_span_id();
+    v_wake_up_span_id := perennial_mint_span_id();
 
     EXECUTE format(
         'UPDATE %I
@@ -1378,19 +1378,19 @@ BEGIN
         v_run.deadline, v_run.end_window_ends_at, v_had_older_defect,
         v_run.run_trace_id, v_run.run_span_id, v_wake_up_span_id;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Wake-up queue release / suspend / crash-account helper (strict lock order: run row -> 1213354823 -> wake_up_queue)
 ------------------------------------------------------------------------------------------------------------------------
 
 -- p_steps_recorded: the steps that the wake-up recorded, as its engine counted them. NULL: no engine reported a count,
--- and the record of a begun wake-up gets the count of horsies_steps_recorded_since.
+-- and the record of a begun wake-up gets the count of perennial_steps_recorded_since.
 -- p_next_due_at: when the next wake-up is due. NULL: now. A wake-up whose engine stopped (26, 28, 29, 30) names none: this
 -- function gives its delay, for each writer of such an end.
 -- p_crash_limit: the count at which a blamed end (8, 9, 13, 14) quarantines the run. The ends 28, 29 and 30 count too, but they
 -- quarantine nothing here: the engine writes that quarantine, with its cause, in place of the end that reaches the limit.
-CREATE FUNCTION horsies_release_wake_up(
+CREATE FUNCTION perennial_release_wake_up(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_worker_id integer,
@@ -1407,16 +1407,16 @@ CREATE FUNCTION horsies_release_wake_up(
                                               -- or an inbox item does not make the run due before p_next_due_at
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_wake_leaf text;
     v_event_leaf text;
-    v_run horsies_workflow_runs%ROWTYPE;
-    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_run perennial_workflow_runs%ROWTYPE;
+    v_entry perennial_wake_up_queue%ROWTYPE;
     v_began_at timestamptz;
     v_ended_at timestamptz;
     v_new_crash_count smallint;
@@ -1436,8 +1436,8 @@ DECLARE
     v_next_priority smallint;
     v_rowcount integer;
 BEGIN
-    v_run_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    v_run_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
         RETURN 'RUN_ABSENT';
@@ -1454,11 +1454,11 @@ BEGIN
         RETURN 'RUN_ABSENT';
     END IF;
 
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
-    v_now := horsies_clock_timestamp();
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_workflow_run_id));
+    v_now := perennial_clock_timestamp();
 
     SELECT * INTO v_entry
-    FROM horsies_wake_up_queue
+    FROM perennial_wake_up_queue
     WHERE workflow_run_id = p_workflow_run_id
     FOR UPDATE;
     IF NOT FOUND THEN
@@ -1473,11 +1473,11 @@ BEGIN
 
     -- Already ended: drop stale wake-up entry and return permits without writing another wake-up fact.
     IF v_run.state BETWEEN 7 AND 10 OR v_run.ended_at IS NOT NULL THEN
-        DELETE FROM horsies_wake_up_queue
+        DELETE FROM perennial_wake_up_queue
         WHERE workflow_run_id = p_workflow_run_id
           AND state = 2;
 
-        PERFORM horsies_return_wake_up_permits(
+        PERFORM perennial_return_wake_up_permits(
             v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
         );
 
@@ -1489,7 +1489,7 @@ BEGIN
        OR (v_run.wake_up_state = 2
            AND v_run.wake_up_generation = p_claim_generation
            AND v_run.wake_up_worker_id IS DISTINCT FROM p_worker_id) THEN
-        UPDATE horsies_wake_up_queue
+        UPDATE perennial_wake_up_queue
         SET state = 1::smallint,
             worker_id = NULL,
             claim_generation = NULL,
@@ -1499,11 +1499,11 @@ BEGIN
         WHERE workflow_run_id = p_workflow_run_id
           AND state = 2;
 
-        PERFORM horsies_return_wake_up_permits(
+        PERFORM perennial_return_wake_up_permits(
             v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
         );
 
-        PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
+        PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, p_workflow_run_id::text);
         RETURN 'DEFECT';
     END IF;
 
@@ -1519,11 +1519,11 @@ BEGIN
         v_began_at := v_run.wake_up_began_at;
         v_ended_at := greatest(v_now, v_began_at);
 
-        v_wake_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+        v_wake_leaf := perennial_workflow_fact_leaf_name(
+            'perennial_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
         );
         IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
-            RAISE EXCEPTION 'horsies_release_wake_up: missing wake-up leaf for class % run %',
+            RAISE EXCEPTION 'perennial_release_wake_up: missing wake-up leaf for class % run %',
                 p_retention_class_id, p_workflow_run_id;
         END IF;
 
@@ -1538,12 +1538,12 @@ BEGIN
                 RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
                           worker_id, steps_recorded, exit_value, ended_how, exit_kind
             )
-            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
             SELECT
                 $11,
-                nextval(''horsies_feed_pending_seq''),
+                nextval(''perennial_feed_pending_seq''),
                 1::smallint,
-                horsies_feed_event(
+                perennial_feed_event(
                     7::smallint,
                     wu.workflow_run_id,
                     NULL::uuid,
@@ -1569,7 +1569,7 @@ BEGIN
             greatest(
                 coalesce(
                     p_steps_recorded,
-                    horsies_steps_recorded_since(
+                    perennial_steps_recorded_since(
                         p_workflow_run_id, p_retention_class_id, v_run.segment_first_seq, v_began_at
                     )
                 ),
@@ -1612,13 +1612,13 @@ BEGIN
                 WHEN 2 THEN 6::smallint
                 ELSE 5::smallint
             END;
-            v_q_seq := nextval('horsies_workflow_run_event_seq');
+            v_q_seq := nextval('perennial_workflow_run_event_seq');
 
-            v_event_leaf := horsies_workflow_fact_leaf_name(
-                'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
+            v_event_leaf := perennial_workflow_fact_leaf_name(
+                'perennial_workflow_run_events', p_retention_class_id, p_workflow_run_id
             );
             IF v_event_leaf IS NULL OR to_regclass(format('%I', v_event_leaf)) IS NULL THEN
-                RAISE EXCEPTION 'horsies_release_wake_up: missing event leaf for class % run %',
+                RAISE EXCEPTION 'perennial_release_wake_up: missing event leaf for class % run %',
                     p_retention_class_id, p_workflow_run_id;
             END IF;
 
@@ -1631,12 +1631,12 @@ BEGIN
                     VALUES ($1, $2, $3, NULL, 2::smallint, 4::smallint, $4, $6, NULL)
                     RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
                 )
-                INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+                INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
                 SELECT
                     $5,
-                    nextval(''horsies_feed_pending_seq''),
+                    nextval(''perennial_feed_pending_seq''),
                     1::smallint,
-                    horsies_feed_event(
+                    perennial_feed_event(
                         8::smallint,
                         ev.workflow_run_id,
                         NULL::uuid,
@@ -1644,7 +1644,7 @@ BEGIN
                         ev.code,
                         ev.seq,
                         ev.at,
-                        horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
+                        perennial_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
                         ev.operator_reason
                     )
                 FROM ev',
@@ -1656,9 +1656,9 @@ BEGIN
                 v_ended_at,
                 p_retention_class_id,
                 v_xact_id,
-                horsies_crash_limit_event_data(v_new_crash_count, p_crash_limit);
+                perennial_crash_limit_event_data(v_new_crash_count, p_crash_limit);
 
-            INSERT INTO horsies_workflow_run_quarantines (
+            INSERT INTO perennial_workflow_run_quarantines (
                 workflow_run_id, quarantined_at, quarantine_event_seq,
                 workflow_version_id, quarantine_reason, retention_class_id
             )
@@ -1689,7 +1689,7 @@ BEGIN
                 p_workflow_run_id,
                 p_retention_class_id,
                 v_q_state,
-                horsies_crash_limit_detail(v_new_crash_count, p_crash_limit),
+                perennial_crash_limit_detail(v_new_crash_count, p_crash_limit),
                 v_q_seq,
                 v_now,
                 v_new_crash_count,
@@ -1699,11 +1699,11 @@ BEGIN
             IF v_q_state IN (3, 6) AND v_timer IS NOT NULL THEN
                 SELECT n.next_route_id, n.next_priority
                 INTO v_next_route, v_next_priority
-                FROM horsies_next_wake_up_route(
+                FROM perennial_next_wake_up_route(
                     v_next_version, 'DECLARED', v_entry.route_id, v_entry.priority, v_run.start_priority
                 ) n;
 
-                UPDATE horsies_wake_up_queue
+                UPDATE perennial_wake_up_queue
                 SET state = 1::smallint,
                     worker_id = NULL,
                     claim_generation = NULL,
@@ -1716,32 +1716,32 @@ BEGIN
                 WHERE workflow_run_id = p_workflow_run_id
                   AND state = 2;
 
-                PERFORM horsies_return_wake_up_permits(
+                PERFORM perennial_return_wake_up_permits(
                     v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
                 );
 
-                PERFORM horsies_owe_notice('horsies_route_' || v_next_route, p_workflow_run_id::text);
+                PERFORM perennial_owe_notice('perennial_route_' || v_next_route, p_workflow_run_id::text);
             ELSE
-                DELETE FROM horsies_wake_up_queue
+                DELETE FROM perennial_wake_up_queue
                 WHERE workflow_run_id = p_workflow_run_id
                   AND state = 2;
 
-                PERFORM horsies_return_wake_up_permits(
+                PERFORM perennial_return_wake_up_permits(
                     v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
                 );
             END IF;
 
-            INSERT INTO horsies_run_change_notices (
+            INSERT INTO perennial_run_change_notices (
                 target_id, noticed_at, value_name_id, target_kind, fact_kind
             )
             SELECT DISTINCT w.target_id, v_ended_at, 0, 2::smallint, 2::smallint
-            FROM horsies_run_change_waiters w
+            FROM perennial_run_change_waiters w
             WHERE w.target_id = p_workflow_run_id
               AND w.target_kind = 2
               AND w.fact_kind = 2
             ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
 
-            PERFORM horsies_owe_run_change(p_workflow_run_id);
+            PERFORM perennial_owe_run_change(p_workflow_run_id);
 
             RETURN 'QUARANTINED';
         END IF;
@@ -1768,7 +1768,7 @@ BEGIN
 
     SELECT EXISTS (
         SELECT 1
-        FROM horsies_workflow_run_inbox
+        FROM perennial_workflow_run_inbox
         WHERE workflow_run_id = p_workflow_run_id
     )
     INTO v_has_inbox;
@@ -1776,7 +1776,7 @@ BEGIN
     IF v_run.state = 1 THEN
         SELECT EXISTS (
             SELECT 1
-            FROM horsies_workflow_run_ready_steps
+            FROM perennial_workflow_run_ready_steps
             WHERE workflow_run_id = p_workflow_run_id
         )
         INTO v_has_ready;
@@ -1785,7 +1785,7 @@ BEGIN
         -- can have consumed the inbox item of the move.
         SELECT v_run.pending_version_id IS NOT NULL AND v_run.pending_version_id <> r.workflow_version_id
         INTO v_has_move
-        FROM horsies_claim_routes r
+        FROM perennial_claim_routes r
         WHERE r.route_id = v_entry.route_id;
     END IF;
     -- Work that this wake-up did not do: the next wake-up is due now, whatever timer the caller names. With
@@ -1801,11 +1801,11 @@ BEGIN
     END IF;
 
     IF p_ended_how = 1 AND p_next_due_at IS NULL AND v_timer IS NULL AND NOT v_owes_wake_up THEN
-        DELETE FROM horsies_wake_up_queue
+        DELETE FROM perennial_wake_up_queue
         WHERE workflow_run_id = p_workflow_run_id
           AND state = 2;
 
-        PERFORM horsies_return_wake_up_permits(
+        PERFORM perennial_return_wake_up_permits(
             v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
         );
 
@@ -1818,7 +1818,7 @@ BEGIN
     -- wake-up that had to run alone once still has to. A caller that names a route names its version and its seat.
     v_next_seat := CASE
         WHEN v_run.state IN (3, 4, 5, 6)
-            OR (v_has_inbox AND horsies_next_wake_up_runs_no_code(p_workflow_run_id, v_run.state))
+            OR (v_has_inbox AND perennial_next_wake_up_runs_no_code(p_workflow_run_id, v_run.state))
             THEN 'DECLARED'
         WHEN v_new_placement = 2 OR (p_ended_how = 11 AND v_new_suspect_count = 1) OR p_ended_how = 17
             THEN 'ISOLATED'
@@ -1828,12 +1828,12 @@ BEGIN
     IF p_next_route_id IS NOT NULL THEN
         SELECT r.workflow_version_id, CASE WHEN r.execution_mode = 1 THEN 'ISOLATED' ELSE 'DECLARED' END
         INTO v_next_version, v_next_seat
-        FROM horsies_claim_routes r
+        FROM perennial_claim_routes r
         WHERE r.route_id = p_next_route_id;
     END IF;
     SELECT n.next_route_id, n.next_priority
     INTO v_next_route, v_next_priority
-    FROM horsies_next_wake_up_route(
+    FROM perennial_next_wake_up_route(
         v_next_version, v_next_seat, v_entry.route_id, v_entry.priority, v_run.start_priority
     ) n;
 
@@ -1844,7 +1844,7 @@ BEGIN
         WHEN p_ended_how IN (1, 2)
             THEN least(p_next_due_at, v_timer)
         WHEN p_ended_how IN (26, 28, 29, 30)
-            THEN v_now + horsies_database_failure_delay(
+            THEN v_now + perennial_database_failure_delay(
                 p_workflow_run_id, p_retention_class_id, p_claim_generation, p_ended_how
             )
         ELSE coalesce(p_next_due_at, v_now)
@@ -1855,7 +1855,7 @@ BEGIN
         v_next_due := least(v_next_due, v_timer);
     END IF;
 
-    UPDATE horsies_wake_up_queue
+    UPDATE perennial_wake_up_queue
     SET state = 1::smallint,
         worker_id = NULL,
         claim_generation = NULL,
@@ -1868,21 +1868,21 @@ BEGIN
     WHERE workflow_run_id = p_workflow_run_id
       AND state = 2;
 
-    PERFORM horsies_return_wake_up_permits(
+    PERFORM perennial_return_wake_up_permits(
         v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
     );
 
-    PERFORM horsies_owe_notice('horsies_route_' || v_next_route, p_workflow_run_id::text);
+    PERFORM perennial_owe_notice('perennial_route_' || v_next_route, p_workflow_run_id::text);
     RETURN 'RELEASED';
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Fresh-process confirmation helper for code 16 (LostInReusedChildProcess): keeps entry claimed & permits held
 ------------------------------------------------------------------------------------------------------------------------
 
--- p_steps_recorded: as for horsies_release_wake_up.
-CREATE FUNCTION horsies_keep_wake_up_for_fresh_confirmation(
+-- p_steps_recorded: as for perennial_release_wake_up.
+CREATE FUNCTION perennial_keep_wake_up_for_fresh_confirmation(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_worker_id integer,
@@ -1895,23 +1895,23 @@ CREATE FUNCTION horsies_keep_wake_up_for_fresh_confirmation(
     new_claim_generation bigint
 )
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_wake_leaf text;
-    v_run horsies_workflow_runs%ROWTYPE;
-    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_run perennial_workflow_runs%ROWTYPE;
+    v_entry perennial_wake_up_queue%ROWTYPE;
     v_ended_at timestamptz;
     v_new_gen bigint;
     v_next_route integer;
     v_next_priority smallint;
     v_rowcount integer;
 BEGIN
-    v_run_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    v_run_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
         RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::bigint;
@@ -1930,11 +1930,11 @@ BEGIN
         RETURN;
     END IF;
 
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
-    v_now := horsies_clock_timestamp();
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_workflow_run_id));
+    v_now := perennial_clock_timestamp();
 
     SELECT * INTO v_entry
-    FROM horsies_wake_up_queue
+    FROM perennial_wake_up_queue
     WHERE workflow_run_id = p_workflow_run_id
     FOR UPDATE;
     IF NOT FOUND
@@ -1946,11 +1946,11 @@ BEGIN
     END IF;
 
     IF v_run.state BETWEEN 7 AND 10 OR v_run.ended_at IS NOT NULL THEN
-        DELETE FROM horsies_wake_up_queue
+        DELETE FROM perennial_wake_up_queue
         WHERE workflow_run_id = p_workflow_run_id
           AND state = 2;
 
-        PERFORM horsies_return_wake_up_permits(
+        PERFORM perennial_return_wake_up_permits(
             v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
         );
 
@@ -1963,11 +1963,11 @@ BEGIN
        AND v_run.wake_up_worker_id = p_worker_id THEN
         v_ended_at := greatest(v_now, v_run.wake_up_began_at);
 
-        v_wake_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+        v_wake_leaf := perennial_workflow_fact_leaf_name(
+            'perennial_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
         );
         IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
-            RAISE EXCEPTION 'horsies_keep_wake_up_for_fresh_confirmation: missing wake-up leaf for class % run %',
+            RAISE EXCEPTION 'perennial_keep_wake_up_for_fresh_confirmation: missing wake-up leaf for class % run %',
                 p_retention_class_id, p_workflow_run_id;
         END IF;
 
@@ -1982,12 +1982,12 @@ BEGIN
                 RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
                           worker_id, steps_recorded, exit_value, ended_how, exit_kind
             )
-            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
             SELECT
                 $10,
-                nextval(''horsies_feed_pending_seq''),
+                nextval(''perennial_feed_pending_seq''),
                 1::smallint,
-                horsies_feed_event(
+                perennial_feed_event(
                     7::smallint,
                     wu.workflow_run_id,
                     NULL::uuid,
@@ -2013,7 +2013,7 @@ BEGIN
             greatest(
                 coalesce(
                     p_steps_recorded,
-                    horsies_steps_recorded_since(
+                    perennial_steps_recorded_since(
                         p_workflow_run_id, p_retention_class_id, v_run.segment_first_seq, v_run.wake_up_began_at
                     )
                 ),
@@ -2042,15 +2042,15 @@ BEGIN
     -- effective version when a move changed it, and gives the permit back.
     SELECT n.next_route_id, n.next_priority
     INTO v_next_route, v_next_priority
-    FROM horsies_claim_routes r
-    CROSS JOIN LATERAL horsies_next_wake_up_route(
+    FROM perennial_claim_routes r
+    CROSS JOIN LATERAL perennial_next_wake_up_route(
         r.workflow_version_id, 'ISOLATED', v_entry.route_id, v_entry.priority, v_run.start_priority
     ) n
     WHERE r.route_id = v_entry.route_id;
 
-    v_new_gen := nextval('horsies_claim_generation');
+    v_new_gen := nextval('perennial_claim_generation');
 
-    UPDATE horsies_wake_up_queue
+    UPDATE perennial_wake_up_queue
     SET claim_generation = v_new_gen,
         claimed_at = v_now,
         route_id = v_next_route,
@@ -2060,7 +2060,7 @@ BEGIN
 
     RETURN QUERY SELECT 'KEPT_FOR_FRESH_CONFIRMATION'::text, v_new_gen;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The end of the claim lease of a wake-up that never began
@@ -2075,17 +2075,17 @@ $horsies$;
 -- left to the next pass.
 -- The permits of all entries go back in one return after the last entry: its stripe locks, in ascending order, are the
 -- last locks of the pass.
-CREATE FUNCTION horsies_wake_up_claim_expiry_pass(
+CREATE FUNCTION perennial_wake_up_claim_expiry_pass(
     p_batch integer
 ) RETURNS integer
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_now timestamptz := horsies_now();
+    v_now timestamptz := perennial_now();
     v_returned integer := 0;
     v_rec record;
-    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_entry perennial_wake_up_queue%ROWTYPE;
     v_run_leaf text;
     v_begun boolean;
     -- What the entries that went back held: one element for each entry, in each array.
@@ -2095,8 +2095,8 @@ DECLARE
 BEGIN
     FOR v_rec IN
         SELECT q.workflow_run_id, q.retention_class_id, q.claim_generation
-        FROM horsies_wake_up_queue q
-        JOIN horsies_workers w ON w.worker_id = q.worker_id
+        FROM perennial_wake_up_queue q
+        JOIN perennial_workers w ON w.worker_id = q.worker_id
         WHERE q.worker_id IS NOT NULL
           AND q.state = 2
           AND (w.dead_at IS NOT NULL OR v_now - greatest(q.claimed_at, w.alive_at) >= w.claim_lease)
@@ -2104,13 +2104,13 @@ BEGIN
     LOOP
         EXIT WHEN v_returned >= p_batch;
 
-        v_run_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_runs', v_rec.retention_class_id, v_rec.workflow_run_id
+        v_run_leaf := perennial_workflow_fact_leaf_name(
+            'perennial_workflow_runs', v_rec.retention_class_id, v_rec.workflow_run_id
         );
         CONTINUE WHEN v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL;
 
         SELECT * INTO v_entry
-        FROM horsies_wake_up_queue q
+        FROM perennial_wake_up_queue q
         WHERE q.workflow_run_id = v_rec.workflow_run_id
           AND q.state = 2
           AND q.claim_generation = v_rec.claim_generation
@@ -2126,7 +2126,7 @@ BEGIN
         USING v_rec.workflow_run_id, v_rec.retention_class_id, v_rec.claim_generation;
         CONTINUE WHEN v_begun IS DISTINCT FROM false;
 
-        UPDATE horsies_wake_up_queue
+        UPDATE perennial_wake_up_queue
         SET state = 1::smallint,
             worker_id = NULL,
             claim_generation = NULL,
@@ -2139,15 +2139,15 @@ BEGIN
         v_held_routes := array_append(v_held_routes, v_entry.route_id);
         v_held_queue_stripes := array_append(v_held_queue_stripes, v_entry.queue_stripe);
         v_held_cluster_stripes := array_append(v_held_cluster_stripes, v_entry.cluster_stripe);
-        PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_rec.workflow_run_id::text);
+        PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, v_rec.workflow_run_id::text);
         v_returned := v_returned + 1;
     END LOOP;
 
-    PERFORM horsies_return_permits_of_entries(v_held_routes, v_held_queue_stripes, v_held_cluster_stripes);
+    PERFORM perennial_return_permits_of_entries(v_held_routes, v_held_queue_stripes, v_held_cluster_stripes);
 
     RETURN v_returned;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Release of a wake-up that no child process took: no wake-up record
@@ -2166,11 +2166,11 @@ $horsies$;
 -- the workers of the old version of a run that moved can be gone. A confirmation takes the ISOLATED route, also when the
 -- claim took it from the declared route, so a worker with no isolated seat does not claim it again. Any other wake-up
 -- keeps the seat that it had. A wake-up that runs no code of its run takes the declared route
--- (`horsies_next_wake_up_runs_no_code`).
--- The begun wake-ups of a dead worker are released by horsies_release_wake_up with a record (code 10): a child process
+-- (`perennial_next_wake_up_runs_no_code`).
+-- The begun wake-ups of a dead worker are released by perennial_release_wake_up with a record (code 10): a child process
 -- can have run them.
 -- Outcomes: RELEASED, ALREADY_ENDED (the run ended: the entry is deleted), LOST_CLAIM, WAKE_UP_ABSENT, RUN_ABSENT.
-CREATE FUNCTION horsies_release_unreached_wake_up(
+CREATE FUNCTION perennial_release_unreached_wake_up(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_worker_id integer,
@@ -2178,21 +2178,21 @@ CREATE FUNCTION horsies_release_unreached_wake_up(
     p_is_confirmation boolean
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_run_leaf text;
     v_wake_leaf text;
-    v_run horsies_workflow_runs%ROWTYPE;
-    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_run perennial_workflow_runs%ROWTYPE;
+    v_entry perennial_wake_up_queue%ROWTYPE;
     v_last_recorded bigint;
     v_next_route integer;
     v_next_priority smallint;
     v_rowcount integer;
     v_now timestamptz;
 BEGIN
-    v_run_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    v_run_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
         RETURN 'RUN_ABSENT';
@@ -2209,11 +2209,11 @@ BEGIN
         RETURN 'RUN_ABSENT';
     END IF;
 
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
-    v_now := horsies_clock_timestamp();
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_workflow_run_id));
+    v_now := perennial_clock_timestamp();
 
     SELECT * INTO v_entry
-    FROM horsies_wake_up_queue
+    FROM perennial_wake_up_queue
     WHERE workflow_run_id = p_workflow_run_id
     FOR UPDATE;
     IF NOT FOUND THEN
@@ -2227,11 +2227,11 @@ BEGIN
     END IF;
 
     IF v_run.state BETWEEN 7 AND 10 OR v_run.ended_at IS NOT NULL THEN
-        DELETE FROM horsies_wake_up_queue
+        DELETE FROM perennial_wake_up_queue
         WHERE workflow_run_id = p_workflow_run_id
           AND state = 2;
 
-        PERFORM horsies_return_wake_up_permits(
+        PERFORM perennial_return_wake_up_permits(
             v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
         );
 
@@ -2241,11 +2241,11 @@ BEGIN
     IF v_run.wake_up_state = 2
        AND v_run.wake_up_generation = p_claim_generation
        AND v_run.wake_up_worker_id = p_worker_id THEN
-        v_wake_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+        v_wake_leaf := perennial_workflow_fact_leaf_name(
+            'perennial_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
         );
         IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
-            RAISE EXCEPTION 'horsies_release_unreached_wake_up: missing wake-up leaf for class % run %',
+            RAISE EXCEPTION 'perennial_release_unreached_wake_up: missing wake-up leaf for class % run %',
                 p_retention_class_id, p_workflow_run_id;
         END IF;
 
@@ -2257,7 +2257,7 @@ BEGIN
         INTO v_last_recorded
         USING p_workflow_run_id, p_retention_class_id;
         IF p_is_confirmation AND v_last_recorded IS NULL THEN
-            RAISE EXCEPTION 'horsies_release_unreached_wake_up: run % generation % is a confirmation with no record of its loss',
+            RAISE EXCEPTION 'perennial_release_unreached_wake_up: run % generation % is a confirmation with no record of its loss',
                 p_workflow_run_id, p_claim_generation;
         END IF;
 
@@ -2276,10 +2276,10 @@ BEGIN
 
     SELECT n.next_route_id, n.next_priority
     INTO v_next_route, v_next_priority
-    FROM horsies_next_wake_up_route(
+    FROM perennial_next_wake_up_route(
         coalesce(v_run.pending_version_id, v_run.workflow_version_id),
         CASE
-            WHEN horsies_next_wake_up_runs_no_code(p_workflow_run_id, v_run.state) THEN 'DECLARED'
+            WHEN perennial_next_wake_up_runs_no_code(p_workflow_run_id, v_run.state) THEN 'DECLARED'
             WHEN v_run.wake_up_placement = 2 THEN 'ISOLATED'
             WHEN p_is_confirmation THEN 'ISOLATED'
             ELSE 'AS_THE_ENTRY'
@@ -2287,7 +2287,7 @@ BEGIN
         v_entry.route_id, v_entry.priority, v_run.start_priority
     ) n;
 
-    UPDATE horsies_wake_up_queue
+    UPDATE perennial_wake_up_queue
     SET state = 1::smallint,
         worker_id = NULL,
         claim_generation = NULL,
@@ -2300,27 +2300,27 @@ BEGIN
     WHERE workflow_run_id = p_workflow_run_id
       AND state = 2;
 
-    PERFORM horsies_return_wake_up_permits(
+    PERFORM perennial_return_wake_up_permits(
         v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
     );
 
-    PERFORM horsies_owe_notice('horsies_route_' || v_next_route, p_workflow_run_id::text);
+    PERFORM perennial_owe_notice('perennial_route_' || v_next_route, p_workflow_run_id::text);
     RETURN 'RELEASED';
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Release of a claimed wake-up whose begin did not get the lock of its run
 ------------------------------------------------------------------------------------------------------------------------
 
 -- Counts a claimed wake-up whose begin the database refused, in the crash count of its run: the count that the ends of
--- wake-ups raise (horsies_release_wake_up). The wake-up never began, so it has no wake-up record, and the run keeps its
+-- wake-ups raise (perennial_release_wake_up). The wake-up never began, so it has no wake-up record, and the run keeps its
 -- route. The answer is the count with this wake-up, or NULL when the caller does not hold the claim, or the run has no
 -- row. At p_crash_limit nothing is written: the caller quarantines the run in the same transaction in place of the count.
 -- A stored count at the limit would stop the run at its next begin as a crash (reason 4) on the ISOLATED route.
 -- Below the limit the caller gives the claim back in the same transaction.
 -- Lock order: the run row, X(R), the entry.
-CREATE FUNCTION horsies_count_refused_wake_up(
+CREATE FUNCTION perennial_count_refused_wake_up(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_worker_id integer,
@@ -2328,16 +2328,16 @@ CREATE FUNCTION horsies_count_refused_wake_up(
     p_crash_limit smallint
 ) RETURNS integer
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
+SET search_path = perennial, pg_temp
 SET lock_timeout = '1s'
-AS $horsies$
+AS $perennial$
 DECLARE
     v_run_leaf text;
     v_rowcount integer;
     v_crash_count integer;
 BEGIN
-    v_run_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    v_run_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
         RETURN NULL;
@@ -2352,10 +2352,10 @@ BEGIN
     IF v_rowcount = 0 THEN
         RETURN NULL;
     END IF;
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_workflow_run_id));
 
     PERFORM 1
-    FROM horsies_wake_up_queue q
+    FROM perennial_wake_up_queue q
     WHERE q.workflow_run_id = p_workflow_run_id
       AND q.state = 2
       AND q.worker_id = p_worker_id
@@ -2374,28 +2374,28 @@ BEGIN
     END IF;
     RETURN v_crash_count;
 END;
-$horsies$;
+$perennial$;
 
 -- Gives the claim of a wake-up back that its worker did not begin, because another session holds the run: the entry waits
 -- on its route, due p_due_after from now, and its permits go back. It takes no lock of the run, as the claim took none. The
 -- begin of the claim failed, so the run row has nothing of it. The entry itself can be locked too: the wait for it has the
 -- bound of the begin.
 -- Outcomes: RELEASED, LOST_CLAIM.
-CREATE FUNCTION horsies_give_back_unbegun_wake_up(
+CREATE FUNCTION perennial_give_back_unbegun_wake_up(
     p_workflow_run_id uuid,
     p_worker_id integer,
     p_claim_generation bigint,
     p_due_after interval
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
+SET search_path = perennial, pg_temp
 SET lock_timeout = '1s'
-AS $horsies$
+AS $perennial$
 DECLARE
-    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_entry perennial_wake_up_queue%ROWTYPE;
 BEGIN
     SELECT * INTO v_entry
-    FROM horsies_wake_up_queue
+    FROM perennial_wake_up_queue
     WHERE workflow_run_id = p_workflow_run_id
       AND state = 2
       AND worker_id = p_worker_id
@@ -2405,31 +2405,31 @@ BEGIN
         RETURN 'LOST_CLAIM';
     END IF;
 
-    UPDATE horsies_wake_up_queue
+    UPDATE perennial_wake_up_queue
     SET state = 1::smallint,
         worker_id = NULL,
         claim_generation = NULL,
         claimed_at = NULL,
         queue_stripe = NULL,
         cluster_stripe = NULL,
-        due_at = horsies_clock_timestamp() + p_due_after
+        due_at = perennial_clock_timestamp() + p_due_after
     WHERE workflow_run_id = p_workflow_run_id
       AND state = 2;
 
-    PERFORM horsies_return_wake_up_permits(
+    PERFORM perennial_return_wake_up_permits(
         v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
     );
 
-    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
+    PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, p_workflow_run_id::text);
     RETURN 'RELEASED';
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Single authoritative workflow-run terminalizer
 ------------------------------------------------------------------------------------------------------------------------
 
-CREATE FUNCTION horsies_end_workflow_run(
+CREATE FUNCTION perennial_end_workflow_run(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_end_state smallint,
@@ -2451,16 +2451,16 @@ CREATE FUNCTION horsies_end_workflow_run(
     ended_at timestamptz
 )
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_wake_leaf text;
     v_event_leaf text;
-    v_run horsies_workflow_runs%ROWTYPE;
-    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_run perennial_workflow_runs%ROWTYPE;
+    v_entry perennial_wake_up_queue%ROWTYPE;
     v_has_entry boolean := false;
     v_ended_at timestamptz;
     v_ending_started_at timestamptz;
@@ -2487,19 +2487,19 @@ DECLARE
     v_signal_leaf text;
 BEGIN
     IF p_end_state IS NULL OR p_end_state NOT BETWEEN 7 AND 10 THEN
-        RAISE EXCEPTION 'horsies_end_workflow_run: p_end_state must be in 7..10, got %', p_end_state;
+        RAISE EXCEPTION 'perennial_end_workflow_run: p_end_state must be in 7..10, got %', p_end_state;
     END IF;
 
     IF p_result_or_error IS NOT NULL AND p_end_state NOT IN (7, 8) THEN
-        RAISE EXCEPTION 'horsies_end_workflow_run: p_result_or_error is allowed only for states 7 or 8';
+        RAISE EXCEPTION 'perennial_end_workflow_run: p_result_or_error is allowed only for states 7 or 8';
     END IF;
 
     IF v_event_code NOT BETWEEN 1 AND 23 THEN
-        RAISE EXCEPTION 'horsies_end_workflow_run: p_ending_cause must be in 1..23, got %', v_event_code;
+        RAISE EXCEPTION 'perennial_end_workflow_run: p_ending_cause must be in 1..23, got %', v_event_code;
     END IF;
 
-    v_run_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    v_run_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
         RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::timestamptz;
@@ -2522,9 +2522,9 @@ BEGIN
     -- Lock order step 2: workflow run advisory locks in namespace 1213354823 in ascending key order.
     -- When ending a child workflow run, take X(child) and S(parent) before 1213354828 and before
     -- any in-flight row lock so parent inbox delivery and wake-up arming commit atomically.
-    v_child_lock_key := horsies_workflow_run_lock_key(p_workflow_run_id);
+    v_child_lock_key := perennial_workflow_run_lock_key(p_workflow_run_id);
     IF v_run.parent_workflow_run_id IS NOT NULL THEN
-        v_parent_lock_key := horsies_workflow_run_lock_key(v_run.parent_workflow_run_id);
+        v_parent_lock_key := perennial_workflow_run_lock_key(v_run.parent_workflow_run_id);
         IF v_parent_lock_key < v_child_lock_key THEN
             PERFORM pg_advisory_xact_lock_shared(1213354823, v_parent_lock_key);
             PERFORM pg_advisory_xact_lock(1213354823, v_child_lock_key);
@@ -2537,7 +2537,7 @@ BEGIN
     ELSE
         PERFORM pg_advisory_xact_lock(1213354823, v_child_lock_key);
     END IF;
-    v_now := horsies_clock_timestamp();
+    v_now := perennial_clock_timestamp();
 
     IF v_run.state BETWEEN 7 AND 10 THEN
         IF v_run.state = p_end_state THEN
@@ -2562,13 +2562,13 @@ BEGIN
     -- position), in ascending second key. With p_limit_lock_already_held the caller holds all of them.
     IF cardinality(coalesce(p_hook_run_limit_ids, '{}'::integer[]))
        <> cardinality(coalesce(p_hook_limit_key_digests, '{}'::uuid[])) THEN
-        RAISE EXCEPTION 'horsies_end_workflow_run: % hook limit ids with % key digests',
+        RAISE EXCEPTION 'perennial_end_workflow_run: % hook limit ids with % key digests',
             cardinality(p_hook_run_limit_ids), cardinality(p_hook_limit_key_digests);
     END IF;
     IF NOT coalesce(p_limit_lock_already_held, false) THEN
         PERFORM pg_advisory_xact_lock(1213354828, k.lock_key)
         FROM (
-            SELECT DISTINCT horsies_run_limit_lock_key(l.run_limit_id, l.key_digest) AS lock_key
+            SELECT DISTINCT perennial_run_limit_lock_key(l.run_limit_id, l.key_digest) AS lock_key
             FROM (
                 SELECT v_run.run_limit_id AS run_limit_id, v_run.limit_key_digest AS key_digest
                 WHERE v_run.run_limit_id IS NOT NULL
@@ -2585,10 +2585,10 @@ BEGIN
     -- idempotency key row below): the hook starts after this function insert their runs on these routes.
     IF cardinality(coalesce(p_hook_route_ids, '{}'::integer[]))
        <> cardinality(coalesce(p_hook_route_priorities, '{}'::smallint[])) THEN
-        RAISE EXCEPTION 'horsies_end_workflow_run: % hook routes with % priorities',
+        RAISE EXCEPTION 'perennial_end_workflow_run: % hook routes with % priorities',
             cardinality(p_hook_route_ids), cardinality(p_hook_route_priorities);
     END IF;
-    INSERT INTO horsies_route_priorities (route_id, priority)
+    INSERT INTO perennial_route_priorities (route_id, priority)
     SELECT DISTINCT u.route_id, u.priority
     FROM unnest(coalesce(p_hook_route_ids, '{}'::integer[]),
                 coalesce(p_hook_route_priorities, '{}'::smallint[])) AS u(route_id, priority)
@@ -2596,7 +2596,7 @@ BEGIN
     ON CONFLICT (route_id, priority) DO NOTHING;
 
     SELECT * INTO v_entry
-    FROM horsies_wake_up_queue
+    FROM perennial_wake_up_queue
     WHERE workflow_run_id = p_workflow_run_id
     FOR UPDATE;
     v_has_entry := FOUND;
@@ -2641,13 +2641,13 @@ BEGIN
 
     -- An end to cancelled (9) or expired (10) that creates its own ending has no cause to store when the caller names
     -- none: the default 18 stands for "the cause of the run's ending", and this run has no ending. The pair would
-    -- fail horsies_workflow_runs_ending_cause_shape, so the call is refused before it writes the run, with SQLSTATE
+    -- fail perennial_workflow_runs_ending_cause_shape, so the call is refused before it writes the run, with SQLSTATE
     -- 22H01 (the Rust side maps it to a named error).
     IF p_end_state IN (9, 10)
        AND v_event_code = 18
        AND v_run.ending_started_at IS NULL
        AND v_ending_started_at IS NOT NULL THEN
-        RAISE EXCEPTION 'horsies_end_workflow_run: run % ends in state % with no ending cause: it is not ending and p_ending_cause is the default 18',
+        RAISE EXCEPTION 'perennial_end_workflow_run: run % ends in state % with no ending cause: it is not ending and p_ending_cause is the default 18',
             p_workflow_run_id, p_end_state
             USING ERRCODE = '22H01';
     END IF;
@@ -2659,7 +2659,7 @@ BEGIN
 
     IF v_run.quarantine_reason IS NOT NULL THEN
         -- Qualified: an output column of the function may share a column name.
-        DELETE FROM horsies_workflow_run_quarantines q
+        DELETE FROM perennial_workflow_run_quarantines q
         WHERE q.quarantine_reason = v_run.quarantine_reason
           AND q.workflow_version_id = v_run.workflow_version_id
           AND q.quarantined_at = v_run.quarantined_at
@@ -2689,7 +2689,7 @@ BEGIN
              wake_up_span_id = NULL,
              -- The place still names its holder: it moves on further down in this transaction.
              limit_place_taken_at = CASE WHEN run_limit_id IS NOT NULL THEN (
-                 SELECT p.taken_from FROM horsies_run_limit_places p
+                 SELECT p.taken_from FROM perennial_run_limit_places p
                  WHERE p.holder_id = $1 AND p.taken_from <= $4
              ) END,
              result_or_error = $8
@@ -2711,11 +2711,11 @@ BEGIN
     IF v_run.wake_up_state = 2
        AND v_run.wake_up_generation IS NOT NULL
        AND v_run.wake_up_worker_id IS NOT NULL THEN
-        v_wake_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+        v_wake_leaf := perennial_workflow_fact_leaf_name(
+            'perennial_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
         );
         IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
-            RAISE EXCEPTION 'horsies_end_workflow_run: missing wake-up leaf for class % run %',
+            RAISE EXCEPTION 'perennial_end_workflow_run: missing wake-up leaf for class % run %',
                 p_retention_class_id, p_workflow_run_id;
         END IF;
 
@@ -2730,12 +2730,12 @@ BEGIN
                 RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
                           worker_id, steps_recorded, exit_value, ended_how, exit_kind
             )
-            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
             SELECT
                 $8,
-                nextval(''horsies_feed_pending_seq''),
+                nextval(''perennial_feed_pending_seq''),
                 1::smallint,
-                horsies_feed_event(
+                perennial_feed_event(
                     7::smallint,
                     wu.workflow_run_id,
                     NULL::uuid,
@@ -2765,15 +2765,15 @@ BEGIN
     END IF;
 
     -- Record the terminal workflow run event and feed event (kind 8) in one statement.
-    v_event_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
+    v_event_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_run_events', p_retention_class_id, p_workflow_run_id
     );
     IF v_event_leaf IS NULL OR to_regclass(format('%I', v_event_leaf)) IS NULL THEN
-        RAISE EXCEPTION 'horsies_end_workflow_run: missing event leaf for class % run %',
+        RAISE EXCEPTION 'perennial_end_workflow_run: missing event leaf for class % run %',
             p_retention_class_id, p_workflow_run_id;
     END IF;
 
-    v_event_seq := nextval('horsies_workflow_run_event_seq');
+    v_event_seq := nextval('perennial_workflow_run_event_seq');
 
     EXECUTE format(
         'WITH ev AS (
@@ -2784,12 +2784,12 @@ BEGIN
             VALUES ($1, $2, $3, NULL, 1::smallint, $4, $5, $6, $7)
             RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
         )
-        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
         SELECT
             $8,
-            nextval(''horsies_feed_pending_seq''),
+            nextval(''perennial_feed_pending_seq''),
             1::smallint,
-            horsies_feed_event(
+            perennial_feed_event(
                 8::smallint,
                 ev.workflow_run_id,
                 NULL::uuid,
@@ -2797,7 +2797,7 @@ BEGIN
                 $10::smallint,
                 ev.seq,
                 ev.at,
-                horsies_feed_workflow_event_data(ev.data, ev.step_seq, $9::smallint),
+                perennial_feed_workflow_event_data(ev.data, ev.step_seq, $9::smallint),
                 ev.operator_reason
             )
         FROM ev',
@@ -2817,8 +2817,8 @@ BEGIN
 
     -- Each signal that no wait consumed gets one event "signal not consumed" (kind 4) with its feed event:
     -- data holds the signal name id, the signal_seq and the dedup digest. The buffer limits bound the rows.
-    v_signal_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_run_signals', p_retention_class_id, p_workflow_run_id
+    v_signal_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_run_signals', p_retention_class_id, p_workflow_run_id
     );
     IF v_signal_leaf IS NOT NULL AND to_regclass(format('%I', v_signal_leaf)) IS NOT NULL THEN
         EXECUTE format(
@@ -2827,7 +2827,7 @@ BEGIN
                     workflow_run_id, seq, at, step_seq, kind, code,
                     retention_class_id, data, operator_reason
                 )
-                SELECT s.workflow_run_id, nextval(''horsies_workflow_run_event_seq''),
+                SELECT s.workflow_run_id, nextval(''perennial_workflow_run_event_seq''),
                        greatest($3, s.arrived_at + interval ''1 microsecond''), NULL,
                        4::smallint, NULL, $2,
                        int4send(s.signal_name_id) || int8send(s.signal_seq) || uuid_send(s.dedup_digest),
@@ -2838,12 +2838,12 @@ BEGIN
                 ORDER BY s.signal_seq
                 RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
             )
-            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
             SELECT
                 $4,
-                nextval(''horsies_feed_pending_seq''),
+                nextval(''perennial_feed_pending_seq''),
                 1::smallint,
-                horsies_feed_event(
+                perennial_feed_event(
                     8::smallint,
                     ev.workflow_run_id,
                     NULL::uuid,
@@ -2851,7 +2851,7 @@ BEGIN
                     ev.code,
                     ev.seq,
                     ev.at,
-                    horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
+                    perennial_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
                     ev.operator_reason
                 )
             FROM ev',
@@ -2862,26 +2862,26 @@ BEGIN
     END IF;
 
     -- Clean up live workflow-owned in-flight rows.
-    DELETE FROM horsies_workflow_run_inbox
+    DELETE FROM perennial_workflow_run_inbox
     WHERE workflow_run_id = p_workflow_run_id;
 
-    DELETE FROM horsies_workflow_run_open_waits
+    DELETE FROM perennial_workflow_run_open_waits
     WHERE workflow_run_id = p_workflow_run_id;
 
-    DELETE FROM horsies_workflow_run_wait_answers
+    DELETE FROM perennial_workflow_run_wait_answers
     WHERE workflow_run_id = p_workflow_run_id;
 
-    DELETE FROM horsies_workflow_run_ready_steps
+    DELETE FROM perennial_workflow_run_ready_steps
     WHERE workflow_run_id = p_workflow_run_id;
 
-    DELETE FROM horsies_run_change_waiters
+    DELETE FROM perennial_run_change_waiters
     WHERE waiter_run_id = p_workflow_run_id;
 
     IF v_has_entry THEN
-        DELETE FROM horsies_wake_up_queue
+        DELETE FROM perennial_wake_up_queue
         WHERE workflow_run_id = p_workflow_run_id;
 
-        PERFORM horsies_return_wake_up_permits(
+        PERFORM perennial_return_wake_up_permits(
             v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
         );
     END IF;
@@ -2889,7 +2889,7 @@ BEGIN
     -- Transition workflow idempotency key (including Once.forever: keep IS NULL -> 'infinity').
     IF v_run.key_digest IS NOT NULL THEN
         v_end_kind := (p_end_state - 6)::smallint;
-        UPDATE horsies_idempotency_keys k
+        UPDATE perennial_idempotency_keys k
         SET state = 2::smallint,
             end_kind = v_end_kind,
             expires_at = CASE
@@ -2905,11 +2905,11 @@ BEGIN
     -- Release run-limit place or waiter (state-7 arriving runs held neither).
     IF v_run.run_limit_id IS NOT NULL THEN
         IF v_has_entry AND v_entry.state = 6 THEN
-            PERFORM horsies_run_limit_remove_waiter_locked(
+            PERFORM perennial_run_limit_remove_waiter_locked(
                 v_run.run_limit_id, v_run.limit_key_digest, p_workflow_run_id
             );
         ELSIF NOT (v_has_entry AND v_entry.state = 7) THEN
-            PERFORM horsies_run_limit_move_place_locked(
+            PERFORM perennial_run_limit_move_place_locked(
                 v_run.run_limit_id, v_run.limit_key_digest, p_workflow_run_id
             );
         END IF;
@@ -2917,8 +2917,8 @@ BEGIN
 
     -- Atomic child-to-parent inbox delivery and wake-up arming in the same transaction.
     IF v_run.parent_workflow_run_id IS NOT NULL AND v_run.parent_step_seq IS NOT NULL THEN
-        v_parent_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_runs', p_retention_class_id, v_run.parent_workflow_run_id
+        v_parent_leaf := perennial_workflow_fact_leaf_name(
+            'perennial_workflow_runs', p_retention_class_id, v_run.parent_workflow_run_id
         );
         IF v_parent_leaf IS NOT NULL AND to_regclass(format('%I', v_parent_leaf)) IS NOT NULL THEN
             EXECUTE format(
@@ -2939,13 +2939,13 @@ BEGIN
             GET DIAGNOSTICS v_rowcount = ROW_COUNT;
 
             IF v_rowcount > 0 AND v_parent_state NOT IN (7, 8, 9, 10) THEN
-                INSERT INTO horsies_workflow_run_inbox (
+                INSERT INTO perennial_workflow_run_inbox (
                     workflow_run_id, seq, other_run_id, signal_seq, step_seq,
                     kind, outcome_kind, command, fact_kind, ending_task_policy
                 )
                 VALUES (
                     v_run.parent_workflow_run_id,
-                    nextval('horsies_workflow_run_inbox_seq'),
+                    nextval('perennial_workflow_run_inbox_seq'),
                     NULL,
                     NULL,
                     v_run.parent_step_seq,
@@ -2961,8 +2961,8 @@ BEGIN
                     v_parent_priority := NULL;
                     SELECT r.route_id, coalesce(v_parent_start_priority, v.wake_up_priority)
                     INTO v_parent_route_id, v_parent_priority
-                    FROM horsies_workflow_versions v
-                    JOIN horsies_claim_routes r
+                    FROM perennial_workflow_versions v
+                    JOIN perennial_claim_routes r
                       ON r.kind = 2
                      AND r.workflow_version_id = v.workflow_version_id
                      AND r.queue_id = v.wake_up_queue_id
@@ -2973,7 +2973,7 @@ BEGIN
                     WHERE v.workflow_version_id = coalesce(v_parent_pending_version_id, v_parent_version_id);
 
                     IF v_parent_route_id IS NOT NULL THEN
-                        PERFORM horsies_arm_wake_up(
+                        PERFORM perennial_arm_wake_up(
                             v_run.parent_workflow_run_id,
                             p_retention_class_id,
                             v_parent_route_id,
@@ -2990,32 +2990,32 @@ BEGIN
 
     -- Separate statement after terminal write so READ COMMITTED sees newly committed change waiters
     -- across all watched fact kinds (end, state, published values).
-    INSERT INTO horsies_run_change_notices (
+    INSERT INTO perennial_run_change_notices (
         target_id, noticed_at, value_name_id, target_kind, fact_kind
     )
     SELECT DISTINCT w.target_id, v_ended_at, w.value_name_id, 2::smallint, w.fact_kind
-    FROM horsies_run_change_waiters w
+    FROM perennial_run_change_waiters w
     WHERE w.target_id = p_workflow_run_id
       AND w.target_kind = 2
     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
 
-    PERFORM horsies_owe_run_change(p_workflow_run_id);
+    PERFORM perennial_owe_run_change(p_workflow_run_id);
 
-    PERFORM horsies_owe_notice('run_done', p_workflow_run_id::text);
+    PERFORM perennial_owe_notice('run_done', p_workflow_run_id::text);
 
     RETURN QUERY SELECT 'ENDED'::text, v_ended_at;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Quarantine helper for live workflow runs (builder/code/replay/deploy refusals)
 ------------------------------------------------------------------------------------------------------------------------
 
 -- p_steps_recorded: the steps that the wake-up recorded, as its engine counted them. NULL: no engine reported a count,
--- and the record of the begun wake-up gets the count of horsies_steps_recorded_since.
+-- and the record of the begun wake-up gets the count of perennial_steps_recorded_since.
 -- p_crash_limit: quarantine the run only when this wake-up brings its crash count to this limit. Else nothing is written,
 -- and the answer is BELOW_THE_CRASH_LIMIT. NULL: the reason quarantines the run at any count.
-CREATE FUNCTION horsies_quarantine_workflow_run(
+CREATE FUNCTION perennial_quarantine_workflow_run(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_quarantine_reason smallint,
@@ -3032,16 +3032,16 @@ CREATE FUNCTION horsies_quarantine_workflow_run(
     quarantined_at timestamptz
 )
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_wake_leaf text;
     v_event_leaf text;
-    v_run horsies_workflow_runs%ROWTYPE;
-    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_run perennial_workflow_runs%ROWTYPE;
+    v_entry perennial_wake_up_queue%ROWTYPE;
     v_has_entry boolean := false;
     v_q_state smallint;
     v_q_seq bigint;
@@ -3052,14 +3052,14 @@ DECLARE
     v_rowcount integer;
 BEGIN
     IF p_quarantine_reason IS NULL OR p_quarantine_reason NOT BETWEEN 1 AND 25 THEN
-        RAISE EXCEPTION 'horsies_quarantine_workflow_run: invalid quarantine_reason %', p_quarantine_reason;
+        RAISE EXCEPTION 'perennial_quarantine_workflow_run: invalid quarantine_reason %', p_quarantine_reason;
     END IF;
     IF p_quarantine_detail IS NULL OR octet_length(p_quarantine_detail) NOT BETWEEN 1 AND 65536 THEN
-        RAISE EXCEPTION 'horsies_quarantine_workflow_run: quarantine_detail must be 1..65536 bytes';
+        RAISE EXCEPTION 'perennial_quarantine_workflow_run: quarantine_detail must be 1..65536 bytes';
     END IF;
 
-    v_run_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    v_run_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
         RETURN QUERY SELECT 'RUN_ABSENT'::text, NULL::smallint, NULL::bigint, NULL::timestamptz;
@@ -3078,8 +3078,8 @@ BEGIN
         RETURN;
     END IF;
 
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
-    v_now := horsies_clock_timestamp();
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_workflow_run_id));
+    v_now := perennial_clock_timestamp();
 
     IF v_run.state BETWEEN 7 AND 10 THEN
         RETURN QUERY SELECT 'ALREADY_ENDED'::text, v_run.state, NULL::bigint, NULL::timestamptz;
@@ -3102,7 +3102,7 @@ BEGIN
     END IF;
 
     SELECT * INTO v_entry
-    FROM horsies_wake_up_queue
+    FROM perennial_wake_up_queue
     WHERE workflow_run_id = p_workflow_run_id
     FOR UPDATE;
     v_has_entry := FOUND;
@@ -3119,7 +3119,7 @@ BEGIN
 
     -- The count that the caller read at the begin of its wake-up can be old: a resume, or the ending of the run, that came
     -- while the wake-up ran set it to 0. A wake-up that began before the ending of its run does not count, by the rule of
-    -- horsies_release_wake_up, so the ending goes on.
+    -- perennial_release_wake_up, so the ending goes on.
     IF p_crash_limit IS NOT NULL
        AND (
            v_run.wake_up_crash_count + 1 < p_crash_limit
@@ -3143,13 +3143,13 @@ BEGIN
         RETURN;
     END IF;
 
-    v_q_seq := nextval('horsies_workflow_run_event_seq');
+    v_q_seq := nextval('perennial_workflow_run_event_seq');
 
-    v_event_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
+    v_event_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_run_events', p_retention_class_id, p_workflow_run_id
     );
     IF v_event_leaf IS NULL OR to_regclass(format('%I', v_event_leaf)) IS NULL THEN
-        RAISE EXCEPTION 'horsies_quarantine_workflow_run: missing event leaf for class % run %',
+        RAISE EXCEPTION 'perennial_quarantine_workflow_run: missing event leaf for class % run %',
             p_retention_class_id, p_workflow_run_id;
     END IF;
 
@@ -3162,12 +3162,12 @@ BEGIN
             VALUES ($1, $2, $3, NULL, 2::smallint, $4, $5, $6, NULL)
             RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
         )
-        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
         SELECT
             $7,
-            nextval(''horsies_feed_pending_seq''),
+            nextval(''perennial_feed_pending_seq''),
             1::smallint,
-            horsies_feed_event(
+            perennial_feed_event(
                 8::smallint,
                 ev.workflow_run_id,
                 NULL::uuid,
@@ -3175,7 +3175,7 @@ BEGIN
                 ev.code,
                 ev.seq,
                 ev.at,
-                horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
+                perennial_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint),
                 ev.operator_reason
             )
         FROM ev',
@@ -3195,11 +3195,11 @@ BEGIN
        AND v_run.wake_up_worker_id IS NOT NULL THEN
         v_ended_at := greatest(v_now, v_run.wake_up_began_at);
 
-        v_wake_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+        v_wake_leaf := perennial_workflow_fact_leaf_name(
+            'perennial_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
         );
         IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
-            RAISE EXCEPTION 'horsies_quarantine_workflow_run: missing wake-up leaf for class % run %',
+            RAISE EXCEPTION 'perennial_quarantine_workflow_run: missing wake-up leaf for class % run %',
                 p_retention_class_id, p_workflow_run_id;
         END IF;
 
@@ -3214,12 +3214,12 @@ BEGIN
                 RETURNING workflow_run_id, wake_up_generation, began_at, ended_at,
                           worker_id, steps_recorded, exit_value, ended_how, exit_kind
             )
-            INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+            INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
             SELECT
                 $8,
-                nextval(''horsies_feed_pending_seq''),
+                nextval(''perennial_feed_pending_seq''),
                 1::smallint,
-                horsies_feed_event(
+                perennial_feed_event(
                     7::smallint,
                     wu.workflow_run_id,
                     NULL::uuid,
@@ -3244,7 +3244,7 @@ BEGIN
             v_run.wake_up_worker_id,
             coalesce(
                 p_steps_recorded,
-                horsies_steps_recorded_since(
+                perennial_steps_recorded_since(
                     p_workflow_run_id, p_retention_class_id, v_run.segment_first_seq, v_run.wake_up_began_at
                 )
             ),
@@ -3278,7 +3278,7 @@ BEGIN
         v_q_seq,
         v_now;
 
-    INSERT INTO horsies_workflow_run_quarantines (
+    INSERT INTO perennial_workflow_run_quarantines (
         workflow_run_id, quarantined_at, quarantine_event_seq,
         workflow_version_id, quarantine_reason, retention_class_id
     )
@@ -3296,7 +3296,7 @@ BEGIN
             -- its ending.
             SELECT n.next_route_id, n.next_priority
             INTO v_next_route, v_next_priority
-            FROM horsies_next_wake_up_route(
+            FROM perennial_next_wake_up_route(
                 coalesce(v_run.pending_version_id, v_run.workflow_version_id),
                 'DECLARED',
                 v_entry.route_id,
@@ -3304,7 +3304,7 @@ BEGIN
                 v_run.start_priority
             ) n;
 
-            UPDATE horsies_wake_up_queue
+            UPDATE perennial_wake_up_queue
             SET state = 1::smallint,
                 worker_id = NULL,
                 claim_generation = NULL,
@@ -3316,40 +3316,40 @@ BEGIN
                 due_at = v_timer
             WHERE workflow_run_id = p_workflow_run_id;
 
-            PERFORM horsies_owe_notice('horsies_route_' || v_next_route, p_workflow_run_id::text);
+            PERFORM perennial_owe_notice('perennial_route_' || v_next_route, p_workflow_run_id::text);
 
             IF v_entry.state = 2 THEN
-                PERFORM horsies_return_wake_up_permits(
+                PERFORM perennial_return_wake_up_permits(
                     v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
                 );
             END IF;
         ELSE
-            DELETE FROM horsies_wake_up_queue
+            DELETE FROM perennial_wake_up_queue
             WHERE workflow_run_id = p_workflow_run_id;
 
             IF v_entry.state = 2 THEN
-                PERFORM horsies_return_wake_up_permits(
+                PERFORM perennial_return_wake_up_permits(
                     v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
                 );
             END IF;
         END IF;
     END IF;
 
-    INSERT INTO horsies_run_change_notices (
+    INSERT INTO perennial_run_change_notices (
         target_id, noticed_at, value_name_id, target_kind, fact_kind
     )
     SELECT DISTINCT w.target_id, v_now, 0, 2::smallint, 2::smallint
-    FROM horsies_run_change_waiters w
+    FROM perennial_run_change_waiters w
     WHERE w.target_id = p_workflow_run_id
       AND w.target_kind = 2
       AND w.fact_kind = 2
     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
 
-    PERFORM horsies_owe_run_change(p_workflow_run_id);
+    PERFORM perennial_owe_run_change(p_workflow_run_id);
 
     RETURN QUERY SELECT 'QUARANTINED'::text, v_q_state, v_q_seq, v_now;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Ending-state transition helper (state 1/2 -> state 4 ENDING with paired workflow event + feed row)
@@ -3357,7 +3357,7 @@ $horsies$;
 
 -- p_run_locked_at: the time that a caller read under the run lock, when the caller holds the lock and writes rows of its
 -- own in the same operation (a wake-up). NULL: this function reads the time after it takes the lock.
-CREATE FUNCTION horsies_enter_workflow_ending(
+CREATE FUNCTION perennial_enter_workflow_ending(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_intended_end smallint,
@@ -3369,32 +3369,32 @@ CREATE FUNCTION horsies_enter_workflow_ending(
     p_run_locked_at timestamptz DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_now timestamptz;
     v_xact_id bigint := pg_current_xact_id()::text::bigint;
     v_run_leaf text;
     v_event_leaf text;
-    v_run horsies_workflow_runs%ROWTYPE;
+    v_run perennial_workflow_runs%ROWTYPE;
     v_event_seq bigint;
     v_rowcount integer;
 BEGIN
     IF p_intended_end IS NULL OR p_intended_end NOT BETWEEN 7 AND 10 THEN
-        RAISE EXCEPTION 'horsies_enter_workflow_ending: intended_end must be in 7..10, got %', p_intended_end;
+        RAISE EXCEPTION 'perennial_enter_workflow_ending: intended_end must be in 7..10, got %', p_intended_end;
     END IF;
     IF p_ending_task_policy IS NULL OR p_ending_task_policy NOT IN (1, 2) THEN
-        RAISE EXCEPTION 'horsies_enter_workflow_ending: ending_task_policy must be 1 or 2, got %', p_ending_task_policy;
+        RAISE EXCEPTION 'perennial_enter_workflow_ending: ending_task_policy must be 1 or 2, got %', p_ending_task_policy;
     END IF;
     IF p_cause IS NULL OR p_cause NOT IN (2, 8, 9, 10, 11, 13, 15, 16, 17, 19, 20, 21, 22, 23) THEN
-        RAISE EXCEPTION 'horsies_enter_workflow_ending: cause must be an ending cause, got %', p_cause;
+        RAISE EXCEPTION 'perennial_enter_workflow_ending: cause must be an ending cause, got %', p_cause;
     END IF;
     IF p_result_or_error IS NOT NULL AND p_intended_end NOT IN (7, 8) THEN
-        RAISE EXCEPTION 'horsies_enter_workflow_ending: result_or_error allowed only for intended_end 7 or 8';
+        RAISE EXCEPTION 'perennial_enter_workflow_ending: result_or_error allowed only for intended_end 7 or 8';
     END IF;
 
-    v_run_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
+    v_run_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', p_retention_class_id, p_workflow_run_id
     );
     IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
         RETURN 'RUN_ABSENT';
@@ -3411,8 +3411,8 @@ BEGIN
         RETURN 'RUN_ABSENT';
     END IF;
 
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
-    v_now := coalesce(p_run_locked_at, horsies_clock_timestamp());
+    PERFORM pg_advisory_xact_lock(1213354823, perennial_workflow_run_lock_key(p_workflow_run_id));
+    v_now := coalesce(p_run_locked_at, perennial_clock_timestamp());
 
     IF v_run.state BETWEEN 7 AND 10 THEN
         RETURN 'ALREADY_ENDED';
@@ -3432,22 +3432,22 @@ BEGIN
 
     IF v_run.quarantine_reason IS NOT NULL THEN
         -- Qualified: an output column of the function may share a column name.
-        DELETE FROM horsies_workflow_run_quarantines q
+        DELETE FROM perennial_workflow_run_quarantines q
         WHERE q.quarantine_reason = v_run.quarantine_reason
           AND q.workflow_version_id = v_run.workflow_version_id
           AND q.quarantined_at = v_run.quarantined_at
           AND q.workflow_run_id = v_run.id;
     END IF;
 
-    v_event_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_run_events', p_retention_class_id, p_workflow_run_id
+    v_event_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_run_events', p_retention_class_id, p_workflow_run_id
     );
     IF v_event_leaf IS NULL OR to_regclass(format('%I', v_event_leaf)) IS NULL THEN
-        RAISE EXCEPTION 'horsies_enter_workflow_ending: missing event leaf for class % run %',
+        RAISE EXCEPTION 'perennial_enter_workflow_ending: missing event leaf for class % run %',
             p_retention_class_id, p_workflow_run_id;
     END IF;
 
-    v_event_seq := nextval('horsies_workflow_run_event_seq');
+    v_event_seq := nextval('perennial_workflow_run_event_seq');
 
     EXECUTE format(
         'WITH ev AS (
@@ -3458,12 +3458,12 @@ BEGIN
             VALUES ($1, $2, $3, NULL, 1::smallint, $4, $5, $6, $7)
             RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason
         )
-        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
         SELECT
             $8,
-            nextval(''horsies_feed_pending_seq''),
+            nextval(''perennial_feed_pending_seq''),
             1::smallint,
-            horsies_feed_event(
+            perennial_feed_event(
                 8::smallint,
                 ev.workflow_run_id,
                 NULL::uuid,
@@ -3471,7 +3471,7 @@ BEGIN
                 ev.code,
                 ev.seq,
                 ev.at,
-                horsies_feed_workflow_event_data(ev.data, ev.step_seq, 4::smallint),
+                perennial_feed_workflow_event_data(ev.data, ev.step_seq, 4::smallint),
                 ev.operator_reason
             )
         FROM ev',
@@ -3488,7 +3488,7 @@ BEGIN
         v_xact_id;
 
     IF v_run.pending_version_id IS NOT NULL THEN
-        PERFORM horsies_insert_version_move_refused_at_ending(
+        PERFORM perennial_insert_version_move_refused_at_ending(
             v_event_leaf, p_workflow_run_id, p_retention_class_id, v_run.workflow_version_id,
             v_run.pending_version_id, v_now, v_xact_id
         );
@@ -3525,21 +3525,21 @@ BEGIN
         p_result_or_error,
         p_cause;
 
-    INSERT INTO horsies_run_change_notices (
+    INSERT INTO perennial_run_change_notices (
         target_id, noticed_at, value_name_id, target_kind, fact_kind
     )
     SELECT DISTINCT w.target_id, v_now, 0, 2::smallint, 2::smallint
-    FROM horsies_run_change_waiters w
+    FROM perennial_run_change_waiters w
     WHERE w.target_id = p_workflow_run_id
       AND w.target_kind = 2
       AND w.fact_kind = 2
     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
 
-    PERFORM horsies_owe_run_change(p_workflow_run_id);
+    PERFORM perennial_owe_run_change(p_workflow_run_id);
 
     RETURN 'ENDING';
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- State-7 delayed/transactional run-limit arrival helper for wake-up entries
@@ -3549,15 +3549,15 @@ $horsies$;
 -- taking 1213354828 so a REFUSE limit can end the workflow run without inverting lock order.
 ------------------------------------------------------------------------------------------------------------------------
 
-CREATE FUNCTION horsies_run_limit_arrive_wake_up_locked(
+CREATE FUNCTION perennial_run_limit_arrive_wake_up_locked(
     p_workflow_run_id uuid,
     p_can_end_workflow boolean DEFAULT false
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_entry perennial_wake_up_queue%ROWTYPE;
     v_status text;
     v_due_at timestamptz;
     v_wait_seq bigint;
@@ -3565,7 +3565,7 @@ DECLARE
     v_run_timer timestamptz := NULL;
 BEGIN
     SELECT * INTO v_entry
-    FROM horsies_wake_up_queue
+    FROM perennial_wake_up_queue
     WHERE workflow_run_id = p_workflow_run_id
       AND state = 7
     FOR UPDATE;
@@ -3576,7 +3576,7 @@ BEGIN
 
     SELECT a.status, a.due_at, a.wait_seq
     INTO v_status, v_due_at, v_wait_seq
-    FROM horsies_run_limit_arrive_locked(
+    FROM perennial_run_limit_arrive_locked(
         v_entry.run_limit_id,
         v_entry.limit_key_digest,
         v_entry.workflow_run_id,
@@ -3586,7 +3586,7 @@ BEGIN
 
     IF v_status = 'REFUSED' THEN
         IF coalesce(p_can_end_workflow, false) THEN
-            PERFORM horsies_end_workflow_run(
+            PERFORM perennial_end_workflow_run(
                 p_workflow_run_id => v_entry.workflow_run_id,
                 p_retention_class_id => v_entry.retention_class_id,
                 p_end_state => 9::smallint,
@@ -3600,8 +3600,8 @@ BEGIN
     END IF;
 
     -- The next timer of the run: its deadline or the end of its end window.
-    v_run_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', v_entry.retention_class_id, v_entry.workflow_run_id
+    v_run_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_runs', v_entry.retention_class_id, v_entry.workflow_run_id
     );
     IF v_run_leaf IS NOT NULL AND to_regclass(format('%I', v_run_leaf)) IS NOT NULL THEN
         EXECUTE format(
@@ -3614,7 +3614,7 @@ BEGIN
     END IF;
 
     IF v_status = 'WAITING' THEN
-        UPDATE horsies_wake_up_queue
+        UPDATE perennial_wake_up_queue
         SET state = 6::smallint,
             arrives_at = NULL,
             limit_wait_seq = v_wait_seq,
@@ -3627,7 +3627,7 @@ BEGIN
 
     -- A place in its reuse delay may be used only later: the timer of the run can come first, and
     -- the wake-up at the timer ends the run.
-    UPDATE horsies_wake_up_queue
+    UPDATE perennial_wake_up_queue
     SET state = 1::smallint,
         parked_at = NULL,
         arrives_at = NULL,
@@ -3635,48 +3635,48 @@ BEGIN
     WHERE workflow_run_id = v_entry.workflow_run_id
       AND state = 7;
 
-    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_entry.workflow_run_id::text);
+    PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, v_entry.workflow_run_id::text);
     RETURN 'HELD';
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The notice run_change of a caller wait
 ------------------------------------------------------------------------------------------------------------------------
 
--- horsies_owe_run_change(p_run_id): owes the notice 'run_change' with the run id as payload, so that a caller wait on
+-- perennial_owe_run_change(p_run_id): owes the notice 'run_change' with the run id as payload, so that a caller wait on
 -- the run (app.wait_change, app.wait_published) reads the run again. Every statement path that changes the state of a
 -- workflow run, or writes a published value of a workflow run or a task run, calls it once. It owes one notice per run
 -- per transaction: the run ids that the transaction owed are kept in the transaction-local setting
--- 'horsies.run_change_owed', which a rollback (also to a savepoint) restores with the outbox row. When the list
+-- 'perennial.run_change_owed', which a rollback (also to a savepoint) restores with the outbox row. When the list
 -- reaches c_list_limit_chars characters, the function stops coalescing and owes again (a second notice is harmless;
 -- the list stays bounded). It does not write a change notice row for a durable function run: the writers do that,
 -- before this call. While the run has such a row, the function also owes the notice 'change' on the channel
--- horsies_waiting_runs, so that a worker delivers the change to the runs that wait for it at once.
-CREATE FUNCTION horsies_owe_run_change(p_run_id uuid) RETURNS void
+-- perennial_waiting_runs, so that a worker delivers the change to the runs that wait for it at once.
+CREATE FUNCTION perennial_owe_run_change(p_run_id uuid) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     c_list_limit_chars CONSTANT integer := 36 * 1024;
-    v_owed text := coalesce(current_setting('horsies.run_change_owed', true), '');
+    v_owed text := coalesce(current_setting('perennial.run_change_owed', true), '');
 BEGIN
     IF p_run_id IS NULL THEN
-        RAISE EXCEPTION 'horsies_owe_run_change needs a run id'
+        RAISE EXCEPTION 'perennial_owe_run_change needs a run id'
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    IF EXISTS (SELECT 1 FROM horsies_run_change_notices n WHERE n.target_id = p_run_id) THEN
-        PERFORM horsies_owe_notice('horsies_waiting_runs', 'change');
+    IF EXISTS (SELECT 1 FROM perennial_run_change_notices n WHERE n.target_id = p_run_id) THEN
+        PERFORM perennial_owe_notice('perennial_waiting_runs', 'change');
     END IF;
     IF position(p_run_id::text IN v_owed) > 0 THEN
         RETURN;
     END IF;
     IF length(v_owed) < c_list_limit_chars THEN
-        PERFORM set_config('horsies.run_change_owed', v_owed || p_run_id::text || ',', true);
+        PERFORM set_config('perennial.run_change_owed', v_owed || p_run_id::text || ',', true);
     END IF;
-    PERFORM horsies_owe_notice('run_change', p_run_id::text);
+    PERFORM perennial_owe_notice('run_change', p_run_id::text);
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The claim of a call of an inline step
@@ -3688,8 +3688,8 @@ $horsies$;
 --   - the step row with the claim generation of the attempt in flight, FOR SHARE: each end, release and recovery of the
 --     attempt clears that column.
 --
--- p_waits and the two SQLSTATEs are those of horsies_hold_claim_of_attempt.
-CREATE FUNCTION horsies_hold_claim_of_inline_step(
+-- p_waits and the two SQLSTATEs are those of perennial_hold_claim_of_attempt.
+CREATE FUNCTION perennial_hold_claim_of_inline_step(
     p_workflow_run_id uuid,
     p_worker_id integer,
     p_claim_generation bigint,
@@ -3697,8 +3697,8 @@ CREATE FUNCTION horsies_hold_claim_of_inline_step(
     p_waits boolean
 ) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_retention_class_id smallint;
     v_steps_leaf text;
@@ -3707,14 +3707,14 @@ DECLARE
     v_is_there boolean;
 BEGIN
     SELECT q.retention_class_id INTO v_retention_class_id
-    FROM horsies_wake_up_queue q
+    FROM perennial_wake_up_queue q
     WHERE q.workflow_run_id = p_workflow_run_id
       AND q.worker_id = p_worker_id
       AND q.claim_generation = p_claim_generation
       AND q.state = 2;
 
-    v_steps_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_run_steps', v_retention_class_id, p_workflow_run_id
+    v_steps_leaf := perennial_workflow_fact_leaf_name(
+        'perennial_workflow_run_steps', v_retention_class_id, p_workflow_run_id
     );
     IF v_steps_leaf IS NOT NULL AND to_regclass(format('%I', v_steps_leaf)) IS NOT NULL THEN
         v_read_step := format(
@@ -3726,7 +3726,7 @@ BEGIN
 
         IF p_waits THEN
             PERFORM 1
-            FROM horsies_wake_up_queue q
+            FROM perennial_wake_up_queue q
             WHERE q.workflow_run_id = p_workflow_run_id
               AND q.worker_id = p_worker_id
               AND q.claim_generation = p_claim_generation
@@ -3734,7 +3734,7 @@ BEGIN
             FOR KEY SHARE;
         ELSE
             PERFORM 1
-            FROM horsies_wake_up_queue q
+            FROM perennial_wake_up_queue q
             WHERE q.workflow_run_id = p_workflow_run_id
               AND q.worker_id = p_worker_id
               AND q.claim_generation = p_claim_generation
@@ -3758,7 +3758,7 @@ BEGIN
             USING p_workflow_run_id, v_retention_class_id, p_step_task_run_id, p_claim_generation;
             IF v_is_there AND EXISTS (
                 SELECT 1
-                FROM horsies_wake_up_queue q
+                FROM perennial_wake_up_queue q
                 WHERE q.workflow_run_id = p_workflow_run_id
                   AND q.worker_id = p_worker_id
                   AND q.claim_generation = p_claim_generation
@@ -3773,4 +3773,4 @@ BEGIN
     RAISE EXCEPTION 'the inline step % of workflow run % no longer holds its claim', p_step_task_run_id, p_workflow_run_id
         USING ERRCODE = '22H03';
 END;
-$horsies$;
+$perennial$;

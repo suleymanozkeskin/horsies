@@ -3,23 +3,23 @@
 //!
 //! The snapshot loop (`crate::worker::worker_state::write_snapshot`) reads
 //! the slot board, the process and the rows of the worker once per
-//! snapshot, writes the values to its row of `horsies_worker_states`, and
+//! snapshot, writes the values to its row of `perennial_worker_states`, and
 //! gives the same values to these points. A gauge and its column have one
 //! source, and a gauge changes once per snapshot interval
 //! (`recovery.worker_state_snapshot_interval_ms`), not at a scrape.
 //!
 //! | Point | Metrics | Columns of the same snapshot |
 //! |---|---|---|
-//! | [`WorkerTelemetry::slots_read`] | `horsies.worker.seats{execution}`, `horsies.worker.slots.down{kind}` | `class_capacity`, `slots_down` |
-//! | [`WorkerTelemetry::parent_rss_read`] | `horsies.worker.memory.rss{process="parent"}` | `memory_usage_mb` |
-//! | [`WorkerTelemetry::children_rss_read`] | `horsies.worker.memory.rss{process="children"}` | `children_memory_mb`; the unreadable children in `telemetry` (`children_rss`) |
-//! | [`WorkerTelemetry::held_rows_read`] | `horsies.worker.seats.in_use{execution}` | `class_capacity`; one statement with `tasks_running`, `tasks_claimed` |
-//! | [`WorkerTelemetry::pool_evictions_read`] | `horsies.db.pool.oversized_evictions` | none: the tally of the broker's pools, read before the statements |
+//! | [`WorkerTelemetry::slots_read`] | `perennial.worker.seats{execution}`, `perennial.worker.slots.down{kind}` | `class_capacity`, `slots_down` |
+//! | [`WorkerTelemetry::parent_rss_read`] | `perennial.worker.memory.rss{process="parent"}` | `memory_usage_mb` |
+//! | [`WorkerTelemetry::children_rss_read`] | `perennial.worker.memory.rss{process="children"}` | `children_memory_mb`; the unreadable children in `telemetry` (`children_rss`) |
+//! | [`WorkerTelemetry::held_rows_read`] | `perennial.worker.seats.in_use{execution}` | `class_capacity`; one statement with `tasks_running`, `tasks_claimed` |
+//! | [`WorkerTelemetry::pool_evictions_read`] | `perennial.db.pool.oversized_evictions` | none: the tally of the broker's pools, read before the statements |
 //!
 //! - The seats, the down slots and the seats in use have one series per
 //!   class, 0 included.
 //! - A count of the held rows that failed leaves
-//!   `horsies.worker.seats.in_use` with no series until a snapshot counts
+//!   `perennial.worker.seats.in_use` with no series until a snapshot counts
 //!   again: never the value of an earlier snapshot.
 //! - An RSS that the process table does not give leaves the last `parent`
 //!   value: the metric also holds the `handler_child` series, which the

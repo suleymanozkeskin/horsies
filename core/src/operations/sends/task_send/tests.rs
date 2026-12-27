@@ -68,7 +68,7 @@ fn item(fixture: &TaskSendFixture, task: &str, input: &[u8]) -> TaskSendItem {
 }
 
 async fn count_runs(fixture: &TaskSendFixture, id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+    sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
         .bind(id)
         .fetch_one(&fixture.pool)
         .await
@@ -287,7 +287,7 @@ async fn a_send_on_an_unreachable_database_is_refused_transient() {
     let unreachable = Connected::new(
         ConnectedScope::WakeUpChild {
             pools: open_pools_for_test_url(
-                "postgresql://postgres@127.0.0.1:1/horsies_p4_c2a_unused",
+                "postgresql://postgres@127.0.0.1:1/perennial_p4_c2a_unused",
             ),
             log: StatementLog::Off,
         },
@@ -538,7 +538,7 @@ async fn a_repaired_keyed_send_answers_the_first_limit_disposition_after_the_que
         first.item
     );
     sql::query(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 1, parked_at = NULL, limit_wait_seq = NULL WHERE task_run_id = $1",
     )
     .bind(waiting_id)
@@ -573,7 +573,7 @@ async fn a_repaired_keyed_send_answers_the_first_limit_disposition_after_the_que
         first_delayed.item
     );
     sql::query(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 1, parked_at = NULL, arrives_at = NULL WHERE task_run_id = $1",
     )
     .bind(delayed_id)
@@ -706,7 +706,7 @@ async fn the_lost_reply_of_a_send_batch_parses_back_with_every_item() {
 /// Sends and fails a plain task, and gives its run id.
 async fn failed_source(fixture: &TaskSendFixture) -> Uuid {
     sql::query(
-        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+        "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
          VALUES (9101, 'CUSTOM_FAIL') ON CONFLICT (code) DO NOTHING",
     )
     .execute(&fixture.pool)
@@ -729,11 +729,11 @@ async fn failed_source(fixture: &TaskSendFixture) -> Uuid {
         other => panic!("expected Sent, got {other:?}"),
     };
     let generation: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(id)
@@ -742,7 +742,7 @@ async fn failed_source(fixture: &TaskSendFixture) -> Uuid {
     .await
     .expect("begin the attempt");
     let status: String = sql::query_scalar(
-        "SELECT write_status FROM horsies.horsies_end_task_run( \
+        "SELECT write_status FROM perennial.perennial_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 2::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \

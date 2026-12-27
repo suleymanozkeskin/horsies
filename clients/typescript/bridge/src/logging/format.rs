@@ -1,7 +1,7 @@
 //! The format of the stderr lines of the core log records of this process:
 //! one line of text per record (the default), or one JSON object per line.
 //!
-//! - The package sets the format of the app (`HorsiesConfig.logFormat`) in
+//! - The package sets the format of the app (`PerennialConfig.logFormat`) in
 //!   the worker, the scheduler, `check` and each worker child
 //!   (`setLogFormat`). A change applies to the lines of later writes.
 //! - The format applies to every line that the bridge writes to stderr for a
@@ -15,8 +15,8 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use chrono::{DateTime, Utc};
-use horsies_core::telemetry::logs::{render_json, Correlation, FieldForm, LogRecord};
 use napi_derive::napi;
+use perennial_core::telemetry::logs::{render_json, Correlation, FieldForm, LogRecord};
 
 use super::bridge::CoreLogRecord;
 use super::levels::RecordLevel;
@@ -150,8 +150,8 @@ pub fn json_line(record: &CoreLogRecord, process: u32) -> String {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use horsies_core::telemetry::logs::JSON_KEYS;
-    use horsies_core::text_forms::{TaskRunIdText, WorkerIdText};
+    use perennial_core::telemetry::logs::JSON_KEYS;
+    use perennial_core::text_forms::{TaskRunIdText, WorkerIdText};
     use uuid::Uuid;
 
     use super::*;
@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(keys_of(&line), JSON_KEYS.map(str::to_owned).to_vec());
         assert_eq!(value["ts"], "2026-11-25T12:00:00.123456+00:00");
         assert_eq!(value["level"], "INFO");
-        assert_eq!(value["logger"], "horsies.worker");
+        assert_eq!(value["logger"], "perennial.worker");
         assert_eq!(value["message"], "attempt ended");
         assert_eq!(value["process"], 4242);
         assert_eq!(
@@ -234,7 +234,7 @@ mod tests {
         let line = json_line(&record("worker ready", Vec::new()), 4242);
         assert_eq!(
             line,
-            r#"{"ts":"2026-11-25T12:00:00.123456+00:00","level":"INFO","logger":"horsies.worker","message":"worker ready","process":4242,"workflow_run_id":null,"step_seq":null,"wake_up_generation":null,"task_run_id":null,"attempt":null,"worker_id":null,"trace_id":null,"span_id":null,"exc":null}"#
+            r#"{"ts":"2026-11-25T12:00:00.123456+00:00","level":"INFO","logger":"perennial.worker","message":"worker ready","process":4242,"workflow_run_id":null,"step_seq":null,"wake_up_generation":null,"task_run_id":null,"attempt":null,"worker_id":null,"trace_id":null,"span_id":null,"exc":null}"#
         );
     }
 
@@ -291,13 +291,13 @@ mod tests {
 
     #[test]
     fn a_json_notice_is_a_warning_record_of_the_bridge_and_a_text_notice_is_the_text() {
-        let text = "horsies: 3 log records go to stderr: the JavaScript sink threw".to_owned();
+        let text = "perennial: 3 log records go to stderr: the JavaScript sink threw".to_owned();
         assert_eq!(notice_line_in(LogFormatKind::TextLogs, text.clone()), text);
         let value: serde_json::Value =
             serde_json::from_str(&notice_line_in(LogFormatKind::JsonLogs, text.clone()))
                 .expect("the notice is JSON");
         assert_eq!(value["level"], "WARNING");
-        assert_eq!(value["logger"], "horsies.bridge");
+        assert_eq!(value["logger"], "perennial.bridge");
         assert_eq!(value["message"], text.as_str());
         assert_eq!(
             value
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn a_json_spill_is_the_record_line_then_the_notice_line_of_the_counts() {
         let logged = record("worker ready", Vec::new());
-        let counts = "horsies log channel full or closed; dropped TRACE/DEBUG/INFO records: 2, \
+        let counts = "Perennial log channel full or closed; dropped TRACE/DEBUG/INFO records: 2, \
                       WARNING/ERROR records written to stderr: 1"
             .to_owned();
         let text = spill_text(LogFormatKind::JsonLogs, &logged, counts.clone());
@@ -320,9 +320,9 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 2, "{text}");
         assert_eq!(lines[0]["message"], "worker ready");
-        assert_eq!(lines[0]["logger"], "horsies.worker");
+        assert_eq!(lines[0]["logger"], "perennial.worker");
         assert_eq!(lines[1]["level"], "WARNING");
-        assert_eq!(lines[1]["logger"], "horsies.bridge");
+        assert_eq!(lines[1]["logger"], "perennial.bridge");
         assert_eq!(lines[1]["message"], counts.as_str());
         assert_eq!(
             spill_text(LogFormatKind::TextLogs, &logged, counts.clone()),

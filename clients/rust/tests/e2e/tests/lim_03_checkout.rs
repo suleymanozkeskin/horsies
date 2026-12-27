@@ -6,24 +6,24 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     Client, DefinitionRef, KeyedRun, KeyedSendOutcome, KeyedStartOutcome, Once, RunEndKind,
     RunForKeyAnswer, RunRef, RunSummary, TaskRunFacts, TaskRunId, TaskRunState, WorkflowRunEvent,
     WorkflowRunFacts, WorkflowRunState,
 };
-use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::invariants::{self, StepAddress, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix_helpers::wait_step_run_id;
-use horsies_e2e::mod_helpers::{check_fresh_completed, fresh_producer};
-use horsies_e2e::obs_ver_helpers::check_fresh_app_reads;
-use horsies_e2e::programs::checkout::{
+use perennial_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::invariants::{self, StepAddress, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix_helpers::wait_step_run_id;
+use perennial_e2e::mod_helpers::{check_fresh_completed, fresh_producer};
+use perennial_e2e::obs_ver_helpers::check_fresh_app_reads;
+use perennial_e2e::programs::checkout::{
     self as program, ChargeRef, Charged, CheckoutRef, FulfilRef, OrderIn, effect_key, hold_gate,
 };
-use horsies_e2e::sch_helpers::{database_time, pass_database_time};
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::sch_helpers::{database_time, pass_database_time};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const KEEP: Duration = Duration::from_secs(12);
@@ -157,7 +157,7 @@ async fn keep_end(url: &str, run_id: &str) -> DateTime<Utc> {
     let connection = ledger::connect(url).await.expect("a test connection");
     let row = connection
         .query_one(
-            "SELECT expires_at FROM horsies.horsies_idempotency_keys \
+            "SELECT expires_at FROM perennial.perennial_idempotency_keys \
              WHERE subject_id = $1",
             &[&run_uuid(run_id)],
         )
@@ -294,7 +294,7 @@ where
     assert!(
         matches!(
             app.wait(&forever, STEP_BOUND).await,
-            Ok(horsies::WaitAnswer::Completed(_))
+            Ok(perennial::WaitAnswer::Completed(_))
         ),
         "{name}: the forever run did not complete"
     );
@@ -315,7 +315,7 @@ where
     assert!(
         matches!(
             app.wait(&first, STEP_BOUND).await,
-            Ok(horsies::WaitAnswer::Completed(_))
+            Ok(perennial::WaitAnswer::Completed(_))
         ),
         "{name}: the main run did not complete"
     );
@@ -378,7 +378,7 @@ where
         assert!(
             matches!(
                 app.wait(run, STEP_BOUND).await,
-                Ok(horsies::WaitAnswer::Completed(_))
+                Ok(perennial::WaitAnswer::Completed(_))
             ),
             "{name}: a run did not complete"
         );

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Duration, Horsies, type TaskRunRef } from "../../horsies/src/index.ts";
+import { Duration, Perennial, type TaskRunRef } from "../../perennial/src/index.ts";
 import { endedWithin, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { DEFINITIONS, HOLDS_THE_LOOP, IGNORES_ITS_CANCEL, NEIGHBOUR, NEVER_STOPS, RUNS_INLINE, STARTS_LATE, STOPS_LATE } from "../support/timed_out_bodies.ts";
@@ -26,7 +26,7 @@ const NEXT_LINE_MS = 500;
 
 /** The program under test: its app, its file, and the worker. */
 interface Served {
-  readonly app: Horsies;
+  readonly app: Perennial;
   readonly file: string;
   readonly stderr: () => string;
 }
@@ -60,7 +60,7 @@ function linesAfter(file: string, line: string): readonly string[] {
 }
 
 /** The texts of the attempts of `run`, in attempt order. */
-async function attemptTexts(app: Horsies, run: TaskRunRef<string, number, never>): Promise<readonly string[]> {
+async function attemptTexts(app: Perennial, run: TaskRunRef<string, number, never>): Promise<readonly string[]> {
   const attempts = await app.attempts(run);
 
   assert.ok(attempts.kind === "FOUND", JSON.stringify(attempts));
@@ -84,12 +84,12 @@ async function withNeighbour(served: Served, milliseconds: number): Promise<() =
 }
 
 async function served(runtime: string, runtimePath: string, body: (program: Served) => Promise<void>): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-timed-out-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-timed-out-"));
 
   try {
     await withTempDatabase(`timed_out_${runtime}`, async (databaseUrl) => {
       const worker = spawnWorker([WORKER_SCRIPT], databaseUrl, {}, runtimePath);
-      const created = Horsies.create(DEFINITIONS, { database: { url: databaseUrl } });
+      const created = Perennial.create(DEFINITIONS, { database: { url: databaseUrl } });
 
       assert.ok(created.kind === "OK", JSON.stringify(created));
 
@@ -123,7 +123,7 @@ describe("a shared async body", () => {
         await sleep(NEXT_LINE_MS);
         assert.deepEqual(linesAfter(file, "attempt 2 starts"), []);
         assert.equal(end.kind === "COMPLETED" ? end.value : JSON.stringify(end), 2);
-        assert.deepEqual(await attemptTexts(app, sent.run), ["ENDED BY_HORSIES TASK_STUCK", "ENDED COMPLETED"]);
+        assert.deepEqual(await attemptTexts(app, sent.run), ["ENDED BY_ENGINE TASK_STUCK", "ENDED COMPLETED"]);
       });
     }, TIMEOUT_MS);
 
@@ -142,7 +142,7 @@ describe("a shared async body", () => {
         await sleep(NEXT_LINE_MS);
         assert.deepEqual(linesAfter(file, "attempt 2 starts"), []);
         assert.equal(end.kind === "COMPLETED" ? end.value : JSON.stringify(end), 2);
-        assert.deepEqual(await attemptTexts(app, sent.run), ["ENDED BY_HORSIES TASK_TIMEOUT", "ENDED COMPLETED"]);
+        assert.deepEqual(await attemptTexts(app, sent.run), ["ENDED BY_ENGINE TASK_TIMEOUT", "ENDED COMPLETED"]);
       });
     }, TIMEOUT_MS);
 

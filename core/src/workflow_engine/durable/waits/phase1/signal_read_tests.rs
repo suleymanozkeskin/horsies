@@ -42,7 +42,7 @@ const APPROVAL: &str = "approval";
 const ASK: &str = "ask";
 const BUFFER_LIMIT: i32 = 8;
 /// The index of the unconsumed signals, on the partitioned table.
-const UNCONSUMED_INDEX: &str = "horsies_workflow_run_signals_buffered";
+const UNCONSUMED_INDEX: &str = "perennial_workflow_run_signals_buffered";
 /// The signals that the run received and consumed before the read.
 const CONSUMED_SIGNALS: i32 = 2_000;
 /// The other runs of the leaf, each with one buffered signal. From 1,000 such
@@ -51,9 +51,10 @@ const CONSUMED_SIGNALS: i32 = 2_000;
 const OTHER_RUNS: i32 = 3_000;
 
 /// A wait of the run consumed the signal.
-const CONSUME: &str = "UPDATE horsies.horsies_workflow_run_signals SET consumed_by_step_seq = 1 \
+const CONSUME: &str =
+    "UPDATE perennial.perennial_workflow_run_signals SET consumed_by_step_seq = 1 \
      WHERE workflow_run_id = $1 AND signal_seq = $2";
-const ARRIVE_ONE_HOUR_LATER: &str = "UPDATE horsies.horsies_workflow_run_signals \
+const ARRIVE_ONE_HOUR_LATER: &str = "UPDATE perennial.perennial_workflow_run_signals \
      SET arrived_at = arrived_at + interval '1 hour' \
      WHERE workflow_run_id = $1 AND signal_seq = $2";
 
@@ -99,7 +100,7 @@ impl Receiver {
         let observer = h.db.connect().await;
         observer
             .batch_execute(&format!(
-                "ALTER TABLE horsies.{} SET (autovacuum_enabled = false)",
+                "ALTER TABLE perennial.{} SET (autovacuum_enabled = false)",
                 leaves.signals_leaf
             ))
             .await
@@ -139,7 +140,7 @@ impl Receiver {
             .observer
             .query_one(
                 "SELECT signal_name_id, match_key_digest, arrived_at \
-                 FROM horsies.horsies_workflow_run_signals \
+                 FROM perennial.perennial_workflow_run_signals \
                  WHERE workflow_run_id = $1 AND signal_seq = $2",
                 &[&self.run.workflow_run_id, &signal_seq],
             )
@@ -181,16 +182,16 @@ impl Receiver {
             .observer
             .execute(
                 &format!(
-                    "INSERT INTO horsies.horsies_workflow_run_signals ( \
+                    "INSERT INTO perennial.perennial_workflow_run_signals ( \
                          workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, \
                          arrived_at, signal_name_id, consumed_by_step_seq, retention_class_id, \
                          accept_answer, buffered_count, payload \
                      ) \
                      SELECT {run}, gen_random_uuid(), sg.request_id, sg.payload_digest, \
-                            nextval('horsies.horsies_workflow_run_signal_seq'), sg.arrived_at, \
+                            nextval('perennial.perennial_workflow_run_signal_seq'), sg.arrived_at, \
                             sg.signal_name_id, {consumed_by}::integer, sg.retention_class_id, \
                             {answer}::smallint, {buffered}::smallint, sg.payload \
-                     FROM horsies.horsies_workflow_run_signals sg \
+                     FROM perennial.perennial_workflow_run_signals sg \
                      CROSS JOIN generate_series(1, $3::integer) AS n \
                      WHERE sg.workflow_run_id = $1 AND sg.signal_seq = $2"
                 ),
@@ -245,7 +246,7 @@ impl Receiver {
         let statements: Vec<String> = capture
             .events()
             .into_iter()
-            .filter(|event| event.target == "horsies.sql")
+            .filter(|event| event.target == "perennial.sql")
             .map(|event| event.message)
             .collect();
         let [statement] = statements.as_slice() else {
@@ -273,8 +274,8 @@ impl Receiver {
         self.observer
             .query_one(
                 "SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid \
-                 WHERE i.indrelid = ('horsies.' || $1::text)::regclass \
-                   AND ('horsies.' || $2::text)::regclass \
+                 WHERE i.indrelid = ('perennial.' || $1::text)::regclass \
+                   AND ('perennial.' || $2::text)::regclass \
                        IN (SELECT relid FROM pg_partition_ancestors(i.indexrelid))",
                 &[&self.leaves.signals_leaf, &UNCONSUMED_INDEX],
             )
@@ -327,7 +328,7 @@ async fn rows_fetched(tx: &mut Transaction<'_>, leaf: &str) -> i64 {
         StatementLog::Off,
         "signal_read_test_rows_fetched",
         "SELECT seq_tup_read + idx_tup_fetch AS fetched FROM pg_stat_xact_user_tables \
-         WHERE schemaname = 'horsies' AND relname = $1",
+         WHERE schemaname = 'perennial' AND relname = $1",
         &[ParameterType::Text],
         &[&leaf],
         test_deadline(),
@@ -426,7 +427,7 @@ async fn phase_one_reads_no_consumed_signal_of_a_leaf_that_was_never_analyzed() 
     let rows_by_statistics: f32 = receiver
         .observer
         .query_one(
-            "SELECT reltuples FROM pg_class WHERE oid = ('horsies.' || $1::text)::regclass",
+            "SELECT reltuples FROM pg_class WHERE oid = ('perennial.' || $1::text)::regclass",
             &[&receiver.leaves.signals_leaf],
         )
         .await
@@ -447,7 +448,10 @@ async fn phase_one_reads_no_consumed_signal_when_the_statistics_are_older_than_t
         .await;
     receiver
         .observer
-        .batch_execute(&format!("ANALYZE horsies.{}", receiver.leaves.signals_leaf))
+        .batch_execute(&format!(
+            "ANALYZE perennial.{}",
+            receiver.leaves.signals_leaf
+        ))
         .await
         .expect("analyze the leaf before the run receives its signals");
     receiver

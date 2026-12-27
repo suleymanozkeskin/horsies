@@ -26,11 +26,11 @@ execution modes, a 64-row batch end, and multi-mode diamond workflows:
      (``step_b.completed_at``) under active reset while ``step_c`` holds
      fan-in until clear.
 
-Proves overlap strictly from public ``horsies.monitoring`` timestamps
+Proves overlap strictly from public ``perennial.monitoring`` timestamps
 (``TaskDetail.task_row.completed_at`` / ``enqueued_at`` / ``started_at``,
 ``WorkflowNodeSummary.completed_at``) against recorded wall-clock inject/clear
 bounds, with Toxiproxy state and ``pg_stat_activity`` backend drops as
-supporting evidence and ``horsies_run_phase2_pending`` strictly as a
+supporting evidence and ``perennial_run_phase2_pending`` strictly as a
 diagnostic metric.
 """
 

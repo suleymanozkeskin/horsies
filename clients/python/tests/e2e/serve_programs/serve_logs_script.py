@@ -10,7 +10,7 @@ import asyncio
 import logging
 import sys
 
-import horsies
+import perennial
 from tests import environment
 from tests.e2e.serve_programs import serve_tasks
 
@@ -33,7 +33,7 @@ def configure_program_logging() -> None:
     root.setLevel(logging.INFO)
 
 
-def refusing_handler(event: horsies.FeedEvent) -> None:
+def refusing_handler(event: perennial.FeedEvent) -> None:
     """An event handler that raises for every event: the handler child logs its first failure."""
     raise RuntimeError(f'the handler refuses {type(event).__name__}')
 
@@ -41,19 +41,19 @@ def refusing_handler(event: horsies.FeedEvent) -> None:
 async def main() -> int:
     configure_program_logging()
     logging.getLogger(PROGRAM_LOGGER).info(PROGRAM_RECORD)
-    logs = horsies.LogFormat(environment.required_variable('SERVE_PROGRAM_LOGS'))
-    created = horsies.AsyncHorsies.create(
+    logs = perennial.LogFormat(environment.required_variable('SERVE_PROGRAM_LOGS'))
+    created = perennial.AsyncPerennial.create(
         serve_tasks.DEFINITIONS,
         database=serve_tasks.database(),
         worker=serve_tasks.build_worker(),
-        telemetry=horsies.Telemetry(logs=logs),
+        telemetry=perennial.Telemetry(logs=logs),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     async with created.value as app:
         app.ops.on_notice(refusing_handler)
         stopped = await app.serve()
     sys.stdout.write(f'serve ended: {stopped!r}\n')
-    return 0 if isinstance(stopped, horsies.Ok) else 1
+    return 0 if isinstance(stopped, perennial.Ok) else 1
 
 
 if __name__ == '__main__':

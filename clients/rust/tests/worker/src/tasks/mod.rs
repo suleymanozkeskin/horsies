@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{Cap, Cluster, Definitions, Schedule, SchedulePattern, ScheduleSet, Task};
+use perennial::{Cap, Cluster, Definitions, Schedule, SchedulePattern, ScheduleSet, Task};
 
 use crate::instance::{
     CLUSTER_WIDE_CAP, Instance, SCHEDULE_CATCH_UP, SCHEDULE_CRON_EVERY_MINUTE,

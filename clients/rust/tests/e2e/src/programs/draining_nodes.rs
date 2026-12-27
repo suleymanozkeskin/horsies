@@ -6,7 +6,7 @@
 //!
 //! Each graph's end join is its node. The label of the graph run (`R` or `D`) names the gate and the effect key.
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
     GraphRunRef, GraphSpec, NoError, Retry, Task, TaskRunRef, TaskSpec, Worker,
 };
@@ -50,7 +50,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct RetriedNode;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for RetriedNode {
                 const NAME: &'static str = "flt02_retried_node";
                 type Input = Label;
@@ -72,7 +72,7 @@ macro_rules! async_program {
             }
 
             pub struct DefaultNode;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for DefaultNode {
                 const NAME: &'static str = "flt02_default_node";
                 type Input = Label;
@@ -95,7 +95,7 @@ macro_rules! async_program {
 
             pub struct DrainRetried;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for DrainRetried {
                 const NAME: &'static str = "flt02_drain_retried";
                 const VERSION: u16 = 1;
@@ -120,7 +120,7 @@ macro_rules! async_program {
 
             pub struct DrainDefault;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for DrainDefault {
                 const NAME: &'static str = "flt02_drain_default";
                 const VERSION: u16 = 1;
@@ -200,21 +200,21 @@ pub type DrainRef = GraphRunRef<Label, Done>;
 pub type RetriedRef = TaskRunRef<Label, Done, NoError>;
 pub type DefaultRef = TaskRunRef<Label, Done, NoError>;
 
-pub fn retried_ref(id: horsies::WorkflowRunId) -> DrainRef {
+pub fn retried_ref(id: perennial::WorkflowRunId) -> DrainRef {
     isolated::DrainRetried::ref_of(id)
 }
-pub fn default_ref(id: horsies::WorkflowRunId) -> DrainRef {
+pub fn default_ref(id: perennial::WorkflowRunId) -> DrainRef {
     isolated::DrainDefault::ref_of(id)
 }
-pub fn retried_definition() -> horsies::DefinitionRef<RetriedRef> {
+pub fn retried_definition() -> perennial::DefinitionRef<RetriedRef> {
     isolated::RetriedNode::definition()
 }
-pub fn default_definition() -> horsies::DefinitionRef<DefaultRef> {
+pub fn default_definition() -> perennial::DefinitionRef<DefaultRef> {
     isolated::DefaultNode::definition()
 }
-pub fn retried_task_ref(id: horsies::TaskRunId) -> RetriedRef {
+pub fn retried_task_ref(id: perennial::TaskRunId) -> RetriedRef {
     isolated::RetriedNode::ref_of(id)
 }
-pub fn default_task_ref(id: horsies::TaskRunId) -> DefaultRef {
+pub fn default_task_ref(id: perennial::TaskRunId) -> DefaultRef {
     isolated::DefaultNode::ref_of(id)
 }

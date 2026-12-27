@@ -12,8 +12,8 @@
 
 use std::collections::BTreeMap;
 
-use horsies_core::catalog::BuiltInCode;
-use horsies_core::check::{
+use perennial_core::catalog::BuiltInCode;
+use perennial_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions,
@@ -26,11 +26,11 @@ use horsies_core::check::{
     DefinitionSite, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
     RetryCodeDeclaration, ScannedCall, SourceLocation,
 };
-use horsies_core::definitions::{
+use perennial_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
     RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
-use horsies_core::host::MatchKeyRule;
+use perennial_core::host::MatchKeyRule;
 use serde::Deserialize;
 
 use crate::call::thrown::NativeThrown;
@@ -73,7 +73,7 @@ impl BundleRefused {
     }
 }
 
-/// Full definitions bundle sent across N-API for `check`, `Horsies.create`,
+/// Full definitions bundle sent across N-API for `check`, `Perennial.create`,
 /// and `TestRuntime.create`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -859,8 +859,8 @@ pub(crate) fn stored_step_options(
 ) -> Result<Option<String>, String> {
     let dto: TaskRetryDto = serde_json::from_str(retry_json).map_err(|err| err.to_string())?;
     let retry = convert_task_retry(dto)?;
-    let timeout = timeout_micros.map(horsies_core::check::DeclaredNumber::Whole);
-    Ok(horsies_core::check::stored_step_options_text(
+    let timeout = timeout_micros.map(perennial_core::check::DeclaredNumber::Whole);
+    Ok(perennial_core::check::stored_step_options_text(
         &retry,
         timeout.as_ref(),
     ))
@@ -1223,7 +1223,7 @@ fn convert_host_problem(
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::check::DeclaredNumber;
+    use perennial_core::check::DeclaredNumber;
 
     use super::*;
 
@@ -1274,7 +1274,7 @@ mod tests {
             queue.cap,
             DeclaredQueueCap::AtMost {
                 limit: DeclaredNumber::WholeOutside64Bits {
-                    sign: horsies_core::check::DeclaredSign::Positive,
+                    sign: perennial_core::check::DeclaredSign::Positive,
                     text: "18446744073709552000".to_owned()
                 },
                 stripes: DeclaredStripes::Default,

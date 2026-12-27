@@ -1,4 +1,4 @@
-"""Plain domain types for keyed_send. No horsies name."""
+"""Plain domain types for keyed_send. No Perennial name."""
 
 from dataclasses import dataclass
 from enum import Enum

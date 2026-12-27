@@ -144,10 +144,10 @@ pub(super) async fn step_run_end(fx: &DurableFixture, run: Uuid) -> Option<StepR
         .client()
         .query_opt(
             "SELECT e.outcome, e.ended_by, e.final_attempt, e.ended_how, c.code \
-             FROM horsies.horsies_task_runs r \
-             JOIN horsies.horsies_task_run_ends e \
+             FROM perennial.perennial_task_runs r \
+             JOIN perennial.perennial_task_run_ends e \
                ON e.task_run_id = r.id AND e.retention_class_id = r.retention_class_id \
-             LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE r.workflow_run_id = $1",
             &[&run],
         )
@@ -244,9 +244,9 @@ async fn steps_and_task_runs(fx: &DurableFixture, run: Uuid) -> (i64, i64) {
         .db
         .client()
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+            "SELECT (SELECT count(*) FROM perennial.perennial_workflow_run_steps \
                      WHERE workflow_run_id = $1), \
-                    (SELECT count(*) FROM horsies.horsies_task_runs \
+                    (SELECT count(*) FROM perennial.perennial_task_runs \
                      WHERE workflow_run_id = $1)",
             &[&run],
         )
@@ -616,9 +616,9 @@ async fn counters_after_the_step(fx: &DurableFixture, run: Uuid) -> (i32, i32, i
         .client()
         .query_one(
             "SELECT r.open_steps, r.failed_steps, r.next_ended_rank - s.ended_rank, \
-                 (SELECT count(*) FROM horsies.horsies_task_runs h WHERE h.origin = 5) \
-             FROM horsies.horsies_workflow_runs r \
-             JOIN horsies.horsies_workflow_run_steps s ON s.workflow_run_id = r.id \
+                 (SELECT count(*) FROM perennial.perennial_task_runs h WHERE h.origin = 5) \
+             FROM perennial.perennial_workflow_runs r \
+             JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id \
              WHERE r.id = $1",
             &[&run],
         )
@@ -740,15 +740,15 @@ async fn run_that_waits_for_a_retry(fx: &DurableFixture, run: Uuid) -> RunThatWa
             "SELECT s.state, \
                  num_nonnulls(s.inline_attempt_claimed_at, s.inline_attempt_began_at, \
                      s.inline_attempt_claim_generation), \
-                 (SELECT count(*) FROM horsies.horsies_task_runs t \
-                  JOIN horsies.horsies_task_run_superseded_attempts a \
+                 (SELECT count(*) FROM perennial.perennial_task_runs t \
+                  JOIN perennial.perennial_task_run_superseded_attempts a \
                     ON a.task_run_id = t.id AND a.retention_class_id = t.retention_class_id \
                   WHERE t.workflow_run_id = r.id), \
                  r.open_steps, r.failed_steps, r.next_ended_rank, \
-                 (SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes o \
+                 (SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes o \
                   WHERE o.workflow_run_id = r.id) \
-             FROM horsies.horsies_workflow_runs r \
-             JOIN horsies.horsies_workflow_run_steps s ON s.workflow_run_id = r.id \
+             FROM perennial.perennial_workflow_runs r \
+             JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id \
              WHERE r.id = $1",
             &[&run],
         )
@@ -1022,7 +1022,7 @@ async fn a_wake_up_stopped_without_a_database_ends_as_a_database_failure() {
         .db
         .client()
         .query_one(
-            "SELECT ended_how FROM horsies.horsies_workflow_run_wake_ups \
+            "SELECT ended_how FROM perennial.perennial_workflow_run_wake_ups \
              WHERE workflow_run_id = $1",
             &[&run],
         )
@@ -1195,10 +1195,10 @@ pub(super) async fn states_after_the_ending(
         .client()
         .query_one(
             "SELECT r.state, \
-                 ARRAY(SELECT s.state FROM horsies.horsies_workflow_run_steps s \
+                 ARRAY(SELECT s.state FROM perennial.perennial_workflow_run_steps s \
                        WHERE s.workflow_run_id = r.id ORDER BY s.step_seq), \
-                 (SELECT count(*) FROM horsies.horsies_task_runs h WHERE h.origin = 5) \
-             FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
+                 (SELECT count(*) FROM perennial.perennial_task_runs h WHERE h.origin = 5) \
+             FROM perennial.perennial_workflow_runs r WHERE r.id = $1",
             &[&run],
         )
         .await
@@ -1328,8 +1328,8 @@ pub(super) async fn store_inline_task_options(fx: &DurableFixture, options: &[u8
         .db
         .client()
         .execute(
-            "UPDATE horsies.horsies_task_options o SET options = $1 \
-             FROM horsies.horsies_task_names n \
+            "UPDATE perennial.perennial_task_options o SET options = $1 \
+             FROM perennial.perennial_task_names n \
              WHERE n.name = 'work.inline' AND o.options_id = n.options_id",
             &[&options],
         )
@@ -1434,7 +1434,7 @@ pub(super) async fn pass_a_minute(fx: &DurableFixture) {
         .db
         .client()
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '61 seconds')",
             &[],
         )
         .await
@@ -1480,8 +1480,8 @@ async fn hook_tasks(fx: &DurableFixture) -> Vec<String> {
     fx.db
         .client()
         .query(
-            "SELECT n.name FROM horsies.horsies_task_runs r \
-             JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id \
+            "SELECT n.name FROM perennial.perennial_task_runs r \
+             JOIN perennial.perennial_task_names n ON n.task_name_id = r.task_name_id \
              WHERE r.origin = 5 ORDER BY n.name",
             &[],
         )

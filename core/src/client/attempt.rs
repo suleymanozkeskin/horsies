@@ -39,7 +39,7 @@ use crate::operations::{
     RelayedCall,
 };
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     RefusalSubject, SubjectTarget,
 };
 
@@ -278,7 +278,7 @@ impl AttemptHandle {
     /// Runs `op`, an operation of the attempt itself (`WriteOutput`,
     /// `PublishFromAttempt`, `ReadPublishedFromAttempt`), as this attempt:
     /// through `dispatch`, with the fence of the attempt as the origin of the
-    /// call. A refusal is a value; a defect panics with a [`HorsiesDefect`]
+    /// call. A refusal is a value; a defect panics with a [`PerennialDefect`]
     /// payload.
     ///
     /// On an attempt that runs in a task child, the value goes to the worker
@@ -288,8 +288,8 @@ impl AttemptHandle {
     /// A built value of such an operation does not typecheck:
     ///
     /// ```compile_fail,E0277
-    /// use horsies_core::client::AttemptHandle;
-    /// use horsies_core::operations::reads::ReadTaskPublished;
+    /// use perennial_core::client::AttemptHandle;
+    /// use perennial_core::operations::reads::ReadTaskPublished;
     ///
     /// async fn rejected(handle: &AttemptHandle, built: ReadTaskPublished) {
     ///     let _answer = handle.run(built).await;
@@ -314,7 +314,7 @@ impl AttemptHandle {
     /// the typed answer, or the refusal, of the worker parent.
     ///
     /// Errors: the refusal of the call, or of its build. A defect panics with
-    /// a [`HorsiesDefect`] payload.
+    /// a [`PerennialDefect`] payload.
     pub async fn run_app<O: AttemptAppOperation>(
         &self,
         request: O::Request,
@@ -389,7 +389,7 @@ impl AttemptHandle {
 
     /// Runs one call in its wire form as this attempt. The text of the
     /// argument of a refusal follows the client family `family`. A refusal is
-    /// a [`WireReply::Refused`]. A defect panics with a [`HorsiesDefect`]
+    /// a [`WireReply::Refused`]. A defect panics with a [`PerennialDefect`]
     /// payload.
     ///
     /// On a relayed attempt the parent reads and runs the call, so `family`
@@ -434,7 +434,7 @@ async fn relayed_reply(link: &RelayLink, call: WireCall, family: ClientFamily) -
 
 /// Raises the defect `what` of the relay.
 fn raise_relay_defect(what: ContractDefect) -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::ChildHost),
         cause: DefectCause::ContractBroken { what },
     }

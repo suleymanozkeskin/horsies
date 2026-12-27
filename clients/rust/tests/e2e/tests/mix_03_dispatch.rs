@@ -3,27 +3,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptEnded, BuiltInCode, Client, CommandOutcome, Origin, ReasonCode, RunDeadline,
     RunEndKind, RunId, RunningSteps, SignalDelivery, SignalOutcome, StepKind, WaitAnswer,
     WaitError, WakeUpEndCode,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer};
+use perennial_e2e::invariants::{
     self, BodyKey, StepAddress, Waited, body_key, completed_text, effect_set,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::mix;
-use horsies_e2e::mix_helpers::{
+use perennial_e2e::ledger;
+use perennial_e2e::mix;
+use perennial_e2e::mix_helpers::{
     has_reason_code, start_pid, wait_open_step, wait_step_run_id, wake_up_ends,
 };
-use horsies_e2e::mod_helpers::{end_code, ended_attempt, send_task};
-use horsies_e2e::programs::stops::{
+use perennial_e2e::mod_helpers::{end_code, ended_attempt, send_task};
+use perennial_e2e::programs::stops::{
     self as program, APPROVED, APPROVER, Approved, BlockIn, Blocked, Dispatch, DispatchRef,
     FulfilRef, PACK_GATE, PackItemRef, PackOrderRef, Packed, QUOTE_GATE, Report, SEAL_GATE,
     Shipment,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const DISPATCH_DEADLINE: Duration = Duration::from_secs(6);
@@ -44,7 +44,7 @@ fn items() -> Vec<String> {
         .collect()
 }
 
-fn expected_stops_effects(dispatch_id: &str) -> horsies_e2e::invariants::EffectSet {
+fn expected_stops_effects(dispatch_id: &str) -> perennial_e2e::invariants::EffectSet {
     let key_a = format!("{dispatch_id}:a");
     let key_b = format!("{dispatch_id}:b");
     effect_set(&[
@@ -268,7 +268,7 @@ async fn mix_03_the_kill_of_an_isolated_pack_child_leaves_the_thread_durable_wai
     )
     .await;
     approve(&app, &order, dispatch_id).await;
-    let end = match app.wait(&root, horsies_e2e::liveness::STEP_BOUND).await {
+    let end = match app.wait(&root, perennial_e2e::liveness::STEP_BOUND).await {
         Ok(WaitAnswer::Completed(end)) => end,
         other => panic!(
             "the dispatch did not complete: {}",
@@ -351,12 +351,17 @@ async fn stop_dispatch_while_thread_wake_up_runs(
             matches!(cancelled, CommandOutcome::Applied { .. }),
             "the cancel: {cancelled:?}"
         );
-        horsies::StateChangeCause::EndingByOperatorCancel
+        perennial::StateChangeCause::EndingByOperatorCancel
     } else {
-        horsies::StateChangeCause::EndingByDeadline
+        perennial::StateChangeCause::EndingByDeadline
     };
-    let root_ending_at =
-        mix::wait_state_change(app, root, horsies::WorkflowRunStateCode::Ending, root_cause).await;
+    let root_ending_at = mix::wait_state_change(
+        app,
+        root,
+        perennial::WorkflowRunStateCode::Ending,
+        root_cause,
+    )
+    .await;
     mix::wait_not_ended(app, root).await;
     mix::wait_not_ended(app, order).await;
     let applied = ledger::effects(url).await.expect("the ledger effects");
@@ -365,8 +370,8 @@ async fn stop_dispatch_while_thread_wake_up_runs(
         "the inline step ended before its gate opened"
     );
     open_gate(url, QUOTE_GATE).await;
-    let root_end = app.wait(root, horsies_e2e::liveness::STEP_BOUND).await;
-    let order_end = app.wait(order, horsies_e2e::liveness::STEP_BOUND).await;
+    let root_end = app.wait(root, perennial_e2e::liveness::STEP_BOUND).await;
+    let order_end = app.wait(order, perennial_e2e::liveness::STEP_BOUND).await;
     (root_ending_at, root_end, order_end)
 }
 
@@ -494,7 +499,7 @@ async fn check_stopped_dispatch(
     invariants::check_no_stuck_run(app).await;
 }
 
-async fn run_stopped_dispatch(dispatch_id: &str, by_cancel: bool) -> Vec<horsies::HistoryRow> {
+async fn run_stopped_dispatch(dispatch_id: &str, by_cancel: bool) -> Vec<perennial::HistoryRow> {
     let (mut scenario, url, app, mode) = scenario().await;
     let selection = Selection::standard(Program::Stops, mode);
     let worker = scenario

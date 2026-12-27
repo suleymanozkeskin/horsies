@@ -6,15 +6,15 @@ from __future__ import annotations
 import asyncio
 import sys
 
-import horsies
+import perennial
 from tests.e2e.serve_programs import serve_tasks
 
 
-def build_app() -> horsies.AsyncHorsies:
-    created = horsies.AsyncHorsies.create(
+def build_app() -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(
         serve_tasks.DEFINITIONS, database=serve_tasks.database(), worker=serve_tasks.build_worker()
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
@@ -24,11 +24,11 @@ async def main() -> int:
         await asyncio.sleep(0)
         try:
             await second_app.serve()
-        except horsies.HorsiesDefect as defect:
+        except perennial.PerennialDefect as defect:
             sys.stdout.write(f'second serve: {defect}\n')
             sys.stdout.flush()
         stopped = await serving
-    return 0 if isinstance(stopped, horsies.Ok) else 1
+    return 0 if isinstance(stopped, perennial.Ok) else 1
 
 
 if __name__ == '__main__':

@@ -11,11 +11,11 @@ import {
   settlingCallback,
   takeThrown,
   takingCallback,
-} from "../../horsies/src/native/call/callback.ts";
-import type { CallbackSettlement, SettleAddon } from "../../horsies/src/native/call/callback.ts";
-import type { NativeEnvelope } from "../../horsies/src/native/call/envelope.ts";
-import { thrownFacts } from "../../horsies/src/thrown-facts.ts";
-import type { CoreDefect } from "../../horsies/src/thrown-errors.ts";
+} from "../../perennial/src/native/call/callback.ts";
+import type { CallbackSettlement, SettleAddon } from "../../perennial/src/native/call/callback.ts";
+import type { NativeEnvelope } from "../../perennial/src/native/call/envelope.ts";
+import { thrownFacts } from "../../perennial/src/thrown-facts.ts";
+import type { CoreDefect } from "../../perennial/src/thrown-errors.ts";
 
 /** A settlement that records each settle call. */
 function recordingSettlement(): { readonly settlement: CallbackSettlement; readonly settled: string[] } {
@@ -255,7 +255,7 @@ describe("settlementVia", () => {
     settlement.returned(24n, "answer");
     assert.deepEqual(
       defects.map((defect) => [defect.code, defect.message]),
-      [["CLIENT_DEFECT", "a defect of the horsies package: settleCallback: the settle call threw TypeError: A bigint was expected"]],
+      [["CLIENT_DEFECT", "a defect of the Perennial package: settleCallback: the settle call threw TypeError: A bigint was expected"]],
     );
   });
 });

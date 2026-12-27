@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, ChangeOf, ChangeToken, Cluster, DefinitionRef,
     Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef,
     Execution, NoError, PublishedValue, RunEndAnswer, RunStop, StepError, Task, TaskRunId,
@@ -133,7 +133,7 @@ macro_rules! async_program {
 
             pub struct QuoteFeed;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for QuoteFeed {
                 const NAME: &'static str = "dur04_quote_feed";
                 type Input = QuoteIn;
@@ -163,7 +163,7 @@ macro_rules! async_program {
 
             pub struct PersistTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for PersistTask {
                 const NAME: &'static str = "dur04_persist";
                 type Input = PersistIn;
@@ -188,7 +188,7 @@ macro_rules! async_program {
 
             pub struct Peer;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Peer {
                 const NAME: &'static str = "dur04_peer";
                 const VERSION: u16 = 1;
@@ -211,7 +211,7 @@ macro_rules! async_program {
 
             pub struct PriceWatch;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for PriceWatch {
                 const NAME: &'static str = "dur04_price_watch";
                 const VERSION: u16 = 1;
@@ -385,11 +385,11 @@ pub type PeerRef = DurableRunRef<PeerIn, PeerOut, NoError>;
 pub type QuoteFeedRef = TaskRunRef<QuoteIn, QuotesDone, NoError>;
 pub type PersistRef = TaskRunRef<PersistIn, Persisted, NoError>;
 
-pub fn price_watch_ref(id: horsies::WorkflowRunId) -> PriceWatchRef {
+pub fn price_watch_ref(id: perennial::WorkflowRunId) -> PriceWatchRef {
     isolated::PriceWatch::ref_of(id)
 }
 
-pub fn peer_ref(id: horsies::WorkflowRunId) -> PeerRef {
+pub fn peer_ref(id: perennial::WorkflowRunId) -> PeerRef {
     isolated::Peer::ref_of(id)
 }
 

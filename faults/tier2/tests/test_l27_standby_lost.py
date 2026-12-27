@@ -6,8 +6,8 @@ Proves both matrix cells independently with zero shared verdict coloring:
   ``SyncRepWaitForLSN`` and cancel on the server clock within ``[deadline - tolerance, deadline + E]``
   (recording per-waiter cancel-to-reply times and cancelled-commit count per run). Although
   PostgreSQL commits locally on ``pg-primary``, the worker never emits ``AttemptRecordCompleted``
-  while the standby is absent, increments ``horsies_finalize_retries_total`` across initial and
-  replay sends for every task (``>= 2 * expected_tasks``), keeps ``horsies_finalize_held_ends >= 2``
+  while the standby is absent, increments ``perennial_finalize_retries_total`` across initial and
+  replay sends for every task (``>= 2 * expected_tasks``), keeps ``perennial_finalize_held_ends >= 2``
   through the end of the observe window, and completes each task once with exact result once
   ``pg-standby`` returns inside the derived held span.
 - ``L27-standby-lost`` (``sync-replication-no-loss/standby-lost``): with ``pg-standby`` stopped,
@@ -35,7 +35,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance as tier1_instance
 from faults.tier1.app.instance import (
@@ -239,7 +239,7 @@ def _count_attempt_completed_events(
 
 
 async def _count_task_ended_feed_events(
-    client: horsies.AsyncHorsies,
+    client: perennial.AsyncPerennial,
     task_ids: list[str],
     *,
     timeout_s: float,
@@ -255,13 +255,13 @@ async def _count_task_ended_feed_events(
     reader = f'l27-end-{uuid4().hex}'
     registered = await client.feed.register(
         reader,
-        start=horsies.FeedStart.OLDEST,
+        start=perennial.FeedStart.OLDEST,
         max_lag=timedelta(minutes=5),
     )
     match registered:
-        case horsies.ReaderRegistered(position=position):
+        case perennial.ReaderRegistered(position=position):
             pass
-        case horsies.ReaderAlreadyRegistered(position=position):
+        case perennial.ReaderAlreadyRegistered(position=position):
             pass
         case other:
             return 0, True, f'feed register {reader} refused: {other!r}'
@@ -276,14 +276,14 @@ async def _count_task_ended_feed_events(
             wait = timedelta(milliseconds=max(100, int(min(remaining, 1.0) * 1_000)))
             outcome = await client.feed.acknowledge_and_read(reader, acknowledge_to=position, max_wait=wait)
             match outcome:
-                case horsies.FeedWindow(events=events, last_position=last_position):
+                case perennial.FeedWindow(events=events, last_position=last_position):
                     position = last_position
                     for item in events:
-                        if isinstance(item.event, horsies.TaskRunEndedEvent):
+                        if isinstance(item.event, perennial.TaskRunEndedEvent):
                             tid = db_uuid_of(item.event.run_id)
                             if tid in target_ids:
                                 seen.add(tid)
-                case horsies.FeedEmpty(position=last_position):
+                case perennial.FeedEmpty(position=last_position):
                     position = last_position
                 case other:
                     return len(seen), True, f'feed read {reader} failed: {other!r}'
@@ -296,29 +296,29 @@ async def _build_warm_app(
     db_url: str,
     *,
     pool_timeout_seconds: int,
-) -> horsies.AsyncHorsies:
-    """Create a dedicated ``AsyncHorsies`` handle (``give_up_after=0``) while standby is up."""
-    created = horsies.AsyncHorsies.create(
+) -> perennial.AsyncPerennial:
+    """Create a dedicated ``AsyncPerennial`` handle (``give_up_after=0``) while standby is up."""
+    created = perennial.AsyncPerennial.create(
         tier1_instance.definitions,
-        database=horsies.Database(
+        database=perennial.Database(
             url=db_url,
             pool_size=2,
             acquire_timeout=timedelta(seconds=pool_timeout_seconds),
         ),
         give_up_after=timedelta(0),
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise _PreFaultSetupError(f'Warm handle create refused for {db_url}: {created.error}')
     handle_app = created.value
     warm = await handle_app.ops.health()
-    if not isinstance(warm, horsies.Found):
+    if not isinstance(warm, perennial.Found):
         await handle_app.close()
         raise _PreFaultSetupError(f'Warm handle health check failed on {db_url}: {warm}')
     return handle_app
 
 
 async def _close_app_safely(
-    handle_app: horsies.AsyncHorsies | None,
+    handle_app: perennial.AsyncPerennial | None,
     cleanup_errors: list[str],
     *,
     label: str,
@@ -398,7 +398,7 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
-    primary_obs_app: horsies.AsyncHorsies | None = None
+    primary_obs_app: perennial.AsyncPerennial | None = None
     staged_handles: dict[str, TaskHandle] = {}
     setup_error: str | None = None
     post_fault_error: str | None = None
@@ -1073,8 +1073,8 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
-    primary_obs_app: horsies.AsyncHorsies | None = None
-    probe_producer_app: horsies.AsyncHorsies | None = None
+    primary_obs_app: perennial.AsyncPerennial | None = None
+    probe_producer_app: perennial.AsyncPerennial | None = None
     end_handle: TaskHandle | None = None
     end_tid = ''
     setup_error: str | None = None

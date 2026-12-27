@@ -13,7 +13,7 @@ Two kinds of process serve metrics. Prometheus or an OpenTelemetry Collector scr
 | Process | Serves | Turn on |
 |---------|--------|---------|
 | Each worker | `GET /metrics`, `GET /livez`, `GET /readyz` on its own host and port | The metrics endpoint of `Telemetry` in the app of the worker (Python `metrics=MetricsEndpoint(port=9464)`, TypeScript `metrics: { port: 9464 }`, Rust `.metrics(MetricsEndpoint::new(9464))`) |
-| One web process per database | `GET <mount>/metrics`: the fleet metrics | A web UI with commands off (Python `app.ops.web_ui(allow_commands=False)`, TypeScript `app.ops.webUi({ allowCommands: false })`, Rust `app.ops().web_ui(false)`) mounted in a site. See [Web UI Mount](/horsies/monitoring/web-ui-mount/) |
+| One web process per database | `GET <mount>/metrics`: the fleet metrics | A web UI with commands off (Python `app.ops.web_ui(allow_commands=False)`, TypeScript `app.ops.webUi({ allowCommands: false })`, Rust `app.ops().web_ui(false)`) mounted in a site. See [Web UI Mount](/perennial/monitoring/web-ui-mount/) |
 
 ## Where a Worker Binds
 
@@ -59,33 +59,33 @@ A Prometheus on the host of the worker, and a Prometheus that scrapes the web pr
 
 ```yaml
 scrape_configs:
-  - job_name: horsies-worker
+  - job_name: perennial-worker
     static_configs:
       - targets: ['localhost:9464']
-  - job_name: horsies-fleet
+  - job_name: perennial-fleet
     metrics_path: /ops/metrics
     static_configs:
       - targets: ['ops.internal:8080']
 ```
 
-- Scrape one web process per database. Two web processes give two copies of each fleet series. See [Fleet Collector](/horsies/observability/fleet-collector/).
+- Scrape one web process per database. Two web processes give two copies of each fleet series. See [Fleet Collector](/perennial/observability/fleet-collector/).
 - The fleet route needs the access that the guard of your site gives. Give the scraper the token, or scrape from inside the network that the guard trusts.
 - `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository. Use `localhost:<port>` as the worker target for a scraper beside the worker, and `<address>:<port>` for a worker that listens on `0.0.0.0`.
 
 ## Alert Rules
 
-Load `deploy/prometheus/horsies-alerts.yaml` in Prometheus with `rule_files`. Check it before you load it:
+Load `deploy/prometheus/perennial-alerts.yaml` in Prometheus with `rule_files`. Check it before you load it:
 
 ```bash
-promtool check rules deploy/prometheus/horsies-alerts.yaml
-promtool test rules deploy/prometheus/horsies-alerts.test.yaml
+promtool check rules deploy/prometheus/perennial-alerts.yaml
+promtool test rules deploy/prometheus/perennial-alerts.test.yaml
 ```
 
-See [Dashboards and Alerts](/horsies/observability/dashboards-and-alerts/) for the rules and the dashboard.
+See [Dashboards and Alerts](/perennial/observability/dashboards-and-alerts/) for the rules and the dashboard.
 
 ## OpenTelemetry
 
-`deploy/otel-collector/collector.yaml` scrapes the two kinds of target and exports OTLP. See [OpenTelemetry Collector](/horsies/observability/opentelemetry-collector/). The Collector follows the same network rule: it reaches a worker with the default host only from the host or the pod of that worker.
+`deploy/otel-collector/collector.yaml` scrapes the two kinds of target and exports OTLP. See [OpenTelemetry Collector](/perennial/observability/opentelemetry-collector/). The Collector follows the same network rule: it reaches a worker with the default host only from the host or the pod of that worker.
 
 ## Things to Avoid
 

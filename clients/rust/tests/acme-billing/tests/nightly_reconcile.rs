@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 use billing::app::definitions;
 use billing::shared::ReconcileInput;
 use billing::workflows::nightly_reconcile::NightlyReconcile;
-use horsies::{
+use perennial::{
     Graph, StartOutcome, TestRuntime, TestSettings, WaitAnswer,
     sets::{StartReason, StartTransient},
 };
-use horsies_program_test_support::database::ScratchDatabase;
+use perennial_program_test_support::database::ScratchDatabase;
 
 use common::{TestResult, start_billing_worker};
 

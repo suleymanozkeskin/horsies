@@ -16,10 +16,10 @@ from typing import Any, Final, Literal, NotRequired, TypedDict, Union, get_origi
 import pydantic
 import pytest
 
-import horsies
-from horsies import DurableRunRef, EncodedValue, GraphRunRef, TaskRunId, TaskRunRef, WorkflowRunId
-from horsies.core.client_checks.union_forms import shared_json_forms
-from horsies.core.codec import decode_bytes
+import perennial
+from perennial import DurableRunRef, EncodedValue, GraphRunRef, TaskRunId, TaskRunRef, WorkflowRunId
+from perennial.core.client_checks.union_forms import shared_json_forms
+from perennial.core.codec import decode_bytes
 from wire_values_support import changes, encoded
 
 
@@ -80,14 +80,14 @@ class _Page[Item]:
     items: tuple[Item, ...]
 
 
-def _id[Id, Refusal](parsed: horsies.Ok[Id] | horsies.Err[Refusal]) -> Id:
-    assert isinstance(parsed, horsies.Ok), parsed
+def _id[Id, Refusal](parsed: perennial.Ok[Id] | perennial.Err[Refusal]) -> Id:
+    assert isinstance(parsed, perennial.Ok), parsed
     return parsed.value
 
 
 _MICROSECONDS: Final[timedelta] = timedelta(microseconds=5)
-_TASK_RUN: Final[TaskRunId] = _id(TaskRunId.parse('tr_AQEBkvawAABwAIAAAAAAAAChlCcyPA'))
-_WORKFLOW_RUN: Final[WorkflowRunId] = _id(WorkflowRunId.parse('wr_AQIBkvawAABwAIAAAAAAAACxZF4CGA'))
+_TASK_RUN: Final[TaskRunId] = _id(TaskRunId.parse('tr_AQEBkvawAABwAIAAAAAAAAChLWLsQw'))
+_WORKFLOW_RUN: Final[WorkflowRunId] = _id(WorkflowRunId.parse('wr_AQIBkvawAABwAIAAAAAAAACxeCZl8A'))
 _TASK_REF: Final[TaskRunRef[int, int, int]] = TaskRunRef(_TASK_RUN, 'red', None)
 _TASK_REF_WITH_NO_NAME: Final[TaskRunRef[int, int, int]] = TaskRunRef(_TASK_RUN, None, None)
 _DURABLE_REF: Final[DurableRunRef[int, int, int]] = DurableRunRef(_WORKFLOW_RUN, 'red', 5, None)
@@ -164,7 +164,7 @@ def _values_of(declared: object) -> Sequence[object]:
         for other in others:
             written = encoded(other)
             read = decode_bytes(written, declared)
-            if isinstance(read, horsies.Ok) and encoded(read.value) == written:
+            if isinstance(read, perennial.Ok) and encoded(read.value) == written:
                 values.append(read.value)
     return values
 
@@ -203,11 +203,11 @@ class _Unset(enum.Enum):
     NOTHING = None
 
 
-class _Late(horsies.Error, code='UNION_FORM_LATE'):
+class _Late(perennial.Error, code='UNION_FORM_LATE'):
     by: int
 
 
-class _Early(horsies.Error, code='UNION_FORM_EARLY'):
+class _Early(perennial.Error, code='UNION_FORM_EARLY'):
     by: int
 
 
@@ -236,8 +236,8 @@ type _Numbers = int | list[_Numbers]
 @pytest.mark.parametrize(
     'declared',
     [
-        pytest.param(horsies.ChangeToken | str, id='a token of the core before a text'),
-        pytest.param(str | horsies.PageCursor, id='a text before a token of the core'),
+        pytest.param(perennial.ChangeToken | str, id='a token of the core before a text'),
+        pytest.param(str | perennial.PageCursor, id='a text before a token of the core'),
         pytest.param(_Unset | None, id='an enum member that is null beside None'),
         pytest.param(Literal[_Color.RED, 'red'], id='two values of one literal'),
         pytest.param(_After, id='a union in a field'),
@@ -258,13 +258,13 @@ def test_a_union_that_changes_a_value_is_found_in_every_place(declared: object) 
 @pytest.mark.parametrize(
     'declared',
     [
-        pytest.param(horsies.ChangeToken | horsies.PageCursor, id='two tokens of the core'),
+        pytest.param(perennial.ChangeToken | perennial.PageCursor, id='two tokens of the core'),
         pytest.param(_Late | _Early, id='two declared errors: the code tells them apart'),
         pytest.param(EncodedValue | None, id='any JSON value or none: a null is None'),
         pytest.param(list[EncodedValue | None] | list[None], id='a null that is None in both of two lists'),
         pytest.param(_Tree | None, id='a record that holds itself'),
         pytest.param(list[_Texts] | list[_Numbers], id='two types that hold themselves, with no form for two values'),
-        pytest.param(horsies.ChangeToken | bytes, id='a token of the core beside bytes'),
+        pytest.param(perennial.ChangeToken | bytes, id='a token of the core beside bytes'),
     ],
 )
 def test_a_union_whose_members_have_forms_of_their_own_is_accepted(declared: object) -> None:  # SAFETY: each case gives a Python type expression, which the standard library has no type for
@@ -325,13 +325,13 @@ def test_the_check_makes_no_record_of_the_program() -> None:
 
 
 def test_check_refuses_the_union_and_names_its_place_and_its_members() -> None:
-    @horsies.task('union_form_task', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=1))
-    async def body(attempt: horsies.AsyncAttempt, value: _After) -> horsies.TaskResult[int]:
+    @perennial.task('union_form_task', execution=perennial.Execution.SHARED, timeout=timedelta(seconds=1))
+    async def body(attempt: perennial.AsyncAttempt, value: _After) -> perennial.TaskResult[int]:
         _ = (attempt, value)
-        return horsies.Ok(1)
+        return perennial.Ok(1)
 
-    checked = horsies.check(horsies.Definitions(tasks=(body,)))
-    assert isinstance(checked, horsies.Err), checked
+    checked = perennial.check(perennial.Definitions(tasks=(body,)))
+    assert isinstance(checked, perennial.Err), checked
     (problem,) = checked.error.problems
-    assert problem.code is horsies.CheckProblemCode.UNION_MEMBERS_SHARE_JSON_FORM
+    assert problem.code is perennial.CheckProblemCode.UNION_MEMBERS_SHARE_JSON_FORM
     assert 'input.after' in problem.detail and '`timedelta` and `int`' in problem.detail

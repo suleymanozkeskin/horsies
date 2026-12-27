@@ -49,10 +49,10 @@ const PLANNED_AT_ONCE: usize = 10_000;
 static SCHEDULES_WITH_A_PASSED_FIRE_TIME: TypedStatement = TypedStatement::new(
     "test_clock_schedules_with_a_passed_fire_time",
     "SELECT d.pattern, d.time_zone, d.catch_up, d.retention_class_id, \
-            s.next_fire_at, s.fire_deferred, s.firing_state, horsies.horsies_now() AS db_now \
-     FROM horsies.horsies_schedule_state s \
-     JOIN horsies.horsies_schedule_definitions d ON d.schedule_name_id = s.schedule_name_id \
-     WHERE s.next_fire_at <= horsies.horsies_now()",
+            s.next_fire_at, s.fire_deferred, s.firing_state, perennial.perennial_now() AS db_now \
+     FROM perennial.perennial_schedule_state s \
+     JOIN perennial.perennial_schedule_definitions d ON d.schedule_name_id = s.schedule_name_id \
+     WHERE s.next_fire_at <= perennial.perennial_now()",
     &[],
 );
 

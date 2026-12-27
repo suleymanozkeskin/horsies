@@ -28,8 +28,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Final
 
-import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd
+import perennial
+from perennial import AllOf, Execution, GraphBuilder, GraphEnd
 
 from .. import simulate, tuning
 from ..domain import EmailReceipt, Order, OrderLine
@@ -62,10 +62,10 @@ _CHECK_ORDER: Final[Order] = Order(
     ],
     created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
 )
-"""An order with the most lines, for `horsies check`."""
+"""An order with the most lines, for `perennial check`."""
 
 
-@horsies.graph(
+@perennial.graph(
     'order_fulfillment',
     version=1,
     execution=Execution.SHARED,

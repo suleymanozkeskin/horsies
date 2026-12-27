@@ -1,8 +1,8 @@
 //! Scenario GRF-01: invoice graphs. Three graphs of tasks built from their input, every node outcome read back.
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphSpec, HorsiesError, NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, Task,
+    GraphSpec, NodeOutcome, NodeOutcomeValue, NodeValue, PerennialError, Reason, Retry, Task,
     TaskSpec, Worker, outcomes_of, sets::NodeEndReason, values_of,
 };
 use serde::{Deserialize, Serialize};
@@ -69,9 +69,9 @@ pub struct ReviewReport {
     pub tax_chain: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum RateBusy {
-    #[horsies(code = "RATE_BUSY")]
+    #[perennial(code = "RATE_BUSY")]
     RateBusy { invoice_id: String },
 }
 
@@ -117,7 +117,7 @@ macro_rules! async_program {
 
             pub struct ChainStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for ChainStep {
                 const NAME: &'static str = "grf01_chain_step";
                 type Input = ScalarIn;
@@ -154,7 +154,7 @@ macro_rules! async_program {
 
             pub struct PairStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for PairStep {
                 const NAME: &'static str = "grf01_pair_step";
                 type Input = PairIn;
@@ -178,7 +178,7 @@ macro_rules! async_program {
 
             pub struct ManyStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for ManyStep {
                 const NAME: &'static str = "grf01_many_step";
                 type Input = ManyIn;
@@ -207,7 +207,7 @@ macro_rules! async_program {
 
             pub struct TaxRaiser;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for TaxRaiser {
                 const NAME: &'static str = "grf01_tax_raiser";
                 type Input = ScalarIn;
@@ -230,7 +230,7 @@ macro_rules! async_program {
 
             pub struct RateLookup;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for RateLookup {
                 const NAME: &'static str = "grf01_rate_lookup";
                 type Input = ScalarIn;
@@ -256,7 +256,7 @@ macro_rules! async_program {
 
             pub struct ReviewTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for ReviewTask {
                 const NAME: &'static str = "grf01_review";
                 type Input = ReviewIn;
@@ -292,7 +292,7 @@ macro_rules! async_program {
 
             pub struct InvoiceDag;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for InvoiceDag {
                 const NAME: &'static str = "grf01_invoice_dag";
                 const VERSION: u16 = 1;
@@ -509,7 +509,7 @@ macro_rules! async_program {
 
             pub struct SoloGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for SoloGraph {
                 const NAME: &'static str = "grf01_solo_graph";
                 const VERSION: u16 = 1;
@@ -537,7 +537,7 @@ macro_rules! async_program {
 
             pub struct FailingChain;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for FailingChain {
                 const NAME: &'static str = "grf01_failing_chain";
                 const VERSION: u16 = 1;
@@ -604,32 +604,33 @@ macro_rules! async_program {
             }
 
             pub fn chain_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<ScalarIn, i64, RateBusy>> {
                 ChainStep::definition()
             }
 
             pub fn pair_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<PairIn, i64, RateBusy>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<PairIn, i64, RateBusy>> {
                 PairStep::definition()
             }
 
             pub fn many_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<ManyIn, i64, RateBusy>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<ManyIn, i64, RateBusy>> {
                 ManyStep::definition()
             }
 
             pub fn tax_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<ScalarIn, i64, RateBusy>> {
                 TaxRaiser::definition()
             }
 
             pub fn rate_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<ScalarIn, i64, RateBusy>> {
                 RateLookup::definition()
             }
 
             pub fn review_definition()
-            -> horsies::DefinitionRef<horsies::TaskRunRef<ReviewIn, ReviewReport, RateBusy>> {
+            -> perennial::DefinitionRef<perennial::TaskRunRef<ReviewIn, ReviewReport, RateBusy>>
+            {
                 ReviewTask::definition()
             }
         }
@@ -680,67 +681,72 @@ pub fn failing_chain_call(mode: Mode, input: InvoiceIn) -> GraphCall<InvoiceIn, 
     }
 }
 
-pub type InvoiceDagRef = horsies::GraphRunRef<InvoiceIn, ReviewReport>;
-pub type SoloRef = horsies::GraphRunRef<InvoiceIn, i64>;
-pub type FailingChainRef = horsies::GraphRunRef<InvoiceIn, i64>;
+pub type InvoiceDagRef = perennial::GraphRunRef<InvoiceIn, ReviewReport>;
+pub type SoloRef = perennial::GraphRunRef<InvoiceIn, i64>;
+pub type FailingChainRef = perennial::GraphRunRef<InvoiceIn, i64>;
 
-pub fn invoice_dag_ref(id: horsies::WorkflowRunId) -> InvoiceDagRef {
+pub fn invoice_dag_ref(id: perennial::WorkflowRunId) -> InvoiceDagRef {
     isolated::InvoiceDag::ref_of(id)
 }
 
-pub fn chain_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
+pub fn chain_definition() -> perennial::DefinitionRef<perennial::TaskRunRef<ScalarIn, i64, RateBusy>>
+{
     isolated::chain_definition()
 }
 
-pub fn pair_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<PairIn, i64, RateBusy>> {
+pub fn pair_definition() -> perennial::DefinitionRef<perennial::TaskRunRef<PairIn, i64, RateBusy>> {
     isolated::pair_definition()
 }
 
-pub fn many_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ManyIn, i64, RateBusy>> {
+pub fn many_definition() -> perennial::DefinitionRef<perennial::TaskRunRef<ManyIn, i64, RateBusy>> {
     isolated::many_definition()
 }
 
-pub fn tax_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
+pub fn tax_definition() -> perennial::DefinitionRef<perennial::TaskRunRef<ScalarIn, i64, RateBusy>>
+{
     isolated::tax_definition()
 }
 
-pub fn rate_definition() -> horsies::DefinitionRef<horsies::TaskRunRef<ScalarIn, i64, RateBusy>> {
+pub fn rate_definition() -> perennial::DefinitionRef<perennial::TaskRunRef<ScalarIn, i64, RateBusy>>
+{
     isolated::rate_definition()
 }
 
 pub fn review_definition()
--> horsies::DefinitionRef<horsies::TaskRunRef<ReviewIn, ReviewReport, RateBusy>> {
+-> perennial::DefinitionRef<perennial::TaskRunRef<ReviewIn, ReviewReport, RateBusy>> {
     isolated::review_definition()
 }
 
-pub fn chain_ref(id: horsies::TaskRunId) -> horsies::TaskRunRef<ScalarIn, i64, RateBusy> {
+pub fn chain_ref(id: perennial::TaskRunId) -> perennial::TaskRunRef<ScalarIn, i64, RateBusy> {
     isolated::ChainStep::ref_of(id)
 }
 
-pub fn pair_ref(id: horsies::TaskRunId) -> horsies::TaskRunRef<PairIn, i64, RateBusy> {
+pub fn pair_ref(id: perennial::TaskRunId) -> perennial::TaskRunRef<PairIn, i64, RateBusy> {
     isolated::PairStep::ref_of(id)
 }
 
-pub fn many_ref(id: horsies::TaskRunId) -> horsies::TaskRunRef<ManyIn, i64, RateBusy> {
+pub fn many_ref(id: perennial::TaskRunId) -> perennial::TaskRunRef<ManyIn, i64, RateBusy> {
     isolated::ManyStep::ref_of(id)
 }
 
-pub fn tax_ref(id: horsies::TaskRunId) -> horsies::TaskRunRef<ScalarIn, i64, RateBusy> {
+pub fn tax_ref(id: perennial::TaskRunId) -> perennial::TaskRunRef<ScalarIn, i64, RateBusy> {
     isolated::TaxRaiser::ref_of(id)
 }
 
-pub fn rate_ref(id: horsies::TaskRunId) -> horsies::TaskRunRef<ScalarIn, i64, RateBusy> {
+pub fn rate_ref(id: perennial::TaskRunId) -> perennial::TaskRunRef<ScalarIn, i64, RateBusy> {
     isolated::RateLookup::ref_of(id)
 }
 
-pub fn review_ref(id: horsies::TaskRunId) -> horsies::TaskRunRef<ReviewIn, ReviewReport, RateBusy> {
+pub fn review_ref(
+    id: perennial::TaskRunId,
+) -> perennial::TaskRunRef<ReviewIn, ReviewReport, RateBusy> {
     isolated::ReviewTask::ref_of(id)
 }
 
 pub fn task_ref(
     node: &str,
-    id: horsies::TaskRunId,
-) -> horsies::TaskRunRef<serde_json::Value, serde_json::Value, serde_json::Value> {
+    id: perennial::TaskRunId,
+) -> perennial::TaskRunRef<serde_json::Value, serde_json::Value, serde_json::Value> {
     let name = match node {
         "merge" | "l3" => "grf01_pair_step",
         "l2" => "grf01_many_step",

@@ -153,16 +153,16 @@ async fn a_keyed_start_after_its_run_leaf_is_dropped_replays_the_ended_run() {
     let client = h.db.client();
     let _ended = client
         .query_one(
-            "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+            "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
             &[&first_id, &h.workflow_class_id],
         )
         .await
         .expect("end the run");
     let (lower_date, _) = aligned_range_for_date(old_day.date_naive(), covered.leaf_days);
-    let leaf = period_leaf_name("horsies_workflow_runs", h.workflow_class_id, lower_date)
+    let leaf = period_leaf_name("perennial_workflow_runs", h.workflow_class_id, lower_date)
         .expect("the run leaf name");
     client
-        .batch_execute(&format!("DROP TABLE horsies.{};", leaf.as_str()))
+        .batch_execute(&format!("DROP TABLE perennial.{};", leaf.as_str()))
         .await
         .expect("drop the run leaf");
 
@@ -192,7 +192,7 @@ async fn a_keyed_start_after_its_run_leaf_is_dropped_replays_the_ended_run() {
 async fn a_start_input_over_the_registered_limit_is_refused() {
     let h = GraphTestHarness::new(HarnessConfig::default()).await;
     h.db.client()
-        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+        .batch_execute("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024")
         .await
         .expect("lower the registered limit");
     let item = WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, vec![b'x'; 2048]);

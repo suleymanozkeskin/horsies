@@ -92,8 +92,8 @@ async fn a_claim_answers_no_later_due_time_of_a_paused_queue() {
     send_due_after(&fx.core, fx.period_14d_class, "plain_task", SOONER).await;
     let _paused = client
         .execute(
-            "INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
-             VALUES ($1, horsies.horsies_now(), $2)",
+            "INSERT INTO perennial.perennial_queue_pauses (command_id, paused_at, queue_id) \
+             VALUES ($1, perennial.perennial_now(), $2)",
             &[&mint_task_id().expect("a command id"), &route.queue_id],
         )
         .await
@@ -200,9 +200,9 @@ impl TwoQueues {
 }
 
 const LOCK_FREE_STRIPES: &str =
-    "SELECT 1 FROM horsies.horsies_queue_permit_stripes WHERE free > 0 FOR UPDATE";
+    "SELECT 1 FROM perennial.perennial_queue_permit_stripes WHERE free > 0 FOR UPDATE";
 const LOCK_WAITING_ENTRIES: &str =
-    "SELECT 1 FROM horsies.horsies_attempt_queue WHERE claimed_at IS NULL FOR UPDATE";
+    "SELECT 1 FROM perennial.perennial_attempt_queue WHERE claimed_at IS NULL FOR UPDATE";
 
 /// The first queue has more due entries than one claim takes, and no free permit.
 #[tokio::test]
@@ -371,8 +371,8 @@ async fn a_claim_of_wake_ups_answers_the_first_later_due_time_of_its_routes() {
     let moved =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
-             SET due_at = horsies.horsies_now() + interval '60 seconds' WHERE workflow_run_id = $1",
+                "UPDATE perennial.perennial_wake_up_queue \
+             SET due_at = perennial.perennial_now() + interval '60 seconds' WHERE workflow_run_id = $1",
                 &[&sleeps],
             )
             .await
@@ -435,13 +435,13 @@ async fn a_permit_that_comes_back_after_the_snapshot_of_a_claim_is_told() {
     }
     let full = LeftInRoutes::QueueWithoutPermit(NextDue::NoneWaits);
     assert_eq!(queues.claim(4).await, (4, full));
-    let told = format!("horsies_permits_queue_{}", queues.routes[0].queue_id);
+    let told = format!("perennial_permits_queue_{}", queues.routes[0].queue_id);
     let mut other = crate::test_support::connect(queues.fx.pool.url()).await;
     let observer = crate::test_support::connect(queues.fx.pool.url()).await;
     let notices = || async {
         observer
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
+                "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1",
                 &[&told],
             )
             .await
@@ -451,10 +451,10 @@ async fn a_permit_that_comes_back_after_the_snapshot_of_a_claim_is_told() {
     let returning = other.transaction().await.expect("begin");
     let _returned = returning
         .execute(
-            "SELECT horsies.horsies_return_permits( \
+            "SELECT perennial.perennial_return_permits( \
                  ARRAY[s.pool_id], ARRAY[s.stripe], ARRAY[1]) \
-             FROM horsies.horsies_queue_permit_stripes s \
-             JOIN horsies.horsies_queue_permit_pools p USING (pool_id) \
+             FROM perennial.perennial_queue_permit_stripes s \
+             JOIN perennial.perennial_queue_permit_pools p USING (pool_id) \
              WHERE p.queue_id = $1 LIMIT 1",
             &[&queues.routes[0].queue_id],
         )

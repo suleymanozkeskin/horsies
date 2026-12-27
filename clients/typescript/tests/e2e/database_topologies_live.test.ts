@@ -10,13 +10,13 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
-import { BIN_PATH, endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from "../../perennial/src/index.ts";
+import { BIN_PATH, endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
 const POLL_MS = 150;
-const UNREACHABLE_DATABASE_URL = "postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1";
+const UNREACHABLE_DATABASE_URL = "postgresql://postgres@127.0.0.1:1/perennial_closed?connect_timeout=1";
 
 const TASK = defineTask({
   name: "ts_topology_task",
@@ -32,11 +32,11 @@ const SENDER_DEFINITIONS = Definitions({ tasks: [implement(TASK, async (_attempt
 
 function workerModuleSource(): string {
   return [
-    `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const task = defineTask({ name: "ts_topology_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retry: Retry.none(), retention: Retention.days(1) });`,
     `export const definitions = Definitions({ tasks: [implement(task, async (_attempt, input) => ok(input + 1))] });`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: {`,
     `    name: "ts-topology-worker",`,
     `    sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },`,
@@ -70,7 +70,7 @@ async function untilPhase(holds: () => boolean, label: string, timeoutMs = WAIT_
 
 describe("database topologies on live workers", () => {
   test("a worker that the database refuses at start exits with an error naming the family of the database", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-topology-family-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-topology-family-"));
 
     try {
       const modulePath = path.join(directory, "worker_module.ts");
@@ -79,7 +79,7 @@ describe("database topologies on live workers", () => {
 
       await withTempDatabase("topology_family", async (databaseUrl) => {
         const setup = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl);
-        const client = Horsies.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
+        const client = Perennial.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
 
         assert.equal(client.kind, "OK", JSON.stringify(client));
 
@@ -97,7 +97,7 @@ describe("database topologies on live workers", () => {
         await pg.connect();
 
         try {
-          await pg.query("UPDATE horsies.horsies_client_family SET family = 'PYTHON'");
+          await pg.query("UPDATE perennial.perennial_client_family SET family = 'PYTHON'");
         } finally {
           await pg.end();
         }
@@ -118,7 +118,7 @@ describe("database topologies on live workers", () => {
   }, TEST_TIMEOUT_MS);
 
   test("a worker whose database does not answer keeps running, logs that it tries again, and stops at SIGTERM", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-topology-unreachable-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-topology-unreachable-"));
 
     try {
       const modulePath = path.join(directory, "worker_module.ts");

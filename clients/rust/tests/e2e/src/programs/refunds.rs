@@ -1,9 +1,9 @@
 //! Scenario CTL-07: the refund desk, reruns of a task, a graph and a durable function.
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphRunRef, GraphSpec, HorsiesError, NoError, RunStop, StopRequestAnswer, Task, TaskCall,
+    GraphRunRef, GraphSpec, NoError, PerennialError, RunStop, StopRequestAnswer, Task, TaskCall,
     TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
@@ -33,9 +33,9 @@ pub struct Refunded {
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum RefundDeclined {
-    #[horsies(code = "REFUND_DECLINED")]
+    #[perennial(code = "REFUND_DECLINED")]
     RefundDeclined { label: String },
 }
 
@@ -67,7 +67,7 @@ pub mod shared_async {
 
     pub struct RefundTask;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for RefundTask {
         const NAME: &'static str = "ctl07_refund_task";
         type Input = Label;
@@ -102,7 +102,7 @@ pub mod shared_async {
 
     pub struct RefundNode;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for RefundNode {
         const NAME: &'static str = "ctl07_refund_node";
         type Input = Label;
@@ -137,7 +137,7 @@ pub mod shared_async {
 
     pub struct FlowStep;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for FlowStep {
         const NAME: &'static str = "ctl07_flow_step";
         type Input = Label;
@@ -177,7 +177,7 @@ pub mod shared_async {
 
     pub struct RefundBatch;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for RefundBatch {
         const NAME: &'static str = "ctl07_refund_batch";
         const VERSION: u16 = 1;
@@ -202,7 +202,7 @@ pub mod shared_async {
 
     pub struct RefundFlow;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for RefundFlow {
         const NAME: &'static str = "ctl07_refund_flow";
         const VERSION: u16 = 1;
@@ -283,14 +283,14 @@ pub type RefundTaskRef = TaskRunRef<Label, Refunded, RefundDeclined>;
 pub type RefundBatchRef = GraphRunRef<Label, Refunded>;
 pub type RefundFlowRef = DurableRunRef<Label, Done, NoError>;
 
-pub fn refund_task_ref(id: horsies::TaskRunId) -> RefundTaskRef {
+pub fn refund_task_ref(id: perennial::TaskRunId) -> RefundTaskRef {
     shared_async::RefundTask::ref_of(id)
 }
 
-pub fn refund_batch_ref(id: horsies::WorkflowRunId) -> RefundBatchRef {
+pub fn refund_batch_ref(id: perennial::WorkflowRunId) -> RefundBatchRef {
     shared_async::RefundBatch::ref_of(id)
 }
 
-pub fn refund_flow_ref(id: horsies::WorkflowRunId) -> RefundFlowRef {
+pub fn refund_flow_ref(id: perennial::WorkflowRunId) -> RefundFlowRef {
     shared_async::RefundFlow::ref_of(id)
 }

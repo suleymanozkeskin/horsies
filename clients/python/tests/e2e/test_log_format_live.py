@@ -43,7 +43,7 @@ _TIME_FORM = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$')
 """The form of `ts`: UTC with microseconds and the offset `+00:00`."""
 
 _READY_MESSAGE = 'worker child processes ready'
-"""The start of the INFO record of the worker parent when its children are ready (`horsies.worker`)."""
+"""The start of the INFO record of the worker parent when its children are ready (`perennial.worker`)."""
 
 _HANDLER_FAILED = "event handler 'py_notice_1' failed"
 """The start of the ERROR record of the handler child for the first failure of the refusing event handler."""
@@ -88,19 +88,19 @@ async def test_json_logs_write_each_core_record_of_the_worker_and_of_a_child_as_
     for line in lines:
         assert list(line) == JSON_LINE_KEYS, line
         assert isinstance(line['ts'], str) and _TIME_FORM.match(line['ts']), line
-        assert isinstance(line['logger'], str) and line['logger'].startswith('horsies.'), line
+        assert isinstance(line['logger'], str) and line['logger'].startswith('perennial.'), line
         assert isinstance(line['process'], int), line
         assert line['exc'] is None, line
     ready = [line for line in lines if str(line['message']).startswith(_READY_MESSAGE)]
     assert [(line['level'], line['logger'], line['process']) for line in ready] == [
-        ('INFO', 'horsies.worker', worker.pid)
+        ('INFO', 'perennial.worker', worker.pid)
     ], ready
     failed = [line for line in lines if str(line['message']).startswith(_HANDLER_FAILED)]
     assert failed and all(line['process'] != worker.pid for line in failed), failed
-    assert failed[0]['level'] == 'ERROR' and failed[0]['logger'] == 'horsies.worker', failed
+    assert failed[0]['level'] == 'ERROR' and failed[0]['logger'] == 'perennial.worker', failed
     text = _stderr_lines(tmp_path)
     handler_prefix = serve_logs_script.PROGRAM_HANDLER_PREFIX
-    assert not [line for line in text if line.startswith(f'{handler_prefix} horsies.')], text
+    assert not [line for line in text if line.startswith(f'{handler_prefix} perennial.')], text
     program_line = f'{handler_prefix} {serve_logs_script.PROGRAM_LOGGER} {serve_logs_script.PROGRAM_RECORD}'
     assert program_line in text, text
 
@@ -117,6 +117,6 @@ async def test_text_logs_hand_the_core_records_to_python_logging_and_write_no_js
     text = _stderr_lines(tmp_path)
     assert _json_lines(tmp_path) == [], text
     handler_prefix = serve_logs_script.PROGRAM_HANDLER_PREFIX
-    assert [line for line in text if line.startswith(f'{handler_prefix} horsies.worker {_READY_MESSAGE}')], text
+    assert [line for line in text if line.startswith(f'{handler_prefix} perennial.worker {_READY_MESSAGE}')], text
     program_line = f'{handler_prefix} {serve_logs_script.PROGRAM_LOGGER} {serve_logs_script.PROGRAM_RECORD}'
     assert program_line in text, text

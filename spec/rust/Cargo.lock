@@ -14,21 +14,21 @@ name = "chrono-tz"
 version = "0.10.0"
 
 [[package]]
-name = "horsies"
+name = "perennial-derive"
+version = "10.0.0-design"
+
+[[package]]
+name = "perennial-engine"
 version = "10.0.0-design"
 dependencies = [
  "chrono",
  "chrono-tz",
- "horsies-derive",
+ "perennial-derive",
  "serde",
  "tokio",
  "tokio-postgres",
  "uuid",
 ]
-
-[[package]]
-name = "horsies-derive"
-version = "10.0.0-design"
 
 [[package]]
 name = "serde"

@@ -163,7 +163,7 @@ fn epoch_micros(time: DateTime<Utc>) -> Value {
 impl TestRuntime {
     /// Runs one call of a test runtime operation from its wire form. A
     /// refusal is a [`WireReply::Refused`]. A defect panics with a
-    /// [`HorsiesDefect`](crate::refusal::HorsiesDefect) payload.
+    /// [`PerennialDefect`](crate::refusal::PerennialDefect) payload.
     pub async fn run_wire(&self, call: WireCall) -> WireReply {
         let meta = parse_meta(&call.meta, TEST_WIRE_META_MAXIMUM);
         let (op, args) = meta.op_and_args();

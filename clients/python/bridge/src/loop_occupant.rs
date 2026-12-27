@@ -8,7 +8,7 @@
 //! three readers:
 //!
 //! - The task factory of the loop of a child
-//!   (`horsies/core/worker/child_loop.py`): each step of a marked task holds
+//!   (`perennial/core/worker/child_loop.py`): each step of a marked task holds
 //!   the loop for the occupant, as each step of the first coroutine does
 //!   ([`LoopOccupant::steps_of`]). So the core names the occupant that blocks
 //!   the loop.
@@ -29,7 +29,7 @@
 use std::cell::Cell;
 use std::sync::{Arc, Weak};
 
-use horsies_core::host::HostLoop;
+use perennial_core::host::HostLoop;
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::sync::PyOnceLock;
@@ -48,7 +48,7 @@ fn occupant_of_context(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
             Ok(py
                 .import("contextvars")?
                 .getattr("ContextVar")?
-                .call1(("horsies_loop_occupant",))?
+                .call1(("perennial_loop_occupant",))?
                 .unbind())
         })?
         .bind(py))
@@ -117,7 +117,7 @@ impl LoopHolder {
 
 /// Whose code a context of the loop runs. The bridge makes one for each
 /// coroutine that it starts for a run or a wake-up.
-#[pyclass(module = "horsies._core", name = "LoopOccupant", frozen)]
+#[pyclass(module = "perennial._core", name = "LoopOccupant", frozen)]
 pub struct LoopOccupant {
     holder: LoopHolder,
     watch: LoopWatch,
@@ -198,7 +198,7 @@ thread_local! {
 /// `await` and `yield from` drive it through `__await__`, `__iter__` and
 /// `__next__`, as a task factory does that awaits the coroutine inside one of
 /// its own. Every other member is the member of the coroutine.
-#[pyclass(module = "horsies._core", name = "_HeldCoroutine", frozen, weakref)]
+#[pyclass(module = "perennial._core", name = "_HeldCoroutine", frozen, weakref)]
 struct HeldCoroutine {
     coroutine: Py<PyAny>,
     host_loop: Arc<HostLoop>,

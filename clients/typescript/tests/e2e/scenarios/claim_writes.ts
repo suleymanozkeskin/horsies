@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 
 import { Client } from "pg";
 
-import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import type { AnyTaskRunRef, AnyWorkflowRunRef } from "./invariants.ts";
 
@@ -34,7 +34,7 @@ const CLAIM_STATES = { 2: "CLAIMED", 3: "BEGUN" } as const;
 
 export type ClaimState = (typeof CLAIM_STATES)[keyof typeof CLAIM_STATES];
 
-/** The answers of horsies to a write under a claim. LOST_CLAIM: another claim holds the row, and the write changed
+/** The answers of Perennial to a write under a claim. LOST_CLAIM: another claim holds the row, and the write changed
  * nothing. */
 const WRITE_ANSWERS = [
   "APPLIED",
@@ -110,7 +110,7 @@ export async function findAttemptClaim(url: string, run: AnyTaskRunRef): Promise
   }>(
     url,
     "SELECT retention_class_id, state, worker_id, claim_generation::text AS claim_generation, attempt"
-      + " FROM horsies.horsies_attempt_queue WHERE task_run_id = $1::uuid AND state IN (2, 3)",
+      + " FROM perennial.perennial_attempt_queue WHERE task_run_id = $1::uuid AND state IN (2, 3)",
     [taskRunId],
   );
 
@@ -137,7 +137,7 @@ export async function wakeUpClaim(url: string, run: AnyWorkflowRunRef): Promise<
   }>(
     url,
     "SELECT r.retention_class_id, q.worker_id, q.claim_generation::text AS claim_generation"
-      + " FROM horsies.horsies_wake_up_queue q JOIN horsies.horsies_workflow_runs r ON r.id = q.workflow_run_id"
+      + " FROM perennial.perennial_wake_up_queue q JOIN perennial.perennial_workflow_runs r ON r.id = q.workflow_run_id"
       + " WHERE q.workflow_run_id = $1::uuid AND q.state = 2 AND r.wake_up_state = 2",
     [workflowRunId],
     `the claim of the wake-up of ${run.id.toText()}`,
@@ -162,7 +162,7 @@ export async function inlineAttempt(url: string, wakeUp: WakeUpClaim, attempt: n
     url,
     "SELECT s.task_run_id, t.task_name_id, s.inline_attempt_claimed_at::text AS claimed_at,"
       + " s.inline_attempt_began_at::text AS began_at"
-      + " FROM horsies.horsies_workflow_run_steps s JOIN horsies.horsies_task_runs t ON t.id = s.task_run_id"
+      + " FROM perennial.perennial_workflow_run_steps s JOIN perennial.perennial_task_runs t ON t.id = s.task_run_id"
       + " WHERE s.workflow_run_id = $1::uuid AND s.inline_attempt_claim_generation = $2::bigint",
     [wakeUp.workflowRunId, wakeUp.claimGeneration],
     `the inline step that wake-up ${wakeUp.claimGeneration} of ${wakeUp.workflowRunId} runs`,
@@ -182,7 +182,7 @@ export async function inlineAttempt(url: string, wakeUp: WakeUpClaim, attempt: n
 }
 
 const END_OF_ATTEMPT =
-  "SELECT write_status AS answer FROM horsies.horsies_end_task_run_batch(p_task_run_ids => ARRAY[$1::uuid],"
+  "SELECT write_status AS answer FROM perennial.perennial_end_task_run_batch(p_task_run_ids => ARRAY[$1::uuid],"
   + " p_retention_class_ids => ARRAY[$2::smallint], p_ended_bys => ARRAY[1::smallint],"
   + " p_outcomes => ARRAY[1::smallint], p_worker_ids => ARRAY[$3::integer],"
   + " p_claim_generations => ARRAY[$4::bigint], p_attempts => ARRAY[$5::smallint],"
@@ -226,7 +226,7 @@ export async function endInlineAttempt(url: string, attempt: InlineAttempt): Pro
 export async function endWakeUp(url: string, claim: WakeUpClaim): Promise<WriteAnswer> {
   return await answerOf(
     url,
-    "SELECT horsies.horsies_release_wake_up($1::uuid, $2::smallint, $3::integer, $4::bigint, $5::smallint) AS answer",
+    "SELECT perennial.perennial_release_wake_up($1::uuid, $2::smallint, $3::integer, $4::bigint, $5::smallint) AS answer",
     [claim.workflowRunId, claim.retentionClassId, claim.workerId, claim.claimGeneration, SUSPENDED],
   );
 }
@@ -252,16 +252,16 @@ export interface SeenRelease {
 }
 
 /** The SQL function with which a worker gives back a claim that reached no child process. A core that has no
- * `horsies_release_unreached_attempt` uses `horsies_release_attempt`. */
-export async function releaseFunction(url: string): Promise<"horsies_release_unreached_attempt" | "horsies_release_attempt"> {
+ * `perennial_release_unreached_attempt` uses `perennial_release_attempt`. */
+export async function releaseFunction(url: string): Promise<"perennial_release_unreached_attempt" | "perennial_release_attempt"> {
   const { has_newer: hasNewer } = await oneRow<{ readonly has_newer: boolean }>(
     url,
-    "SELECT to_regproc('horsies.horsies_release_unreached_attempt') IS NOT NULL AS has_newer",
+    "SELECT to_regproc('perennial.perennial_release_unreached_attempt') IS NOT NULL AS has_newer",
     [],
     "the release function",
   );
 
-  return hasNewer ? "horsies_release_unreached_attempt" : "horsies_release_attempt";
+  return hasNewer ? "perennial_release_unreached_attempt" : "perennial_release_attempt";
 }
 
 /** The release of a claim that reached no child process, with no delay, sent under `claim`. One transaction holds the
@@ -277,7 +277,7 @@ export async function releaseAttempt(url: string, claim: AttemptClaim): Promise<
     const before = await heldQueueRow(client, claim.taskRunId);
 
     const answered = await client.query<{ readonly answer: string }>(
-      `SELECT horsies.${sqlFunction}($1::uuid, $2::integer, $3::bigint, NULL) AS answer`,
+      `SELECT perennial.${sqlFunction}($1::uuid, $2::integer, $3::bigint, NULL) AS answer`,
       [claim.taskRunId, claim.workerId, claim.claimGeneration],
     );
 
@@ -296,7 +296,7 @@ async function heldQueueRow(client: Client, taskRunId: string): Promise<QueueRow
   const found = await client.query<QueueRow>(
     'SELECT state, worker_id AS "workerId", claim_generation::text AS "claimGeneration", claimed_at::text AS "claimedAt",'
       + ' begun_at::text AS "begunAt", due_at::text AS "dueAt", attempt, claims'
-      + " FROM horsies.horsies_attempt_queue WHERE task_run_id = $1::uuid FOR UPDATE",
+      + " FROM perennial.perennial_attempt_queue WHERE task_run_id = $1::uuid FOR UPDATE",
     [taskRunId],
   );
 

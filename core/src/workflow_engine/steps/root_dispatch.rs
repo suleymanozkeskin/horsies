@@ -15,7 +15,7 @@
 //!   roots; a feed group holds at most [`FEED_GROUP_EVENTS_MAXIMUM`] events,
 //!   so more roots in one write run the group statements once per that many.
 //!
-//! A run limit place is taken by `horsies_run_limit_arrive_locked`, which
+//! A run limit place is taken by `perennial_run_limit_arrive_locked`, which
 //! reads no task run or workflow run row, so the rows of a root can follow the
 //! arrival of the roots after it.
 
@@ -94,7 +94,7 @@ pub(crate) const ROOT_ROUTE_NOTICES_OWE: &str = "graph_steps_owe_start_route_not
 
 static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     ROOT_ROUTE_PRIORITIES_UPSERT,
-    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+    "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
      SELECT DISTINCT r, p \
      FROM unnest($1::int4[], $2::int2[]) AS u(r, p) \
      ORDER BY 1, 2 \
@@ -109,7 +109,7 @@ static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
 static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
     ROOT_TASK_RUNS_INSERT,
     "WITH ins AS ( \
-         INSERT INTO horsies.horsies_task_runs ( \
+         INSERT INTO perennial.perennial_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -125,7 +125,7 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
              u.options_id, u.step_seq, NULL, u.run_limit_id, NULL, \
              NULL, u.priority, u.max_attempts, $3, 4::smallint, \
              NULL, NULL, u.deadline_scope, 1::smallint, u.input, \
-             horsies.horsies_span_carrier($17, horsies.horsies_step_span_id($1, u.step_seq)), \
+             perennial.perennial_span_carrier($17, perennial.perennial_step_span_id($1, u.step_seq)), \
              NULL \
          FROM unnest( \
              $4::uuid[], $5::uuid[], $6::timestamptz[], $7::int4[], $8::int4[], \
@@ -139,13 +139,13 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
          ORDER BY u.ord \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          count(*)::smallint, \
          string_agg( \
-             horsies.horsies_feed_event( \
+             perennial.perennial_feed_event( \
                  1::smallint, \
                  i.id, \
                  i.workflow_run_id, \
@@ -185,7 +185,7 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
 // inserted in this transaction, and only that start writes its entry.
 static INSERT_STEP_ATTEMPT_QUEUE_ROWS: TypedStatement = TypedStatement::new(
     ROOT_ATTEMPT_QUEUE_INSERT,
-    "INSERT INTO horsies.horsies_attempt_queue ( \
+    "INSERT INTO perennial.perennial_attempt_queue ( \
          task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
          lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
          begun_at, stop_requested_at, deadline, route_id, worker_id, \
@@ -233,7 +233,7 @@ static INSERT_STEP_ATTEMPT_QUEUE_ROWS: TypedStatement = TypedStatement::new(
 static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
     ROOT_CHILD_RUNS_INSERT,
     "WITH ins AS ( \
-         INSERT INTO horsies.horsies_workflow_runs ( \
+         INSERT INTO perennial.perennial_workflow_runs ( \
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
@@ -254,7 +254,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
              u.id, $1, $2, u.request_digest, NULL, \
              u.limit_key_digest, NULL, NULL, \
              NULL, NULL, NULL, $20, \
-             $20, horsies.horsies_mint_span_id(), \
+             $20, perennial.perennial_mint_span_id(), \
              $3, u.due_at, NULL, NULL, u.deadline, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, u.workflow_version_id, NULL, \
@@ -264,7 +264,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
              1::smallint, NULL, NULL, NULL, u.form, $4, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              u.build_stage, 3::smallint, NULL, NULL, NULL, NULL, \
-             $5, u.input, NULL, NULL, NULL, horsies.horsies_span_carrier($20, horsies.horsies_step_span_id($2, u.parent_step_seq)), 1, u.start_priority \
+             $5, u.input, NULL, NULL, NULL, perennial.perennial_span_carrier($20, perennial.perennial_step_span_id($2, u.parent_step_seq)), 1, u.start_priority \
          FROM unnest( \
              $6::uuid[], $7::uuid[], $8::uuid[], $9::timestamptz[], $10::int4[], \
              $11::int4[], $12::int4[], $13::int4[], $14::int4[], $15::int2[], \
@@ -278,13 +278,13 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, \
                    parent_step_seq \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          count(*)::smallint, \
          string_agg( \
-             horsies.horsies_feed_event( \
+             perennial.perennial_feed_event( \
                  4::smallint, \
                  i.id, \
                  i.parent_workflow_run_id, \
@@ -327,7 +327,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
 // before inserted in this transaction, and only that start writes its entry.
 static INSERT_CHILD_WAKE_UP_QUEUE_ROWS: TypedStatement = TypedStatement::new(
     ROOT_WAKE_UP_QUEUE_INSERT,
-    "INSERT INTO horsies.horsies_wake_up_queue ( \
+    "INSERT INTO perennial.perennial_wake_up_queue ( \
          workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
          parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
          worker_id, run_limit_id, priority, state, retention_class_id, \
@@ -363,7 +363,7 @@ static INSERT_CHILD_WAKE_UP_QUEUE_ROWS: TypedStatement = TypedStatement::new(
 
 static OWE_START_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     ROOT_ROUTE_NOTICES_OWE,
-    "SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id::text, $2) \
+    "SELECT perennial.perennial_owe_notice('perennial_route_' || r.route_id::text, $2) \
      FROM ( \
          SELECT DISTINCT route_id \
          FROM unnest($1::int4[]) AS u(route_id) \
@@ -1256,7 +1256,7 @@ fn whole_value_limit_key(
 
 /// The arrival of a root at its run limit, or its free placement without one.
 ///
-/// Writes: the run limit rows of `horsies_run_limit_arrive_locked` when the
+/// Writes: the run limit rows of `perennial_run_limit_arrive_locked` when the
 /// root has a limit.
 ///
 /// Errors: the arrival statement failed, or answered a status that the

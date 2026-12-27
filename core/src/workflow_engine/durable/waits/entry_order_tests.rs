@@ -56,7 +56,7 @@ async fn is_free_for_its_end(observer: &Client, task_run: Uuid) -> bool {
     let free: i64 = observer
         .query_one(
             "SELECT count(*) FROM ( \
-                 SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 \
+                 SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
                  FOR UPDATE SKIP LOCKED) entry",
             &[&task_run],
         )
@@ -76,7 +76,7 @@ async fn a_wait_for_ends_does_not_wait_for_an_open_begin_of_one_of_its_runs() {
     let begin = begins.transaction().await.expect("begin");
     let changed = begin
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET due_at = due_at WHERE task_run_id = $1",
+            "UPDATE perennial.perennial_attempt_queue SET due_at = due_at WHERE task_run_id = $1",
             &[&runs[1].task_run_id],
         )
         .await
@@ -108,7 +108,7 @@ async fn a_wait_on_task_runs_holds_no_entry_while_it_waits_for_a_lower_one() {
     let end = ends.transaction().await.expect("begin");
     let holder: i32 = end
         .query_one(
-            "SELECT pg_backend_pid() FROM horsies.horsies_attempt_queue \
+            "SELECT pg_backend_pid() FROM perennial.perennial_attempt_queue \
              WHERE task_run_id = $1 FOR UPDATE",
             &[&lower],
         )

@@ -1,4 +1,4 @@
-// Outside clients and process helpers for durable_order. Declared, not implemented. No horsies name.
+// Outside clients and process helpers for durable_order. Declared, not implemented. No Perennial name.
 
 import type { OrderItem } from "./domain";
 

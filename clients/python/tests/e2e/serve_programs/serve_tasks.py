@@ -9,7 +9,7 @@ import sys
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
+import perennial
 from tests import environment
 
 
@@ -38,70 +38,70 @@ def _facts() -> ChildFacts:
     )
 
 
-@horsies.task(
+@perennial.task(
     'sp_isolated',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(seconds=30),
     cancel_grace=timedelta(seconds=1),
-    on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
-    retention=horsies.Retention.days(1),
+    on_stop_request=perennial.OnStopRequest.KILL_AFTER_GRACE,
+    retention=perennial.Retention.days(1),
 )
-def isolated_facts(attempt: horsies.Attempt, label: str) -> horsies.TaskResult[ChildFacts]:
+def isolated_facts(attempt: perennial.Attempt, label: str) -> perennial.TaskResult[ChildFacts]:
     _ = (attempt, label)
-    return horsies.Ok(_facts())
+    return perennial.Ok(_facts())
 
 
-@horsies.task(
+@perennial.task(
     'sp_shared_async',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=30),
     cancel_grace=timedelta(milliseconds=500),
-    retention=horsies.Retention.days(1),
+    retention=perennial.Retention.days(1),
 )
-async def shared_async_facts(attempt: horsies.AsyncAttempt, label: str) -> horsies.TaskResult[ChildFacts]:
+async def shared_async_facts(attempt: perennial.AsyncAttempt, label: str) -> perennial.TaskResult[ChildFacts]:
     _ = (attempt, label)
-    return horsies.Ok(_facts())
+    return perennial.Ok(_facts())
 
 
-@horsies.task(
+@perennial.task(
     'sp_shared_thread',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=30),
-    retention=horsies.Retention.days(1),
+    retention=perennial.Retention.days(1),
 )
-def shared_thread_facts(attempt: horsies.Attempt, label: str) -> horsies.TaskResult[ChildFacts]:
+def shared_thread_facts(attempt: perennial.Attempt, label: str) -> perennial.TaskResult[ChildFacts]:
     _ = (attempt, label)
-    return horsies.Ok(_facts())
+    return perennial.Ok(_facts())
 
 
-@horsies.task(
+@perennial.task(
     'sp_shared_async_wait',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=30),
     cancel_grace=timedelta(milliseconds=500),
-    retention=horsies.Retention.days(1),
+    retention=perennial.Retention.days(1),
 )
-async def shared_async_wait(attempt: horsies.AsyncAttempt, seconds: float) -> horsies.TaskResult[float]:
+async def shared_async_wait(attempt: perennial.AsyncAttempt, seconds: float) -> perennial.TaskResult[float]:
     _ = attempt
     await asyncio.sleep(seconds)
-    return horsies.Ok(seconds)
+    return perennial.Ok(seconds)
 
 
-DEFINITIONS = horsies.Definitions(tasks=(isolated_facts, shared_async_facts, shared_thread_facts, shared_async_wait))
+DEFINITIONS = perennial.Definitions(tasks=(isolated_facts, shared_async_facts, shared_thread_facts, shared_async_wait))
 
 
-def build_worker() -> horsies.Worker:
-    return horsies.Worker(
+def build_worker() -> perennial.Worker:
+    return perennial.Worker(
         'serve-program',
-        isolated=horsies.IsolatedProcesses(count=1),
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
-        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
+        isolated=perennial.IsolatedProcesses(count=1),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
+        shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
         shutdown_wait_limit=timedelta(seconds=10),
     )
 
 
-def database() -> horsies.Database:
-    return horsies.Database(url=environment.required_variable('DATABASE_URL'))
+def database() -> perennial.Database:
+    return perennial.Database(url=environment.required_variable('DATABASE_URL'))
 
 
 @dataclass(frozen=True)

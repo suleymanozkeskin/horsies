@@ -540,10 +540,10 @@ async fn read_run_end_in(
                 wv.version AS workflow_version, r.form, r.input, r.state, r.result_or_error, \
                 r.ended_at, r.end_window_ends_at, r.origin, r.segment, \
                 sn.name AS schedule_name \
-         FROM horsies.{} r \
-         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
-         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
-         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = r.schedule_name_id \
+         FROM perennial.{} r \
+         JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+         JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
+         LEFT JOIN perennial.perennial_schedule_names sn ON sn.schedule_name_id = r.schedule_name_id \
          WHERE r.id = $1 AND r.retention_class_id = $2 AND r.ended_at IS NOT NULL",
         leaves.run
     );
@@ -730,32 +730,32 @@ async fn read_step_end_row_in(
         "{in_drop_order}\
          SELECT s.state, s.task_run_id, s.child_workflow_run_id, s.ended_at, o.outcome_kind, \
                 o.error_code_id, o.envelope, coalesce(t.input, c.input) AS work_input, \
-                (SELECT r.root_workflow_run_id FROM horsies.{runs} r \
+                (SELECT r.root_workflow_run_id FROM perennial.{runs} r \
                   WHERE r.id = s.workflow_run_id AND r.retention_class_id = s.retention_class_id) \
                   AS root_workflow_run_id, \
                 e.outcome AS task_end_outcome, e.ended_by AS task_ended_by, \
                 ec.code AS task_error_code, \
-                (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts a \
+                (SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts a \
                   WHERE a.task_run_id = s.task_run_id \
                     AND a.retention_class_id = s.retention_class_id) AS superseded_attempts, \
                 c.state AS child_state \
-         FROM horsies.{steps} s \
-         LEFT JOIN horsies.{outcomes} o \
+         FROM perennial.{steps} s \
+         LEFT JOIN perennial.{outcomes} o \
            ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
           AND o.retention_class_id = s.retention_class_id \
-         LEFT JOIN horsies.horsies_task_runs t \
+         LEFT JOIN perennial.perennial_task_runs t \
            ON t.id = s.task_run_id AND t.retention_class_id = s.retention_class_id \
-         LEFT JOIN horsies.horsies_task_run_ends e \
+         LEFT JOIN perennial.perennial_task_run_ends e \
            ON e.task_run_id = s.task_run_id AND e.retention_class_id = s.retention_class_id \
-         LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
-         LEFT JOIN horsies.{runs} c \
+         LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
+         LEFT JOIN perennial.{runs} c \
            ON c.id = s.child_workflow_run_id AND c.retention_class_id = s.retention_class_id \
          WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.retention_class_id = $3 \
            AND s.state IN (4, 5, 7, 8) AND s.kind IN (1, 2, 3, 4)",
         in_drop_order = leaves_in_drop_order(&[
-            ("horsies_workflow_runs", &leaves.run),
-            ("horsies_workflow_run_steps", &leaves.steps),
-            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
+            ("perennial_workflow_runs", &leaves.run),
+            ("perennial_workflow_run_steps", &leaves.steps),
+            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
         ]),
         steps = leaves.steps,
         outcomes = leaves.outcomes,

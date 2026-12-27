@@ -2,7 +2,7 @@ import {
   EveryAttempt,
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Once,
   PROCESS_LOSS_CODES,
   Queue,
@@ -17,8 +17,8 @@ import {
   implement,
   Instant,
   ok,
-} from "horsies";
-import type { Reason, TaskResult } from "horsies";
+} from "perennial-engine";
+import type { Reason, TaskResult } from "perennial-engine";
 import type { SmsClient } from "./clients.js";
 import {
   assertNever,
@@ -99,7 +99,7 @@ export function buildReminderDefinitions(smsClient: SmsClient): Definitions {
   return Definitions({ tasks: [impl] });
 }
 
-export function createReminderApp(databaseUrl: string, smsClient: SmsClient): Horsies {
+export function createReminderApp(databaseUrl: string, smsClient: SmsClient): Perennial {
   const defs = buildReminderDefinitions(smsClient);
   const checked = check(defs);
   switch (checked.kind) {
@@ -111,7 +111,7 @@ export function createReminderApp(databaseUrl: string, smsClient: SmsClient): Ho
       return assertNever(checked);
   }
 
-  const created = Horsies.create(defs, {
+  const created = Perennial.create(defs, {
     database: { url: databaseUrl },
     worker: {
       name: "clinic-sms-worker",
@@ -137,7 +137,7 @@ function keyConflictReason(otherRunId: string): string {
 }
 
 export async function scheduleVisitReminder(
-  app: Horsies,
+  app: Perennial,
   request: VisitBookingRequest,
   now: Date,
 ): Promise<ScheduleReminderResult> {
@@ -204,7 +204,7 @@ export async function scheduleVisitReminder(
 }
 
 export async function readReminderResult(
-  app: Horsies,
+  app: Perennial,
   rawRunId: string,
 ): Promise<ReminderStatus> {
   const parsed = TaskRunId.parse(rawRunId);

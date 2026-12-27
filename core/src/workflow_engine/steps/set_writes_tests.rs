@@ -162,7 +162,7 @@ async fn step_facts(observer: &Client, run: Uuid) -> Vec<StepFacts> {
         .query(
             "SELECT step_seq, kind, state, remaining_dependencies, static_input, signal_name_ids, \
                     signal_match_key_digests \
-             FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq",
+             FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
         .await
@@ -185,8 +185,8 @@ async fn step_facts(observer: &Client, run: Uuid) -> Vec<StepFacts> {
 async fn approval_id(observer: &Client) -> i32 {
     observer
         .query_one(
-            "SELECT s.signal_name_id FROM horsies.horsies_signal_names s \
-             JOIN horsies.horsies_workflows w ON w.workflow_id = s.workflow_id \
+            "SELECT s.signal_name_id FROM perennial.perennial_signal_names s \
+             JOIN perennial.perennial_workflows w ON w.workflow_id = s.workflow_id \
              WHERE w.name = $1 AND s.name = $2",
             &[&GRAPH, &APPROVAL],
         )
@@ -334,7 +334,7 @@ async fn force_generic_plans(h: &mut GraphTestHarness) {
 async fn steps_leaf_of(observer: &Client, run: Uuid) -> String {
     observer
         .query_one(
-            "SELECT c.relname::text FROM horsies.horsies_workflow_run_steps s \
+            "SELECT c.relname::text FROM perennial.perennial_workflow_run_steps s \
              JOIN pg_class c ON c.oid = s.tableoid \
              WHERE s.workflow_run_id = $1 LIMIT 1",
             &[&run],
@@ -348,7 +348,7 @@ async fn steps_leaf_of(observer: &Client, run: Uuid) -> String {
 async fn reltuples(observer: &Client, leaf: &str) -> f32 {
     observer
         .query_one(
-            "SELECT reltuples FROM pg_class WHERE oid = ('horsies.' || $1::text)::regclass",
+            "SELECT reltuples FROM pg_class WHERE oid = ('perennial.' || $1::text)::regclass",
             &[&leaf],
         )
         .await
@@ -365,9 +365,9 @@ async fn flushed_facts(observer: &Client, run: Uuid) -> Vec<FlushedFacts> {
         .query(
             "SELECT s.step_seq, s.state, \
                     s.task_run_id IS NOT NULL \
-                        AND EXISTS (SELECT 1 FROM horsies.horsies_task_runs t WHERE t.id = s.task_run_id), \
+                        AND EXISTS (SELECT 1 FROM perennial.perennial_task_runs t WHERE t.id = s.task_run_id), \
                     s.started_at IS NOT NULL, s.input_rank_bound IS NOT NULL \
-             FROM horsies.horsies_workflow_run_steps s WHERE s.workflow_run_id = $1 ORDER BY s.step_seq",
+             FROM perennial.perennial_workflow_run_steps s WHERE s.workflow_run_id = $1 ORDER BY s.step_seq",
             &[&run],
         )
         .await
@@ -380,7 +380,7 @@ async fn flushed_facts(observer: &Client, run: Uuid) -> Vec<FlushedFacts> {
 async fn ready_rows(observer: &Client, run: Uuid) -> Vec<i32> {
     observer
         .query(
-            "SELECT step_seq FROM horsies.horsies_workflow_run_ready_steps \
+            "SELECT step_seq FROM perennial.perennial_workflow_run_ready_steps \
              WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
@@ -521,7 +521,7 @@ async fn the_changed_steps_update_probes_the_key_and_fetches_by_row_id_per_step_
     let leaf = steps_leaf_of(&observer, run).await;
     observer
         .batch_execute(&format!(
-            "ALTER TABLE horsies.{leaf} SET (autovacuum_enabled = false); \
+            "ALTER TABLE perennial.{leaf} SET (autovacuum_enabled = false); \
              SET plan_cache_mode = force_generic_plan"
         ))
         .await
@@ -542,18 +542,18 @@ async fn the_changed_steps_update_probes_the_key_and_fetches_by_row_id_per_step_
         .collect();
     let inserted = observer
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, \
+            "INSERT INTO perennial.perennial_workflow_run_steps (workflow_run_id, step_seq, kind, state, \
                  retention_class_id, remaining_dependencies, succeeded_dependencies, \
                  failed_dependencies, span_id, wake_up_span_id) \
              SELECT ids.run_id, 1, 1, 1, $1, 0, 0, 0, \
-                    horsies.horsies_mint_span_id(), horsies.horsies_mint_span_id() \
+                    perennial.perennial_mint_span_id(), perennial.perennial_mint_span_id() \
              FROM unnest($2::uuid[]) AS ids(run_id)",
             &[&h.workflow_class_id, &run_ids],
         )
         .await
         .expect("populate the leaf");
     let in_leaf: i64 = observer
-        .query_one(&format!("SELECT count(*) FROM horsies.{leaf}"), &[])
+        .query_one(&format!("SELECT count(*) FROM perennial.{leaf}"), &[])
         .await
         .expect("count the rows of the leaf")
         .get(0);
@@ -572,7 +572,7 @@ async fn the_changed_steps_update_probes_the_key_and_fetches_by_row_id_per_step_
     )
     .await;
     observer
-        .batch_execute(&format!("ANALYZE horsies.{leaf}"))
+        .batch_execute(&format!("ANALYZE perennial.{leaf}"))
         .await
         .expect("analyze the leaf");
     assert_probe_per_step(&observer, &leaf, "20,000 rows of other runs, analyzed").await;

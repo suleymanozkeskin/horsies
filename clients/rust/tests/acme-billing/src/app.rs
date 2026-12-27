@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, Config, Database, Definitions, InvalidConfig, Retention, ScheduleSet, Scheduler,
     SharedAsyncProcesses, SharedProcessSpec, Worker, WorkflowPolicy,
 };
@@ -17,7 +17,7 @@ use crate::tasks::reconcile::{FinalizeReconciliation, VerifyLedgerRow};
 use crate::workflows::invoice_lifecycle::InvoiceLifecycle;
 use crate::workflows::nightly_reconcile::NightlyReconcile;
 
-/// One pure registry for `horsies check`, the HTTP client, the worker client and the test
+/// One pure registry for `perennial check`, the HTTP client, the worker client and the test
 /// runtime. The queues, the run limit, the signal and the published values come from the
 /// definitions.
 pub fn definitions() -> Definitions {
@@ -38,7 +38,7 @@ pub fn definitions() -> Definitions {
                 .schedule(daily_reconcile())
                 .schedule(hourly_dunning_sweep()),
         )
-        // The retention default of the app lives with the definitions, so `horsies check` prints
+        // The retention default of the app lives with the definitions, so `perennial check` prints
         // it.
         .default_retention(Retention::days(14))
 }

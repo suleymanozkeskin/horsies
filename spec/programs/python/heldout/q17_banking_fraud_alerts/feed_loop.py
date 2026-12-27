@@ -1,8 +1,8 @@
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AnyWorkflowRunRef,
-    AsyncHorsies,
+    AsyncPerennial,
     Err,
     FeedEmpty,
     FeedGap,
@@ -32,7 +32,7 @@ REGISTER_TRIES = 2
 
 
 async def register_or_resume_reader(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     checkpoints: CheckpointStore,
 ) -> FeedPosition | None:
     saved_text = await checkpoints.load_position()
@@ -61,7 +61,7 @@ async def register_or_resume_reader(
 
 
 async def poll_feed_once(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     checkpoints: CheckpointStore,
     tickets: TicketingClient,
     *,

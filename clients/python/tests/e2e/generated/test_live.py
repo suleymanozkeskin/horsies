@@ -1,8 +1,8 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """The live sample (design 6.3, package 10): generated cases on real workers.
 
-Each case runs on real `horsies worker` processes in a database of its own (`live_driver.run_live_case`) and is judged by the
-checker of the test runtime (`checks.judge`). Needs `HORSIES_TEST_DATABASE_URL` and `HORSIES_TEST_DATABASE_PREFIX`.
+Each case runs on real `perennial worker` processes in a database of its own (`live_driver.run_live_case`) and is judged by the
+checker of the test runtime (`checks.judge`). Needs `PERENNIAL_TEST_DATABASE_URL` and `PERENNIAL_TEST_DATABASE_PREFIX`.
 
 `LIVE_SEEDS` is the nightly shape of the design (3 per mode) chosen by `live_night 1 700`: the cases that pass the live filter
 and the test runtime, the best 3 per mode (live-only values first, then the lowest seed). The pins are a fixed landing sample;

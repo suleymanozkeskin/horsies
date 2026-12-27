@@ -1,9 +1,9 @@
 // What a producer shows to OpenTelemetry: the trace id of the caller's active span on the run that a send, a start and a
-// rerun make, and the producer metrics of the catalog (`horsies.task.sent`, `horsies.task.send.duration`). The stub says
+// rerun make, and the producer metrics of the catalog (`perennial.task.sent`, `perennial.task.send.duration`). The stub says
 // `traceId` "comes from the caller's active OpenTelemetry span when the run was sent", and the catalog names the two
 // metrics with `recorder: producer`. The trace cases pass; each metric case that 0.9.0 does not keep is a `test.failing`:
-// bun fails it when it starts to pass. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database
-// (HORSIES_TEST_DATABASE_URL).
+// bun fails it when it starts to pass. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database
+// (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, test } from "bun:test";
@@ -14,7 +14,7 @@ import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { AggregationTemporality, MeterProvider, MetricReader, type ResourceMetrics } from "@opentelemetry/sdk-metrics";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import {
   Definitions,
   defineDurableFunction,
@@ -23,12 +23,12 @@ import {
   implement,
   Retention,
   AllOf,
-} from "../../horsies/src/index.ts";
-import { err, ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
-import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+} from "../../perennial/src/index.ts";
+import { err, ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { ignoreOutcome } from "../../perennial/src/api/outcomes.ts";
+import { TestRuntime } from "../../perennial/src/engine/test_runtime.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();
@@ -248,44 +248,44 @@ describe("the trace id of the caller's span", () => {
 });
 
 describe("the producer metrics of the catalog", () => {
-  test("a send that the core takes is one point of horsies.task.sent with the result ok", async () => {
+  test("a send that the core takes is one point of perennial.task.sent with the result ok", async () => {
     await withRuntime("oldtel4", async (runtime) => {
       const sent = (await runtime.app.send(Work, 1 as never)) as unknown as { readonly kind: string };
 
       assert.equal(sent.kind, "SENT");
-      assert.ok(metricNames(await collected()).includes("horsies.task.sent"));
+      assert.ok(metricNames(await collected()).includes("perennial.task.sent"));
     });
   });
 
-  test("a send has a point of horsies.task.send.duration with the bucket bounds of the catalog", async () => {
+  test("a send has a point of perennial.task.send.duration with the bucket bounds of the catalog", async () => {
     await withRuntime("oldtel5", async (runtime) => {
       ignoreOutcome(await runtime.app.send(Work, 1 as never));
-      assert.ok(metricNames(await collected()).includes("horsies.task.send.duration"));
+      assert.ok(metricNames(await collected()).includes("perennial.task.send.duration"));
     });
   });
 
-  test("a start that the core takes is a point of horsies.workflow.started and of horsies.workflow.start.duration", async () => {
+  test("a start that the core takes is a point of perennial.workflow.started and of perennial.workflow.start.duration", async () => {
     await withRuntime("oldtel7", async (runtime) => {
       const started = (await runtime.app.start(Flow, 1 as never)) as unknown as { readonly kind: string };
       const names = metricNames(await collected());
 
       assert.equal(started.kind, "STARTED");
-      assert.ok(names.includes("horsies.workflow.started"));
-      assert.ok(names.includes("horsies.workflow.start.duration"));
+      assert.ok(names.includes("perennial.workflow.started"));
+      assert.ok(names.includes("perennial.workflow.start.duration"));
     });
   });
 
-  test("a refusal before the database records horsies.task.sent with result INVALID_CALL", async () => {
+  test("a refusal before the database records perennial.task.sent with result INVALID_CALL", async () => {
     await withRuntime("oldtel6", async (runtime) => {
       const refused = (await runtime.app.send(Work, 1 as never, { priority: 0 } as never)) as unknown as { readonly kind: string };
 
       assert.equal(refused.kind, "NOT_SENT");
       const metrics = await collected();
-      const taskSent = metrics.scopeMetrics.flatMap((scope) => scope.metrics).find((metric) => metric.descriptor.name === "horsies.task.sent");
+      const taskSent = metrics.scopeMetrics.flatMap((scope) => scope.metrics).find((metric) => metric.descriptor.name === "perennial.task.sent");
 
       assert.ok(taskSent !== undefined);
       assert.equal(taskSent.dataPoints.length, 1);
-      assert.equal(taskSent.dataPoints[0]?.attributes["horsies.result"], "INVALID_CALL");
+      assert.equal(taskSent.dataPoints[0]?.attributes["perennial.result"], "INVALID_CALL");
     });
   });
 });

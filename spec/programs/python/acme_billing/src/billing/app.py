@@ -2,8 +2,8 @@
 
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Definitions,
     Err,
@@ -30,7 +30,7 @@ from billing.tasks.reconcile import finalize_reconciliation, verify_ledger_row
 from billing.workflows.invoice_lifecycle import invoice_lifecycle
 from billing.workflows.nightly_reconcile import nightly_reconcile
 
-# One pure registry for `horsies check`, the HTTP app, the worker app and the test runtime. The queues, the run
+# One pure registry for `perennial check`, the HTTP app, the worker app and the test runtime. The queues, the run
 # limit, the signal and the published values come from the definitions.
 DEFINITIONS = Definitions(
     tasks=(
@@ -46,7 +46,7 @@ DEFINITIONS = Definitions(
     workflows=(invoice_lifecycle, nightly_reconcile),
     # The schedules have a name of their own, so another service on this database keeps its schedules.
     schedules=ScheduleSet("billing", (DAILY_RECONCILE, HOURLY_DUNNING_SWEEP)),
-    # The retention default of the app lives with the definitions, so `horsies check` prints it.
+    # The retention default of the app lives with the definitions, so `perennial check` prints it.
     default_retention=Retention.days(14),
 )
 
@@ -67,18 +67,18 @@ WORKER = Worker(
 HTTP_CALL_BOUND = timedelta(seconds=3)
 
 
-def create_api_app(database_url: str) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
+def create_api_app(database_url: str) -> Ok[AsyncPerennial] | Err[InvalidConfig]:
     """The sender-only app of the HTTP server (no worker, no scheduler)."""
-    return AsyncHorsies.create(
+    return AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=database_url),
         give_up_after=HTTP_CALL_BOUND,
     )
 
 
-def create_worker_app(database_url: str) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
+def create_worker_app(database_url: str) -> Ok[AsyncPerennial] | Err[InvalidConfig]:
     """The worker app of the background process. Its scheduler fires the schedules of the definitions."""
-    return AsyncHorsies.create(
+    return AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=database_url),
         worker=WORKER,

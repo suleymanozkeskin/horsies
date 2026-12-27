@@ -64,21 +64,21 @@ async fn the_rows_that_a_step_call_starts_have_the_trace_of_the_run() {
         .client()
         .query_one(
             "SELECT w.run_trace_id, \
-                    (SELECT count(*) FROM horsies.horsies_task_runs t \
+                    (SELECT count(*) FROM perennial.perennial_task_runs t \
                      WHERE t.workflow_run_id = w.id), \
-                    (SELECT count(*) FROM horsies.horsies_task_runs t \
+                    (SELECT count(*) FROM perennial.perennial_task_runs t \
                      WHERE t.workflow_run_id = w.id AND t.trace_id = w.run_trace_id \
-                       AND t.trace_carrier = horsies.horsies_span_carrier( \
-                           w.run_trace_id, horsies.horsies_step_span_id(w.id, t.step_seq))), \
-                    (SELECT count(*) FROM horsies.horsies_workflow_runs c \
+                       AND t.trace_carrier = perennial.perennial_span_carrier( \
+                           w.run_trace_id, perennial.perennial_step_span_id(w.id, t.step_seq))), \
+                    (SELECT count(*) FROM perennial.perennial_workflow_runs c \
                      WHERE c.parent_workflow_run_id = w.id), \
-                    (SELECT count(*) FROM horsies.horsies_workflow_runs c \
+                    (SELECT count(*) FROM perennial.perennial_workflow_runs c \
                      WHERE c.parent_workflow_run_id = w.id AND c.trace_id = w.run_trace_id \
                        AND c.run_trace_id = w.run_trace_id \
-                       AND c.trace_carrier = horsies.horsies_span_carrier( \
+                       AND c.trace_carrier = perennial.perennial_span_carrier( \
                            w.run_trace_id, \
-                           horsies.horsies_step_span_id(w.id, c.parent_step_seq))) \
-             FROM horsies.horsies_workflow_runs w WHERE w.id = $1",
+                           perennial.perennial_step_span_id(w.id, c.parent_step_seq))) \
+             FROM perennial.perennial_workflow_runs w WHERE w.id = $1",
             &[&run],
         )
         .await

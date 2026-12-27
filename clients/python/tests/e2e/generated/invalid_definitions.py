@@ -23,8 +23,8 @@ from zoneinfo import ZoneInfo
 from collections.abc import Awaitable
 from typing import Callable, Final, cast, final
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AllOf,
     AsyncAttempt,
     AsyncCallerTransaction,
@@ -50,7 +50,7 @@ from horsies import (
     WorkflowResult,
     ignore,
 )
-from horsies._definitions import code_schedules_of
+from perennial._definitions import code_schedules_of
 from tests.e2e.generated.invalid import CheckExpectation, Panics, Passes, Refuses, check_refuses
 from tests.e2e.generated.palette import Palette
 
@@ -59,7 +59,7 @@ from tests.e2e.generated.palette import Palette
 
 @dataclass(frozen=True, slots=True)
 class RefusedByException:
-    """The Python client refuses with an exception, while the definition is built or while `horsies.check` reads it: this
+    """The Python client refuses with an exception, while the definition is built or while `perennial.check` reads it: this
     exception type and a text that holds `message_part` (spec: the value is outside its stated range)."""
 
     error_type: type[Exception]
@@ -81,9 +81,9 @@ DefinitionExpectation = CheckExpectation | RefusedByException | AcceptedAgainstS
 class Extra:
     """Definitions that one mutation adds to the palette."""
 
-    tasks: tuple[horsies.AnyTask, ...]
-    workflows: tuple[horsies.AnyWorkflow, ...]
-    schedules: tuple[horsies.Schedule, ...] = ()
+    tasks: tuple[perennial.AnyTask, ...]
+    workflows: tuple[perennial.AnyWorkflow, ...]
+    schedules: tuple[perennial.Schedule, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,12 +93,12 @@ class DefinitionMutation:
     expected: DefinitionExpectation
 
 
-def with_extra(pal: Palette, extra: Extra) -> horsies.Definitions:
+def with_extra(pal: Palette, extra: Extra) -> perennial.Definitions:
     """The definitions of `pal` and the extra definitions."""
-    return horsies.Definitions(
+    return perennial.Definitions(
         tasks=(*pal.definitions._tasks, *extra.tasks),
         workflows=(*pal.definitions._workflows, *extra.workflows),
-        schedules=horsies.ScheduleSet('invalid', (*code_schedules_of(pal.definitions), *extra.schedules)),
+        schedules=perennial.ScheduleSet('invalid', (*code_schedules_of(pal.definitions), *extra.schedules)),
     )
 
 
@@ -114,18 +114,18 @@ class KeyedInput:
     tenant: str
 
 
-class InvErrorA(horsies.Error, code='INV_ERR_A'):
+class InvErrorA(perennial.Error, code='INV_ERR_A'):
     detail: str
 
 
-class InvErrorB(horsies.Error, code='INV_ERR_B'):
+class InvErrorB(perennial.Error, code='INV_ERR_B'):
     detail: str
 
 
-def make_task(name: str, retry: Retry, run_limit: horsies.KeyedRunLimit | None = None) -> horsies.Task[int, int, InvErrorA]:
+def make_task(name: str, retry: Retry, run_limit: perennial.KeyedRunLimit | None = None) -> perennial.Task[int, int, InvErrorA]:
     """A queued task that returns its input and declares `InvErrorA`."""
 
-    @horsies.task(
+    @perennial.task(
         name, execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=retry, run_limit=run_limit
     )
     async def task(attempt: AsyncAttempt, value: int) -> TaskResult[int, InvErrorA]:
@@ -139,10 +139,10 @@ type WorkflowBody = Callable[[AsyncWorkflowContext, int], Awaitable[WorkflowResu
 """The body of every durable function that a definition mutation adds: an `int` in, an `int` result."""
 
 
-def make_workflow(name: str, body: WorkflowBody, version: int = 1, **options) -> horsies.AnyWorkflow:
+def make_workflow(name: str, body: WorkflowBody, version: int = 1, **options) -> perennial.AnyWorkflow:
     """A durable function on the shared seats with the usual deadline; `options` replace the defaults."""
     options.setdefault('deadline', WORKFLOW_DEADLINE)
-    return horsies.durable_function(name, version=version, execution=Execution.SHARED, **options)(body)
+    return perennial.durable_function(name, version=version, execution=Execution.SHARED, **options)(body)
 
 
 async def plain_body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
@@ -150,7 +150,7 @@ async def plain_body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[in
     return Ok(value)
 
 
-def retry_on(*codes: type[horsies.Error] | BuiltInCode) -> Retry:
+def retry_on(*codes: type[perennial.Error] | BuiltInCode) -> Retry:
     return Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=codes)
 
 
@@ -158,7 +158,7 @@ def one_task(name: str, retry: Retry) -> Extra:
     return Extra(tasks=(make_task(name, retry),), workflows=())
 
 
-def one_workflow(workflow: horsies.AnyWorkflow, *tasks: horsies.AnyTask) -> Extra:
+def one_workflow(workflow: perennial.AnyWorkflow, *tasks: perennial.AnyTask) -> Extra:
     return Extra(tasks=tasks, workflows=(workflow,))
 
 
@@ -232,7 +232,7 @@ def workflow_with_a_wait_limit_and_no_deadline() -> Extra:
 def workflow_listed_under_two_forms() -> Extra:
     task = make_task('inv_task', Retry.none())
 
-    @horsies.graph(
+    @perennial.graph(
         'inv_flow', version=2, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), other_targets=(task,)
     )
     def as_graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
@@ -371,8 +371,8 @@ def body_runs_an_inline_step_of_a_limited_task() -> Extra:
 # --- End hooks and run limits --------------------------------------------------------------------------------------------
 
 
-def hook_task(name: str) -> horsies.AnyTask:
-    @horsies.task(name, execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
+def hook_task(name: str) -> perennial.AnyTask:
+    @perennial.task(name, execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
     async def hook(attempt: AsyncAttempt, ended: RunEndHookInput[int, int, object]) -> TaskResult[None]:
         _ = (attempt, ended)
         return Ok(None)
@@ -391,7 +391,7 @@ def end_hook_target_not_listed() -> Extra:
 
 
 def end_hook_input_of_another_type() -> Extra:
-    @horsies.task('inv_hook', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
+    @perennial.task('inv_hook', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
     async def hook(attempt: AsyncAttempt, value: int) -> TaskResult[None]:
         _ = (attempt, value)
         return Ok(None)
@@ -400,7 +400,7 @@ def end_hook_input_of_another_type() -> Extra:
 
 
 def end_hook_target_is_a_database_step() -> Extra:
-    @horsies.database_step_task('inv_step', timeout=TASK_TIMEOUT, retry=Retry.none())
+    @perennial.database_step_task('inv_step', timeout=TASK_TIMEOUT, retry=Retry.none())
     async def step(tx: AsyncCallerTransaction, ended: RunEndHookInput[int, int, object]) -> DatabaseStepResult[None]:
         _ = (tx, ended)
         return Ok(None)
@@ -412,7 +412,7 @@ def end_hook_target_is_a_database_step() -> Extra:
 def one_limit_with_two_scopes() -> Extra:
     shared = RunLimit('inv_limit', initial_max_open=2, when_full=WhenFull.WAIT)
 
-    @horsies.task(
+    @perennial.task(
         'inv_keyed',
         execution=Execution.SHARED,
         timeout=TASK_TIMEOUT,
@@ -431,7 +431,7 @@ def end_hook_target_with_a_limit_of_a_shared_name() -> Extra:
     name, one `RUN_LIMIT_NAME_REPEATED` (the hook target's binding is per creating run, not keyed by an input field)."""
     shared = RunLimit('inv_limit', initial_max_open=2, when_full=WhenFull.WAIT)
 
-    @horsies.task(
+    @perennial.task(
         'inv_keyed',
         execution=Execution.SHARED,
         timeout=TASK_TIMEOUT,
@@ -442,7 +442,7 @@ def end_hook_target_with_a_limit_of_a_shared_name() -> Extra:
         _ = attempt
         return Ok(1)
 
-    @horsies.task(
+    @perennial.task(
         'inv_hook', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none(), run_limit=shared.per_creating_run()
     )
     async def hook(attempt: AsyncAttempt, ended: RunEndHookInput[int, int, object]) -> TaskResult[None]:
@@ -458,7 +458,7 @@ def end_hook_target_with_a_keyed_limit() -> Extra:
     may not be keyed."""
     keyed_limit = RunLimit('inv_hook_limit', initial_max_open=2, when_full=WhenFull.WAIT)
 
-    @horsies.task(
+    @perennial.task(
         'inv_hook',
         execution=Execution.SHARED,
         timeout=TASK_TIMEOUT,
@@ -474,10 +474,10 @@ def end_hook_target_with_a_keyed_limit() -> Extra:
 
 
 def task_on_a_queue_with_an_empty_name() -> Extra:
-    @horsies.task(
+    @perennial.task(
         'inv_task',
         execution=Execution.SHARED,
-        queue=horsies.Queue('', priority=1),
+        queue=perennial.Queue('', priority=1),
         cancel_grace=timedelta(seconds=1),
         timeout=TASK_TIMEOUT,
         retry=Retry.none(),
@@ -493,10 +493,10 @@ def task_on_a_queue_with_an_empty_name() -> Extra:
 
 
 def error_code_with_a_space() -> Extra:
-    class Spaced(horsies.Error, code='inv code'):
+    class Spaced(perennial.Error, code='inv code'):
         detail: str
 
-    @horsies.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
+    @perennial.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
     async def task(attempt: AsyncAttempt, value: int) -> TaskResult[int, Spaced]:
         _ = attempt
         return Ok(value)
@@ -505,10 +505,10 @@ def error_code_with_a_space() -> Extra:
 
 
 def error_code_of_a_built_in_code() -> Extra:
-    class Reserved(horsies.Error, code='TASK_TIMEOUT'):
+    class Reserved(perennial.Error, code='TASK_TIMEOUT'):
         detail: str
 
-    @horsies.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
+    @perennial.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
     async def task(attempt: AsyncAttempt, value: int) -> TaskResult[int, Reserved]:
         _ = attempt
         return Ok(value)
@@ -518,10 +518,10 @@ def error_code_of_a_built_in_code() -> Extra:
 
 def final_declared_error() -> Extra:
     @final
-    class Closed(horsies.Error, code='INV_CLOSED'):
+    class Closed(perennial.Error, code='INV_CLOSED'):
         detail: str
 
-    @horsies.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
+    @perennial.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
     async def task(attempt: AsyncAttempt, value: int) -> TaskResult[int, Closed]:
         _ = attempt
         return Ok(value)
@@ -530,10 +530,10 @@ def final_declared_error() -> Extra:
 
 
 def error_with_a_field_named_code() -> Extra:
-    class Numbered(horsies.Error, code='INV_NUMBERED'):
+    class Numbered(perennial.Error, code='INV_NUMBERED'):
         code: int  # type: ignore[misc]  # SAFETY: the mutation is this data field with the name of the fact that tells the code
 
-    @horsies.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
+    @perennial.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
     async def task(attempt: AsyncAttempt, value: int) -> TaskResult[int, Numbered]:
         _ = attempt
         return Ok(value)
@@ -545,7 +545,7 @@ def input_type_that_cannot_cross_the_wire() -> Extra:
     class NotWire:
         pass
 
-    @horsies.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
+    @perennial.task('inv_task', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none())
     async def task(attempt: AsyncAttempt, value: NotWire) -> TaskResult[int]:
         _ = (attempt, value)
         return Ok(1)
@@ -554,7 +554,7 @@ def input_type_that_cannot_cross_the_wire() -> Extra:
 
 
 def blocking_shared_task_with_a_cancel_grace() -> Extra:
-    @horsies.task(
+    @perennial.task(
         'inv_task', execution=Execution.SHARED, cancel_grace=timedelta(seconds=1), timeout=TASK_TIMEOUT, retry=Retry.none()
     )
     def task(attempt: Attempt, value: int) -> TaskResult[int]:
@@ -565,7 +565,7 @@ def blocking_shared_task_with_a_cancel_grace() -> Extra:
 
 
 def signal_of_one_name_listed_twice() -> Extra:
-    @horsies.signal('inv.signal', buffer_limit=2)
+    @perennial.signal('inv.signal', buffer_limit=2)
     @dataclass(frozen=True)
     class Note(Signal):
         count: int
@@ -574,12 +574,12 @@ def signal_of_one_name_listed_twice() -> Extra:
 
 
 def signals_of_one_name_with_two_buffer_limits() -> Extra:
-    @horsies.signal('inv.signal', buffer_limit=2)
+    @perennial.signal('inv.signal', buffer_limit=2)
     @dataclass(frozen=True)
     class Small(Signal):
         count: int
 
-    @horsies.signal('inv.signal', buffer_limit=3)
+    @perennial.signal('inv.signal', buffer_limit=3)
     @dataclass(frozen=True)
     class Large(Signal):
         count: int
@@ -588,12 +588,12 @@ def signals_of_one_name_with_two_buffer_limits() -> Extra:
 
 
 def signals_of_one_name_with_two_match_key_rules() -> Extra:
-    @horsies.signal('inv.signal', buffer_limit=2)
+    @perennial.signal('inv.signal', buffer_limit=2)
     @dataclass(frozen=True)
     class Plain(Signal):
         count: int
 
-    @horsies.signal('inv.signal', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
+    @perennial.signal('inv.signal', buffer_limit=2, match_key=perennial.MatchKey.REQUIRED)
     @dataclass(frozen=True)
     class Keyed(Signal):
         count: int
@@ -602,7 +602,7 @@ def signals_of_one_name_with_two_match_key_rules() -> Extra:
 
 
 def signal_of_the_reserved_end_request_name() -> Extra:
-    @horsies.signal('horsies.end_request', buffer_limit=2)
+    @perennial.signal('perennial.end_request', buffer_limit=2)
     @dataclass(frozen=True)
     class Reserved(Signal):
         count: int
@@ -620,14 +620,14 @@ def published_value_named_twice() -> Extra:
 
 
 def graph_waits_for_a_signal_it_does_not_declare() -> Extra:
-    @horsies.signal('inv.signal', buffer_limit=2)
+    @perennial.signal('inv.signal', buffer_limit=2)
     @dataclass(frozen=True)
     class Note(Signal):
         count: int
 
     task = make_task('inv_task', Retry.none())
 
-    @horsies.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         wait = g.signal_wait('w', Note, until=timedelta(minutes=1))
         node = g.task('n', task, value, waits_for=AllOf(wait))
@@ -636,16 +636,16 @@ def graph_waits_for_a_signal_it_does_not_declare() -> Extra:
     return Extra(tasks=(task,), workflows=(graph,))
 
 
-def graph_waits_with_a_match_key(rule: horsies.MatchKey, match_key: str | None) -> Extra:
+def graph_waits_with_a_match_key(rule: perennial.MatchKey, match_key: str | None) -> Extra:
     """A graph whose signal wait gives `match_key` for a signal that declares `rule`."""
     task = make_task('inv_task', Retry.none())
 
-    @horsies.signal('inv_note', buffer_limit=1, match_key=rule)
+    @perennial.signal('inv_note', buffer_limit=1, match_key=rule)
     @dataclass(frozen=True)
     class Note(Signal):
         text: str
 
-    @horsies.graph(
+    @perennial.graph(
         'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), signals=(Note,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
@@ -657,17 +657,17 @@ def graph_waits_with_a_match_key(rule: horsies.MatchKey, match_key: str | None) 
 
 
 def graph_waits_without_its_match_key() -> Extra:
-    return graph_waits_with_a_match_key(horsies.MatchKey.REQUIRED, None)
+    return graph_waits_with_a_match_key(perennial.MatchKey.REQUIRED, None)
 
 
 def graph_waits_with_a_match_key_that_the_signal_does_not_take() -> Extra:
-    return graph_waits_with_a_match_key(horsies.MatchKey.NOT_TAKEN, 'k')
+    return graph_waits_with_a_match_key(perennial.MatchKey.NOT_TAKEN, 'k')
 
 
 def graph_names_an_unlisted_task() -> Extra:
     unlisted = make_task('inv_unlisted', Retry.none())
 
-    @horsies.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('n', unlisted, value)
         return g.end(output=node, completes_when=AllOf(node))
@@ -679,7 +679,7 @@ def graph_picks_a_task_outside_its_candidates() -> Extra:
     task = make_task('inv_task', Retry.none())
     other = make_task('inv_other', Retry.none())
 
-    @horsies.graph(
+    @perennial.graph(
         'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), other_targets=(task,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
@@ -693,7 +693,7 @@ def graph_picks_a_task_outside_its_candidates() -> Extra:
 def graph_picks_a_task_beside_its_other_targets() -> Extra:
     task = make_task('inv_task', Retry.none())
 
-    @horsies.graph(
+    @perennial.graph(
         'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,), other_targets=(task,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
@@ -708,7 +708,7 @@ def graph_publishes_a_value_it_does_not_declare() -> Extra:
     task = make_task('inv_task', Retry.none())
     published = PublishedValue('inv_value', int)
 
-    @horsies.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('n', task, value, publish_as=published)
         return g.end(output=node, completes_when=AllOf(node))
@@ -719,7 +719,7 @@ def graph_publishes_a_value_it_does_not_declare() -> Extra:
 def graph_sleeps_longer_than_its_deadline() -> Extra:
     task = make_task('inv_task', Retry.none())
 
-    @horsies.graph(
+    @perennial.graph(
         'inv_graph', version=1, execution=Execution.SHARED, deadline=timedelta(minutes=1), check_inputs=(1,), other_targets=(task,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
@@ -731,7 +731,7 @@ def graph_sleeps_longer_than_its_deadline() -> Extra:
 
 
 def graph_that_starts_itself_without_waiting() -> Extra:
-    @horsies.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         again = g.child('again', graph, value)
         return g.end(output=again, completes_when=AllOf(again))
@@ -742,7 +742,7 @@ def graph_that_starts_itself_without_waiting() -> Extra:
 def graph_reads_a_value_in_a_condition() -> Extra:
     task = make_task('inv_task', Retry.none())
 
-    @horsies.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('n', task, value)
         if node.value():
@@ -755,7 +755,7 @@ def graph_reads_a_value_in_a_condition() -> Extra:
 def graph_reads_the_clock() -> Extra:
     task = make_task('inv_task', Retry.none())
 
-    @horsies.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         _ = time.time()
         node = g.task('n', task, value)
@@ -768,13 +768,13 @@ def graph_waits_for_a_node_of_another_builder() -> Extra:
     task = make_task('inv_task', Retry.none())
     donated: list[object] = []
 
-    @horsies.graph('inv_donor', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_donor', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
     def donor(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('n', task, value)
         donated.append(node)
         return g.end(output=node, completes_when=AllOf(node))
 
-    @horsies.graph('inv_thief', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_thief', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
     def thief(g: GraphBuilder, value: int) -> GraphEnd[int]:
         node = g.task('m', task, value, waits_for=AllOf(donated[0]))  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         return g.end(output=node, completes_when=AllOf(node))
@@ -785,7 +785,7 @@ def graph_waits_for_a_node_of_another_builder() -> Extra:
 # --- Schedules, inline steps, check inputs, findings ---------------------------------------------------------------------
 
 
-def make_schedule(name: str, target: horsies.AnyTask, value: object) -> Schedule:  # SAFETY: the target and the value of the schedule are of any type on purpose: the check must refuse a schedule whose input does not fit its target
+def make_schedule(name: str, target: perennial.AnyTask, value: object) -> Schedule:  # SAFETY: the target and the value of the schedule are of any type on purpose: the check must refuse a schedule whose input does not fit its target
     return Schedule(  # pyright: ignore[reportCallIssue]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         name,
         target=target,  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
@@ -802,7 +802,7 @@ def schedule_name_listed_twice() -> Extra:
 
 
 def schedule_of_a_database_step() -> Extra:
-    @horsies.database_step_task('inv_step', timeout=TASK_TIMEOUT, retry=Retry.none())
+    @perennial.database_step_task('inv_step', timeout=TASK_TIMEOUT, retry=Retry.none())
     async def step(tx: AsyncCallerTransaction, value: int) -> DatabaseStepResult[None]:
         _ = (tx, value)
         return Ok(None)
@@ -816,7 +816,7 @@ def schedule_input_of_another_type() -> Extra:
 
 
 def inline_step_of_an_isolated_task() -> Extra:
-    @horsies.task(
+    @perennial.task(
         'inv_isolated', execution=Execution.ISOLATED, cancel_grace=timedelta(seconds=1), timeout=TASK_TIMEOUT, retry=Retry.none()
     )
     async def isolated(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
@@ -833,7 +833,7 @@ def inline_step_of_an_isolated_task() -> Extra:
 def inline_step_of_a_task_that_publishes() -> Extra:
     published = PublishedValue('inv_value', int)
 
-    @horsies.task('inv_publisher', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none(), published=(published,))
+    @perennial.task('inv_publisher', execution=Execution.SHARED, timeout=TASK_TIMEOUT, retry=Retry.none(), published=(published,))
     async def publisher(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
@@ -851,7 +851,7 @@ def graph_check_input_that_does_not_encode() -> Extra:
 
     task = make_task('inv_task', Retry.none())
 
-    @horsies.graph(  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
+    @perennial.graph(  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
         'inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1, NotJson()), other_targets=(task,)
     )
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:  # pyright: ignore[reportArgumentType]  # SAFETY: the definition is invalid on purpose: the test gives it to the check, which must refuse it
@@ -876,10 +876,10 @@ def body_picks_a_task_beside_its_other_targets() -> Extra:
 
     async def body(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
         picked = task
-        horsies.ignore(await ctx.run_step(picked, value))
+        perennial.ignore(await ctx.run_step(picked, value))
         return Ok(value)
 
-    flow = horsies.durable_function(
+    flow = perennial.durable_function(
         'inv_flow', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, other_targets=(task,)
     )(body)
     return Extra((task,), (flow,))
@@ -901,10 +901,10 @@ def body_gives_its_context_to_code_that_is_not_read() -> Extra:
 
 
 def body_leaves_a_stop_request_unread() -> Extra:
-    @horsies.task(
-        'inv_task', execution=Execution.ISOLATED, timeout=TASK_TIMEOUT, on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY
+    @perennial.task(
+        'inv_task', execution=Execution.ISOLATED, timeout=TASK_TIMEOUT, on_stop_request=perennial.OnStopRequest.LEAVE_TO_BODY
     )
-    def task(attempt: horsies.Attempt, value: int) -> TaskResult[int]:
+    def task(attempt: perennial.Attempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
 
@@ -914,7 +914,7 @@ def body_leaves_a_stop_request_unread() -> Extra:
 def graph_cleans_up_behind_a_node_that_must_complete() -> Extra:
     task = make_task('inv_task', Retry.none())
 
-    @horsies.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
+    @perennial.graph('inv_graph', version=1, execution=Execution.SHARED, deadline=WORKFLOW_DEADLINE, check_inputs=(1,))
     def graph(g: GraphBuilder, value: int) -> GraphEnd[int]:
         work = g.task('work', task, value)
         cleanup = g.task('cleanup', task, value, waits_for=AllOf(work.ended()))

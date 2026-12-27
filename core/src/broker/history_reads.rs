@@ -4,16 +4,16 @@
 //!
 //! Critical query-plan invariant:
 //! - Every by-id query against a partitioned task fact leaf table
-//!   (`horsies_task_runs_<leaf>`, `horsies_task_run_ends_<leaf>`,
-//!   `horsies_task_run_superseded_attempts_<leaf>`,
-//!   `horsies_attempt_drain_releases_<leaf>`) names BOTH primary-key
+//!   (`perennial_task_runs_<leaf>`, `perennial_task_run_ends_<leaf>`,
+//!   `perennial_task_run_superseded_attempts_<leaf>`,
+//!   `perennial_attempt_drain_releases_<leaf>`) names BOTH primary-key
 //!   columns (`(id, retention_class_id)` or `(task_run_id, retention_class_id)`)
 //!   so `plan_cache_mode = force_generic_plan` always picks an index scan on an
 //!   unanalyzed leaf and never falls back to a sequential scan.
 //! - Multi-table by-id reads execute inside one `REPEATABLE READ` snapshot with
 //!   savepoint-guarded leaf probes so missing leaves (`42P01`) never abort the
 //!   outer snapshot across multiple candidate retention classes.
-//! - On miss, `horsies_partition_ranges` is queried in a fresh post-probe
+//! - On miss, `perennial_partition_ranges` is queried in a fresh post-probe
 //!   snapshot so any concurrent purge (`purged_at IS NOT NULL`) or drop
 //!   (`state IN (3, 4, 5)` / `42P01`) monotonically produces
 //!   [`TaskAbsenceReason::RunDroppedByRetention`].
@@ -86,8 +86,8 @@ pub(crate) static PROBE_ATTEMPT_QUEUE_BY_ID: TypedStatement = TypedStatement::ne
          q.due_at, q.arrives_at, q.parked_at, q.claimed_at, q.begun_at, q.lease_until, \
          q.stop_requested_at, q.stop_cause, q.worker_id, q.claim_generation, \
          q.limit_wait_seq, q.run_limit_id, q.deadline, tn.name AS task_name \
-     FROM horsies.horsies_attempt_queue q \
-     JOIN horsies.horsies_task_names tn ON tn.task_name_id = q.task_name_id \
+     FROM perennial.perennial_attempt_queue q \
+     JOIN perennial.perennial_task_names tn ON tn.task_name_id = q.task_name_id \
      WHERE q.task_run_id = $1",
     &[ParameterType::Uuid],
 );
@@ -95,7 +95,7 @@ pub(crate) static PROBE_ATTEMPT_QUEUE_BY_ID: TypedStatement = TypedStatement::ne
 static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "history_reads_load_family_classes",
     "SELECT retention_class_id, kind, leaf_days \
-     FROM horsies.horsies_retention_classes \
+     FROM perennial.perennial_retention_classes \
      WHERE family = $1 \
        AND ($2::smallint IS NULL OR retention_class_id = $2) \
      ORDER BY retention_class_id ASC",
@@ -108,7 +108,7 @@ static PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
         "SELECT ",
         range_absence_columns!(),
         " \
-     FROM horsies.horsies_retention_classes rc JOIN ",
+     FROM perennial.perennial_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "$3"),
         " \
      WHERE rc.family = $1 \
@@ -138,15 +138,15 @@ static LIST_TASK_RUNS_ALL: TypedStatement = TypedStatement::new(
          q.state AS live_state, \
          e.outcome AS end_outcome, \
          e.ended_at AS ended_at \
-     FROM horsies.horsies_task_runs t \
-     JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-     LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
-     LEFT JOIN horsies.horsies_task_run_ends e \
+     FROM perennial.perennial_task_runs t \
+     JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
+     LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = t.id \
+     LEFT JOIN perennial.perennial_task_run_ends e \
        ON e.task_run_id = t.id \
       AND e.retention_class_id = t.retention_class_id \
-     LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = t.route_id \
-     LEFT JOIN horsies.horsies_queues qu ON qu.queue_id = cr.queue_id \
-     LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+     LEFT JOIN perennial.perennial_claim_routes cr ON cr.route_id = t.route_id \
+     LEFT JOIN perennial.perennial_queues qu ON qu.queue_id = cr.queue_id \
+     LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
      WHERE ($1::text IS NULL OR tn.name = $1) \
        AND ($2::smallint IS NULL OR t.retention_class_id = $2) \
        AND ($3::smallint IS NULL OR t.origin = $3) \
@@ -168,7 +168,7 @@ static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
     "WITH bounded_live AS ( \
          SELECT q.task_run_id, q.retention_class_id, q.state AS live_state, \
                 q.attempt, q.worker_id, q.claimed_at, q.begun_at \
-         FROM horsies.horsies_attempt_queue q \
+         FROM perennial.perennial_attempt_queue q \
          WHERE ($2::smallint IS NULL OR q.retention_class_id = $2) \
            AND ($3::smallint IS NULL OR q.origin = $3) \
            AND ($4::uuid IS NULL OR (q.task_run_id, q.retention_class_id) < ($4, $5)) \
@@ -186,12 +186,12 @@ static LIST_TASK_RUNS_LIVE_ONLY: TypedStatement = TypedStatement::new(
          NULL::smallint AS end_outcome, \
          NULL::timestamptz AS ended_at \
      FROM bounded_live bl \
-     JOIN horsies.horsies_task_runs t \
+     JOIN perennial.perennial_task_runs t \
        ON t.id = bl.task_run_id \
       AND t.retention_class_id = bl.retention_class_id \
-     JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-     LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = t.route_id \
-     LEFT JOIN horsies.horsies_queues qu ON qu.queue_id = cr.queue_id \
+     JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
+     LEFT JOIN perennial.perennial_claim_routes cr ON cr.route_id = t.route_id \
+     LEFT JOIN perennial.perennial_queues qu ON qu.queue_id = cr.queue_id \
      WHERE ($1::text IS NULL OR tn.name = $1) \
      ORDER BY t.id DESC, t.retention_class_id DESC \
      LIMIT $6",
@@ -215,7 +215,7 @@ static LIST_RECENT_TASK_RUNS: TypedStatement = TypedStatement::new(
          SELECT t.id, t.retention_class_id, t.task_name_id, t.route_id, t.invocation, \
                 t.origin, t.priority, t.max_attempts, t.sent_at, t.due_at, t.deadline, \
                 t.rerun_of_task_run_id, t.rerun_root_task_run_id \
-           FROM horsies.horsies_task_runs t \
+           FROM perennial.perennial_task_runs t \
           ORDER BY t.id DESC, t.retention_class_id DESC LIMIT $1 \
      ) \
      SELECT \
@@ -231,21 +231,21 @@ static LIST_RECENT_TASK_RUNS: TypedStatement = TypedStatement::new(
          q.state AS live_state, \
          e.outcome AS end_outcome, \
          e.ended_at AS ended_at, \
-         horsies.horsies_now() AS as_of \
+         perennial.perennial_now() AS as_of \
      FROM recent r \
-     JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \
+     JOIN perennial.perennial_task_names tn ON tn.task_name_id = r.task_name_id \
      LEFT JOIN LATERAL ( \
          SELECT x.state, x.attempt, x.worker_id, x.claimed_at, x.begun_at \
-           FROM horsies.horsies_attempt_queue x WHERE x.task_run_id = r.id LIMIT 1) q ON true \
+           FROM perennial.perennial_attempt_queue x WHERE x.task_run_id = r.id LIMIT 1) q ON true \
      LEFT JOIN LATERAL ( \
          SELECT x.outcome, x.final_attempt, x.worker_id, x.claimed_at, x.began_at, x.ended_at, \
                 x.error_code_id \
-           FROM horsies.horsies_task_run_ends x \
+           FROM perennial.perennial_task_run_ends x \
           WHERE x.task_run_id = r.id AND x.retention_class_id = r.retention_class_id \
           LIMIT 1) e ON true \
-     LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = r.route_id \
-     LEFT JOIN horsies.horsies_queues qu ON qu.queue_id = cr.queue_id \
-     LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+     LEFT JOIN perennial.perennial_claim_routes cr ON cr.route_id = r.route_id \
+     LEFT JOIN perennial.perennial_queues qu ON qu.queue_id = cr.queue_id \
+     LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
      ORDER BY r.id DESC, r.retention_class_id DESC",
     &[ParameterType::Int8],
 );
@@ -261,27 +261,27 @@ static PROBE_TASK_KEY_ROW: TypedStatement = TypedStatement::new(
               THEN expires_at \
               ELSE NULL \
          END AS kept_until, \
-         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies.horsies_clock_timestamp() < expires_at)) AS still_active \
-     FROM horsies.horsies_idempotency_keys \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND perennial.perennial_clock_timestamp() < expires_at)) AS still_active \
+     FROM perennial.perennial_idempotency_keys \
      WHERE key_digest = $1",
     &[ParameterType::Uuid],
 );
 
 static SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
     "history_reads_savepoint_leaf",
-    "SAVEPOINT horsies_leaf_probe",
+    "SAVEPOINT perennial_leaf_probe",
 );
 static RELEASE_SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
     "history_reads_release_savepoint_leaf",
-    "RELEASE SAVEPOINT horsies_leaf_probe",
+    "RELEASE SAVEPOINT perennial_leaf_probe",
 );
 static ROLLBACK_SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
     "history_reads_rollback_savepoint_leaf",
-    "ROLLBACK TO SAVEPOINT horsies_leaf_probe",
+    "ROLLBACK TO SAVEPOINT perennial_leaf_probe",
 );
 
 /// Outcome of looking up a task run by its idempotency key in
-/// `horsies_idempotency_keys`.
+/// `perennial_idempotency_keys`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyedTaskRunRead {
     /// Active key row exists (open, within its finite post-end keep window, or
@@ -328,7 +328,7 @@ impl From<ContractBreach> for TaskReadError {
 // Leaf-named SQL builders (always predicate on BOTH primary-key columns)
 // ---------------------------------------------------------------------------
 
-/// Builds the leaf-named by-id query on `horsies_task_runs_<leaf>`.
+/// Builds the leaf-named by-id query on `perennial_task_runs_<leaf>`.
 /// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
 pub(crate) fn build_task_run_by_id_sql(leaf_name: &str) -> String {
     format!(
@@ -344,28 +344,28 @@ pub(crate) fn build_task_run_by_id_sql(leaf_name: &str) -> String {
              t.rerun_of_task_run_id, t.rerun_root_task_run_id, \
              t.request_digest, t.key_digest, t.key_text, t.trace_id, t.trace_carrier, \
              t.sent_at, t.due_at, t.deadline, t.deadline_scope \
-         FROM horsies.{leaf_name} t \
-         JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-         LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = t.route_id \
-         LEFT JOIN horsies.horsies_queues q ON q.queue_id = cr.queue_id \
-         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id \
+         FROM perennial.{leaf_name} t \
+         JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
+         LEFT JOIN perennial.perennial_claim_routes cr ON cr.route_id = t.route_id \
+         LEFT JOIN perennial.perennial_queues q ON q.queue_id = cr.queue_id \
+         LEFT JOIN perennial.perennial_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
 }
 
-/// Builds the leaf-named input read query on `horsies_task_runs_<leaf>`.
+/// Builds the leaf-named input read query on `perennial_task_runs_<leaf>`.
 /// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
 pub(crate) fn build_task_run_input_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT t.id, t.retention_class_id, t.origin, t.workflow_run_id, \
                 t.rerun_root_task_run_id, sn.name AS schedule_name, t.input \
-         FROM horsies.{leaf_name} t \
-         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id \
+         FROM perennial.{leaf_name} t \
+         LEFT JOIN perennial.perennial_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
 }
 
-/// Builds the leaf-named by-id query on `horsies_task_run_ends_<leaf>`.
+/// Builds the leaf-named by-id query on `perennial_task_run_ends_<leaf>`.
 /// Names both PK columns `(task_run_id, retention_class_id)` for generic-plan safety.
 pub(crate) fn build_task_run_end_by_id_sql(leaf_name: &str) -> String {
     format!(
@@ -376,14 +376,14 @@ pub(crate) fn build_task_run_end_by_id_sql(leaf_name: &str) -> String {
              e.claimed_at, e.began_at, e.ended_how, e.exit_kind, e.exit_value, \
              e.error_code_id, ec.code AS error_code, e.error_message, \
              e.result, e.error_data \
-         FROM horsies.{leaf_name} e \
-         LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+         FROM perennial.{leaf_name} e \
+         LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1 AND e.retention_class_id = $2"
     )
 }
 
 /// Builds the leaf-named attempt-history query on
-/// `horsies_task_run_superseded_attempts_<leaf>`.
+/// `perennial_task_run_superseded_attempts_<leaf>`.
 /// Names `(task_run_id, retention_class_id)` matching the primary-key prefix
 /// `(task_run_id, attempt, retention_class_id)` and walks `attempt ASC`.
 pub(crate) fn build_superseded_attempts_by_id_sql(leaf_name: &str) -> String {
@@ -393,8 +393,8 @@ pub(crate) fn build_superseded_attempts_by_id_sql(leaf_name: &str) -> String {
              s.claimed_at, s.began_at, s.ended_at, s.retry_due_at, \
              s.ended_by, s.ended_how, s.exit_kind, s.exit_value, \
              s.error_code_id, ec.code AS error_code, s.error_message, s.error_data \
-         FROM horsies.{leaf_name} s \
-         LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = s.error_code_id \
+         FROM perennial.{leaf_name} s \
+         LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = s.error_code_id \
          WHERE s.task_run_id = $1 AND s.retention_class_id = $2 \
          ORDER BY s.attempt ASC"
     )
@@ -409,7 +409,7 @@ pub(crate) fn build_superseded_attempts_by_id_sql(leaf_name: &str) -> String {
 pub(crate) const MAX_DRAIN_RELEASES_PER_RUN: usize = 32_767;
 
 /// Builds the leaf-named drain-release query on
-/// `horsies_attempt_drain_releases_<leaf>`.
+/// `perennial_attempt_drain_releases_<leaf>`.
 /// Names `(task_run_id, retention_class_id)`, the prefix of
 /// `(task_run_id, retention_class_id, claim_generation)`.
 /// Returns at most `MAX_DRAIN_RELEASES_PER_RUN + 1` rows: the extra row shows
@@ -420,7 +420,7 @@ pub(crate) fn build_drain_releases_by_id_sql(leaf_name: &str) -> String {
         "SELECT \
              d.attempt, d.claims, d.worker_id, d.claim_generation, \
              d.claimed_at, d.began_at, d.released_at \
-         FROM horsies.{leaf_name} d \
+         FROM perennial.{leaf_name} d \
          WHERE d.task_run_id = $1 AND d.retention_class_id = $2 \
          ORDER BY d.attempt ASC, d.released_at ASC \
          LIMIT {limit}"
@@ -588,7 +588,7 @@ pub(crate) async fn tree_root_in(
     let Some(workflow_run_id) = facts.workflow_run_id else {
         return Ok(root_of_task_run(task_run_id, facts, None));
     };
-    let leaf = retention_leaf_name("horsies_workflow_runs", workflow_run_id, class_id, meta)?;
+    let leaf = retention_leaf_name("perennial_workflow_runs", workflow_run_id, class_id, meta)?;
     let sql = workflow_run_root_sql(&leaf);
     match probe_leaf_with_savepoint(
         tx,
@@ -629,7 +629,7 @@ async fn read_task_run_tree_root_in(
     meta: RetentionClassMeta,
     deadline: WorkDeadline,
 ) -> Result<CodecRoot, BrokerError> {
-    let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+    let leaf = retention_leaf_name("perennial_task_runs", task_run_id, class_id, meta)?;
     let sql = task_run_tree_facts_sql(&leaf);
     match probe_leaf_with_savepoint(
         tx,
@@ -660,7 +660,7 @@ fn ended_run(task_run_id: Uuid) -> String {
     format!("task run {task_run_id}, which has an end row,")
 }
 
-/// Post-probe monotonic absence classification against `horsies_partition_ranges`.
+/// Post-probe monotonic absence classification against `perennial_partition_ranges`.
 ///
 /// Must always execute on a fresh snapshot strictly AFTER probing the fact leaf(s)
 /// so any concurrent drop/purge is guaranteed to be visible.
@@ -1163,7 +1163,7 @@ async fn drain_release_rows_in(
     deadline: WorkDeadline,
 ) -> Result<Option<Vec<TaskRunAttemptEntry>>, TaskReadError> {
     let leaf = retention_leaf_name(
-        "horsies_attempt_drain_releases",
+        "perennial_attempt_drain_releases",
         task_run_id,
         class_id,
         meta,
@@ -1224,7 +1224,7 @@ async fn locate_task_run_class_in(
     let mut missing_leaf_classes = HashSet::new();
     let candidates = load_candidate_classes_in(tx, log, family, known_class_id, deadline).await?;
     for (class_id, meta) in candidates {
-        let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+        let leaf = retention_leaf_name("perennial_task_runs", task_run_id, class_id, meta)?;
         let sql = task_run_tree_facts_sql(&leaf);
         match probe_leaf_with_savepoint(
             tx,
@@ -1381,8 +1381,8 @@ fn step_owner_of(
     }
 }
 
-/// Reads the full task run detail (`horsies_task_runs` + live queue entry or
-/// `horsies_task_run_ends`) using leaf-named by-id queries that name both PK
+/// Reads the full task run detail (`perennial_task_runs` + live queue entry or
+/// `perennial_task_run_ends`) using leaf-named by-id queries that name both PK
 /// columns, decoding terminal result / error data via `codec`.
 pub async fn read_task_run_detail(
     pool: &CorePool,
@@ -1491,7 +1491,7 @@ async fn read_stored_task_run_parts_in(
     };
     let task_run_id = location.task_run_id;
     let class_id = location.retention_class_id;
-    let runs_leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+    let runs_leaf = retention_leaf_name("perennial_task_runs", task_run_id, class_id, meta)?;
     let runs_sql = build_task_run_by_id_sql(&runs_leaf);
     let rows = query_unnamed_in(
         tx,
@@ -1639,12 +1639,12 @@ async fn read_stored_non_queued_task_state_in_tx(
 }
 
 /// Builds the leaf-named query of the definition name of a task run on
-/// `horsies_task_runs_<leaf>`. It names both PK columns and selects no value.
+/// `perennial_task_runs_<leaf>`. It names both PK columns and selects no value.
 pub(crate) fn build_task_run_definition_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT tn.name AS task_name \
-         FROM horsies.{leaf_name} t \
-         JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+         FROM perennial.{leaf_name} t \
+         JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
 }
@@ -1699,7 +1699,7 @@ pub async fn read_task_run_definition(
     })
 }
 
-/// Reads a task run's stored input bytes from its `horsies_task_runs_<leaf>`
+/// Reads a task run's stored input bytes from its `perennial_task_runs_<leaf>`
 /// partition, decoding it under the context of its stored input
 /// ([`crate::workflow_engine::stored_input`]: a scheduled task run under its
 /// schedule's synthetic root, any other under its tree's root; a hook task
@@ -1800,11 +1800,11 @@ pub async fn read_task_run_end(
 }
 
 /// Reads the ordered attempt history of a task run. Drain releases of an
-/// attempt come first (`horsies_attempt_drain_releases_<leaf>`, attempt then
+/// attempt come first (`perennial_attempt_drain_releases_<leaf>`, attempt then
 /// release time). Then the superseded rows
-/// (`horsies_task_run_superseded_attempts_<leaf>`, `attempt ASC`), then either
-/// the live attempt (`horsies_attempt_queue`) or the final attempt on
-/// `horsies_task_run_ends_<leaf>`. A missing drain-release leaf is the same
+/// (`perennial_task_run_superseded_attempts_<leaf>`, `attempt ASC`), then either
+/// the live attempt (`perennial_attempt_queue`) or the final attempt on
+/// `perennial_task_run_ends_<leaf>`. A missing drain-release leaf is the same
 /// absence as a missing superseded leaf.
 pub async fn read_task_run_attempts(
     pool: &CorePool,
@@ -1891,7 +1891,7 @@ pub async fn read_task_run_attempts(
 
     let codec_root = codec_root_override.unwrap_or(default_root);
     let sup_leaf = retention_leaf_name(
-        "horsies_task_run_superseded_attempts",
+        "perennial_task_run_superseded_attempts",
         task_run_id,
         class_id,
         meta,
@@ -1938,7 +1938,8 @@ pub async fn read_task_run_attempts(
     if let Some((_, live)) = live_opt {
         attempts.extend(claimed_attempt_entry(&live));
     } else {
-        let ends_leaf = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
+        let ends_leaf =
+            retention_leaf_name("perennial_task_run_ends", task_run_id, class_id, meta)?;
         let ends_sql = build_task_run_end_by_id_sql(&ends_leaf);
         match probe_leaf_with_savepoint(
             &mut tx,
@@ -2102,7 +2103,7 @@ fn claimed_attempt_entry(live: &LiveAttemptFacts) -> Option<TaskRunAttemptEntry>
 /// before any attempt began. Pure.
 ///
 /// Errors: [`RowDecodeError::Shape`] for a final attempt without its claim
-/// count (CHECK `horsies_task_run_ends_attempt_group` holds them together).
+/// count (CHECK `perennial_task_run_ends_attempt_group` holds them together).
 fn final_attempt_entry(
     end: TaskRunEndRecord,
 ) -> Result<Option<TaskRunAttemptEntry>, RowDecodeError> {
@@ -2114,7 +2115,7 @@ fn final_attempt_entry(
             statement: "history_reads_task_run_end_by_id",
             reason: format!(
                 "the end of task run {} names final attempt {final_attempt} and no claim count \
-                 (CHECK horsies_task_run_ends_attempt_group)",
+                 (CHECK perennial_task_run_ends_attempt_group)",
                 end.task_run_id
             ),
         });
@@ -2525,7 +2526,7 @@ pub async fn list_task_runs(
 }
 
 /// Looks up the active task run recorded for `(task_name, key)` directly from
-/// `horsies_idempotency_keys` by its primary key (`key_digest`).
+/// `perennial_idempotency_keys` by its primary key (`key_digest`).
 ///
 /// Returns [`KeyedTaskRunRead::Found`] while the run is open, within its
 /// finite post-end `keep` window, or retained indefinitely (`keep IS NULL`),
@@ -2668,7 +2669,7 @@ mod tests {
 
     async fn seed_error_code(fx: &TaskSendFixture, id: i32, code: &str) {
         sql::query(
-            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+            "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
              VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
         )
         .bind(id)
@@ -2705,13 +2706,13 @@ mod tests {
 
     async fn mark_begun(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
         sql::query_scalar(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), \
-                 begun_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), \
+                 begun_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 \
              RETURNING claim_generation",
@@ -2732,7 +2733,7 @@ mod tests {
 
         // Register a task published value slot.
         sql::query(
-            "INSERT INTO horsies.horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
+            "INSERT INTO perennial.perennial_value_names (value_name_id, owner_kind, task_name_id, name) \
              VALUES (501, 1, $1, 'progress') ON CONFLICT DO NOTHING",
         )
         .bind(fx.ids.task_names["plain_task"])
@@ -2819,7 +2820,7 @@ mod tests {
         )
         .unwrap();
         let (retry_status, next_attempt): (String, Option<i16>) = sql::query_as(
-            "SELECT write_status, next_attempt FROM horsies.horsies_end_task_run( \
+            "SELECT write_status, next_attempt FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, p_outcome => 2::smallint, \
                  p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -2873,7 +2874,7 @@ mod tests {
         )
         .unwrap();
         let end_status: String = sql::query_scalar(
-            "SELECT write_status FROM horsies.horsies_end_task_run( \
+            "SELECT write_status FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, p_outcome => 1::smallint, \
                  p_worker_id => $3, p_claim_generation => $4, p_attempt => 2::smallint, \
@@ -3043,7 +3044,7 @@ mod tests {
         let cfg = PrepareSendConfig::default();
 
         // Unknown UUID inside currently open period range -> RunNotFoundMayStillCommit.
-        let db_now: DateTime<Utc> = sql::query_scalar("SELECT horsies.horsies_now()")
+        let db_now: DateTime<Utc> = sql::query_scalar("SELECT perennial.perennial_now()")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -3071,7 +3072,7 @@ mod tests {
         ] {
             let gen = mark_begun(&fx, id).await;
             let _: String = sql::query_scalar(
-                "SELECT write_status FROM horsies.horsies_end_task_run( \
+                "SELECT write_status FROM perennial.perennial_end_task_run( \
                      p_task_run_id => $1, p_retention_class_id => $2, \
                      p_ended_by => 1::smallint, p_outcome => 1::smallint, \
                      p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -3168,7 +3169,7 @@ mod tests {
 
         // Pinned-leaf purge (`state = 2, purged_at IS NOT NULL`) -> RunDroppedByRetention.
         let lower_id: Uuid = sql::query_scalar(
-            "SELECT lower_id FROM horsies.horsies_partition_ranges \
+            "SELECT lower_id FROM perennial.perennial_partition_ranges \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
         )
         .bind(fx.period_30d_class)
@@ -3178,11 +3179,11 @@ mod tests {
         .unwrap();
         let lower_date = crate::core::history::periods::uuid_utc_date(lower_id).unwrap();
         let runs_leaf =
-            period_leaf_name("horsies_task_runs", fx.period_30d_class, lower_date).unwrap();
+            period_leaf_name("perennial_task_runs", fx.period_30d_class, lower_date).unwrap();
         let ends_leaf =
-            period_leaf_name("horsies_task_run_ends", fx.period_30d_class, lower_date).unwrap();
+            period_leaf_name("perennial_task_run_ends", fx.period_30d_class, lower_date).unwrap();
         sql::query(&format!(
-            "DELETE FROM horsies.{} WHERE task_run_id = $1 AND retention_class_id = $2",
+            "DELETE FROM perennial.{} WHERE task_run_id = $1 AND retention_class_id = $2",
             ends_leaf.as_str()
         ))
         .bind(purged_id)
@@ -3191,7 +3192,7 @@ mod tests {
         .await
         .unwrap();
         sql::query(&format!(
-            "DELETE FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
+            "DELETE FROM perennial.{} WHERE id = $1 AND retention_class_id = $2",
             runs_leaf.as_str()
         ))
         .bind(purged_id)
@@ -3200,8 +3201,8 @@ mod tests {
         .await
         .unwrap();
         sql::query(
-            "UPDATE horsies.horsies_partition_ranges \
-             SET purged_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_partition_ranges \
+             SET purged_at = perennial.perennial_now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
         )
         .bind(fx.period_30d_class)
@@ -3233,7 +3234,7 @@ mod tests {
     async fn explain_under_force_generic_plan_uses_index_scan_with_zero_seqscan_on_unanalyzed_leaves(
     ) {
         let fx = TaskSendFixture::new().await;
-        let db_now: DateTime<Utc> = sql::query_scalar("SELECT horsies.horsies_now()")
+        let db_now: DateTime<Utc> = sql::query_scalar("SELECT perennial.perennial_now()")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -3241,11 +3242,11 @@ mod tests {
         let (lower_date, _) = aligned_range_for_date(db_now.date_naive(), 1);
 
         let runs_leaf =
-            period_leaf_name("horsies_task_runs", fx.period_14d_class, lower_date).unwrap();
+            period_leaf_name("perennial_task_runs", fx.period_14d_class, lower_date).unwrap();
         let ends_leaf =
-            period_leaf_name("horsies_task_run_ends", fx.period_14d_class, lower_date).unwrap();
+            period_leaf_name("perennial_task_run_ends", fx.period_14d_class, lower_date).unwrap();
         let sup_leaf = period_leaf_name(
-            "horsies_task_run_superseded_attempts",
+            "perennial_task_run_superseded_attempts",
             fx.period_14d_class,
             lower_date,
         )
@@ -3325,7 +3326,7 @@ mod tests {
         let id = send_plain(&fx, fx.period_14d_class, b"{}", &config).await;
         let generation = mark_begun(&fx, id).await;
         let status: String = sql::query_scalar(
-            "SELECT write_status FROM horsies.horsies_end_task_run( \
+            "SELECT write_status FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, p_outcome => 2::smallint, \
                  p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -3378,7 +3379,7 @@ mod tests {
         for &id in &created[..2] {
             let gen = mark_begun(&fx, id).await;
             let _: String = sql::query_scalar(
-                "SELECT write_status FROM horsies.horsies_end_task_run( \
+                "SELECT write_status FROM perennial.perennial_end_task_run( \
                      p_task_run_id => $1, p_retention_class_id => $2, \
                      p_ended_by => 1::smallint, p_outcome => 1::smallint, \
                      p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -3888,7 +3889,7 @@ mod tests {
         let _dispatched = h.pump_one_wake_up(None).await;
         let client = crate::test_support::connect(h.db.url()).await;
         let step_task_id: Uuid = sql::query_scalar(
-            "SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1",
+            "SELECT task_run_id FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1",
         )
         .bind(wf_id)
         .fetch_one(&client)

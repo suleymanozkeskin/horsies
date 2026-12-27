@@ -968,7 +968,7 @@ fn the_parent_waits_past_the_end_of_left_work_and_the_marker() {
 /// Set only in the process that
 /// [`an_immediate_child_exit_gives_its_code_while_a_body_thread_is_blocked`]
 /// starts; names the case.
-const CHILD_EXIT_PROBE_ENV: &str = "HORSIES_TEST_CHILD_EXIT_PROBE";
+const CHILD_EXIT_PROBE_ENV: &str = "PERENNIAL_TEST_CHILD_EXIT_PROBE";
 const CHILD_EXIT_PROBE_TEST: &str = "worker::executor::child_host::tests::child_exit_probe";
 /// The longest run of a child exit probe.
 const CHILD_EXIT_PROBE_WAIT: Duration = Duration::from_secs(20);

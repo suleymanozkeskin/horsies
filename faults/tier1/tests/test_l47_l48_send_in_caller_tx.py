@@ -10,7 +10,7 @@ Every driver runs the same steps through one ``CallerTxPort`` and reports each c
 as one ``CallerTxOutcome`` (``faults/tier1/harness/caller_tx.py``): the failed phase (connect,
 ``BEGIN``, the order insert, the send, ``COMMIT``) and the kind of its error. One rule maps the
 outcomes of all six drivers: a lost connection or a driver failure is operational (INCONCLUSIVE),
-a refusal of horsies or a SQL error is a product fact (RED path).
+a refusal of Perennial or a SQL error is a product fact (RED path).
 
 While a faulted transaction is open, the row samples ``pg_stat_activity`` and requires exactly one
 backend of the transaction's application name, ``idle in transaction``, connected from the
@@ -57,11 +57,11 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AlreadyRerun,
     AlreadySent,
-    AsyncHorsies,
+    AsyncPerennial,
     CallNotCommitted,
     CallNotCommittedYet,
     CallNotYetApplied,
@@ -1480,7 +1480,7 @@ def _python_answer_read(kind: CallerTaskKind, answer: object) -> CommandRead:
             return ReadRerunEnqueued(task_id=db_uuid_of(run), source_task_id='', rerun_root_task_id='')
         case KeyConflict():
             return ReadRefused(detail=repr(answer))
-        case NotSent() | NotRerun() | horsies.NotRead():
+        case NotSent() | NotRerun() | perennial.NotRead():
             return ReadRefused(detail=repr(answer))
         case other:
             raise CallerStepError(f'held_answer gave {other!r}')
@@ -1488,10 +1488,10 @@ def _python_answer_read(kind: CallerTaskKind, answer: object) -> CommandRead:
 
 def _task_ref_of(task: Any, task_id: str) -> Any:
     """A typed task ref for a database UUID text."""
-    parsed = horsies.TaskRunId.parse(task_id)
+    parsed = perennial.TaskRunId.parse(task_id)
     if isinstance(parsed, Ok):
         return task.ref(parsed.value)
-    return task.ref(horsies.TaskRunId._from_uuid(UUID(task_id)))  # pyright: ignore[reportPrivateUsage]
+    return task.ref(perennial.TaskRunId._from_uuid(UUID(task_id)))  # pyright: ignore[reportPrivateUsage]
 
 
 def _declared_error_code(error: object) -> str:
@@ -1508,7 +1508,7 @@ class PythonPort:
 
     fault_env: FaultEnv
     driver: PythonDriver
-    caller_app: AsyncHorsies
+    caller_app: AsyncPerennial
     tasks: Mapping[CallerTaskKind, Any]
 
     def _send_of(self, spec: TxSpec) -> PythonSend:
@@ -1526,7 +1526,7 @@ class PythonPort:
                     except _OPERATIONAL_ERRORS as exc:
                         raise
                     match held:
-                        case horsies.SendHeld(call=call):
+                        case perennial.SendHeld(call=call):
                             return call.to_text()
                         case NotSent(reason=reason):
                             return python_send_error(reason)
@@ -1544,7 +1544,7 @@ class PythonPort:
                         key=Once(idem_key, keep=timedelta(days=RERUN_RETENTION_DAYS)),
                     )
                     match held:
-                        case horsies.RerunHeld(call=call):
+                        case perennial.RerunHeld(call=call):
                             return call.to_text()
                         case NotRerun(reason=reason):
                             return python_send_error(reason)
@@ -1596,11 +1596,11 @@ class PythonPort:
         match await instance.app.wait(ref, max_wait=timedelta(milliseconds=RESULT_WAIT_MS)):
             case Completed(value=str() as value):
                 return ResultSucceeded(value=value)
-            case horsies.NotCompleted(reason=reason):
+            case perennial.NotCompleted(reason=reason):
                 return ResultFailed(error_code=_declared_error_code(reason))
-            case horsies.Cancelled() | horsies.DeadlinePassed():
+            case perennial.Cancelled() | perennial.DeadlinePassed():
                 return ResultReadFailed(detail='run ended without result')
-            case horsies.StillOpen() | horsies.NotRead():
+            case perennial.StillOpen() | perennial.NotRead():
                 return ResultReadFailed(detail='wait did not complete')
             case other:
                 return ResultFailed(error_code=_declared_error_code(other))

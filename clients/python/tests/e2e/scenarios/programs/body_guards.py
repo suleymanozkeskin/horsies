@@ -19,9 +19,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Never
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -42,19 +42,19 @@ class GuardDone:
 
 
 async def _run_step_through_alias(
-    ctx_like: horsies.AsyncWorkflowContext, task: horsies.Task[GuardIn, GuardDone, Never], value: GuardIn
-) -> horsies.sets.StepOutcome[GuardDone, Never]:
+    ctx_like: perennial.AsyncWorkflowContext, task: perennial.Task[GuardIn, GuardDone, Never], value: GuardIn
+) -> perennial.sets.StepOutcome[GuardDone, Never]:
     return await ctx_like.run_step(task, value)
 
 
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    concurrent: horsies.DurableFunction[GuardIn, GuardDone, Any]
-    swallow: horsies.DurableFunction[GuardIn, GuardDone, Any]
-    undeclared: horsies.DurableFunction[GuardIn, GuardDone, Any]
-    guard_step: horsies.Task[GuardIn, GuardDone, Any]
+    definitions: perennial.Definitions
+    concurrent: perennial.DurableFunction[GuardIn, GuardDone, Any]
+    swallow: perennial.DurableFunction[GuardIn, GuardDone, Any]
+    undeclared: perennial.DurableFunction[GuardIn, GuardDone, Any]
+    guard_step: perennial.Task[GuardIn, GuardDone, Any]
 
 
 @functools.cache
@@ -62,49 +62,49 @@ def program(mode: Mode) -> Program:
     assert not mode.blocking, 'body guards run on async bodies (isolated and shared_async)'
     execution = mode.execution
 
-    @horsies.task('ver02_guard_step', execution=execution, timeout=BODY_TIMEOUT)
-    async def guard_step(attempt: horsies.AsyncAttempt, value: GuardIn) -> horsies.TaskResult[GuardDone]:
+    @perennial.task('ver02_guard_step', execution=execution, timeout=BODY_TIMEOUT)
+    async def guard_step(attempt: perennial.AsyncAttempt, value: GuardIn) -> perennial.TaskResult[GuardDone]:
         await ledger.record_start_async('guard_step', value.label, facts_of(attempt))
         await ledger.apply_effect_async('guard_step', value.label, facts_of(attempt))
-        return horsies.Ok(GuardDone(label=value.label))
+        return perennial.Ok(GuardDone(label=value.label))
 
-    @horsies.durable_function('ver02_guard_concurrent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def concurrent(ctx: horsies.AsyncWorkflowContext, value: GuardIn) -> horsies.WorkflowResult[GuardDone]:
+    @perennial.durable_function('ver02_guard_concurrent', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def concurrent(ctx: perennial.AsyncWorkflowContext, value: GuardIn) -> perennial.WorkflowResult[GuardDone]:
         gather = asyncio.gather
         await gather(ctx.now(), ctx.new_id())
-        return horsies.Ok(GuardDone(label=value.label))
+        return perennial.Ok(GuardDone(label=value.label))
 
-    @horsies.durable_function('ver02_guard_swallow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def swallow(ctx: horsies.AsyncWorkflowContext, value: GuardIn) -> horsies.WorkflowResult[GuardDone]:
+    @perennial.durable_function('ver02_guard_swallow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def swallow(ctx: perennial.AsyncWorkflowContext, value: GuardIn) -> perennial.WorkflowResult[GuardDone]:
         suppress = contextlib.suppress
         with suppress(BaseException):
             await ctx.sleep(SUSPEND_SLEEP)
-        return horsies.Ok(GuardDone(label=value.label))
+        return perennial.Ok(GuardDone(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'ver02_guard_undeclared', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(concurrent,)
     )
-    async def undeclared(ctx: horsies.AsyncWorkflowContext, value: GuardIn) -> horsies.WorkflowResult[GuardDone]:
+    async def undeclared(ctx: perennial.AsyncWorkflowContext, value: GuardIn) -> perennial.WorkflowResult[GuardDone]:
         ctx_alias = ctx
         match await _run_step_through_alias(ctx_alias, guard_step, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(tasks=(guard_step,), workflows=(concurrent, swallow, undeclared))
+    definitions = perennial.Definitions(tasks=(guard_step,), workflows=(concurrent, swallow, undeclared))
     return Program(
         mode=mode, definitions=definitions, concurrent=concurrent, swallow=swallow, undeclared=undeclared,
         guard_step=guard_step,
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'body-guards-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':
             return _app(mode)

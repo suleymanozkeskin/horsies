@@ -90,17 +90,17 @@ static SWEEP_WORKER_STATES: TypedStatement = TypedStatement::new(
     "sweep_worker_states",
     concat!(
         "WITH settings AS ( \
-             SELECT worker_snapshot_days FROM horsies.horsies_cluster_settings LIMIT 1 \
+             SELECT worker_snapshot_days FROM perennial.perennial_cluster_settings LIMIT 1 \
          ), \
          victim AS ( \
              SELECT ws.worker_id, ws.snapshot_at \
-             FROM horsies.horsies_worker_states ws, settings s \
-             WHERE ws.snapshot_at < horsies.horsies_now() - ",
+             FROM perennial.perennial_worker_states ws, settings s \
+             WHERE ws.snapshot_at < perennial.perennial_now() - ",
         sql_days!("s.worker_snapshot_days"),
         " ORDER BY ws.snapshot_at ASC \
              LIMIT $1 \
          ) \
-         DELETE FROM horsies.horsies_worker_states ws \
+         DELETE FROM perennial.perennial_worker_states ws \
          USING victim v \
          WHERE ws.worker_id = v.worker_id AND ws.snapshot_at = v.snapshot_at",
     ),
@@ -111,17 +111,17 @@ static SWEEP_CHILD_PROCESS_INCIDENTS: TypedStatement = TypedStatement::new(
     "sweep_child_process_incidents",
     concat!(
         "WITH settings AS ( \
-             SELECT incident_record_days FROM horsies.horsies_cluster_settings LIMIT 1 \
+             SELECT incident_record_days FROM perennial.perennial_cluster_settings LIMIT 1 \
          ), \
          victim AS ( \
              SELECT i.incident_id \
-             FROM horsies.horsies_child_process_incidents i, settings s \
-             WHERE i.at < horsies.horsies_now() - ",
+             FROM perennial.perennial_child_process_incidents i, settings s \
+             WHERE i.at < perennial.perennial_now() - ",
         sql_days!("s.incident_record_days"),
         " ORDER BY i.at ASC \
              LIMIT $1 \
          ) \
-         DELETE FROM horsies.horsies_child_process_incidents i \
+         DELETE FROM perennial.perennial_child_process_incidents i \
          USING victim v \
          WHERE i.incident_id = v.incident_id",
     ),
@@ -132,31 +132,31 @@ static SWEEP_CALLER_COMMANDS: TypedStatement = TypedStatement::new(
     "sweep_caller_commands",
     concat!(
         "WITH settings AS ( \
-             SELECT horsies.horsies_now() - ",
+             SELECT perennial.perennial_now() - ",
         sql_days!("request_record_days"),
         " AS cutoff \
-             FROM horsies.horsies_cluster_settings \
+             FROM perennial.perennial_cluster_settings \
              LIMIT 1 \
          ), \
          victim AS ( \
              SELECT c.command_id \
-             FROM horsies.horsies_caller_commands c, settings s \
+             FROM perennial.perennial_caller_commands c, settings s \
              WHERE c.applied_at IS NOT NULL AND c.applied_at < s.cutoff \
              ORDER BY c.applied_at ASC \
              LIMIT $1 \
          ), \
          deleted AS ( \
-             DELETE FROM horsies.horsies_caller_commands c \
+             DELETE FROM perennial.perennial_caller_commands c \
              USING victim v \
              WHERE c.command_id = v.command_id \
              RETURNING c.command_id \
          ), \
          marked AS ( \
-             INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below) \
+             INSERT INTO perennial.perennial_sweep_marks (record_kind, deleted_below) \
              SELECT 1::smallint, s.cutoff \
              FROM settings s \
              ON CONFLICT (record_kind) DO UPDATE \
-             SET deleted_below = greatest(horsies_sweep_marks.deleted_below, EXCLUDED.deleted_below) \
+             SET deleted_below = greatest(perennial_sweep_marks.deleted_below, EXCLUDED.deleted_below) \
              RETURNING deleted_below \
          ) \
          SELECT (SELECT count(*)::bigint FROM deleted) AS deleted_count, \
@@ -169,31 +169,31 @@ static SWEEP_OPERATOR_COMMANDS: TypedStatement = TypedStatement::new(
     "sweep_operator_commands",
     concat!(
         "WITH settings AS ( \
-             SELECT horsies.horsies_now() - ",
+             SELECT perennial.perennial_now() - ",
         sql_days!("request_record_days"),
         " AS cutoff \
-             FROM horsies.horsies_cluster_settings \
+             FROM perennial.perennial_cluster_settings \
              LIMIT 1 \
          ), \
          victim AS ( \
              SELECT o.command_id \
-             FROM horsies.horsies_operator_commands o, settings s \
+             FROM perennial.perennial_operator_commands o, settings s \
              WHERE o.applied_at < s.cutoff \
              ORDER BY o.applied_at ASC \
              LIMIT $1 \
          ), \
          deleted AS ( \
-             DELETE FROM horsies.horsies_operator_commands o \
+             DELETE FROM perennial.perennial_operator_commands o \
              USING victim v \
              WHERE o.command_id = v.command_id \
              RETURNING o.command_id \
          ), \
          marked AS ( \
-             INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below) \
+             INSERT INTO perennial.perennial_sweep_marks (record_kind, deleted_below) \
              SELECT 2::smallint, s.cutoff \
              FROM settings s \
              ON CONFLICT (record_kind) DO UPDATE \
-             SET deleted_below = greatest(horsies_sweep_marks.deleted_below, EXCLUDED.deleted_below) \
+             SET deleted_below = greatest(perennial_sweep_marks.deleted_below, EXCLUDED.deleted_below) \
              RETURNING deleted_below \
          ) \
          SELECT (SELECT count(*)::bigint FROM deleted) AS deleted_count, \
@@ -207,13 +207,13 @@ static SWEEP_SCHEDULE_FIRE_REFUSALS: TypedStatement = TypedStatement::new(
     concat!(
         "WITH victim AS ( \
              SELECT r.schedule_name_id, r.fire_time \
-             FROM horsies.horsies_schedule_fire_refusals r \
-             WHERE r.refused_at < horsies.horsies_now() - ",
+             FROM perennial.perennial_schedule_fire_refusals r \
+             WHERE r.refused_at < perennial.perennial_now() - ",
         sql_days!("30"),
         " ORDER BY r.refused_at ASC \
              LIMIT $1 \
          ) \
-         DELETE FROM horsies.horsies_schedule_fire_refusals r \
+         DELETE FROM perennial.perennial_schedule_fire_refusals r \
          USING victim v \
          WHERE r.schedule_name_id = v.schedule_name_id AND r.fire_time = v.fire_time",
     ),
@@ -230,21 +230,21 @@ static SWEEP_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     "sweep_expired_idempotency_keys",
     concat!(
         "WITH settings AS ( \
-             SELECT horsies.horsies_now() - ",
+             SELECT perennial.perennial_now() - ",
         sql_days!("request_record_days"),
         " AS cutoff \
-             FROM horsies.horsies_cluster_settings \
+             FROM perennial.perennial_cluster_settings \
              LIMIT 1 \
          ), \
          victim AS ( \
              SELECT k.key_digest \
-             FROM horsies.horsies_idempotency_keys k \
+             FROM perennial.perennial_idempotency_keys k \
              WHERE k.expires_at IS NOT NULL AND k.expires_at < (SELECT s.cutoff FROM settings s) \
              ORDER BY k.expires_at ASC \
              LIMIT $1 \
              FOR UPDATE SKIP LOCKED \
          ) \
-         DELETE FROM horsies.horsies_idempotency_keys k \
+         DELETE FROM perennial.perennial_idempotency_keys k \
          USING victim v \
          WHERE k.key_digest = v.key_digest",
     ),
@@ -268,9 +268,9 @@ const BEGUN: i16 = 3;
 
 /// Concrete [`DeadWorkerEntryReleaser`] that settles begun (`state = 3`) and
 /// stop-requested (`state = 5`) attempts belonging to a dead worker through
-/// the unified 64-item [`end_task_run_batch`] (`horsies_end_task_run`).
+/// the unified 64-item [`end_task_run_batch`] (`perennial_end_task_run`).
 ///
-/// - `state = 5` entries end with `retry = false`; `horsies_end_task_run`
+/// - `state = 5` entries end with `retry = false`; `perennial_end_task_run`
 ///   applies the state-5 cancel override using `stop_cause` and returns held
 ///   permits and run-limit places.
 /// - `state = 3` entries inspect the task run's `max_attempts` and stored
@@ -329,7 +329,7 @@ async fn read_lost_task_runs(
     for entry in entries {
         if let Some(&meta) = class_meta.get(&entry.retention_class_id) {
             let leaf = retention_leaf_name(
-                "horsies_task_runs",
+                "perennial_task_runs",
                 entry.task_run_id,
                 entry.retention_class_id,
                 meta,
@@ -345,8 +345,8 @@ async fn read_lost_task_runs(
     for ((retention_class_id, leaf_name), ids) in by_leaf {
         let sql = format!(
             "SELECT t.id, t.max_attempts, o.options AS options_encoded, t.step_seq, t.trace_id \
-             FROM horsies.{leaf_name} t \
-             JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+             FROM perennial.{leaf_name} t \
+             JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
              WHERE t.id = ANY($1::uuid[]) \
                AND t.retention_class_id = $2"
         );
@@ -456,7 +456,7 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                         ContractBreach::does_not_decode(attempt, cause)
                     })?;
 
-                    // State 5 (StopRequested) never retries; horsies_end_task_run overrides
+                    // State 5 (StopRequested) never retries; perennial_end_task_run overrides
                     // to Cancelled using stop_cause.
                     let retry = if entry.state == BEGUN {
                         compute_recovery_retry(entry.attempt, lost_runs.get(&entry.task_run_id))
@@ -692,7 +692,7 @@ pub struct ReaperPassOptions {
     pub run_idle_key_sweep: bool,
     pub idle_key_sweep_batch: i32,
     pub run_partition_maintenance: bool,
-    /// The bounded relay of the held commands of the horsies database. Off in
+    /// The bounded relay of the held commands of the Perennial database. Off in
     /// the recovery turns of a served worker, whose held commands have their
     /// own relay loop ([`Self::of_a_served_worker`]). The outbox of each
     /// separate app database has its own relay, woken as its relay wake says
@@ -1274,7 +1274,7 @@ async fn run_relay_step(
     let result = relay_held_commands(context.main_pool, inputs, limits, walk).await;
     let settled = run.settle(result);
     if let Some(report) = settled.done() {
-        log_relay_failures(RelaySource::HorsiesDatabase, report);
+        log_relay_failures(RelaySource::PerennialDatabase, report);
     }
     run.report.relay = settled;
 }
@@ -1339,7 +1339,7 @@ async fn run_closing_steps(
 ///    worker's pass apart from another's (each DDL unit tries its own lock)
 /// 8. Operational table retention sweeps ([`sweep_operational_tables`]) and the
 ///    sweep of the graph shapes that no workflow run names
-/// 9. One bounded relay pass over the held caller commands of the horsies
+/// 9. One bounded relay pass over the held caller commands of the Perennial
 ///    database ([`relay_held_commands`]) when enabled; it goes on where the
 ///    pass before it ended. A served worker turns it off here and relays them
 ///    in its own loop
@@ -1480,7 +1480,7 @@ mod dead_worker_releaser_tests {
             (6102_i32, BuiltInCode::AttemptLostWithWorker.as_str()),
         ] {
             sql::query(
-                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+                "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
                  VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
             )
             .bind(id)
@@ -1492,11 +1492,11 @@ mod dead_worker_releaser_tests {
 
         // Register a peer worker that will stall and die.
         let dead_worker_id: i32 = sql::query_scalar(
-            "INSERT INTO horsies.horsies_workers ( \
+            "INSERT INTO perennial.perennial_workers ( \
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
                  schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
-                 nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7777, \
+                 nextval('perennial.perennial_worker_id'), perennial.perennial_now(), perennial.perennial_now(), 1, 7777, \
                  'dead-host', 'dead-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
         )
@@ -1507,7 +1507,7 @@ mod dead_worker_releaser_tests {
         // Insert a retryable options row admitting ATTEMPT_LOST_WITH_WORKER.
         let retry_opts_json = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[2000000],"backoff_strategy":"exponential","jitter_percent":0,"max_delay_micros":60000000,"retry_for":["ATTEMPT_LOST_WITH_WORKER"]}}"#;
         let retry_options_id: i32 = sql::query_scalar(
-            "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
+            "INSERT INTO perennial.perennial_task_options (options_id, options_digest, options) \
              VALUES (9101, md5($1)::uuid, $2) RETURNING options_id",
         )
         .bind(retry_opts_json)
@@ -1550,7 +1550,7 @@ mod dead_worker_releaser_tests {
 
         // Point id_begun_retry at retry_options_id so recovery retries it.
         sql::query(
-            "UPDATE horsies.horsies_task_runs SET options_id = $1 \
+            "UPDATE perennial.perennial_task_runs SET options_id = $1 \
              WHERE id = $2 AND retention_class_id = $3",
         )
         .bind(retry_options_id)
@@ -1562,10 +1562,10 @@ mod dead_worker_releaser_tests {
 
         // Assign all 4 entries to dead_worker_id in states 2, 3, 3, 5.
         sql::query(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 2, worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), lease_until = horsies.horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), lease_until = perennial.perennial_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1",
         )
@@ -1577,11 +1577,11 @@ mod dead_worker_releaser_tests {
 
         for id in [id_begun_term, id_begun_retry] {
             sql::query(
-                "UPDATE horsies.horsies_attempt_queue \
+                "UPDATE perennial.perennial_attempt_queue \
                  SET state = 3, worker_id = $2, \
-                     claim_generation = nextval('horsies.horsies_claim_generation'), \
-                     claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-                     lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+                     claim_generation = nextval('perennial.perennial_claim_generation'), \
+                     claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+                     lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
                  WHERE task_run_id = $1",
             )
             .bind(id)
@@ -1592,12 +1592,12 @@ mod dead_worker_releaser_tests {
         }
 
         sql::query(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 5, stop_cause = 3, worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-                 stop_requested_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+                 stop_requested_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1",
         )
         .bind(id_cancelling)
@@ -1658,7 +1658,7 @@ mod dead_worker_releaser_tests {
         assert_eq!(p2.reaped.expect_done().total_claimed_attempts_released(), 1);
         assert_eq!(p2.reaped.expect_done().total_begun_attempts_handled(), 0);
         let still_begun: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_attempt_queue \
+            "SELECT count(*) FROM perennial.perennial_attempt_queue \
              WHERE worker_id = $1 AND attempt = 1 AND state IN (3, 5)",
         )
         .bind(dead_worker_id)
@@ -1695,7 +1695,7 @@ mod dead_worker_releaser_tests {
 
         // 1. State-2 claimed returned to state = 1, worker_id = NULL.
         let (s_claimed, w_claimed): (i16, Option<i32>) = sql::query_as(
-            "SELECT state, worker_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, worker_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(id_claimed)
         .fetch_one(&fx.pool)
@@ -1706,8 +1706,8 @@ mod dead_worker_releaser_tests {
         // 2. State-3 terminal ended as Failed(Recovery, WorkerLost, ATTEMPT_LOST_WITH_WORKER).
         let (out_t, by_t, how_t, code_t): (i16, i16, i16, String) = sql::query_as(
             "SELECT e.outcome, e.ended_by, e.ended_how, c.code \
-             FROM horsies.horsies_task_run_ends e \
-             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             FROM perennial.perennial_task_run_ends e \
+             JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         )
         .bind(id_begun_term)
@@ -1722,7 +1722,7 @@ mod dead_worker_releaser_tests {
 
         // 3. State-3 retryable moved to attempt 2 (state = 1, worker_id = NULL) + superseded attempt 1.
         let (s_retry, att_retry, w_retry): (i16, i16, Option<i32>) = sql::query_as(
-            "SELECT state, attempt, worker_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, attempt, worker_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(id_begun_retry)
         .fetch_one(&fx.pool)
@@ -1733,8 +1733,8 @@ mod dead_worker_releaser_tests {
         // 4. State-5 cancelling ended as Cancelled(TaskRunCancel, TASK_CANCELLED) with zero retry.
         let (out_c, by_c, code_c): (i16, i16, String) = sql::query_as(
             "SELECT e.outcome, e.ended_by, c.code \
-             FROM horsies.horsies_task_run_ends e \
-             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             FROM perennial.perennial_task_run_ends e \
+             JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         )
         .bind(id_cancelling)
@@ -1765,12 +1765,13 @@ mod dead_worker_releaser_tests {
         );
 
         // 5. Dead worker has reaped_at stamped!
-        let reaped_at: Option<DateTime<Utc>> =
-            sql::query_scalar("SELECT reaped_at FROM horsies.horsies_workers WHERE worker_id = $1")
-                .bind(dead_worker_id)
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
+        let reaped_at: Option<DateTime<Utc>> = sql::query_scalar(
+            "SELECT reaped_at FROM perennial.perennial_workers WHERE worker_id = $1",
+        )
+        .bind(dead_worker_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
         assert!(reaped_at.is_some());
     }
 
@@ -1881,7 +1882,7 @@ mod dead_worker_releaser_tests {
         let route_id: i32 = db
             .client()
             .query_one(
-                "SELECT route_id FROM horsies.horsies_claim_routes \
+                "SELECT route_id FROM perennial.perennial_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 2",
                 &[&vid],
             )
@@ -1955,8 +1956,8 @@ mod dead_worker_releaser_tests {
         let free_before: i64 = db
             .client()
             .query_one(
-                "SELECT sum(s.free) FROM horsies.horsies_queue_permit_stripes s \
-                 JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+                "SELECT sum(s.free) FROM perennial.perennial_queue_permit_stripes s \
+                 JOIN perennial.perennial_queue_permit_pools p ON p.pool_id = s.pool_id \
                  WHERE p.kind = 1 AND p.queue_id = $1",
                 &[&qid],
             )
@@ -2040,8 +2041,8 @@ mod dead_worker_releaser_tests {
         let free_after: i64 = db
             .client()
             .query_one(
-                "SELECT sum(s.free) FROM horsies.horsies_queue_permit_stripes s \
-                 JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+                "SELECT sum(s.free) FROM perennial.perennial_queue_permit_stripes s \
+                 JOIN perennial.perennial_queue_permit_pools p ON p.pool_id = s.pool_id \
                  WHERE p.kind = 1 AND p.queue_id = $1",
                 &[&qid],
             )
@@ -2053,7 +2054,7 @@ mod dead_worker_releaser_tests {
         let facts_10: i64 = db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups \
+                "SELECT count(*) FROM perennial.perennial_workflow_run_wake_ups \
                  WHERE workflow_run_id = ANY($1) AND ended_how = 10",
                 &[&run_ids],
             )
@@ -2165,7 +2166,7 @@ mod dead_worker_releaser_tests {
         let after = turn(Instant::now()).await;
         assert_eq!(*after.idle_keys_swept.expect_done(), 1);
         let keys: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_run_limit_places WHERE run_limit_id = $1",
+            "SELECT count(*) FROM perennial.perennial_run_limit_places WHERE run_limit_id = $1",
         )
         .bind(fx.ids.run_limits["wait_reuse"])
         .fetch_one(&fx.pool)
@@ -2176,7 +2177,7 @@ mod dead_worker_releaser_tests {
 
     async fn seed_stalled_worker_with_begun_attempt(fx: &TaskSendFixture) -> (i32, Uuid) {
         sql::query(
-            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+            "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
              VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
         )
         .bind(6199_i32)
@@ -2186,11 +2187,11 @@ mod dead_worker_releaser_tests {
         .expect("seed error code");
 
         let worker_id: i32 = sql::query_scalar(
-            "INSERT INTO horsies.horsies_workers ( \
+            "INSERT INTO perennial.perennial_workers ( \
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
                  schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
-                 nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7788, \
+                 nextval('perennial.perennial_worker_id'), perennial.perennial_now(), perennial.perennial_now(), 1, 7788, \
                  'stalled-host', 'stalled-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
         )
@@ -2217,11 +2218,11 @@ mod dead_worker_releaser_tests {
         };
 
         sql::query(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1",
         )
         .bind(task_run_id)
@@ -2338,7 +2339,7 @@ mod dead_worker_releaser_tests {
         assert_eq!(paused.entered_ending_by_deadline, 0);
 
         let live: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(task_run_id)
         .fetch_one(&fx.pool)

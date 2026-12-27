@@ -4,13 +4,13 @@
 
 use std::time::Duration;
 
-use horsies::{AttemptEnd, AttemptFacts, Task};
-use horsies_test_worker::harness::{Must, Suite, succeeded};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::basic::{Simple, SimpleInput};
+use perennial::{AttemptEnd, AttemptFacts, Task};
+use perennial_test_worker::harness::{Must, Suite, succeeded};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::basic::{Simple, SimpleInput};
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(15);
 const TASKS: i64 = 3;
 

@@ -21,7 +21,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::core::config::retention::EnqueueRetention;
-use crate::core::error::{HorsiesError, HorsiesErrorCode};
+use crate::core::error::{EngineErrorCode, PerennialError};
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
 
 const MICROS_PER_SECOND: u64 = 1_000_000;
@@ -66,20 +66,20 @@ pub enum KeyHorizonInvalid {
 impl KeyHorizonInvalid {
     /// The startup error of the refusal of a horizon declared at `level`
     /// (code `KEY_HORIZON_INVALID`). Pure.
-    pub(crate) fn to_horsies_error(self, level: &str) -> HorsiesError {
-        HorsiesError::new(format!("{level}: {self}"))
-            .with_code(HorsiesErrorCode::KeyHorizonInvalid)
+    pub(crate) fn to_perennial_error(self, level: &str) -> PerennialError {
+        PerennialError::new(format!("{level}: {self}"))
+            .with_code(EngineErrorCode::KeyHorizonInvalid)
             .with_help(format!(
                 "declare a key horizon from 1 microsecond to {KEY_HORIZON_MAX_DAYS} days"
             ))
     }
 }
 
-impl From<KeyHorizonInvalid> for HorsiesError {
+impl From<KeyHorizonInvalid> for PerennialError {
     /// The startup error of a refused horizon (code `KEY_HORIZON_INVALID`),
     /// so a constructor's refusal can end an app build with `?`.
     fn from(refused: KeyHorizonInvalid) -> Self {
-        refused.to_horsies_error("idempotency key horizon")
+        refused.to_perennial_error("idempotency key horizon")
     }
 }
 
@@ -202,7 +202,7 @@ impl<'de> Deserialize<'de> for KeyHorizon {
         Self::from_micros(micros).map_err(|refused| {
             serde::de::Error::custom(format!(
                 "KEY_HORIZON_INVALID ({}): {refused}",
-                HorsiesErrorCode::KeyHorizonInvalid
+                EngineErrorCode::KeyHorizonInvalid
             ))
         })
     }
@@ -333,9 +333,9 @@ pub struct KeyHorizonAboveRetention {
 impl KeyHorizonAboveRetention {
     /// The startup error of the refusal of a horizon declared at `source`
     /// (code `KEY_HORIZON_ABOVE_RETENTION`). Pure.
-    pub(crate) fn to_horsies_error(&self, source: KeyHorizonSource) -> HorsiesError {
-        HorsiesError::new(self.to_string())
-            .with_code(HorsiesErrorCode::KeyHorizonAboveRetention)
+    pub(crate) fn to_perennial_error(&self, source: KeyHorizonSource) -> PerennialError {
+        PerennialError::new(self.to_string())
+            .with_code(EngineErrorCode::KeyHorizonAboveRetention)
             .with_note(format!(
                 "the horizon is declared at the {} level",
                 source.as_str()
@@ -676,8 +676,8 @@ mod tests {
                 retention: period(7),
             }
         );
-        let error = refused.to_horsies_error(KeyHorizonSource::Task);
-        assert_eq!(error.code, Some(HorsiesErrorCode::KeyHorizonAboveRetention));
+        let error = refused.to_perennial_error(KeyHorizonSource::Task);
+        assert_eq!(error.code, Some(EngineErrorCode::KeyHorizonAboveRetention));
         assert_eq!(error.notes, ["the horizon is declared at the task level"]);
         assert!(refused.to_string().contains("standard_7d (7 d)"));
         assert!(check_key_horizon("receipt", days(8), period(7)).is_err());
@@ -695,8 +695,8 @@ mod tests {
     #[test]
     fn an_invalid_horizon_names_its_code() {
         let error =
-            KeyHorizonInvalid::NotPositive.to_horsies_error("AppConfig.idempotency_key_horizon");
-        assert_eq!(error.code, Some(HorsiesErrorCode::KeyHorizonInvalid));
+            KeyHorizonInvalid::NotPositive.to_perennial_error("AppConfig.idempotency_key_horizon");
+        assert_eq!(error.code, Some(EngineErrorCode::KeyHorizonInvalid));
         assert!(error
             .message
             .starts_with("AppConfig.idempotency_key_horizon: "));

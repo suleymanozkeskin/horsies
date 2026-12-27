@@ -7,7 +7,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
@@ -37,14 +37,14 @@ def locator_for(entry: Entry, mode: Mode) -> str:
     return f'tests.e2e.scenarios.programs.worker_lifecycle:{app_name}_{mode.value}'
 
 
-def check_first_attempt_lost(attempt: horsies.AttemptFacts, *, code: horsies.BuiltInCode, worker: horsies.WorkerId, subject: str) -> None:
+def check_first_attempt_lost(attempt: perennial.AttemptFacts, *, code: perennial.BuiltInCode, worker: perennial.WorkerId, subject: str) -> None:
     """crash_traceable: the first attempt ended with `code` on the worker that was killed or drained."""
     # guarantee: L2
-    assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: {attempt}'
+    assert isinstance(attempt, perennial.AttemptEnded), f'{subject}: {attempt}'
     # guarantee: L11
     assert attempt.worker == worker, f'{subject}: lost on {attempt.worker}, the worker is {worker}'
     # guarantee: L12
-    assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), f'{subject}: {attempt}'
+    assert isinstance(attempt.end, perennial.AttemptEndedByEngine), f'{subject}: {attempt}'
     # guarantee: RR4
     assert attempt.end.code is code, f'{subject}: {attempt.end.code}, expected {code}'
 
@@ -71,7 +71,7 @@ async def test_wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_dra
 
                 started = await when_range_open(lambda key=key: app.start(prog.run, worker_lifecycle.RunIn(key=key)))
                 # guarantee: RR5
-                assert isinstance(started, horsies.Started), started
+                assert isinstance(started, perennial.Started), started
                 root = started.run
                 await wait_body_starts(scenario.url, 'hold', key, 1)
                 hold_run = await task_step_run(app, root, 1, prog.hold)
@@ -88,19 +88,19 @@ async def test_wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_dra
                     # guarantee: RR5
                     assert running == [], f'{key}: children of the killed worker ran beside the retry: {running}'
                     assert first.leaked_children() == [], f'{key}: a child survived the kill'
-                    first_attempt_code = horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
+                    first_attempt_code = perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
                 else:
                     exit_code = first.terminate()
                     assert exit_code == 0, f'{key}: worker exit code {exit_code}: {first.log_tail()}'
                     assert first.leaked_children() == [], f'{key}: a child survived the stop'
-                    first_attempt_code = horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN
+                    first_attempt_code = perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN
                     second = scenario.workers.start(locator, name=f'{key}-w2', entry=entry)
                     new_id = await live_worker_id(app, second.pid)
 
                 ledger.open_gate(scenario.url, worker_lifecycle.hold_gate(key))
                 end = await wait_for_end(app, root, bound=RECOVERY_BOUND)
-                assert end == horsies.Completed(worker_lifecycle.Done(key=key)), (key, end)
-                await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+                assert end == perennial.Completed(worker_lifecycle.Done(key=key)), (key, end)
+                await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
                 outcomes.append((root, end))
 
                 # crash_traceable: the held step lost attempt 1 on the killed/drained worker, then completed on the next.
@@ -108,8 +108,8 @@ async def test_wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_dra
                 assert len(hold_facts) == 2, (key, hold_facts)
                 check_first_attempt_lost(hold_facts[0], code=first_attempt_code, worker=old_id, subject=f'{key} hold')
                 second_attempt = hold_facts[1]
-                assert isinstance(second_attempt, horsies.AttemptEnded), (key, second_attempt)
-                assert isinstance(second_attempt.end, horsies.AttemptCompleted), (key, second_attempt)
+                assert isinstance(second_attempt, perennial.AttemptEnded), (key, second_attempt)
+                assert isinstance(second_attempt.end, perennial.AttemptCompleted), (key, second_attempt)
                 assert second_attempt.worker == new_id, (key, second_attempt, new_id)
                 if children is not None:
                     gone_by = children.all_gone_by()
@@ -124,8 +124,8 @@ async def test_wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_dra
                 step_runs[('step', key)] = step_run
                 step_facts = await inv.attempts(app, step_run)
                 assert len(step_facts) == 1, (key, step_facts)
-                assert isinstance(step_facts[0], horsies.AttemptEnded), (key, step_facts[0])
-                assert isinstance(step_facts[0].end, horsies.AttemptCompleted), (key, step_facts[0])
+                assert isinstance(step_facts[0], perennial.AttemptEnded), (key, step_facts[0])
+                assert isinstance(step_facts[0].end, perennial.AttemptCompleted), (key, step_facts[0])
                 assert step_facts[0].worker == new_id, (key, step_facts[0], new_id)
 
                 exit_code = second.terminate()

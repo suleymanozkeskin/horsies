@@ -1,4 +1,4 @@
-"""Writes horsies/_context_calls.py: the attempt, the output writer and the workflow context, async and blocking.
+"""Writes perennial/_context_calls.py: the attempt, the output writer and the workflow context, async and blocking.
 
 Usage: python tools/gen_context_calls.py <stub directory> <package directory>
 Exit 0: the file is written. Exit 2: a member of a stub has no body in tools/context_bodies.py.
@@ -40,7 +40,7 @@ def to_blocking(text: str) -> str:
     text = text.replace(_SHIELDED_WRITE, 'self._write_in_turn(chunk)\n')
     text = text.replace('async with self._turn:', 'with self._turn:').replace('asyncio.Lock', 'threading.Lock')
     text = text.replace('async def ', 'def ')
-    text = text.replace('from horsies._app import', 'from horsies._blocking import')
+    text = text.replace('from perennial._app import', 'from perennial._blocking import')
     for old, new in ASYNC_TO_BLOCKING_NAMES.items():
         text = re.sub(rf'\b{old}\b', new, text)
     return text
@@ -55,12 +55,12 @@ def blocking_tables() -> tuple[dict[tuple[str, str], str], dict[str, str]]:
 
 
 def _stub_import_modules(tree: ast.Module, own_module: str) -> dict[str, str]:
-    """Name -> module of the package that gives it (`horsies._outcomes`), for the names of a stub."""
+    """Name -> module of the package that gives it (`perennial._outcomes`), for the names of a stub."""
     names: dict[str, str] = {}
     for node in tree.body:
         if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module is not None:
             for alias in node.names:
-                names[alias.asname or alias.name] = f'horsies.{node.module}'
+                names[alias.asname or alias.name] = f'perennial.{node.module}'
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module is not None:
             for alias in node.names:
                 names[alias.asname or alias.name] = node.module
@@ -129,7 +129,7 @@ def main(argv: list[str]) -> int:
     except gen.MissingBody as missing:
         print(f'gen_context_calls: no blocking body for {missing}', file=sys.stderr)
         return 2
-    imports = _generated_imports(async_tree, blocking_tree, 'horsies._context', 'horsies._blocking')
+    imports = _generated_imports(async_tree, blocking_tree, 'perennial._context', 'perennial._blocking')
     (package / '_context_calls.py').write_text(
         context_bodies.PRELUDE + '\n' + imports + '\n\n\n' + context_bodies.POSTLUDE + '\n\n\n' + async_text + '\n\n' + blocking_text
     )

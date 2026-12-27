@@ -4,23 +4,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
-use horsies::{
-    Client, CommandOutcome, Fire, FireRefusalCode, HorsiesError, LimitKey, LimitRole, Origin,
-    PageRequest, Reason, ReasonCode, RunFilter, RunId, RunSummary, StartOutcome, WaitAnswer,
+use perennial::{
+    Client, CommandOutcome, Fire, FireRefusalCode, LimitKey, LimitRole, Origin, PageRequest,
+    PerennialError, Reason, ReasonCode, RunFilter, RunId, RunSummary, StartOutcome, WaitAnswer,
     WorkflowRef, WorkflowRunId, sets::StartReason,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::invariants;
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::back_office::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::invariants;
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::back_office::{
     self as program, Done, EVERY, QUOTA_HOLD_GATE, QUOTA_LIMIT_NAME, QuotaIn, SYNC_CATCH_UP,
 };
-use horsies_e2e::sch_helpers::{
+use perennial_e2e::sch_helpers::{
     FiredFire, canonical_key, check_catch_up, database_time, datetime_key, fires_of, history_of,
     pass_database_time, wait_fires,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const FIRES_BEFORE_DOWNTIME: usize = 3;
@@ -53,7 +53,7 @@ async fn check_scheduled_targets<W>(
 ) where
     W: WorkflowRef,
     W::Output: serde::Serialize + Debug,
-    W::Error: HorsiesError + Debug,
+    W::Error: PerennialError + Debug,
     W::EndReason: Reason,
 {
     for fire in fires {
@@ -353,8 +353,8 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
                 .ops()
                 .list_runs(
                     RunFilter::open_workflow_runs().states(&[
-                        horsies::OpenWorkflowRunState::Active,
-                        horsies::OpenWorkflowRunState::Ending,
+                        perennial::OpenWorkflowRunState::Active,
+                        perennial::OpenWorkflowRunState::Ending,
                     ]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
@@ -367,9 +367,9 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
                 .ops()
                 .list_runs(
                     RunFilter::open_task_runs().states(&[
-                        horsies::TaskRunOpenCode::Claimed,
-                        horsies::TaskRunOpenCode::Running,
-                        horsies::TaskRunOpenCode::Cancelling,
+                        perennial::TaskRunOpenCode::Claimed,
+                        perennial::TaskRunOpenCode::Running,
+                        perennial::TaskRunOpenCode::Cancelling,
                     ]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
@@ -378,7 +378,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
             let waiting = app
                 .ops()
                 .list_runs(
-                    RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Waiting]),
+                    RunFilter::open_task_runs().states(&[perennial::TaskRunOpenCode::Waiting]),
                     PageRequest::first(invariants::PAGE_SIZE),
                 )
                 .await

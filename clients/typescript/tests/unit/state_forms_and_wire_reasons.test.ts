@@ -1,15 +1,15 @@
 // The text forms of the state unions, `isWireReason` and the reply-loss calls of the test runtime.
-// Needs the addon for the id text forms: set HORSIES_NATIVE_ADDON_PATH.
+// Needs the addon for the id text forms: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/wire_common.ts";
-import { isWireReason, refusalFromRecord } from "../../horsies/src/engine/results.ts";
-import type { Quarantine } from "../../horsies/src/index.ts";
-import { taskRunStatus, workflowRunStatus } from "../../horsies/src/engine/wire_convert.ts";
+import type { RefusalRecord, WireJsonObject } from "../../perennial/src/_catalog/wire_common.ts";
+import { isWireReason, refusalFromRecord } from "../../perennial/src/engine/results.ts";
+import type { Quarantine } from "../../perennial/src/index.ts";
+import { taskRunStatus, workflowRunStatus } from "../../perennial/src/engine/wire_convert.ts";
 import { refusalRecordOf } from "../support/refusal_records.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 const SAMPLE_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
 

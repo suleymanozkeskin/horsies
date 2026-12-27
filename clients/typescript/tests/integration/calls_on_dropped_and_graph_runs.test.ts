@@ -29,8 +29,8 @@ import {
   implement,
   ok,
   ignore,
-} from "horsies";
-import type { ChangeToken, WorkflowRunRef } from "horsies";
+} from "perennial-engine";
+import type { ChangeToken, WorkflowRunRef } from "perennial-engine";
 
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";

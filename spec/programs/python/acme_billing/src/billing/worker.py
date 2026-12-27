@@ -4,8 +4,8 @@ import asyncio
 import os
 import sys
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     DeployCode,
     DeployError,
     Err,
@@ -28,7 +28,7 @@ EXIT_TRY_AGAIN_LATER = 75
 async def main() -> int:
     created = create_worker_app(os.environ["DATABASE_URL"])
     if not isinstance(created, Ok):
-        print(f"invalid horsies config of the worker app: {created.error.problems}", file=sys.stderr)
+        print(f"invalid Perennial config of the worker app: {created.error.problems}", file=sys.stderr)
         return EXIT_FAILED
 
     async with created.value as app:
@@ -52,7 +52,7 @@ async def main() -> int:
                 return EXIT_FAILED
 
 
-async def serve(app: AsyncHorsies) -> int:
+async def serve(app: AsyncPerennial) -> int:
     """Serves until the worker stops, and gives the deploy tool an exit code for the end."""
     match await app.serve():
         case Ok(stopped):

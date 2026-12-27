@@ -11,7 +11,7 @@ import { Client, Pool } from "pg";
 import {
   Definitions,
   Duration,
-  HorsiesDefect,
+  PerennialDefect,
   Queue,
   TestRuntime,
   defineTask,
@@ -20,7 +20,7 @@ import {
   ok,
   type CallerConnection,
   ignore,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -56,12 +56,12 @@ async function countOf(pg: Client, table: string): Promise<number> {
   return Number((await pg.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0]?.n);
 }
 
-/** Whether the statement is one of horsies and not one of the test or a transaction command. */
+/** Whether the statement is one of Perennial and not one of the test or a transaction command. */
 function isStatementOfACall(text: string): boolean {
-  return text.includes("horsies.");
+  return text.includes("perennial.");
 }
 
-/** A connection that runs each statement of a horsies call after a pause, and records every text in order. */
+/** A connection that runs each statement of a Perennial call after a pause, and records every text in order. */
 function slowCalls(inner: Client, seen: string[]): CallerConnection {
   return {
     async query(text: string, params?: readonly unknown[]): Promise<unknown> {
@@ -97,7 +97,7 @@ describe("a call that the body of a caller transaction left running", () => {
       await delay(500);
 
       assert.equal(await countOf(pg, "app_orders"), 0);
-      assert.equal(await countOf(pg, "horsies.horsies_task_runs"), 0);
+      assert.equal(await countOf(pg, "perennial.perennial_task_runs"), 0);
       assert.equal(seen.at(-1), "ROLLBACK");
     });
   });
@@ -115,7 +115,7 @@ describe("a call that the body of a caller transaction left running", () => {
       assert.equal(ended.kind, "COMMITTED");
       assert.equal(seen.at(-1), "COMMIT");
       ignore(assertKind(await assertKind(ended, "COMMITTED").value.sent, "SENT_ON_COMMIT"));
-      assert.equal(await countOf(pg, "horsies.horsies_task_runs"), 1);
+      assert.equal(await countOf(pg, "perennial.perennial_task_runs"), 1);
     });
   });
 
@@ -162,7 +162,7 @@ describe("a pool as the connection of a transaction", () => {
         ran = true;
       });
 
-      await assert.rejects(call, (error: unknown) => error instanceof HorsiesDefect && error.message.includes("the connection is a pool"));
+      await assert.rejects(call, (error: unknown) => error instanceof PerennialDefect && error.message.includes("the connection is a pool"));
       assert.equal(ran, false);
       await pool.end();
     });
@@ -201,7 +201,7 @@ describe("a COMMIT with no answer of the server", () => {
 
         assert.equal(maybe.reason.code, "OUTCOME_UNKNOWABLE");
         assert.deepEqual(maybe.reason.runIds.map((id) => id.toText()), [maybe.value.run.id.toText()]);
-        assert.equal(await countOf(pg, "horsies.horsies_task_runs"), 1);
+        assert.equal(await countOf(pg, "perennial.perennial_task_runs"), 1);
       });
     });
   }

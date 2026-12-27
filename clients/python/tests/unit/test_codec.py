@@ -13,10 +13,10 @@ from typing import Annotated, Any, cast, Generic, Literal, Never, NewType, NotRe
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
-from horsies import (
+import perennial.sets
+from perennial import (
     AsyncAttempt,
     Completed,
     NotCompleted,
@@ -34,7 +34,7 @@ from horsies import (
     GraphBuilder,
     GraphEnd,
     GraphRunRef,
-    HorsiesDefect,
+    PerennialDefect,
     InvalidCallCode,
     NodeSkipped,
     Ok,
@@ -54,10 +54,10 @@ from horsies import (
     WorkflowRunId,
     DurableRunRef,
 )
-from horsies.sets import NodeOutcome
-from horsies.core import codec as codec_module
-from horsies.core.client_checks.union_forms import shared_json_forms
-from horsies.core.codec import (
+from perennial.sets import NodeOutcome
+from perennial.core import codec as codec_module
+from perennial.core.client_checks.union_forms import shared_json_forms
+from perennial.core.codec import (
     MAX_STORED_JSON_DEPTH,
     encode_failed_outcome_error_data,
     cancelled_end,
@@ -81,8 +81,8 @@ from horsies.core.codec import (
     to_json_native,
     unwrap_type,
 )
-from horsies.core.graph_mistake import GraphBuildMistake
-from horsies.core.codec_failures import (
+from perennial.core.graph_mistake import GraphBuildMistake
+from perennial.core.codec_failures import (
     BytesNotJson,
     CoreRefusedValue,
     DatetimeNotTimezoneAware,
@@ -200,22 +200,22 @@ class _RichRecord:
     extras: list[int] = field(default_factory=list[int])
 
 
-class _PaymentDeclined(horsies.Error, code='PAYMENT_DECLINED'):
+class _PaymentDeclined(perennial.Error, code='PAYMENT_DECLINED'):
     reason: str
     retryable: bool = False
 
 
-class _RateLimited(horsies.Error, code='RATE_LIMITED'):
+class _RateLimited(perennial.Error, code='RATE_LIMITED'):
     retry_after_seconds: int
 
 
-@horsies.signal('approve_sig', buffer_limit=4)
+@perennial.signal('approve_sig', buffer_limit=4)
 @dataclass(frozen=True)
 class _ApproveSignal(Signal[bool]):
     approved: bool
 
 
-@horsies.signal('ping_sig', buffer_limit=4)
+@perennial.signal('ping_sig', buffer_limit=4)
 @dataclass(frozen=True)
 class _PingSignal(Signal):
     note: str
@@ -375,9 +375,9 @@ def test_the_json_form_of_a_run_ref_names_the_form_of_its_workflow() -> None:
     ],
     ids=['task', 'durable', 'graph', 'durable_of_an_id', 'graph_of_an_id'],
 )
-def test_any_run_ref_reads_back_as_the_ref_that_was_written(ref: horsies.AnyRunRef) -> None:
-    assert _dec(_enc(ref), horsies.AnyRunRef) == ref
-    assert shared_json_forms(horsies.AnyRunRef, subject='input') == []
+def test_any_run_ref_reads_back_as_the_ref_that_was_written(ref: perennial.AnyRunRef) -> None:
+    assert _dec(_enc(ref), perennial.AnyRunRef) == ref
+    assert shared_json_forms(perennial.AnyRunRef, subject='input') == []
 
 
 def test_a_run_ref_of_the_other_form_is_refused() -> None:
@@ -496,7 +496,7 @@ def test_codec_encode_counts_no_level_for_an_enum_value() -> None:
     assert isinstance(result, Ok), result
 
 
-class _DeepData(horsies.Error, code='DEEP_DATA'):
+class _DeepData(perennial.Error, code='DEEP_DATA'):
     items: object
 
 
@@ -634,7 +634,7 @@ def test_codec_graph_node_outcome_union_decoding() -> None:
 
 def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_time() -> None:
     """A `kept_running` node outcome decodes to `ChildStepKeptRunning` with its child run and the end time of its parent."""
-    from horsies import ChildStepKeptRunning
+    from perennial import ChildStepKeptRunning
 
     tp = NodeOutcome[_NestedAddress, _PaymentDeclined] | NotCompleted[ChildStepKeptRunning]
     child = uuid.UUID(int=0x5EED)
@@ -656,12 +656,12 @@ def test_codec_released_graph_node_outcome_carries_its_child_run_and_release_tim
     assert isinstance(released_not.reason, ChildStepKeptRunning)
     assert released_not.reason.child == WorkflowRunId(child)
     assert released_not.reason.parent_ended_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
-    with pytest.raises(horsies.HorsiesDefect):
+    with pytest.raises(perennial.PerennialDefect):
         _dec_parsed({'kind': 'kept_running', 'node_id': 'child', 'step_seq': 1}, tp, error_map={})
 
 
 def test_codec_declared_errors_extraction_and_round_trip() -> None:
-    """`@horsies.error` classes extract into `error_map` and round-trip through `decode_error_outcome`."""
+    """`@perennial.error` classes extract into `error_map` and round-trip through `decode_error_outcome`."""
     err_map = extract_error_classes(_PaymentDeclined | _RateLimited | Never)
     assert err_map == {'PAYMENT_DECLINED': _PaymentDeclined, 'RATE_LIMITED': _RateLimited}
 
@@ -741,16 +741,16 @@ def test_codec_decodes_a_nested_returned_failed_outcome_cause_into_the_typed_rea
     )
     assert isinstance(outcome, NotCompleted)
     reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class the assertions below narrow
-    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    assert isinstance(reason, perennial.FailedOutcomeReturned)
     assert reason.detail == 'outer text'
     nested = reason.cause
-    assert isinstance(nested, horsies.FailedOutcomeWithCause)
+    assert isinstance(nested, perennial.FailedOutcomeWithCause)
     assert nested.detail == 'outer text'
     middle = nested.cause
-    assert isinstance(middle, horsies.FailedOutcomeWithCause)
+    assert isinstance(middle, perennial.FailedOutcomeWithCause)
     assert middle.detail == 'inner text'
     innermost = middle.cause
-    assert isinstance(innermost, horsies.ReturnedDeclaredError)
+    assert isinstance(innermost, perennial.ReturnedDeclaredError)
     assert innermost.code == 'WHY'
     assert innermost.data.text == json.dumps({'reason': 'nested'})
 
@@ -792,11 +792,11 @@ def test_codec_keeps_a_returned_declared_error_cause_whose_data_does_not_fit_its
 
     assert isinstance(outcome, NotCompleted)
     reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class the assertions below narrow
-    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    assert isinstance(reason, perennial.FailedOutcomeReturned)
     wrapped = reason.cause
-    assert isinstance(wrapped, horsies.FailedOutcomeWithCause)
+    assert isinstance(wrapped, perennial.FailedOutcomeWithCause)
     nested = wrapped.cause
-    assert isinstance(nested, horsies.ReturnedDeclaredError)
+    assert isinstance(nested, perennial.ReturnedDeclaredError)
     assert nested.code == 'NEEDS_NUMBER'
     assert nested.data.text == json.dumps({'reason': 'not a number'})
 
@@ -822,16 +822,16 @@ def test_codec_decodes_a_returned_outcome_whose_reason_is_an_invalid_call() -> N
     )
     assert isinstance(outcome, NotCompleted)
     reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class the assertions below narrow
-    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    assert isinstance(reason, perennial.FailedOutcomeReturned)
     cause = reason.cause
-    assert isinstance(cause, horsies.FailedOutcome)
+    assert isinstance(cause, perennial.FailedOutcome)
     assert cause.code is InvalidCallCode.COUNT_OUT_OF_RANGE
     assert cause.detail == 'priority 1000 is out of range'
 
 
 CODES_OF_SPLIT_CAUSES: list[Any] = [
-    pytest.param('NotSent', horsies.DeployCode.WAKE_UP_ROUTE_NOT_REGISTERED, id='wake-up-route-not-registered'),
-    pytest.param('NotSent', horsies.DeployCode.TASK_NOT_QUEUED, id='task-not-queued'),
+    pytest.param('NotSent', perennial.DeployCode.WAKE_UP_ROUTE_NOT_REGISTERED, id='wake-up-route-not-registered'),
+    pytest.param('NotSent', perennial.DeployCode.TASK_NOT_QUEUED, id='task-not-queued'),
     pytest.param('NotSent', InvalidCallCode.SIGNAL_NAME_RESERVED, id='signal-name-reserved'),
     pytest.param('NotSent', InvalidCallCode.WINDOW_ENDS_BEFORE_START, id='window-ends-before-start'),
     pytest.param('NotSent', InvalidCallCode.BATCH_EMPTY, id='batch-empty'),
@@ -844,7 +844,7 @@ CODES_OF_SPLIT_CAUSES: list[Any] = [
 
 @pytest.mark.parametrize(('outcome_name', 'code'), CODES_OF_SPLIT_CAUSES)
 def test_codec_decodes_a_returned_outcome_whose_code_is_one_of_the_codes_that_split_a_merged_cause(
-    outcome_name: str, code: horsies.DeployCode | InvalidCallCode
+    outcome_name: str, code: perennial.DeployCode | InvalidCallCode
 ) -> None:
     """Each code that the core now gives to its own cause is a member of the public enum, and a stored returned
     outcome that carries it decodes to that member."""
@@ -867,9 +867,9 @@ def test_codec_decodes_a_returned_outcome_whose_code_is_one_of_the_codes_that_sp
     )
     assert isinstance(outcome, NotCompleted)
     reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class the assertions below narrow
-    assert isinstance(reason, horsies.FailedOutcomeReturned)
+    assert isinstance(reason, perennial.FailedOutcomeReturned)
     cause = reason.cause
-    assert isinstance(cause, horsies.FailedOutcome)
+    assert isinstance(cause, perennial.FailedOutcome)
     assert cause.code is code
     assert cause.detail == 'the cause of the refusal'
 
@@ -1019,7 +1019,7 @@ def test_codec_value_codec_bridge_adapter_round_trip_and_erasure(
     role: str, raw_root: str, expected_root_type: type[object]
 ) -> None:
     """`ValueCodecBridgeAdapter` decodes every core `CodecRoot` text form and propagates erasure (`None`)."""
-    seen_roots: list[horsies.CodecRoot] = []
+    seen_roots: list[perennial.CodecRoot] = []
 
     class _CapturingCodec:
         def encode(self, data: bytes, context: CodecContext) -> bytes:
@@ -1089,7 +1089,7 @@ def test_the_exception_of_a_codec_is_in_the_log_and_goes_on_to_the_bridge(
     with pytest.raises(raised):
         call(b'lost', context)
     (record,) = caplog.records
-    assert (record.levelname, record.name) == ('ERROR', 'horsies.codec')
+    assert (record.levelname, record.name) == ('ERROR', 'perennial.codec')
     text = record.getMessage()
     assert text.startswith(
         f'the value codec, in its {operation} of the role INPUT for sc_{_SAMPLE_UUID}, raised {raised.__name__}\nTraceback'
@@ -1101,7 +1101,7 @@ def test_the_exception_of_a_codec_is_in_the_log_and_goes_on_to_the_bridge(
 def test_a_codec_root_of_no_known_kind_is_a_defect(raw_root: str) -> None:
     # SAFETY: the bridge adapter takes the codec context as the `dict[str, object]` that the extension passes
     context: dict[str, object] = {'role': 'INPUT', 'root': raw_root}
-    with pytest.raises(HorsiesDefect, match='names no run, no schedule and no held call'):
+    with pytest.raises(PerennialDefect, match='names no run, no schedule and no held call'):
         ValueCodecBridgeAdapter(_ErasingCodec()).decode(b'1', context)
 
 
@@ -1234,8 +1234,8 @@ def test_codec_graph_err_outcome_carries_ended_at() -> None:
 )
 # SAFETY: the parameter is a parsed wire outcome: a JSON object with values of different types
 def test_codec_graph_outcome_missing_core_fact_is_a_defect(raw: dict[str, object]) -> None:
-    """A graph node outcome without a fact that its type needs raises a `HorsiesDefect` that names the missing fact."""
-    with pytest.raises(HorsiesDefect, match='core fact missing'):
+    """A graph node outcome without a fact that its type needs raises a `PerennialDefect` that names the missing fact."""
+    with pytest.raises(PerennialDefect, match='core fact missing'):
         _dec_parsed(raw, NodeOutcome[int, Never], error_map={})
 
 
@@ -1247,14 +1247,14 @@ def test_codec_declared_error_needs_no_ended_at() -> None:
 
 
 def test_codec_built_in_failure_without_ended_at_is_a_defect() -> None:
-    """A built-in failure carries an instant, so a missing `ended_at` raises a `HorsiesDefect`."""
-    with pytest.raises(HorsiesDefect, match='core fact missing'):
+    """A built-in failure carries an instant, so a missing `ended_at` raises a `PerennialDefect`."""
+    with pytest.raises(PerennialDefect, match='core fact missing'):
         _outcome(BuiltInCode.TASK_TIMEOUT.value, 'late', None, {})
 
 
 @pytest.mark.parametrize('hook', ['run', 'step'])
 def test_codec_hook_input_without_ended_at_is_a_defect(hook: str) -> None:
-    """A run end or step end hook input without `ended_at` raises a `HorsiesDefect` that names the missing fact."""
+    """A run end or step end hook input without `ended_at` raises a `PerennialDefect` that names the missing fact."""
     run_id = str(uuid.uuid4())
     if hook == 'run':
         # SAFETY: the value is a parsed wire hook input: a JSON object with values of different types
@@ -1279,15 +1279,15 @@ def test_codec_hook_input_without_ended_at_is_a_defect(hook: str) -> None:
             'outcome': {'kind': 'NONE'},
         }
         tp = StepEndHookInput[int, int, Never]
-    with pytest.raises(HorsiesDefect, match='core fact missing'):
+    with pytest.raises(PerennialDefect, match='core fact missing'):
         _dec_parsed(raw, tp, error_map={})
 
 
 def test_a_node_that_has_not_ended_decodes_as_node_not_ended_and_names_the_node() -> None:
     """The core writes `{"kind": "not_ended", "node_id": ...}` for a member that an any-of join left unended."""
-    tp = horsies.sets.NodeOutcome[int, Never]
+    tp = perennial.sets.NodeOutcome[int, Never]
     decoded = _dec_parsed({'kind': 'not_ended', 'node_id': 'slow'}, tp)
-    assert decoded == horsies.NodeNotEnded(node='slow')
+    assert decoded == perennial.NodeNotEnded(node='slow')
     assert _dec_parsed({'kind': 'ok', 'value': 3}, tp) == Completed(3)
 
 
@@ -1340,7 +1340,7 @@ def test_a_union_of_the_author_with_the_kind_of_a_node_outcome_decodes_as_the_un
 
 
 def test_a_node_outcome_with_an_error_code_that_no_member_declares_is_refused() -> None:
-    result = decode_parsed({'kind': 'err', 'code': 'OF_AN_EARLIER_BUILD', 'data': {}}, horsies.sets.NodeOutcome[int, _PaymentDeclined])
+    result = decode_parsed({'kind': 'err', 'code': 'OF_AN_EARLIER_BUILD', 'data': {}}, perennial.sets.NodeOutcome[int, _PaymentDeclined])
     assert isinstance(result, Err), result
     assert 'OF_AN_EARLIER_BUILD' in result.error.message, result
 
@@ -1395,7 +1395,7 @@ def test_a_returned_failed_outcome_keeps_the_microseconds_of_its_end(ended_at: d
 
 
 def test_a_not_ended_node_with_no_node_name_is_refused_as_a_missing_member() -> None:
-    result = decode_parsed({'kind': 'not_ended'}, horsies.sets.NodeOutcome[int, Never])
+    result = decode_parsed({'kind': 'not_ended'}, perennial.sets.NodeOutcome[int, Never])
     assert isinstance(result, Err) and isinstance(result.error, MemberMissing), result
 
 
@@ -1510,23 +1510,23 @@ def test_codec_refuses_a_returned_cause_text_nested_beyond_the_interpreter_limit
 
 
 def test_codec_refuses_to_encode_a_returned_cause_nested_beyond_the_stored_json_bound() -> None:
-    cause: horsies.sets.ReturnedOutcome = horsies.FailedOutcome(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='innermost')
+    cause: perennial.sets.ReturnedOutcome = perennial.FailedOutcome(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='innermost')
     for _ in range(MAX_STORED_JSON_DEPTH + 100):
-        cause = horsies.FailedOutcomeWithCause(detail='nested', cause=cause)
+        cause = perennial.FailedOutcomeWithCause(detail='nested', cause=cause)
     returned = NotCompleted(
-        reason=horsies.FailedOutcomeReturned(
+        reason=perennial.FailedOutcomeReturned(
             cause=cause,
             ended_at=_ENDED_AT,
-            subject=horsies.ReasonSubject(call=horsies.CallName.WAIT, target=None),
+            subject=perennial.ReasonSubject(call=perennial.CallName.WAIT, target=None),
             detail=None,
         )
     )
-    with pytest.raises(HorsiesDefect, match='nests deeper than'):
+    with pytest.raises(PerennialDefect, match='nests deeper than'):
         encode_failed_outcome_error_data(returned)
 
 
 def test_codec_refuses_to_encode_a_declared_error_cause_with_no_encoded_data(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _Plain(horsies.Error, code='PLAIN_ONE'):
+    class _Plain(perennial.Error, code='PLAIN_ONE'):
         pass
 
     # SAFETY: the monkeypatch replaces the payload extractor; the test passes any error object
@@ -1534,7 +1534,7 @@ def test_codec_refuses_to_encode_a_declared_error_cause_with_no_encoded_data(mon
         return Ok(('PLAIN_ONE', None, None))
 
     monkeypatch.setattr(codec_module, 'extract_declared_error_payload', _plain_payload)
-    with pytest.raises(HorsiesDefect, match='no encoded data'):
+    with pytest.raises(PerennialDefect, match='no encoded data'):
         encode_failed_outcome_error_data(_Plain())
 
 
@@ -1554,11 +1554,11 @@ def _is_not_completed(value: object) -> TypeGuard[NotCompleted[Any]]:
 
 
 def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form() -> None:
-    from horsies import ChildStepKeptRunning, EndJoinNotMet, FailedOutcomeReturned, NodeNotEnded, ReasonSubject
+    from perennial import ChildStepKeptRunning, EndJoinNotMet, FailedOutcomeReturned, NodeNotEnded, ReasonSubject
 
     ended = datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
     child_id = WorkflowRunId(uuid.UUID(int=0x5EED))
-    subject = ReasonSubject(call=horsies.CallName.WAIT, target=None)
+    subject = ReasonSubject(call=perennial.CallName.WAIT, target=None)
     err_map = extract_error_classes(_PaymentDeclined)
     tp = NodeOutcome[int, _PaymentDeclined] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepKeptRunning]
 
@@ -1585,7 +1585,7 @@ def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form()
             'returned',
             NotCompleted(
                 FailedOutcomeReturned(
-                    cause=horsies.FailedOutcome(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='inner'),
+                    cause=perennial.FailedOutcome(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='inner'),
                     ended_at=ended,
                     subject=subject,
                     detail='outer',
@@ -1613,11 +1613,11 @@ def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form()
 
 
 def test_an_error_whose_data_the_core_dropped_does_not_read_with_the_defaults_of_its_class() -> None:
-    class _Throttled(horsies.Error, code='CODEC_THROTTLED'):
+    class _Throttled(perennial.Error, code='CODEC_THROTTLED'):
         wait_seconds: int = 30
         note: str = ''
 
-    class _Closed(horsies.Error, code='CODEC_CLOSED'):
+    class _Closed(perennial.Error, code='CODEC_CLOSED'):
         """An error with no fields: it has no data that can be too large."""
 
     dropped = decode_error_outcome('CODEC_THROTTLED', None, None, {'CODEC_THROTTLED': _Throttled})

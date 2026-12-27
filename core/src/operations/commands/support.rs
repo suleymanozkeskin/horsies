@@ -21,8 +21,8 @@ use crate::client::Connected;
 use crate::operations::{CallName, CallOrigin, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
-    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
-    NonEmptyRunIds, RefusalKind, RefusalOf, RunId, RunsToReconcile,
+    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, NonEmptyRunIds,
+    PerennialDefect, RefusalKind, RefusalOf, RunId, RunsToReconcile,
 };
 use crate::workflow_engine::lifecycle::CommandIssuer;
 
@@ -83,7 +83,7 @@ pub(crate) fn issuer_of(origin: CallOrigin) -> CommandIssuer {
 
 /// The defect of a constant of the core that is outside its own bound.
 fn constant_outside_bound() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::Conversion),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::ConstantOutsideItsBound,

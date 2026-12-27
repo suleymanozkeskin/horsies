@@ -1,15 +1,15 @@
-// The queue entry of a task run that waits for a claim, read from the horsies tables of the scenario database.
+// The queue entry of a task run that waits for a claim, read from the Perennial tables of the scenario database.
 
 import assert from "node:assert/strict";
 
 import { Client } from "pg";
 
-import { taskRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import { taskRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import type { AnyTaskRunRef } from "./invariants.ts";
 import type { Micros } from "./time.ts";
 
-/** The state of a queue entry that waits for a claim (`horsies_attempt_queue.state` in core/baseline/0001_schema.sql). */
+/** The state of a queue entry that waits for a claim (`perennial_attempt_queue.state` in core/baseline/0001_schema.sql). */
 const WAITING = 1;
 
 /** The due time of the queue entry of `run` while its attempt `attempt` waits for a claim; `undefined` while it does not
@@ -21,7 +21,7 @@ export async function waitingSince(url: string, run: AnyTaskRunRef, attempt: num
 
   try {
     const found = await client.query(
-      "SELECT ((EXTRACT(EPOCH FROM due_at) * 1000000)::bigint)::text AS due_micros FROM horsies.horsies_attempt_queue"
+      "SELECT ((EXTRACT(EPOCH FROM due_at) * 1000000)::bigint)::text AS due_micros FROM perennial.perennial_attempt_queue"
       + " WHERE task_run_id = $1 AND attempt = $2 AND state = $3",
       [taskRunIdToUuid(run.id), attempt, WAITING],
     );

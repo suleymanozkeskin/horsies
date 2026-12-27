@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 // The module of the ids gives the decoder its id makers when it loads.
-import "../../horsies/src/engine/ids.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
-import { refusalFromRecord } from "../../horsies/src/engine/results.ts";
+import "../../perennial/src/engine/ids.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
+import { refusalFromRecord } from "../../perennial/src/engine/results.ts";
 import { refusalRecordOf } from "../support/refusal_records.ts";
 
 const LOST_CALL = { keying: "UNKEYED", text: "t", new_runs: [] };

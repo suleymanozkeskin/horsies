@@ -17,7 +17,7 @@ use crate::core::lifecycle::AttemptQueueState;
 
 static UPSERT_PRIORITIES_OF_ROUTE: TypedStatement = TypedStatement::new(
     "durable_batch_upsert_route_priorities",
-    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+    "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
      SELECT DISTINCT $1::int4, p.priority FROM unnest($2::int2[]) AS p(priority) \
      ORDER BY 2 \
      ON CONFLICT (route_id, priority) DO NOTHING",
@@ -30,7 +30,7 @@ static UPSERT_PRIORITIES_OF_ROUTE: TypedStatement = TypedStatement::new(
 static INSERT_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_batch_insert_step_task_runs_with_feed",
     "WITH ins AS ( \
-         INSERT INTO horsies.horsies_task_runs ( \
+         INSERT INTO perennial.perennial_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -46,7 +46,7 @@ static INSERT_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
              $6, u.step_seq, NULL, $7, NULL, \
              NULL, u.priority, $8, $2, 4::smallint, \
              NULL, NULL, u.deadline_scope, 1::smallint, u.input, \
-             horsies.horsies_span_carrier($17, horsies.horsies_step_span_id($1, u.step_seq)), \
+             perennial.perennial_span_carrier($17, perennial.perennial_step_span_id($1, u.step_seq)), \
              NULL \
          FROM unnest($9::uuid[], $10::int4[], $11::uuid[], $12::timestamptz[], \
                      $13::timestamptz[], $14::int2[], $15::int2[], $16::bytea[]) \
@@ -55,13 +55,13 @@ static INSERT_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          count(*)::smallint, \
          string_agg( \
-             horsies.horsies_feed_event( \
+             perennial.perennial_feed_event( \
                  1::smallint, ins.id, ins.workflow_run_id, ins.origin, ins.invocation, \
                  ins.task_name_id::bigint, ins.sent_at, int4send(ins.step_seq), NULL::text \
              ), \
@@ -92,7 +92,7 @@ static INSERT_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
 
 static INSERT_ATTEMPTS: TypedStatement = TypedStatement::new(
     "durable_batch_insert_step_attempt_queue",
-    "INSERT INTO horsies.horsies_attempt_queue ( \
+    "INSERT INTO perennial.perennial_attempt_queue ( \
          task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
          lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
          begun_at, stop_requested_at, deadline, route_id, worker_id, \
@@ -205,7 +205,7 @@ pub(super) struct WrittenGroup {
 /// that writes them. Pure.
 fn insert_steps_sql(steps_leaf: &str) -> String {
     format!(
-        "INSERT INTO horsies.{steps_leaf} ( \
+        "INSERT INTO perennial.{steps_leaf} ( \
              workflow_run_id, task_run_id, input_digest, \
              started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
              span_id, wake_up_span_id, kind, state, retention_class_id, \
@@ -214,7 +214,7 @@ fn insert_steps_sql(steps_leaf: &str) -> String {
          SELECT \
              $1, u.task_run_id, u.input_digest, \
              $3, CASE WHEN u.ended_rank IS NOT NULL THEN $3 END, $3, u.step_seq, u.ended_rank, $4, \
-             horsies.horsies_step_span_id($1, u.step_seq), $13, 1::smallint, \
+             perennial.perennial_step_span_id($1, u.step_seq), $13, 1::smallint, \
              CASE WHEN u.ended_rank IS NULL THEN $6 ELSE $7 END, $2, \
              $5, u.hook_target_ids::int4[] \
          FROM unnest($8::int4[], $9::uuid[], $10::uuid[], $11::int4[], $12::text[]) \
@@ -265,7 +265,7 @@ impl DurableContext {
             .iter()
             .find(|(_, entry)| entry.limit_wait_seq.is_none());
         if let Some((step, _)) = first_claimable {
-            let channel = format!("horsies_route_{}", task.route_id);
+            let channel = format!("perennial_route_{}", task.route_id);
             let payload = step.task_run_id.to_string();
             let owe = OWE_NOTICE.bind().value(&channel).value(&payload).finish();
             let _owed = query_in(tx, self.log, &owe, deadline).await?;
@@ -541,7 +541,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), BrokerError> {
         let sql = format!(
-            "INSERT INTO horsies.{} ( \
+            "INSERT INTO perennial.{} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, \
                  error_code_id, outcome_kind, retention_class_id, envelope \
              ) \
@@ -588,7 +588,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), BrokerError> {
         let sql = format!(
-            "UPDATE horsies.{} \
+            "UPDATE perennial.{} \
              SET open_steps = open_steps + $3, failed_steps = failed_steps + $4, \
                  next_ended_rank = next_ended_rank + $4 \
              WHERE id = $1 AND retention_class_id = $2",

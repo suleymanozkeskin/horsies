@@ -1,11 +1,11 @@
 // The worker process of the live tests of bodies that go on after a stop of their attempt: one shared async child
 // process, and one isolated child process, where the worker runs the retry of a stuck attempt.
 
-import { Duration, Horsies } from "../../horsies/src/index.ts";
+import { Duration, Perennial } from "../../perennial/src/index.ts";
 import { DEFINITIONS } from "../support/timed_out_bodies.ts";
 
-const created = Horsies.create(DEFINITIONS, {
-  database: { url: process.env["HORSIES_CLI_DB_URL"] ?? "" },
+const created = Perennial.create(DEFINITIONS, {
+  database: { url: process.env["PERENNIAL_CLI_DB_URL"] ?? "" },
   worker: {
     name: "timed-out-bodies",
     sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(20) },

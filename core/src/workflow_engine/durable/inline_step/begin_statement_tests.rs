@@ -61,12 +61,12 @@ async fn write_step_row(client: &Client, step: FirstStep) {
     let class: CoveredWorkflowRange = step.covered;
     let written = client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_steps ( \
+            "INSERT INTO perennial.perennial_workflow_run_steps ( \
                  workflow_run_id, task_run_id, started_at, step_seq, segment, span_id, \
                  wake_up_span_id, kind, state, retention_class_id \
              ) VALUES ( \
-                 $1, $2, horsies.horsies_now(), 1, 1, horsies.horsies_mint_span_id(), \
-                 horsies.horsies_mint_span_id(), 2::smallint, 3::smallint, $3 \
+                 $1, $2, perennial.perennial_now(), 1, 1, perennial.perennial_mint_span_id(), \
+                 perennial.perennial_mint_span_id(), 2::smallint, 3::smallint, $3 \
              )",
             &[&step.run, &step.task_run_id, &class.retention_class_id],
         )
@@ -80,14 +80,14 @@ async fn write_task_run_row(client: &Client, step: FirstStep) {
     let class: CoveredWorkflowRange = step.covered;
     let written = client
         .execute(
-            "INSERT INTO horsies.horsies_task_runs ( \
+            "INSERT INTO perennial.perennial_task_runs ( \
                  id, workflow_run_id, sent_at, due_at, task_name_id, options_id, step_seq, \
                  priority, max_attempts, retention_class_id, origin, invocation, input \
              ) \
-             SELECT $1::uuid, $2::uuid, horsies.horsies_now(), horsies.horsies_now(), \
+             SELECT $1::uuid, $2::uuid, perennial.perennial_now(), perennial.perennial_now(), \
                     n.task_name_id, n.options_id, 1, 50::smallint, 1::smallint, $3::smallint, \
                     4::smallint, 2::smallint, '{}'::bytea \
-             FROM horsies.horsies_task_names n WHERE n.name = 'work.inline'",
+             FROM perennial.perennial_task_names n WHERE n.name = 'work.inline'",
             &[&step.task_run_id, &step.run, &class.retention_class_id],
         )
         .await
@@ -99,14 +99,14 @@ async fn write_task_run_row(client: &Client, step: FirstStep) {
 async fn record_of(client: &Client, run: Uuid) -> (i64, i64, i64, i32) {
     let row = client
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+            "SELECT (SELECT count(*) FROM perennial.perennial_workflow_run_steps \
                      WHERE workflow_run_id = r.id), \
-                    (SELECT count(*) FROM horsies.horsies_task_runs \
+                    (SELECT count(*) FROM perennial.perennial_task_runs \
                      WHERE workflow_run_id = r.id), \
-                    (SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes \
+                    (SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes \
                      WHERE workflow_run_id = r.id), \
                     r.open_steps \
-             FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
+             FROM perennial.perennial_workflow_runs r WHERE r.id = $1",
             &[&run],
         )
         .await
@@ -207,8 +207,8 @@ async fn spans_of(client: &Client, run: Uuid) -> (i64, Option<i64>) {
     let row = client
         .query_one(
             "SELECT s.wake_up_span_id, r.wake_up_span_id \
-             FROM horsies.horsies_workflow_run_steps s \
-             JOIN horsies.horsies_workflow_runs r ON r.id = s.workflow_run_id \
+             FROM perennial.perennial_workflow_run_steps s \
+             JOIN perennial.perennial_workflow_runs r ON r.id = s.workflow_run_id \
              WHERE s.workflow_run_id = $1 AND s.step_seq = 1",
             &[&run],
         )
@@ -266,8 +266,8 @@ async fn begin_statement_alone(client: &Client, step: FirstStep, begun: &BegunWa
     let class: CoveredWorkflowRange = step.covered;
     let facts = client
         .query_one(
-            "SELECT horsies.horsies_now(), n.task_name_id, n.options_id \
-             FROM horsies.horsies_task_names n WHERE n.name = 'work.inline'",
+            "SELECT perennial.perennial_now(), n.task_name_id, n.options_id \
+             FROM perennial.perennial_task_names n WHERE n.name = 'work.inline'",
             &[],
         )
         .await
@@ -275,9 +275,9 @@ async fn begin_statement_alone(client: &Client, step: FirstStep, begun: &BegunWa
     let began_at: DateTime<Utc> = facts.get(0);
     let (task_name_id, options_id): (i32, i32) = (facts.get(1), facts.get(2));
     let sql = begin_new_step_sql(
-        "horsies_task_runs",
-        "horsies_workflow_run_steps",
-        "horsies_workflow_runs",
+        "perennial_task_runs",
+        "perennial_workflow_run_steps",
+        "perennial_workflow_runs",
     );
     let types = BEGIN_NEW_STEP_TYPES.map(ParameterType::postgres_type);
     let statement = client
@@ -325,9 +325,9 @@ async fn the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop() {
     let client = fx.db.client();
     let accepted = client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+            "INSERT INTO perennial.perennial_workflow_run_inbox ( \
                  workflow_run_id, seq, kind, command, ending_task_policy \
-             ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), 4, 3, 2)",
+             ) VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), 4, 3, 2)",
             &[&step.run],
         )
         .await
@@ -339,7 +339,7 @@ async fn the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop() {
 
     let cleared = client
         .execute(
-            "DELETE FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+            "DELETE FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1",
             &[&step.run],
         )
         .await
@@ -356,19 +356,19 @@ async fn the_begin_statement_writes_nothing_for_a_run_that_accepted_a_stop() {
 fn the_begin_statement_asks_no_function_for_the_wake_up_span() {
     let sql = begin_new_step_sql("task_runs_leaf", "steps_leaf", "run_leaf");
     assert!(
-        !sql.contains("horsies_active_wake_up_span_id"),
+        !sql.contains("perennial_active_wake_up_span_id"),
         "the begin statement: {sql}"
     );
     assert!(
-        !sql.contains("horsies_step_span_id"),
+        !sql.contains("perennial_step_span_id"),
         "the begin statement computes the step span inline: {sql}"
     );
 }
 
 /// The step span id computed inline by [`begin_new_step_sql`] matches
-/// `horsies.horsies_step_span_id(workflow_run_id, step_seq)` bit for bit.
+/// `perennial.perennial_step_span_id(workflow_run_id, step_seq)` bit for bit.
 #[tokio::test]
-async fn the_inline_step_span_id_matches_horsies_step_span_id() {
+async fn the_inline_step_span_id_matches_perennial_step_span_id() {
     let fx = DurableFixture::new().await;
     let step = first_step(&fx).await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
@@ -377,8 +377,8 @@ async fn the_inline_step_span_id_matches_horsies_step_span_id() {
         .db
         .client()
         .query_one(
-            "SELECT s.span_id, horsies.horsies_step_span_id(s.workflow_run_id, s.step_seq) \
-             FROM horsies.horsies_workflow_run_steps s \
+            "SELECT s.span_id, perennial.perennial_step_span_id(s.workflow_run_id, s.step_seq) \
+             FROM perennial.perennial_workflow_run_steps s \
              WHERE s.workflow_run_id = $1 AND s.step_seq = 1",
             &[&step.run],
         )

@@ -177,7 +177,7 @@ pub(super) async fn look_for_definition_in(
     let mut missing_leaf_classes = HashSet::new();
     let candidates = load_candidate_classes_in(tx, log, family, None, deadline).await?;
     for (class_id, meta) in candidates {
-        let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+        let leaf = retention_leaf_name("perennial_task_runs", task_run_id, class_id, meta)?;
         let sql = build_task_run_definition_by_id_sql(&leaf);
         let statement = DEFINITION_READ;
         match probe_leaf_with_savepoint(tx, log, statement, &sql, task_run_id, class_id, deadline)
@@ -364,7 +364,7 @@ async fn run_row_in(
     (class_id, meta): Class,
     deadline: WorkDeadline,
 ) -> Result<RunRowLook, TaskReadError> {
-    let leaf = retention_leaf_name("horsies_task_runs", read.task_run_id, class_id, meta)?;
+    let leaf = retention_leaf_name("perennial_task_runs", read.task_run_id, class_id, meta)?;
     let sql = build_task_run_by_id_sql(&leaf);
     let found = probe_leaf_with_savepoint(
         tx,
@@ -535,7 +535,7 @@ async fn end_row_in(
     leaf: EndsLeaf,
     deadline: WorkDeadline,
 ) -> Result<EndRowLook, BrokerError> {
-    let ends = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
+    let ends = retention_leaf_name("perennial_task_run_ends", task_run_id, class_id, meta)?;
     let sql = build_task_run_end_by_id_sql(&ends);
     let rows = match leaf {
         EndsLeaf::Exists => {
@@ -573,7 +573,7 @@ pub(super) async fn look_for_input_in(
     let candidates =
         load_candidate_classes_in(tx, log, family, read.known_retention_class_id, deadline).await?;
     for (class_id, meta) in candidates {
-        let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+        let leaf = retention_leaf_name("perennial_task_runs", task_run_id, class_id, meta)?;
         let sql = build_task_run_input_by_id_sql(&leaf);
         let found =
             probe_leaf_with_savepoint(tx, log, INPUT_READ, &sql, task_run_id, class_id, deadline)

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -26,7 +26,7 @@ export function isStepOpen(step: H.StepFacts): boolean {
 }
 
 export async function stepFacts(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   kind: H.StepKind,
 ): Promise<H.StepFacts[]> {
@@ -35,7 +35,7 @@ export async function stepFacts(
 
 /** Wait until a step of `kind` is ended (`ended`) or open (not `ended`). */
 export async function waitStep(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   kind: H.StepKind,
   ended: boolean,
@@ -52,7 +52,7 @@ export async function waitStep(
 }
 
 export async function waitStatePausedOperator(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   what: string,
 ): Promise<void> {
@@ -75,7 +75,7 @@ export async function waitStatePausedOperator(
 }
 
 export async function waitWaitOpen(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   what: string,
 ): Promise<void> {
@@ -92,7 +92,7 @@ export async function waitWaitOpen(
 /** Start one claim, open the gate of its settle step (settle is held back by the pause, not by its gate), and wait
  * until its two bodies (assess and verify) stand. */
 export async function startClaim(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: ClaimsProgram,
   url: string,
   label: string,
@@ -131,7 +131,7 @@ export async function startClaim(
   return run;
 }
 
-export async function pauseRun(app: H.Horsies, run: ClaimRun, label: string): Promise<void> {
+export async function pauseRun(app: H.Perennial, run: ClaimRun, label: string): Promise<void> {
   const paused = await app.pause(run, { reason: `${label}: pause` });
 
   assert.equal(paused.kind, "APPLIED", `${label}: pause ${JSON.stringify(paused)}`);
@@ -139,7 +139,7 @@ export async function pauseRun(app: H.Horsies, run: ClaimRun, label: string): Pr
 }
 
 export async function sendEvidence(
-  app: H.Horsies,
+  app: H.Perennial,
   run: ClaimRun,
   label: string,
   matchKey: string,
@@ -152,7 +152,7 @@ export async function sendEvidence(
 
 /** C1: paused while its sleep is open; the sleep and the pending step end while paused, the child (paused with its
  * parent) stays open, settle does not start; Evidence sent while paused; then resumed. */
-export async function driveClaimOne(app: H.Horsies, prog: ClaimsProgram, url: string): Promise<ClaimRun> {
+export async function driveClaimOne(app: H.Perennial, prog: ClaimsProgram, url: string): Promise<ClaimRun> {
   const run = await startClaim(app, prog, url, "C1", C1_SLEEP_SECONDS);
 
   await waitStep(app, run, "SLEEP", false, "C1: the sleep open");
@@ -224,7 +224,7 @@ export async function driveClaimOne(app: H.Horsies, prog: ClaimsProgram, url: st
 }
 
 /** C2: paused while it waits for Evidence; Evidence is taken while paused; the deadline passes while paused. */
-export async function driveClaimTwo(app: H.Horsies, prog: ClaimsProgram, url: string): Promise<ClaimRun> {
+export async function driveClaimTwo(app: H.Perennial, prog: ClaimsProgram, url: string): Promise<ClaimRun> {
   const run = await startClaim(app, prog, url, "C2", SHORT_SLEEP_SECONDS, { deadline: C2_DEADLINE });
 
   await ledger.openGate(url, gateName("assess", "C2"));
@@ -239,7 +239,7 @@ export async function driveClaimTwo(app: H.Horsies, prog: ClaimsProgram, url: st
 /** C3: paused while it waits for Evidence; cancelled while paused. With `unmatchedEvidence`, an Evidence that no
  * wait matches is buffered first (the signal that the run never consumes). */
 export async function driveClaimThree(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: ClaimsProgram,
   url: string,
   unmatchedEvidence = false,

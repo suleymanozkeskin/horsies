@@ -35,24 +35,24 @@ static LOOKUP_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
          rl.name AS run_limit_name, \
          rl.key_field AS run_limit_key_field, \
          q.priority AS queue_priority \
-     FROM horsies.horsies_task_names tn \
-     JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
-     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
-     LEFT JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
+     FROM perennial.perennial_task_names tn \
+     JOIN perennial.perennial_task_options o ON o.options_id = tn.options_id \
+     LEFT JOIN perennial.perennial_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
+     LEFT JOIN perennial.perennial_queues q ON q.queue_id = tn.queue_id \
      WHERE tn.name = $1",
     &[ParameterType::Text],
 );
 
 static LOOKUP_QUEUE_BY_NAME: TypedStatement = TypedStatement::new(
     "durable_frontier_lookup_queue_by_name",
-    "SELECT queue_id, priority FROM horsies.horsies_queues WHERE name = $1",
+    "SELECT queue_id, priority FROM perennial.perennial_queues WHERE name = $1",
     &[ParameterType::Text],
 );
 
 static LOOKUP_ATTEMPT_ROUTE: TypedStatement = TypedStatement::new(
     "durable_frontier_lookup_attempt_route",
     "SELECT route_id \
-     FROM horsies.horsies_claim_routes \
+     FROM perennial.perennial_claim_routes \
      WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
     &[ParameterType::Int2, ParameterType::Int2],
 );
@@ -232,7 +232,7 @@ impl DurableContext {
             (None, _) => Err(not_registered()),
             (Some(queue_id), None) => {
                 let queue = format!("the queue {queue_id} of the task {:?}", req.task_name);
-                Err(ContractBreach::row_missing(queue, "horsies_queues").into())
+                Err(ContractBreach::row_missing(queue, "perennial_queues").into())
             }
         }
     }

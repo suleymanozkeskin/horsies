@@ -16,7 +16,7 @@ Observation schema (all keys are text, all values JSON; no id, no time and no pr
 - `runs[path].published`: durable runs only: what `app.published` gave (`state` `published` with `text`, `none`, or `UNREADABLE`)
 - `begin_ranks`: by task run path, the position of the first attempt's begin among all first begins (the start order of siblings)
 - `open_runs`: the paths of the runs that have not ended
-- `read_defects`: every read that raised a `HorsiesDefect`: `call`, `subject`, `text` (the read gives `null`)
+- `read_defects`: every read that raised a `PerennialDefect`: `call`, `subject`, `text` (the read gives `null`)
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Final
 
-import horsies
+import perennial
 import psycopg
 from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.case import Case, Durable, Run, StartStep, StopSteps
@@ -50,7 +50,7 @@ NO_WAIT: Final = timedelta(0)
 _DROPPED_FIELD_NAMES: Final = frozenset({'run', 'worker', 'origin', 'root_origin', 'began_at', 'ended_at'})
 """Fields of an event that hold an id, a time or a maker: the observation keeps none of them."""
 
-AttemptEnd = horsies.AttemptCompleted | horsies.AttemptFailed | horsies.AttemptEndedByHorsies | horsies.AttemptCancelled
+AttemptEnd = perennial.AttemptCompleted | perennial.AttemptFailed | perennial.AttemptEndedByEngine | perennial.AttemptCancelled
 
 
 def observation_text(observation: JsonObject) -> str:
@@ -61,11 +61,11 @@ def observation_text(observation: JsonObject) -> str:
 def end_of_outcome(outcome: object) -> JsonObject:  # SAFETY: the value is an outcome or an event of the app, of any class; the function checks its class before it reads it
     """The form of `model.end_json` for the answer of `app.wait`, or `{'end': 'OPEN'}` while the run is open."""
     match outcome:
-        case horsies.Completed(value=value):
+        case perennial.Completed(value=value):
             return {'end': 'COMPLETED', 'value': value_json(value)}
-        case horsies.StillOpen():
+        case perennial.StillOpen():
             return {'end': 'OPEN'}
-        case horsies.NotCompleted(reason=horsies.Cancelled()):
+        case perennial.NotCompleted(reason=perennial.Cancelled()):
             view = view_of_outcome(outcome)
             if view.get('class') == 'cancelled' and view.get('cause') in ('parent_ended', 'operator'):
                 return {'end': 'CANCELLED', 'cause': view['cause']}
@@ -96,31 +96,31 @@ type _EventFields = tuple[tuple[str, object], ...]
 def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an outcome or an event of the app, of any class; the match reads the class's fields
     """The named fields of one history event or step fact."""
     match event:
-        case horsies.StepOpen(number=number, node=node, kind=kind, state=state, run=run, recorded_at=recorded_at):
+        case perennial.StepOpen(number=number, node=node, kind=kind, state=state, run=run, recorded_at=recorded_at):
             return (('number', number), ('node', node), ('kind', kind), ('state', state), ('run', run), ('recorded_at', recorded_at))
-        case horsies.StepEnded(number=number, node=node, kind=kind, run=run, recorded_at=recorded_at, ended_at=ended_at, end=end):
+        case perennial.StepEnded(number=number, node=node, kind=kind, run=run, recorded_at=recorded_at, ended_at=ended_at, end=end):
             return (('number', number), ('node', node), ('kind', kind), ('run', run), ('recorded_at', recorded_at), ('ended_at', ended_at), ('end', end))
-        case horsies.StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at):
+        case perennial.StepSkipped(number=number, node=node, kind=kind, state=state, recorded_at=recorded_at):
             return (('number', number), ('node', node), ('kind', kind), ('state', state), ('recorded_at', recorded_at))
-        case horsies.StepKeptRunning(number=number, node=node, kind=kind, state=state, child=child, recorded_at=recorded_at, parent_ended_at=parent_ended_at):
+        case perennial.StepKeptRunning(number=number, node=node, kind=kind, state=state, child=child, recorded_at=recorded_at, parent_ended_at=parent_ended_at):
             return (('number', number), ('node', node), ('kind', kind), ('state', state), ('child', child), ('recorded_at', recorded_at), ('parent_ended_at', parent_ended_at))
-        case horsies.TaskRunSentEvent(run_id=run, task_name=task_name, origin=origin):
+        case perennial.TaskRunSentEvent(run_id=run, task_name=task_name, origin=origin):
             return (('run', run), ('task_name', task_name), ('origin', origin))
-        case horsies.TaskRunEndedEvent(run_id=run, end=end, cause=cause):
+        case perennial.TaskRunEndedEvent(run_id=run, end=end, cause=cause):
             return (('run', run), ('end', end), ('cause', cause))
-        case horsies.AttemptSupersededEvent(run_id=run, attempt=attempt, code=code):
+        case perennial.AttemptSupersededEvent(run_id=run, attempt=attempt, code=code):
             return (('run', run), ('attempt', attempt), ('code', code))
-        case horsies.WorkflowRunStartedEvent(run_id=run, workflow_name=workflow_name, workflow_version=workflow_version, origin=origin):
+        case perennial.WorkflowRunStartedEvent(run_id=run, workflow_name=workflow_name, workflow_version=workflow_version, origin=origin):
             return (('run', run), ('workflow_name', workflow_name), ('workflow_version', workflow_version), ('origin', origin))
-        case horsies.WorkflowRunEndedEvent(run_id=run, end=end, cause=cause):
+        case perennial.WorkflowRunEndedEvent(run_id=run, end=end, cause=cause):
             return (('run', run), ('end', end), ('cause', cause))
-        case horsies.SignalAcceptedEvent(run_id=run, signal=signal, delivery=delivery):
+        case perennial.SignalAcceptedEvent(run_id=run, signal=signal, delivery=delivery):
             return (('run', run), ('signal', signal), ('delivery', delivery))
-        case horsies.SignalConsumedEvent(run_id=run, signal=signal, step=step):
+        case perennial.SignalConsumedEvent(run_id=run, signal=signal, step=step):
             return (('run', run), ('signal', signal), ('step', step))
-        case horsies.SignalNotConsumedAtEndEvent(run_id=run, signal=signal):
+        case perennial.SignalNotConsumedAtEndEvent(run_id=run, signal=signal):
             return (('run', run), ('signal', signal))
-        case horsies.WakeUpEndedEvent(
+        case perennial.WakeUpEndedEvent(
             run_id=run, worker=worker, generation=generation, began_at=began_at, ended_at=ended_at,
             steps_recorded=steps_recorded, ended_how=ended_how, exit_kind=exit_kind, exit_value=exit_value,
         ):
@@ -128,23 +128,23 @@ def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an out
                 ('run', run), ('worker', worker), ('generation', generation), ('began_at', began_at), ('ended_at', ended_at),
                 ('steps_recorded', steps_recorded), ('ended_how', ended_how), ('exit_kind', exit_kind), ('exit_value', exit_value),
             )
-        case horsies.WorkflowRunStateChangedEvent(run_id=run, state=state, cause=cause):
+        case perennial.WorkflowRunStateChangedEvent(run_id=run, state=state, cause=cause):
             return (('run', run), ('state', state), ('cause', cause))
-        case horsies.WorkflowRunQuarantinedEvent(run_id=run, quarantine_id=quarantine_id, reason=reason, since=since):
+        case perennial.WorkflowRunQuarantinedEvent(run_id=run, quarantine_id=quarantine_id, reason=reason, since=since):
             return (('run', run), ('quarantine_id', quarantine_id), ('reason', reason), ('since', since))
-        case horsies.CommandAppliedEvent(run_id=run, command=command, reason=reason, issued_by=issued_by):
+        case perennial.CommandAppliedEvent(run_id=run, command=command, reason=reason, issued_by=issued_by):
             return (('run', run), ('command', command), ('reason', reason), ('issued_by', issued_by))
-        case horsies.EndRequestedEvent(run_id=run, window_ends_at=window_ends_at, reason=reason):
+        case perennial.EndRequestedEvent(run_id=run, window_ends_at=window_ends_at, reason=reason):
             return (('run', run), ('window_ends_at', window_ends_at), ('reason', reason))
-        case horsies.EndHookNotStartedEvent(run_id=run, step=step, hook=hook, code=code):
+        case perennial.EndHookNotStartedEvent(run_id=run, step=step, hook=hook, code=code):
             return (('run', run), ('step', step), ('hook', hook), ('code', code))
-        case horsies.StepRecordedEvent(run_id=run, step=step, kind=kind, state=state):
+        case perennial.StepRecordedEvent(run_id=run, step=step, kind=kind, state=state):
             return (('run', run), ('step', step), ('kind', kind), ('state', state))
-        case horsies.ChildStepKeptRunningEvent(run_id=run, step=step, child=child):
+        case perennial.ChildStepKeptRunningEvent(run_id=run, step=step, child=child):
             return (('run', run), ('step', step), ('child', child))
-        case horsies.DuplicateInboxItemDroppedEvent(run_id=run, item_kind=item_kind):
+        case perennial.DuplicateInboxItemDroppedEvent(run_id=run, item_kind=item_kind):
             return (('run', run), ('item_kind', item_kind))
-        case horsies.ChildProcessIncidentEvent(
+        case perennial.ChildProcessIncidentEvent(
             incident_id=incident_id, worker=worker, execution=execution, exit_kind=exit_kind,
             exit_value=exit_value, suspect_count=suspect_count, suspects=suspects,
         ):
@@ -152,18 +152,18 @@ def _event_fields(event: object) -> _EventFields:  # SAFETY: the value is an out
                 ('incident_id', incident_id), ('worker', worker), ('execution', execution), ('exit_kind', exit_kind),
                 ('exit_value', exit_value), ('suspect_count', suspect_count), ('suspects', suspects),
             )
-        case horsies.ScheduleFireRefusedEvent(schedule=schedule, fire=fire):
+        case perennial.ScheduleFireRefusedEvent(schedule=schedule, fire=fire):
             return (('schedule', schedule), ('fire', fire))
-        case horsies.HeldCallRefusedEvent(
+        case perennial.HeldCallRefusedEvent(
             call_id=call_id, verb=verb, run=run, definition=definition, item=item, code=code, refused_at=refused_at,
         ):
             return (
                 ('call_id', str(call_id)), ('verb', verb), ('run', run), ('definition', definition), ('item', item),
                 ('code', code), ('refused_at', refused_at),
             )
-        case horsies.VersionMovedEvent(run_id=run, version=version):
+        case perennial.VersionMovedEvent(run_id=run, version=version):
             return (('run', run), ('version', version))
-        case horsies.VersionMoveRefusedEvent(run_id=run, version=version, detail=detail):
+        case perennial.VersionMoveRefusedEvent(run_id=run, version=version, detail=detail):
             return (('run', run), ('version', version), ('detail', detail))
         case _:
             raise AssertionError(f'not a history event or a step fact: {event!r}')
@@ -183,7 +183,7 @@ def event_json(event: object) -> JsonObject:  # SAFETY: the value is an outcome 
 
 
 def _state_json(read: object) -> JsonObject:  # SAFETY: the value is an outcome or an event of the app, of any class; the function checks its class before it reads it
-    if not isinstance(read, horsies.Found):
+    if not isinstance(read, perennial.Found):
         return {'state': 'UNREADABLE', 'text': repr(read)}
     state = read.value.state
     found: JsonObject = {'state': type(state).__name__}
@@ -197,25 +197,25 @@ ReadDefects = list[JsonObject]
 
 
 async def _read[T](defects: ReadDefects, call: str, subject: str, make: Callable[[], Awaitable[T]]) -> T | None:
-    """One read. A `HorsiesDefect` of the engine is data, not a crash: it goes in `defects` and the read gives `None`
+    """One read. A `PerennialDefect` of the engine is data, not a crash: it goes in `defects` and the read gives `None`
     (check `engine_clean`: no read may raise a defect)."""
     try:
         return await make()
-    except horsies.HorsiesDefect as defect:
+    except perennial.PerennialDefect as defect:
         defects.append({'call': call, 'subject': subject, 'text': str(defect)})
         return None
 
 
 async def _history(
-    app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef, defects: ReadDefects, subject: str
+    app: perennial.AsyncPerennial, ref: perennial.AnyWorkflowRunRef, defects: ReadDefects, subject: str
 ) -> list[JsonObject] | EngineFailure | None:
     events: list[JsonObject] = []
-    after: horsies.PageCursor | None = None
+    after: perennial.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         found = await _read(defects, 'app.history', subject, lambda: app.history(ref, page_size=PAGE_SIZE, after=after))
         if found is None:
             return None
-        if not isinstance(found, horsies.Found):
+        if not isinstance(found, perennial.Found):
             return EngineFailure('app.history', repr(found))
         events.extend(event_json(event) for _, event in found.value.items)
         after = found.value.next_page
@@ -225,21 +225,21 @@ async def _history(
 
 
 async def _steps(
-    app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef, defects: ReadDefects, subject: str
+    app: perennial.AsyncPerennial, ref: perennial.AnyWorkflowRunRef, defects: ReadDefects, subject: str
 ) -> list[JsonObject] | EngineFailure | None:
     items: list[JsonObject] = []
-    after: horsies.PageCursor | None = None
+    after: perennial.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         found = await _read(defects, 'app.steps', subject, lambda: app.steps(ref, page_size=PAGE_SIZE, after=after))
         if found is None:
             return None
-        if isinstance(found, horsies.NotRead) and isinstance(found.reason, horsies.GraphNotBuiltYet):
+        if isinstance(found, perennial.NotRead) and isinstance(found.reason, perennial.GraphNotBuiltYet):
             return items
-        if isinstance(found, horsies.NotRead) and isinstance(found.reason, horsies.DeployError):
+        if isinstance(found, perennial.NotRead) and isinstance(found.reason, perennial.DeployError):
             # the engine cannot decode what it stored: a defect of the product, not of the case (`engine_clean`)
             defects.append({'call': 'app.steps', 'subject': subject, 'text': f'DeployError {found.reason.code.value}: {found.reason.detail}'})
             return None
-        if not isinstance(found, horsies.Found):
+        if not isinstance(found, perennial.Found):
             return EngineFailure('app.steps', repr(found))
         items.extend(event_json(step) for step in found.value.items)
         after = found.value.next_page
@@ -248,21 +248,21 @@ async def _steps(
     return EngineFailure('app.steps', f'more than {PAGE_BOUND} pages')
 
 
-def _attempt_json(attempt: horsies.AttemptEnded | object) -> JsonObject:  # SAFETY: the value is an outcome or an event of the app, of any class; the function checks its class before it reads it
+def _attempt_json(attempt: perennial.AttemptEnded | object) -> JsonObject:  # SAFETY: the value is an outcome or an event of the app, of any class; the function checks its class before it reads it
     """One attempt: its number and how it ended. Workers, times and exit facts are dropped."""
     number = getattr(attempt, 'number', None)
     end = getattr(attempt, 'end', None)
     found: JsonObject = {'n': number}
     match end:
-        case horsies.AttemptCompleted():
+        case perennial.AttemptCompleted():
             found['end'] = 'completed'
-        case horsies.AttemptFailed(error=error):
+        case perennial.AttemptFailed(error=error):
             found['end'] = 'failed'
             found['error_code'] = view_of_outcome(error)['code'] if error.code == 'GEN_ERROR' else error.code
-        case horsies.AttemptEndedByHorsies(code=code):
-            found['end'] = 'ended_by_horsies'
+        case perennial.AttemptEndedByEngine(code=code):
+            found['end'] = 'ended_by_engine'
             found['code'] = str(code)
-        case horsies.AttemptCancelled(cause=cause):
+        case perennial.AttemptCancelled(cause=cause):
             found['end'] = 'cancelled'
             found['cause'] = str(cause)
         case _:
@@ -274,7 +274,7 @@ UNREADABLE: Final[JsonObject] = {'end': 'UNREADABLE'}
 """The end of a run whose read raised a defect (the defect is in `read_defects`)."""
 
 
-async def _observe_workflow(app: horsies.AsyncHorsies, handle: RunHandle, defects: ReadDefects) -> JsonObject | EngineFailure:
+async def _observe_workflow(app: perennial.AsyncPerennial, handle: RunHandle, defects: ReadDefects) -> JsonObject | EngineFailure:
     ref = handle.workflow_ref
     assert ref is not None
     ended = await _read(defects, 'app.wait', handle.path, lambda: app.wait(ref, max_wait=NO_WAIT))
@@ -301,15 +301,15 @@ async def _observe_workflow(app: horsies.AsyncHorsies, handle: RunHandle, defect
 
 
 async def _published(
-    app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef, defects: ReadDefects, subject: str
+    app: perennial.AsyncPerennial, ref: perennial.AnyWorkflowRunRef, defects: ReadDefects, subject: str
 ) -> JsonObject:
     """What `app.published` gives for the palette's published value: `{'state': 'published', 'text': T}`, `{'state': 'none'}`
     (`NotPublishedYet`), or `{'state': 'UNREADABLE', 'text': R}`."""
     found = await _read(defects, 'app.published', subject, lambda: app.published(ref, GEN_PUBLISHED))
     match found:
-        case horsies.Published(value=value):
+        case perennial.Published(value=value):
             return {'state': 'published', 'text': value.text}
-        case horsies.NotPublishedYet():
+        case perennial.NotPublishedYet():
             return {'state': 'none'}
         case _:
             return {'state': 'UNREADABLE', 'text': repr(found)}
@@ -337,14 +337,14 @@ def reads_json(records: tuple[ReadRecord, ...]) -> list[JsonObject]:
 
 
 async def _observe_task(
-    app: horsies.AsyncHorsies, handle: RunHandle, defects: ReadDefects, first_begins: dict[str, datetime]
+    app: perennial.AsyncPerennial, handle: RunHandle, defects: ReadDefects, first_begins: dict[str, datetime]
 ) -> JsonObject | EngineFailure:
     ref = handle.task_ref
     assert ref is not None
     ended = await _read(defects, 'app.wait', handle.path, lambda: app.wait(ref, max_wait=NO_WAIT))
     attempts = await _read(defects, 'app.attempts', handle.path, lambda: app.attempts(ref))
     state = await _read(defects, 'app.state', handle.path, lambda: app.state(ref))
-    if attempts is not None and not isinstance(attempts, horsies.Found):
+    if attempts is not None and not isinstance(attempts, perennial.Found):
         return EngineFailure('app.attempts', repr(attempts))
     if attempts is not None:
         for attempt in attempts.value:
@@ -356,7 +356,7 @@ async def _observe_task(
         'end': UNREADABLE if ended is None else end_of_outcome(ended),
         'view': {'class': 'unreadable'}
         if ended is None
-        else ({'class': 'open'} if isinstance(ended, horsies.StillOpen) else view_of_outcome(ended)),
+        else ({'class': 'open'} if isinstance(ended, perennial.StillOpen) else view_of_outcome(ended)),
         'state': None if state is None else _state_json(state),
         'attempts': None if attempts is None else [_attempt_json(a) for a in attempts.value],
     }
@@ -448,7 +448,7 @@ def _durable_spec(program: Run, path: str) -> Durable | None:
 
 
 async def observe(
-    case: Case, pal: Palette, app: horsies.AsyncHorsies, url: str, driven: Driven
+    case: Case, pal: Palette, app: perennial.AsyncPerennial, url: str, driven: Driven
 ) -> JsonObject | EngineFailure:
     """The observation of a driven case, read through `app` (the app of the test runtime, or of a live caller). Reads only;
     changes nothing."""

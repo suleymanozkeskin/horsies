@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { TestRuntime } from "../../../horsies/src/index.ts";
+import { TestRuntime } from "../../../perennial/src/index.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
 import { FIRST_BUILD, program } from "./programs/claim_flow.ts";

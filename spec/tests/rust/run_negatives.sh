@@ -7,7 +7,7 @@ here=${0:A:h}
 target=$1
 result=$2
 cases=(${(f)"$(sed -n 's/^\([a-z0-9_]*\) = \[\]$/\1/p' "$here/Cargo.toml")"})
-inner=$(mktemp -t horsies-negatives)
+inner=$(mktemp -t perennial-negatives)
 cat > "$inner" <<INNER
 #!/bin/zsh
 cd "$here" || exit 2
@@ -16,7 +16,7 @@ cd "$here" || exit 2
 avail=\$(df -k / | awk 'NR==2 {print \$4}')
 free=\$(memory_pressure | awk -F': ' '/free percentage/ {gsub("%","",\$2); print \$2}')
 if [ "\$avail" -lt 4194304 ] || [ "\$free" -lt 20 ]; then echo "under the floor: disk \$avail KiB, memory \$free %" >> "$result"; exit 3; fi
-log=\$(mktemp -t horsies-negative-case)
+log=\$(mktemp -t perennial-negative-case)
 CARGO_TARGET_DIR="$target" CARGO_BUILD_JOBS=2 cargo check --offline > "\$log" 2>&1
 echo "control \$? \$(grep -m1 -E '^(error|warning)' "\$log")" >> "$result"
 for case in ${cases[@]}; do

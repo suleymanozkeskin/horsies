@@ -6,7 +6,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -53,7 +53,7 @@ function workerEnv(budget: string, fault: BootFault, failures: number): Record<s
   return { [FAULT_VARIABLE]: fault, [BUDGET_VARIABLE]: budget };
 }
 
-async function sendPair(app: H.Horsies, prog: Program, tag: string): Promise<Pair> {
+async function sendPair(app: H.Perennial, prog: Program, tag: string): Promise<Pair> {
   const taskKey = `${tag}-task`;
   const durableKey = `${tag}-durable`;
   const task = await mix.sendTask(app, prog.bootTask, { key: taskKey });
@@ -96,7 +96,7 @@ async function waitForExit(worker: harness.WorkerProcess): Promise<{ readonly co
   return { code, seconds: (performance.now() - began) / 1000 };
 }
 
-async function checkNothingClaimed(app: H.Horsies, url: string, pair: Pair): Promise<void> {
+async function checkNothingClaimed(app: H.Perennial, url: string, pair: Pair): Promise<void> {
   const state = await app.state(pair.task);
 
   // guarantee: L13
@@ -123,7 +123,7 @@ async function checkNothingClaimed(app: H.Horsies, url: string, pair: Pair): Pro
   assert.deepEqual(started, [], `${pair.tag}: a body started`);
 }
 
-async function checkServedWithOneAttempt(app: H.Horsies, pair: Pair): Promise<[AnyRunRef, unknown][]> {
+async function checkServedWithOneAttempt(app: H.Perennial, pair: Pair): Promise<[AnyRunRef, unknown][]> {
   /** Both runs end Completed, and the task run has exactly one attempt: the failed boots charged none. */
   const outcomes: [AnyRunRef, unknown][] = [];
 
@@ -149,7 +149,7 @@ async function checkServedWithOneAttempt(app: H.Horsies, pair: Pair): Promise<[A
 }
 
 async function sendFaultPair(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   tag: string,
   budget: string,
@@ -198,7 +198,7 @@ describe("MOD-06 boot faults", () => {
 
             assert.notEqual(code, 0, `${tag}: the worker stopped with exit code 0`);
             const lines = workerLines(started.worker).map(logMessage);
-            const refusal = "horsies worker refused [CHILD_START_HOOK_FAILED]";
+            const refusal = "perennial worker refused [CHILD_START_HOOK_FAILED]";
 
             assert.ok(
               lines.some((line) => line.startsWith(refusal)),
@@ -261,7 +261,7 @@ describe("MOD-06 boot faults", () => {
 
             assert.notEqual(code, 0, "loopall: the worker stopped with exit code 0");
             const lines = workerLines(started.worker).map(logMessage);
-            const refusal = `horsies worker refused [CHILD_BOOT_ATTEMPTS_EXHAUSTED]: ${String(CHILD_BOOT_ATTEMPTS)} child boot attempts failed`;
+            const refusal = `perennial worker refused [CHILD_BOOT_ATTEMPTS_EXHAUSTED]: ${String(CHILD_BOOT_ATTEMPTS)} child boot attempts failed`;
 
             assert.ok(lines.some((line) => line.startsWith(refusal)), lines.join("\n"));
             const boots = slotDownLines(started.worker);

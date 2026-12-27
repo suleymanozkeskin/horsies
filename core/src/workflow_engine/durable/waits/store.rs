@@ -60,7 +60,7 @@ use crate::workflow_engine::step_events::record_durable_step_change_in;
 
 static INSERT_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
     "durable_waits_insert_open_wait",
-    "INSERT INTO horsies.horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
+    "INSERT INTO perennial.perennial_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
      VALUES ($1, $2, $3, $4)",
     &[
         ParameterType::Uuid,
@@ -72,14 +72,14 @@ static INSERT_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
 
 static DELETE_OPEN_WAIT_ROW: TypedStatement = TypedStatement::new(
     "durable_waits_delete_open_wait",
-    "DELETE FROM horsies.horsies_workflow_run_open_waits WHERE workflow_run_id = $1 AND step_seq = $2",
+    "DELETE FROM perennial.perennial_workflow_run_open_waits WHERE workflow_run_id = $1 AND step_seq = $2",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
 /// Deletes the signal items of the run. Their signals stay in the buffer.
 static DELETE_SIGNAL_ITEMS: TypedStatement = TypedStatement::new(
     "durable_waits_delete_signal_items",
-    "DELETE FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
+    "DELETE FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
     &[ParameterType::Uuid],
 );
 
@@ -87,11 +87,11 @@ static DELETE_SIGNAL_ITEMS: TypedStatement = TypedStatement::new(
 /// member order: `$2` its other run, `$3` its fact kind.
 static INSERT_ITEM_OF_EACH_MEMBER: TypedStatement = TypedStatement::new(
     "durable_waits_insert_member_items",
-    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+    "INSERT INTO perennial.perennial_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
      ) \
-     SELECT $1, nextval('horsies.horsies_workflow_run_inbox_seq'), m.other_run_id, NULL, NULL, \
+     SELECT $1, nextval('perennial.perennial_workflow_run_inbox_seq'), m.other_run_id, NULL, NULL, \
             5::smallint, NULL, NULL, m.fact_kind, NULL \
      FROM ( \
          SELECT t.other_run_id, t.fact_kind \
@@ -108,7 +108,7 @@ static INSERT_ITEM_OF_EACH_MEMBER: TypedStatement = TypedStatement::new(
 
 static LOOKUP_SIGNAL_NAME_ID: TypedStatement = TypedStatement::new(
     "durable_waits_lookup_signal_name",
-    "SELECT signal_name_id FROM horsies.horsies_signal_names WHERE workflow_id = $1 AND name = $2",
+    "SELECT signal_name_id FROM perennial.perennial_signal_names WHERE workflow_id = $1 AND name = $2",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
@@ -423,12 +423,12 @@ pub(super) async fn insert_open_wait_step_in_tx(
     let static_input = step.stored.encode();
     let kind = step_kind_code(step.stored.kind);
     let sql = format!(
-        "INSERT INTO horsies.{} ( \
+        "INSERT INTO perennial.{} ( \
              workflow_run_id, step_seq, retention_class_id, span_id, kind, state, segment, input_digest, \
              started_at, recorded_at, due_at, signal_name_ids, signal_match_key_digests, wait_member_step_seqs, \
              change_target_ids, change_fact_kinds, change_value_name_ids, remaining_members, \
              static_input, wake_up_span_id \
-         ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, 3::smallint, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+         ) VALUES ($1, $2, $3, perennial.perennial_step_span_id($1, $2), $4, 3::smallint, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
         leaves.steps_leaf
     );
     query_unnamed_in(
@@ -569,7 +569,7 @@ pub(super) async fn write_wait_answer_in_tx(
 ) -> Result<LeafAnswer<Option<StoredSignal>>, BrokerError> {
     tx.watch_spans(write.run.workflow_run_id, write.run.retention_class_id);
     let step_sql = format!(
-        "UPDATE horsies.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5, \
+        "UPDATE perennial.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5, \
              remaining_members = CASE WHEN $6 THEN 0 ELSE remaining_members END \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 AND state = 3 \
          RETURNING step_seq",
@@ -682,7 +682,7 @@ async fn insert_wait_outcome(
         WaitOutcomeValue::Framed(envelope) => (None, Some(envelope.as_slice())),
     };
     let sql = format!(
-        "INSERT INTO horsies.{} ( \
+        "INSERT INTO perennial.{} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, outcome_kind, \
              retention_class_id, envelope \
          ) VALUES ($1, $2, $3, $4, NULL, 1::smallint, $5, $6)",
@@ -733,8 +733,8 @@ async fn consume_signal(
     deadline: WorkDeadline,
 ) -> Result<StoredSignal, BrokerError> {
     let sql = format!(
-        "UPDATE horsies.{} s SET consumed_by_step_seq = $4 \
-         FROM horsies.horsies_signal_names n \
+        "UPDATE perennial.{} s SET consumed_by_step_seq = $4 \
+         FROM perennial.perennial_signal_names n \
          WHERE s.workflow_run_id = $1 AND s.signal_seq = $2 AND s.retention_class_id = $3 \
            AND s.consumed_by_step_seq IS NULL AND n.signal_name_id = s.signal_name_id \
          RETURNING s.signal_name_id, n.name, s.payload, s.match_key_text, s.match_key_digest, \
@@ -1038,14 +1038,14 @@ pub(super) mod tests {
             retention_leaf_name(table, run, class_id, meta).expect("the leaf of the run")
         };
         LeafNames {
-            run_leaf: name("horsies_workflow_runs"),
-            steps_leaf: name("horsies_workflow_run_steps"),
-            outcomes_leaf: name("horsies_workflow_run_step_outcomes"),
-            published_leaf: name("horsies_workflow_run_published_values"),
-            events_leaf: name("horsies_workflow_run_events"),
-            wake_ups_leaf: name("horsies_workflow_run_wake_ups"),
-            signals_leaf: name("horsies_workflow_run_signals"),
-            replies_leaf: name("horsies_workflow_run_signal_replies"),
+            run_leaf: name("perennial_workflow_runs"),
+            steps_leaf: name("perennial_workflow_run_steps"),
+            outcomes_leaf: name("perennial_workflow_run_step_outcomes"),
+            published_leaf: name("perennial_workflow_run_published_values"),
+            events_leaf: name("perennial_workflow_run_events"),
+            wake_ups_leaf: name("perennial_workflow_run_wake_ups"),
+            signals_leaf: name("perennial_workflow_run_signals"),
+            replies_leaf: name("perennial_workflow_run_signal_replies"),
         }
     }
 
@@ -1087,7 +1087,7 @@ pub(super) mod tests {
             .client()
             .query_one(
                 &format!(
-                    "SELECT arrived_at FROM horsies.{} \
+                    "SELECT arrived_at FROM perennial.{} \
                      WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3",
                     leaves.signals_leaf
                 ),
@@ -1107,7 +1107,7 @@ pub(super) mod tests {
             .client()
             .query_one(
                 &format!(
-                    "SELECT at FROM horsies.{} WHERE workflow_run_id = $1 AND kind = 11",
+                    "SELECT at FROM perennial.{} WHERE workflow_run_id = $1 AND kind = 11",
                     leaves.events_leaf
                 ),
                 &[&run],
@@ -1142,7 +1142,7 @@ pub(super) mod tests {
             &mut tx,
             StatementLog::Off,
             "history_signal_order_test_now",
-            "SELECT horsies.horsies_now() AS tx_now",
+            "SELECT perennial.perennial_now() AS tx_now",
             &[],
             &[],
             deadline,

@@ -8,7 +8,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -52,11 +52,11 @@ async def wait_begun(url: str, count: int) -> list[int]:
     return await wait_until(read, bound=STEP_BOUND, what=f'{count} members begun')
 
 
-async def wake_ups_after(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, count: int, *, what: str) -> int:
+async def wake_ups_after(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, count: int, *, what: str) -> int:
     """The number of ended wake-ups of `run`: it reaches `count`, and then stands for `ONE_MORE_WAKE_UP_WITHIN`."""
 
     async def ended() -> int:
-        return len(inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent))
+        return len(inv.events_of(await inv.history(app, run), perennial.WakeUpEndedEvent))
 
     async def reached() -> bool | None:
         return True if await ended() >= count else None
@@ -81,7 +81,7 @@ async def test_dur_03_a_free_place_goes_to_the_longest_waiting_member_and_an_adm
 
         # Two more places: the two members that have waited longest begin, and no member ended.
         raised = await app.limits.set_max_open(LIMIT_NAME, max_open=MORE_PLACES, reason='scenario')
-        assert isinstance(raised, horsies.MaxOpenChanged), raised
+        assert isinstance(raised, perennial.MaxOpenChanged), raised
         admitted = set((await wait_begun(scenario.url, MORE_PLACES))[PLACES:])
         # guarantee: D17p
         assert admitted == {4, 5}, f'the members {admitted} got the two new places, 4 and 5 had waited longest'
@@ -109,8 +109,8 @@ async def test_dur_03_a_free_place_goes_to_the_longest_waiting_member_and_an_adm
         ledger.open_gate(scenario.url, member_gate(MEMBERS))
         end = await app.wait(run, max_wait=STEP_BOUND)
         numbers = tuple(range(1, MEMBERS + 1))
-        assert end == horsies.Completed(AllEnded(numbers=numbers)), f'{end}: {await describe_run(app, run)}'
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(AllEnded(numbers=numbers)), f'{end}: {await describe_run(app, run)}'
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, {'member': {str(number) for number in numbers}})
         inv.check_body_starts(scenario.url, {('member', str(number)): 1 for number in numbers})
         await inv.check_no_stuck_run(app)

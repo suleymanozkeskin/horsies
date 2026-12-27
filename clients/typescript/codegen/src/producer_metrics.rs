@@ -1,12 +1,14 @@
 //! Renders `src/_catalog/producer_metrics.ts`: the names, units, descriptions,
 //! label attribute keys, closed call result values, and duration bucket bounds
-//! of `horsies.task.sent`, `horsies.task.send.duration`,
-//! `horsies.workflow.started`, and `horsies.workflow.start.duration`.
+//! of `perennial.task.sent`, `perennial.task.send.duration`,
+//! `perennial.workflow.started`, and `perennial.workflow.start.duration`.
 
 use std::time::Duration;
 
-use horsies_core::telemetry::catalog::{seconds_text, MetricId, MetricKind, MetricSpec, Recorder};
-use horsies_core::telemetry::labels::{
+use perennial_core::telemetry::catalog::{
+    seconds_text, MetricId, MetricKind, MetricSpec, Recorder,
+};
+use perennial_core::telemetry::labels::{
     group_texts, CallResult, LabelName, LabelValue, LabelValues,
 };
 
@@ -172,18 +174,18 @@ mod tests {
     fn producer_metrics_emits_all_four_metrics_labels_and_bounds() {
         let rendered = render_producer_metrics_module();
         for line in [
-            "export const TASK_SENT_NAME = \"horsies.task.sent\";",
+            "export const TASK_SENT_NAME = \"perennial.task.sent\";",
             "export const TASK_SENT_UNIT = \"1\";",
-            "export const TASK_SEND_DURATION_NAME = \"horsies.task.send.duration\";",
+            "export const TASK_SEND_DURATION_NAME = \"perennial.task.send.duration\";",
             "export const TASK_SEND_DURATION_UNIT = \"s\";",
-            "export const WORKFLOW_STARTED_NAME = \"horsies.workflow.started\";",
+            "export const WORKFLOW_STARTED_NAME = \"perennial.workflow.started\";",
             "export const WORKFLOW_STARTED_UNIT = \"1\";",
-            "export const WORKFLOW_START_DURATION_NAME = \"horsies.workflow.start.duration\";",
+            "export const WORKFLOW_START_DURATION_NAME = \"perennial.workflow.start.duration\";",
             "export const WORKFLOW_START_DURATION_UNIT = \"s\";",
-            "export const TASK_ATTRIBUTE = \"horsies.task.name\";",
-            "export const WORKFLOW_ATTRIBUTE = \"horsies.workflow.name\";",
-            "export const QUEUE_ATTRIBUTE = \"horsies.queue\";",
-            "export const RESULT_ATTRIBUTE = \"horsies.result\";",
+            "export const TASK_ATTRIBUTE = \"perennial.task.name\";",
+            "export const WORKFLOW_ATTRIBUTE = \"perennial.workflow.name\";",
+            "export const QUEUE_ATTRIBUTE = \"perennial.queue\";",
+            "export const RESULT_ATTRIBUTE = \"perennial.result\";",
             "export const SEND_OK_RESULT = \"ok\";",
             "export const CALL_RESULT_VALUES = [",
             "export type CallResultValue = (typeof CALL_RESULT_VALUES)[number];",

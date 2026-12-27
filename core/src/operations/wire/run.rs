@@ -60,7 +60,7 @@ use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
 use crate::operations::{CallCopy, CallName};
 use crate::refusal::{
     BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause,
-    DefectSubject, Failure, HorsiesDefect, Refusal, RefusalKind, SubjectTarget, WirePath,
+    DefectSubject, Failure, PerennialDefect, Refusal, RefusalKind, SubjectTarget, WirePath,
 };
 use crate::values::STORED_VALUE_MAXIMUM;
 
@@ -125,7 +125,7 @@ pub(crate) fn raise_shape(call: Option<CallName>, shape: &ShapeRefused) -> ! {
         Some(call) => DefectSubject::Call(call),
         None => DefectSubject::Component(CoreComponent::Dispatch),
     };
-    HorsiesDefect {
+    PerennialDefect {
         subject,
         cause: DefectCause::CallShapeRefused {
             path: WirePath::new(&format!("{} ({})", shape.path, shape.cause.words())),
@@ -152,7 +152,7 @@ pub(crate) fn read_request<R: ReadWire>(
         Err(ReadFailure::Shape(shape)) => raise_shape(Some(call), &shape),
         Err(ReadFailure::Value(refused)) => {
             let Some(field) = refused.field else {
-                HorsiesDefect {
+                PerennialDefect {
                     subject: DefectSubject::Call(call),
                     cause: DefectCause::ContractBroken {
                         what: ContractDefect::WireValueRefusedWithoutField,
@@ -180,7 +180,7 @@ fn value_refusal(call: CallName, refused: &ValueRefused, field: CallField) -> Re
         return RefusalKind::InvalidCall { code, field };
     };
     let Ok(item) = BatchIndex::new(index) else {
-        HorsiesDefect {
+        PerennialDefect {
             subject: DefectSubject::Call(call),
             cause: DefectCause::ContractBroken {
                 what: ContractDefect::BatchItemIndexOutOfRange,
@@ -257,7 +257,7 @@ pub(crate) fn refuse_large_values<O: WireOperation>(args: &Value, values: &[u8])
 
 /// Runs the client operation `O` for the call.
 ///
-/// Errors: the refusal of the call. A defect panics with a [`HorsiesDefect`]
+/// Errors: the refusal of the call. A defect panics with a [`PerennialDefect`]
 /// payload.
 pub(crate) async fn run_one<O: WireOperation>(
     call: WireRequest<'_>,
@@ -300,7 +300,7 @@ pub(crate) async fn run_one<O: WireOperation>(
 /// compares remembered options does not serve a send that has a sender run.
 ///
 /// Errors: the refusal of the step that ended the call. A defect panics with a
-/// [`HorsiesDefect`] payload.
+/// [`PerennialDefect`] payload.
 async fn run_as_attempt<O: WireOperation>(
     handle: &AttemptHandle,
     facts: &AttemptAppFacts,
@@ -322,7 +322,7 @@ async fn run_as_attempt<O: WireOperation>(
 /// nothing. The options that the call leaves out come from `defaults`.
 ///
 /// Errors: the refusal of the build, for the call of `O` on `target`. A defect
-/// panics with a [`HorsiesDefect`] payload.
+/// panics with a [`PerennialDefect`] payload.
 async fn build_operation<O: WireOperation>(
     (host, defaults): (WireHost<'_>, DefaultsFrom),
     connected: &Connected,
@@ -465,7 +465,7 @@ impl ClientCore {
     /// Errors: the refusal of the call: `InvalidCall` for a value outside its
     /// bound, or the refusal of the connect, of the build (for example
     /// `TASK_NOT_REGISTERED`) or of the operation. A defect panics with a
-    /// [`HorsiesDefect`] payload.
+    /// [`PerennialDefect`] payload.
     pub async fn run_request<O: WireOperation>(
         &self,
         request: O::Request,
@@ -490,7 +490,7 @@ impl ClientCore {
     /// build. Writes nothing.
     ///
     /// Errors: the refusal of the step that ended the build. A defect panics
-    /// with a [`HorsiesDefect`] payload.
+    /// with a [`PerennialDefect`] payload.
     pub async fn build_caller<O: WireCallerOperation>(
         &self,
         request: O::Request,
@@ -504,7 +504,7 @@ impl ClientCore {
 
 /// Runs the operation `O` in the database step's transaction `tx` for a wire call.
 ///
-/// Errors: the refusal of the call. A defect panics with a [`HorsiesDefect`]
+/// Errors: the refusal of the call. A defect panics with a [`PerennialDefect`]
 /// payload.
 pub(crate) async fn run_one_in_database_step<O: WireCallerOperation>(
     args: &Value,
@@ -519,7 +519,7 @@ pub(crate) async fn run_one_in_database_step<O: WireCallerOperation>(
 
 /// Runs the operation `O` in the caller's transaction `caller` for the call.
 ///
-/// Errors: the refusal of the call. A defect panics with a [`HorsiesDefect`]
+/// Errors: the refusal of the call. A defect panics with a [`PerennialDefect`]
 /// payload.
 pub(crate) async fn run_one_caller<O: WireCallerOperation, T: CallerTransaction>(
     call: CallerWireRequest<'_>,
@@ -545,7 +545,7 @@ pub(crate) async fn run_one_caller<O: WireCallerOperation, T: CallerTransaction>
 /// the lazy connect of `core`, then the build.
 ///
 /// Errors: the refusal of those steps or of the build. A defect panics with
-/// a [`HorsiesDefect`] payload.
+/// a [`PerennialDefect`] payload.
 async fn build_caller_operation<O: WireCallerOperation>(
     core: &ClientCore,
     request: O::Request,
@@ -553,7 +553,7 @@ async fn build_caller_operation<O: WireCallerOperation>(
 ) -> Result<O, Refusal> {
     let target = O::target_of(&request);
     let needs_connection = match resolve_database(core.checked(), O::caller_database(&request)) {
-        Ok(resolved) => matches!(resolved.database, CallerDatabase::Horsies),
+        Ok(resolved) => matches!(resolved.database, CallerDatabase::Engine),
         Err(_) => false,
     };
     let connected = if needs_connection {
@@ -806,7 +806,7 @@ pub(crate) fn reply_of_refused_by_client(family: ClientFamily) -> WireReply {
 }
 
 pub(crate) fn raise_unwritable() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::WireAnswerNotWritable,
@@ -818,7 +818,7 @@ pub(crate) fn raise_unwritable() -> ! {
 impl ClientCore {
     /// Runs one call of the app from its wire form: JSON metadata plus the
     /// value bytes. A refusal is a [`WireReply::Refused`]. A defect panics
-    /// with a [`HorsiesDefect`] payload.
+    /// with a [`PerennialDefect`] payload.
     pub async fn run_wire(&self, call: WireCall, form: CallForm) -> WireReply {
         self.run_app_call(AppCall::read(call), form).await
     }
@@ -871,7 +871,7 @@ impl ClientCore {
     /// transaction able only to roll back. The metadata
     /// `{"refused_by_client": call name}` names a call that the client refused
     /// itself: it leaves the transaction in the same state, and the answer is
-    /// empty. A defect panics with a [`HorsiesDefect`] payload.
+    /// empty. A defect panics with a [`PerennialDefect`] payload.
     pub async fn run_caller_wire<T: CallerTransaction>(
         &self,
         call: WireCall,

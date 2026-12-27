@@ -16,7 +16,7 @@ from typing import Final, cast
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
@@ -33,13 +33,13 @@ from tests.e2e.scenarios.programs import rerun_desk
 from tests.e2e.scenarios.programs.rerun_desk import PayoutIn, PayoutRefused, Paid
 
 REF: Final = 'p1'
-SEND_KEY: Final = horsies.Once('payout-p1', keep=timedelta(hours=1))
-RERUN_KEY: Final = horsies.Once('payout-p1-rerun', keep=timedelta(hours=1))
+SEND_KEY: Final = perennial.Once('payout-p1', keep=timedelta(hours=1))
+RERUN_KEY: Final = perennial.Once('payout-p1-rerun', keep=timedelta(hours=1))
 
 
 def _outbox_count(app_url: str) -> int:
     with psycopg.connect(app_url, autocommit=True) as conn:
-        row = conn.execute('SELECT count(*) FROM public.horsies_app_outbox').fetchone()
+        row = conn.execute('SELECT count(*) FROM public.perennial_app_outbox').fetchone()
     # guarantee: O16p
     assert row is not None
     return int(row[0])
@@ -58,13 +58,13 @@ def _payout_rows(app_url: str) -> int:
 
 
 async def _answer_of[T](
-    app: horsies.AsyncHorsies, call: horsies.HeldCall, *, wanted: type[T], what: str
+    app: perennial.AsyncPerennial, call: perennial.HeldCall, *, wanted: type[T], what: str
 ) -> T:
     """The answer of a held call once it is of type `wanted` (before that: not committed yet, not applied yet)."""
 
     async def read() -> T | None:
         # SAFETY: the callers pass a held call of the verb whose answer class `wanted` names.
-        raw: object = await app.held_answer(cast('horsies.AnyHeldCall', call))
+        raw: object = await app.held_answer(cast('perennial.AnyHeldCall', call))
         # SAFETY: `wanted` is the answer class that the caller named for the held call's verb.
         asked = cast('type[object]', wanted)
         if isinstance(raw, asked):
@@ -76,8 +76,8 @@ async def _answer_of[T](
 
 
 async def _commit_send(
-    app: horsies.AsyncHorsies, prog: rerun_desk.Program, app_url: str
-) -> horsies.SendHeld[horsies.AnyTaskRunRef, horsies.HeldCall]:
+    app: perennial.AsyncPerennial, prog: rerun_desk.Program, app_url: str
+) -> perennial.SendHeld[perennial.AnyTaskRunRef, perennial.HeldCall]:
     """One application transaction on the app database: the payout row and a held keyed send of `pay_out`."""
     async with await psycopg.AsyncConnection.connect(app_url) as connection:
         async with connection.transaction():
@@ -85,21 +85,21 @@ async def _commit_send(
             await connection.execute('INSERT INTO e2e_payouts (ref) VALUES (%s)', (REF,))
             held = await tx.after_commit.send_keyed(prog.pay_out, PayoutIn(ref=REF), key=SEND_KEY)
     # guarantee: O18p
-    assert isinstance(held, horsies.SendHeld), held
+    assert isinstance(held, perennial.SendHeld), held
     return held
 
 
 async def _commit_rerun(
-    app: horsies.AsyncHorsies, source: horsies.AnyTaskRunRef, app_url: str
-) -> horsies.RerunHeld[horsies.AnyTaskRunRef, horsies.HeldCall]:
+    app: perennial.AsyncPerennial, source: perennial.AnyTaskRunRef, app_url: str
+) -> perennial.RerunHeld[perennial.AnyTaskRunRef, perennial.HeldCall]:
     """One application transaction on the app database: a held keyed rerun of `source` with the one rerun key."""
     async with await psycopg.AsyncConnection.connect(app_url) as connection:
         async with connection.transaction():
             tx = app.transaction(connection, database=rerun_desk.PAYOUTS_DATABASE)
             held = await tx.after_commit.rerun_keyed(source, reason='the payout was refused', key=RERUN_KEY)
     # guarantee: S4
-    assert isinstance(held, horsies.RerunHeld), held
-    assert isinstance(held.call, horsies.HeldKeyedRerun), held
+    assert isinstance(held, perennial.RerunHeld), held
+    assert isinstance(held.call, perennial.HeldKeyedRerun), held
     return held
 
 
@@ -114,18 +114,18 @@ async def test_txn_03_a_keyed_task_rerun_goes_through_the_outbox_relay(scenario:
     try:
         with psycopg.connect(app_db_url, autocommit=True) as setup_connection:
             setup_connection.execute('CREATE TABLE e2e_payouts (ref text NOT NULL)')
-        created = horsies.AsyncHorsies.create(
+        created = perennial.AsyncPerennial.create(
             prog.definitions,
-            database=horsies.Database(url=scenario.url),
+            database=perennial.Database(url=scenario.url),
             app_databases=(
-                horsies.AppDatabase(
-                    rerun_desk.PAYOUTS_DATABASE, url=app_db_url, relay_wake=horsies.RelayWake.poll(rerun_desk.POLL_EVERY)
+                perennial.AppDatabase(
+                    rerun_desk.PAYOUTS_DATABASE, url=app_db_url, relay_wake=perennial.RelayWake.poll(rerun_desk.POLL_EVERY)
                 ),
             ),
         )
-        assert isinstance(created, horsies.Ok), created
+        assert isinstance(created, perennial.Ok), created
         async with created.value as app:
-            # A short worker with no app database installs the horsies schema, so the application can install the
+            # A short worker with no app database installs the Perennial schema, so the application can install the
             # outbox table before the relaying worker starts.
             setup = scenario.workers.start(
                 'tests.e2e.scenarios.programs.rerun_desk:app_poll',
@@ -135,7 +135,7 @@ async def test_txn_03_a_keyed_task_rerun_goes_through_the_outbox_relay(scenario:
             await live_worker_id(app, setup.pid)
             setup.terminate()
             installed = await app.ops.install_outbox(rerun_desk.PAYOUTS_DATABASE)
-            assert isinstance(installed, horsies.OutboxInstalled), installed
+            assert isinstance(installed, perennial.OutboxInstalled), installed
             relay = scenario.workers.start(
                 'tests.e2e.scenarios.programs.rerun_desk:app_poll',
                 name='relay',
@@ -145,43 +145,43 @@ async def test_txn_03_a_keyed_task_rerun_goes_through_the_outbox_relay(scenario:
 
             # The held keyed send: the relay makes the run with the id that the held call named; the run refuses.
             held_send = await _commit_send(app, prog, app_db_url)
-            sent = await _answer_of(app, held_send.call, wanted=horsies.Sent, what='the relay applied the keyed send')
+            sent = await _answer_of(app, held_send.call, wanted=perennial.Sent, what='the relay applied the keyed send')
             assert sent.run.id == held_send.run.id, sent
             source = sent.run
             source_end = await wait_end(app, source)
             assert isinstance(source_end, PayoutRefused) and source_end.ref == REF, source_end
-            await inv.check_origin(app, source, horsies.SentByCaller())
+            await inv.check_origin(app, source, perennial.SentByCaller())
 
             # The held keyed rerun: the relay resolves the source task and the key, and makes one new run.
             held_rerun = await _commit_rerun(app, source, app_db_url)
-            rerun = await _answer_of(app, held_rerun.call, wanted=horsies.Rerun, what='the relay applied the keyed rerun')
+            rerun = await _answer_of(app, held_rerun.call, wanted=perennial.Rerun, what='the relay applied the keyed rerun')
             assert rerun.run.id == held_rerun.run.id, rerun
             rerun_end = await wait_end(app, rerun.run)
-            assert rerun_end == horsies.Completed(Paid(ref=REF)), rerun_end
-            await inv.check_origin(app, rerun.run, horsies.RerunOf(source=source.id))
+            assert rerun_end == perennial.Completed(Paid(ref=REF)), rerun_end
+            await inv.check_origin(app, rerun.run, perennial.RerunOf(source=source.id))
             rerun_input = await app.input(rerun.run)
             source_input = await app.input(source)
-            assert isinstance(rerun_input, horsies.Found) and isinstance(source_input, horsies.Found), (rerun_input, source_input)
+            assert isinstance(rerun_input, perennial.Found) and isinstance(source_input, perennial.Found), (rerun_input, source_input)
             assert rerun_input.value == source_input.value == PayoutIn(ref=REF), (rerun_input, source_input)
 
             # The same rerun key in a second application transaction names the first rerun and makes no run.
             held_again = await _commit_rerun(app, source, app_db_url)
             assert held_again.run.id != held_rerun.run.id, 'a second held call names a run id of its own'
-            again = await _answer_of(app, held_again.call, wanted=horsies.AlreadyRerun, what='the relay applied the repeated rerun')
+            again = await _answer_of(app, held_again.call, wanted=perennial.AlreadyRerun, what='the relay applied the repeated rerun')
             assert again.run.id == rerun.run.id, again
             await wait_until(lambda: _outbox_empty(app_db_url), bound=STEP_BOUND, what='the relay emptied the outbox')
 
-            listed = await app.ops.list_runs(horsies.RunFilter.reruns_of(source), page_size=inv.PAGE_SIZE)
-            assert isinstance(listed, horsies.Found), listed
+            listed = await app.ops.list_runs(perennial.RunFilter.reruns_of(source), page_size=inv.PAGE_SIZE)
+            assert isinstance(listed, perennial.Found), listed
             assert [item.run_id for item in listed.value.items] == [rerun.run.id], listed.value.items
             assert _payout_rows(app_db_url) == 1, 'the application transaction of the send committed its payout row'
             origins = sorted(effect.key for effect in ledger.effects(scenario.url) if effect.effect == 'origin')
-            assert origins == [f'{REF}:0:{horsies.SentByCaller()!r}', f'{REF}:1:{horsies.RerunOf(source=source.id)!r}'], origins
+            assert origins == [f'{REF}:0:{perennial.SentByCaller()!r}', f'{REF}:1:{perennial.RerunOf(source=source.id)!r}'], origins
             inv.check_effects_once(scenario.url, {'payout': {REF}, 'origin': set(origins)})
             inv.check_body_starts(scenario.url, {('pay_out', REF): 2})
             assert ledger.repeats(scenario.url) == [], ledger.repeats(scenario.url)
             await check_fresh_app_reads(
-                prog.definitions, scenario.url, [(source, source_end), (rerun.run, horsies.Completed(Paid(ref=REF)))]
+                prog.definitions, scenario.url, [(source, source_end), (rerun.run, perennial.Completed(Paid(ref=REF)))]
             )
             await inv.check_no_stuck_run(app)
     finally:

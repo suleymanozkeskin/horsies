@@ -12,9 +12,9 @@ import json
 from dataclasses import dataclass
 from typing import Final, Literal, cast
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.generated.bounds import MAX_RUNS
 from tests.e2e.generated.palette import Palette
 from tests.e2e.generated.palette_types import RunIn
@@ -22,8 +22,8 @@ from tests.e2e.generated.program_text import parse_run
 from tests.e2e.scenarios.invariants import PAGE_BOUND, PAGE_SIZE
 
 NOT_ENDED_WORKFLOW_RUNS: Final = (
-    horsies.RunFilter.open_workflow_runs(),
-    horsies.RunFilter.quarantined_workflow_runs(),
+    perennial.RunFilter.open_workflow_runs(),
+    perennial.RunFilter.quarantined_workflow_runs(),
 )
 """The lists of the workflow runs that have not ended (the lists that `check_no_stuck_run` of the scenarios reads)."""
 
@@ -46,18 +46,18 @@ class RunHandle:
     path: str
     kind: Literal['durable', 'graph', 'task']
     name: str
-    workflow_ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object] | None
-    task_ref: horsies.TaskRunRef[object, object, object] | None
+    workflow_ref: perennial.DurableRunRef[object, object, object] | perennial.GraphRunRef[object, object] | None
+    task_ref: perennial.TaskRunRef[object, object, object] | None
     maker: str | None
     """The path of the workflow run whose step or node made this run; `None` for the root."""
 
 
-async def _pages(app: horsies.AsyncHorsies, run_filter: horsies.RunFilter) -> list[object] | EngineFailure:
+async def _pages(app: perennial.AsyncPerennial, run_filter: perennial.RunFilter) -> list[object] | EngineFailure:
     items: list[object] = []
-    after: horsies.PageCursor | None = None
+    after: perennial.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         found = await app.ops.list_runs(run_filter, page_size=PAGE_SIZE, after=after)
-        if not isinstance(found, horsies.Found):
+        if not isinstance(found, perennial.Found):
             return EngineFailure('ops.list_runs', repr(found))
         items.extend(found.value.items)
         after = found.value.next_page
@@ -67,12 +67,12 @@ async def _pages(app: horsies.AsyncHorsies, run_filter: horsies.RunFilter) -> li
 
 
 def _workflow_ref(
-    pal: Palette, summary: horsies.WorkflowRunSummary
-) -> horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object]:
+    pal: Palette, summary: perennial.WorkflowRunSummary
+) -> perennial.DurableRunRef[object, object, object] | perennial.GraphRunRef[object, object]:
     match summary.form:
-        case horsies.RunForm.GRAPH:
+        case perennial.RunForm.GRAPH:
             return pal.workflows.graph.ref(summary.run_id)
-        case horsies.RunForm.DURABLE_FUNCTION:
+        case perennial.RunForm.DURABLE_FUNCTION:
             match summary.workflow_version:
                 case 1:
                     return pal.workflows.durable_v1.ref(summary.run_id)
@@ -88,28 +88,28 @@ def _path_of_input(value: object) -> str:  # SAFETY: the value is the input of a
 
 
 async def _path_of_workflow(
-    app: horsies.AsyncHorsies,
-    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+    app: perennial.AsyncPerennial,
+    ref: perennial.DurableRunRef[object, object, object] | perennial.GraphRunRef[object, object],
 ) -> str | EngineFailure:
     match ref:
-        case horsies.DurableRunRef():
+        case perennial.DurableRunRef():
             durable_read = await app.input(ref)
-            if not isinstance(durable_read, horsies.Found):
+            if not isinstance(durable_read, perennial.Found):
                 return EngineFailure('app.input', repr(durable_read))
             return _path_of_input(durable_read.value)
-        case horsies.GraphRunRef():
+        case perennial.GraphRunRef():
             graph_read = await app.input(ref)
-            if not isinstance(graph_read, horsies.Found):
+            if not isinstance(graph_read, perennial.Found):
                 return EngineFailure('app.input', repr(graph_read))
             return _path_of_input(graph_read.value)
 
 
-async def _path_of_task(app: horsies.AsyncHorsies, ref: horsies.TaskRunRef[object, object, object]) -> str | EngineFailure:
+async def _path_of_task(app: perennial.AsyncPerennial, ref: perennial.TaskRunRef[object, object, object]) -> str | EngineFailure:
     read = await app.input(ref)
-    if not isinstance(read, horsies.Found):
+    if not isinstance(read, perennial.Found):
         return EngineFailure('app.input', repr(read))
     encoded = read.value
-    assert isinstance(encoded, horsies.EncodedValue), f'the input of a task run is not encoded: {encoded!r}'
+    assert isinstance(encoded, perennial.EncodedValue), f'the input of a task run is not encoded: {encoded!r}'
     text = encoded.text
     path = json.loads(text)['path']
     assert isinstance(path, str), f'the input of a task run has no path: {text}'
@@ -121,7 +121,7 @@ class _RunMadeDuringIndexing:
     """A live engine made a run between two lists of one indexing pass; the pass starts again."""
 
 
-async def index_runs(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHandle] | EngineFailure:
+async def index_runs(app: perennial.AsyncPerennial, pal: Palette) -> dict[str, RunHandle] | EngineFailure:
     """Every run of the case that exists now, by path. On live workers a run may appear while the lists are read: the pass
     then starts again. Each repeat sees at least one more run, and a case makes at most `MAX_RUNS` of them, so
     `MAX_RUNS + 1` passes end the loop."""
@@ -132,24 +132,24 @@ async def index_runs(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHa
     return EngineFailure('index_runs', f'the set of runs changed in each of {MAX_RUNS + 1} passes')
 
 
-async def _index_pass(app: horsies.AsyncHorsies, pal: Palette) -> dict[str, RunHandle] | EngineFailure | _RunMadeDuringIndexing:
-    listed: dict[object, horsies.WorkflowRunSummary] = {}
-    for run_filter in (*NOT_ENDED_WORKFLOW_RUNS, horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED)):
+async def _index_pass(app: perennial.AsyncPerennial, pal: Palette) -> dict[str, RunHandle] | EngineFailure | _RunMadeDuringIndexing:
+    listed: dict[object, perennial.WorkflowRunSummary] = {}
+    for run_filter in (*NOT_ENDED_WORKFLOW_RUNS, perennial.RunFilter.ended_workflow_runs(children=perennial.ChildRuns.INCLUDED)):
         rows = await _pages(app, run_filter)
         if isinstance(rows, EngineFailure):
             return rows
         for row in rows:
-            assert isinstance(row, horsies.WorkflowRunSummary), row
+            assert isinstance(row, perennial.WorkflowRunSummary), row
             listed[row.run_id] = row
     found: dict[str, RunHandle] = {}
-    makers: list[tuple[str, horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object]]] = []
+    makers: list[tuple[str, perennial.DurableRunRef[object, object, object] | perennial.GraphRunRef[object, object]]] = []
     path_of_run: dict[object, str] = {}
     for summary in listed.values():
         ref = _workflow_ref(pal, summary)
         path = await _path_of_workflow(app, ref)
         if isinstance(path, EngineFailure):
             return path
-        kind: Literal['durable', 'graph'] = 'graph' if summary.form is horsies.RunForm.GRAPH else 'durable'
+        kind: Literal['durable', 'graph'] = 'graph' if summary.form is perennial.RunForm.GRAPH else 'durable'
         found[path] = RunHandle(path, kind, summary.name, ref, None, None)
         path_of_run[summary.run_id] = path
         makers.append((path, ref))
@@ -216,17 +216,17 @@ class _HookInputNotJson:
 
 
 async def _read_end_hooks(
-    app: horsies.AsyncHorsies,
-    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+    app: perennial.AsyncPerennial,
+    ref: perennial.DurableRunRef[object, object, object] | perennial.GraphRunRef[object, object],
     probe: int | str,
-) -> horsies.sets.DurableStepEndHooksReadOutcome | horsies.sets.GraphStepEndHooksReadOutcome | _HookReadRefused:
+) -> perennial.sets.DurableStepEndHooksReadOutcome | perennial.sets.GraphStepEndHooksReadOutcome | _HookReadRefused:
     try:
-        if isinstance(ref, horsies.DurableRunRef) and isinstance(probe, int):
+        if isinstance(ref, perennial.DurableRunRef) and isinstance(probe, int):
             return await app.end_hooks(ref, step=probe)
-        if isinstance(ref, horsies.GraphRunRef) and isinstance(probe, str):
+        if isinstance(ref, perennial.GraphRunRef) and isinstance(probe, str):
             return await app.end_hooks(ref, step=probe)
         return _HookReadRefused(cause=f'step probe {probe!r} does not match {type(ref).__name__}')
-    except (horsies.HorsiesDefect, TypeError, ValueError) as refused:
+    except (perennial.PerennialDefect, TypeError, ValueError) as refused:
         return _HookReadRefused(cause=str(refused))
 
 
@@ -238,10 +238,10 @@ def _decode_hook_input(text: str) -> object | _HookInputNotJson:  # SAFETY: the 
 
 
 async def _discover_hook_runs(
-    app: horsies.AsyncHorsies,
+    app: perennial.AsyncPerennial,
     pal: Palette,
     maker: str,
-    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+    ref: perennial.DurableRunRef[object, object, object] | perennial.GraphRunRef[object, object],
 ) -> dict[str, RunHandle] | EngineFailure:
     """The hook task runs of one workflow run, read through `app.end_hooks` for its steps (test runtime and live)."""
     found: dict[str, RunHandle] = {}
@@ -258,14 +258,14 @@ async def _discover_hook_runs(
         answer = await _read_end_hooks(app, ref, probe)
         if isinstance(answer, _HookReadRefused):
             continue
-        if not isinstance(answer, horsies.Found):
+        if not isinstance(answer, perennial.Found):
             continue
         for hook_id in answer.value.runs:
-            if not isinstance(hook_id, horsies.TaskRunId):
+            if not isinstance(hook_id, perennial.TaskRunId):
                 continue
-            task_ref = horsies.TaskRunRef.of_id(hook_id)
+            task_ref = perennial.TaskRunRef.of_id(hook_id)
             read = await app.input(task_ref)
-            if not isinstance(read, horsies.Found):
+            if not isinstance(read, perennial.Found):
                 continue
             encoded = read.value
             data = _decode_hook_input(encoded.text)
@@ -280,14 +280,14 @@ async def _discover_hook_runs(
 
 
 async def _steps_of(
-    app: horsies.AsyncHorsies,
-    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+    app: perennial.AsyncPerennial,
+    ref: perennial.DurableRunRef[object, object, object] | perennial.GraphRunRef[object, object],
 ) -> list[tuple[int | None, str | None]] | EngineFailure:
     listed: list[tuple[int | None, str | None]] = []
-    after: horsies.PageCursor | None = None
+    after: perennial.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         answer = await app.steps(ref, page_size=PAGE_SIZE, after=after)
-        if isinstance(answer, horsies.NotRead):
+        if isinstance(answer, perennial.NotRead):
             return listed
         for step in answer.value.items:
             number = getattr(step, 'number', None)
@@ -301,17 +301,17 @@ async def _steps_of(
 
 
 async def _mark_children(
-    app: horsies.AsyncHorsies,
+    app: perennial.AsyncPerennial,
     found: dict[str, RunHandle],
     path_of_run: dict[object, str],
     maker: str,
-    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+    ref: perennial.DurableRunRef[object, object, object] | perennial.GraphRunRef[object, object],
 ) -> EngineFailure | _RunMadeDuringIndexing | None:
-    children = await _pages(app, horsies.RunFilter.children_of(ref))
+    children = await _pages(app, perennial.RunFilter.children_of(ref))
     if isinstance(children, EngineFailure):
         return children
     for item in children:
-        assert isinstance(item, horsies.WorkflowRunSummary), item
+        assert isinstance(item, perennial.WorkflowRunSummary), item
         if item.run_id not in path_of_run:
             return _RunMadeDuringIndexing()
         path = path_of_run[item.run_id]
@@ -321,18 +321,18 @@ async def _mark_children(
 
 
 async def _add_tasks(
-    app: horsies.AsyncHorsies,
+    app: perennial.AsyncPerennial,
     found: dict[str, RunHandle],
     maker: str,
-    ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+    ref: perennial.DurableRunRef[object, object, object] | perennial.GraphRunRef[object, object],
 ) -> EngineFailure | None:
-    steps = await _pages(app, horsies.RunFilter.steps_of(ref))
+    steps = await _pages(app, perennial.RunFilter.steps_of(ref))
     if isinstance(steps, EngineFailure):
         return steps
     for item in steps:
-        if not isinstance(item, horsies.TaskRunSummary):
+        if not isinstance(item, perennial.TaskRunSummary):
             continue
-        task_ref = horsies.TaskRunRef.of_id(item.run_id)
+        task_ref = perennial.TaskRunRef.of_id(item.run_id)
         path = await _path_of_task(app, task_ref)
         if isinstance(path, EngineFailure):
             return path
@@ -340,20 +340,20 @@ async def _add_tasks(
     return None
 
 
-async def open_run_count(app: horsies.AsyncHorsies) -> int | EngineFailure:
+async def open_run_count(app: perennial.AsyncPerennial) -> int | EngineFailure:
     """The runs that have not ended: workflow runs in an open state, claimed or running task runs, waiting task runs."""
     count = 0
     for run_filter in NOT_ENDED_WORKFLOW_RUNS:
         found = await app.ops.list_runs(run_filter, page_size=PAGE_SIZE)
-        if not isinstance(found, horsies.Found):
+        if not isinstance(found, perennial.Found):
             return EngineFailure('ops.list_runs', repr(found))
         count += len(found.value.items)
-    live = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), page_size=PAGE_SIZE)
-    if not isinstance(live, horsies.Found):
+    live = await app.ops.list_runs(perennial.RunFilter.open_task_runs(states=frozenset({perennial.TaskRunStateCode.CLAIMED, perennial.TaskRunStateCode.RUNNING, perennial.TaskRunStateCode.CANCELLING})), page_size=PAGE_SIZE)
+    if not isinstance(live, perennial.Found):
         return EngineFailure('ops.list_runs', repr(live))
     waiting = await app.ops.list_runs(
-        horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.WAITING})), page_size=PAGE_SIZE
+        perennial.RunFilter.open_task_runs(states=frozenset({perennial.TaskRunStateCode.WAITING})), page_size=PAGE_SIZE
     )
-    if not isinstance(waiting, horsies.Found):
+    if not isinstance(waiting, perennial.Found):
         return EngineFailure('ops.list_runs', repr(waiting))
     return count + len(live.value.items) + len(waiting.value.items)

@@ -45,13 +45,13 @@ mod unreached_release;
 mod waiting_isolated_route;
 
 fn mint_id_at(ts: DateTime<Utc>, tag: &[u8]) -> Uuid {
-    mint_engine_v8_id(ts.timestamp_millis(), b"horsies.claims_test", &[tag])
+    mint_engine_v8_id(ts.timestamp_millis(), b"perennial.claims_test", &[tag])
 }
 
 async fn route_id_for(client: &tokio_postgres::Client, queue_id: i16, mode: i16) -> i32 {
     client
         .query_one(
-            "SELECT route_id FROM horsies.horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
+            "SELECT route_id FROM perennial.perennial_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
             &[&queue_id, &mode],
         )
         .await
@@ -189,7 +189,7 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
         kind: RetentionKind::Period { days: 14 },
     };
     let opts = b"{}".to_vec();
-    let opts_digest = digest_plain_bytes(b"horsies.task_options", &[&opts]);
+    let opts_digest = digest_plain_bytes(b"perennial.task_options", &[&opts]);
 
     let ids = register_worker(
         &mut client,
@@ -480,7 +480,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
         kind: RetentionKind::Period { days: 14 },
     };
     let opts = b"{}".to_vec();
-    let opts_digest = digest_plain_bytes(b"horsies.task_options", &[&opts]);
+    let opts_digest = digest_plain_bytes(b"perennial.task_options", &[&opts]);
 
     let ids = register_worker(
         &mut client,
@@ -588,7 +588,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
         }
     }
 
-    // Verify generic plan uses horsies_attempt_queue_claim index with NOT coalesce(... = ANY($skipped), false).
+    // Verify generic plan uses perennial_attempt_queue_claim index with NOT coalesce(... = ANY($skipped), false).
     client
         .batch_execute("SET plan_cache_mode = 'force_generic_plan'; SET enable_seqscan = off;")
         .await
@@ -597,13 +597,13 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
         .execute(
             "PREPARE test_claim_generic(int4, int2, int4[], int4) AS \
              SELECT e.task_run_id \
-             FROM horsies.horsies_attempt_queue e \
+             FROM perennial.perennial_attempt_queue e \
              WHERE e.route_id = $1 \
                AND e.priority = $2 \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
-               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND e.due_at <= perennial.perennial_now() \
+               AND (e.deadline IS NULL OR e.deadline > perennial.perennial_now()) \
                AND NOT coalesce(e.task_name_id = ANY($3::int4[]), false) \
              ORDER BY e.due_at, e.task_run_id \
              LIMIT $4 \
@@ -627,8 +627,8 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        plan_text.contains("horsies_attempt_queue_claim"),
-        "expected horsies_attempt_queue_claim index scan under force_generic_plan, got:\n{plan_text}"
+        plan_text.contains("perennial_attempt_queue_claim"),
+        "expected perennial_attempt_queue_claim index scan under force_generic_plan, got:\n{plan_text}"
     );
 
     // Run claim_attempts skipping task_a -> must claim only task_b rows.
@@ -657,7 +657,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
     // task_a rows must remain state = 1 waiting.
     let remaining_a: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_name_id = $1 AND state = 1",
+            "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_name_id = $1 AND state = 1",
             &[&task_a_id],
         )
         .await
@@ -680,12 +680,12 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
     let client2 = crate::test_support::connect(fx.pool.url()).await;
     let w2_id: i32 = client2
         .query_one(
-            "INSERT INTO horsies.horsies_workers ( \
+            "INSERT INTO perennial.perennial_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities, \
                  schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
-                 nextval('horsies.horsies_worker_id'), 0, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
+                 nextval('perennial.perennial_worker_id'), 0, perennial.perennial_now(), perennial.perennial_now(), NULL, NULL, \
                  NULL, NULL, 9002, 'test-host-2', 'worker-2', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
             &[],
@@ -911,7 +911,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     let default_route = route_id_for(&client, default_qid, 1).await;
 
     let now_db: DateTime<Utc> = client
-        .query_one("SELECT horsies.horsies_now()", &[])
+        .query_one("SELECT perennial.perennial_now()", &[])
         .await
         .unwrap()
         .get(0);
@@ -968,7 +968,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     // 4. NotDue (probation retry waiting for future due_at) -> NotDue.
     let t_not_due = send_plain(&fx, "plain_task", br#"{"c":4}"#).await;
 
-    // 5. DeadlinePassed before begin -> DeadlinePassed (ended via horsies_end_task_run ended_by=5).
+    // 5. DeadlinePassed before begin -> DeadlinePassed (ended via perennial_end_task_run ended_by=5).
     let mut item_dl = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"c":5}"#.to_vec());
     item_dl.deadline = Some(TaskSendDeadline::At {
         instant: now_db + ChronoDuration::seconds(30),
@@ -1024,9 +1024,9 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     // - t_lease_exp: shorten lease_until to already-expired (keeping lease_until > claimed_at).
     client
         .execute(
-            "UPDATE horsies.horsies_attempt_queue \
-             SET claimed_at = horsies.horsies_now() - interval '10 seconds', \
-                 lease_until = horsies.horsies_now() - interval '1 second' \
+            "UPDATE perennial.perennial_attempt_queue \
+             SET claimed_at = perennial.perennial_now() - interval '10 seconds', \
+                 lease_until = perennial.perennial_now() - interval '1 second' \
              WHERE task_run_id = $1",
             &[&t_lease_exp],
         )
@@ -1036,29 +1036,29 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     // - t_not_due: push due_at into the future while lease stays live.
     client
         .execute(
-            "UPDATE horsies.horsies_attempt_queue \
-             SET due_at = horsies.horsies_now() + interval '30 seconds' \
+            "UPDATE perennial.perennial_attempt_queue \
+             SET due_at = perennial.perennial_now() + interval '30 seconds' \
              WHERE task_run_id = $1",
             &[&t_not_due],
         )
         .await
         .unwrap();
 
-    // - t_dl_passed: set deadline into the past relative to horsies_clock_timestamp().
+    // - t_dl_passed: set deadline into the past relative to perennial_clock_timestamp().
     client
         .execute(
-            "UPDATE horsies.horsies_attempt_queue \
-             SET deadline = horsies.horsies_clock_timestamp() - interval '1 second' \
+            "UPDATE perennial.perennial_attempt_queue \
+             SET deadline = perennial.perennial_clock_timestamp() - interval '1 second' \
              WHERE task_run_id = $1",
             &[&t_dl_passed],
         )
         .await
         .unwrap();
 
-    // - t_already_ended: end it now via horsies_end_task_run (operator cancel ended_by=3, outcome=3).
+    // - t_already_ended: end it now via perennial_end_task_run (operator cancel ended_by=3, outcome=3).
     let _ = client
         .query_one(
-            "SELECT write_status FROM horsies.horsies_end_task_run( \
+            "SELECT write_status FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, \
                  p_retention_class_id => $2, \
                  p_ended_by => 3::smallint, \
@@ -1154,7 +1154,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     );
     let lease_exp_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&t_lease_exp],
         )
         .await
@@ -1168,7 +1168,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
         BeginAttemptOutcome::NotDue { .. }
     ));
 
-    // Verify DeadlinePassed ended the run in horsies_task_run_ends with outcome=4, ended_by=5.
+    // Verify DeadlinePassed ended the run in perennial_task_run_ends with outcome=4, ended_by=5.
     assert!(matches!(
         res.outcomes[&t_dl_passed],
         BeginAttemptOutcome::DeadlinePassed { .. }
@@ -1176,7 +1176,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     let dl_end: (i16, i16) = {
         let row = client
             .query_one(
-                "SELECT outcome, ended_by FROM horsies.horsies_task_run_ends WHERE task_run_id = $1 AND retention_class_id = $2",
+                "SELECT outcome, ended_by FROM perennial.perennial_task_run_ends WHERE task_run_id = $1 AND retention_class_id = $2",
                 &[&t_dl_passed, &fx.period_14d_class],
             )
             .await
@@ -1206,8 +1206,8 @@ async fn begin_attempt_batch_group_a_all_classifications() {
     //   AlreadyBegun { stop_requested: Some(stop_cause = 3) }
     client
         .execute(
-            "UPDATE horsies.horsies_attempt_queue \
-             SET state = 5, stop_cause = 3, stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
+            "UPDATE perennial.perennial_attempt_queue \
+             SET state = 5, stop_cause = 3, stop_requested_at = greatest(perennial.perennial_clock_timestamp(), begun_at) \
              WHERE task_run_id = $1",
             &[&t_keep],
         )
@@ -1260,7 +1260,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         kind: RetentionKind::Period { days: 14 },
     };
     let opts = b"{}".to_vec();
-    let opts_digest = digest_plain_bytes(b"horsies.task_options", &[&opts]);
+    let opts_digest = digest_plain_bytes(b"perennial.task_options", &[&opts]);
 
     let ids = register_worker(
         &mut client,
@@ -1355,7 +1355,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     let task_name_id = ids.task_names["wf_step_task"];
     let options_id: i32 = client
         .query_one(
-            "SELECT options_id FROM horsies.horsies_task_names WHERE task_name_id = $1",
+            "SELECT options_id FROM perennial.perennial_task_names WHERE task_name_id = $1",
             &[&task_name_id],
         )
         .await
@@ -1363,7 +1363,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         .get(0);
     let wf_version_id: i32 = client
         .query_one(
-            "SELECT workflow_version_id FROM horsies.horsies_workflow_versions LIMIT 1",
+            "SELECT workflow_version_id FROM perennial.perennial_workflow_versions LIMIT 1",
             &[],
         )
         .await
@@ -1403,7 +1403,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
 
         client
             .execute(
-                "INSERT INTO horsies.horsies_workflow_runs ( \
+                "INSERT INTO perennial.perennial_workflow_runs ( \
                      id, root_workflow_run_id, request_digest, started_at, due_at, \
                      ending_started_at, pause_event_seq, quarantine_event_seq, quarantined_at, \
                      workflow_version_id, open_steps, failed_steps, next_ended_rank, \
@@ -1413,8 +1413,8 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                      ending_cause, retention_class_id, input, quarantine_detail, \
                      state_change_seq, run_trace_id, run_span_id \
                  ) VALUES ( \
-                     $1, $1, $1, horsies.horsies_now(), horsies.horsies_now(), \
-                     CASE WHEN $12 THEN horsies.horsies_now() ELSE NULL END, \
+                     $1, $1, $1, perennial.perennial_now(), perennial.perennial_now(), \
+                     CASE WHEN $12 THEN perennial.perennial_now() ELSE NULL END, \
                      $6, $8, $9, \
                      $2, 1, 0, 1, \
                      1, 0, $4, $5, $7, \
@@ -1422,7 +1422,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                      0, 1, 1, $11, \
                      CASE WHEN $12 THEN 10 ELSE NULL END, \
                      $3, E'\\\\x7b7d'::bytea, $13, 1, \
-                     horsies.horsies_mint_trace_id(), horsies.horsies_mint_span_id() \
+                     perennial.perennial_mint_trace_id(), perennial.perennial_mint_span_id() \
                  )",
                 &[
                     &wf_id,
@@ -1450,7 +1450,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     seed_wf_run(&core, &client, wf_ending, wf_version_id, wf_class, 4).await;
 
     // Seed 5 origin=4 task runs with the core id generator and enqueue them
-    // into horsies_attempt_queue.
+    // into perennial_attempt_queue.
     async fn seed_step_task(
         core: &CorePool,
         client: &tokio_postgres::Client,
@@ -1463,7 +1463,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     ) -> Uuid {
         client
             .execute(
-                "INSERT INTO horsies.horsies_route_priorities (route_id, priority) VALUES ($1, 50) \
+                "INSERT INTO perennial.perennial_route_priorities (route_id, priority) VALUES ($1, 50) \
                  ON CONFLICT DO NOTHING",
                 &[&route_id],
             )
@@ -1476,12 +1476,12 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         let task_id = mint_task_id().expect("mint a step task run id");
         client
             .execute(
-                "INSERT INTO horsies.horsies_task_runs ( \
+                "INSERT INTO perennial.perennial_task_runs ( \
                      id, workflow_run_id, request_digest, sent_at, due_at, \
                      task_name_id, route_id, options_id, step_seq, priority, \
                      max_attempts, retention_class_id, origin, invocation, input \
                  ) VALUES ( \
-                     $7, $1, NULL, horsies.horsies_now(), horsies.horsies_now(), \
+                     $7, $1, NULL, perennial.perennial_now(), perennial.perennial_now(), \
                      $2, $3, $4, $5, 50, \
                      1, $6, 4, 1, E'\\\\x7b7d'::bytea \
                  )",
@@ -1499,12 +1499,12 @@ async fn begin_attempt_batch_group_b_workflow_states() {
             .expect("insert step task run");
         client
             .execute(
-                "INSERT INTO horsies.horsies_attempt_queue ( \
+                "INSERT INTO perennial.perennial_attempt_queue ( \
                      task_run_id, workflow_run_id, due_at, route_id, task_name_id, \
                      priority, state, attempt, claims, origin, suspect_count, retention_class_id, \
                      step_seq \
                  ) VALUES ( \
-                     $1, $2, horsies.horsies_now(), $3, $4, \
+                     $1, $2, perennial.perennial_now(), $3, $4, \
                      50, 1, 1, 0, 4, 0, $5, \
                      1 \
                  )",
@@ -1621,8 +1621,8 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     ));
     let end = client
         .query_one(
-            "SELECT e.ended_by, c.code FROM horsies.horsies_task_run_ends e \
-             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+            "SELECT e.ended_by, c.code FROM perennial.perennial_task_run_ends e \
+             JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1",
             &[&s_ending],
         )
@@ -1668,7 +1668,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     let gone_root = mint_task_id().unwrap();
     client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs \
+            "UPDATE perennial.perennial_workflow_runs \
              SET root_workflow_run_id = $2, parent_workflow_run_id = $2, parent_step_seq = 1, \
                  origin = 3, depth = 1 \
              WHERE id = $1",
@@ -1699,7 +1699,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     for parked_id in [s_paused, s_quar] {
         let row = client
             .query_one(
-                "SELECT state, queue_stripe, worker_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                "SELECT state, queue_stripe, worker_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
                 &[&parked_id],
             )
             .await
@@ -1712,7 +1712,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     // Verify permits returned for paused + quarantined + ending (3 returned; 2 still held: active + missing).
     let total_free: i64 = client
         .query_one(
-            "SELECT sum(free)::bigint FROM horsies.horsies_queue_permit_stripes",
+            "SELECT sum(free)::bigint FROM perennial.perennial_queue_permit_stripes",
             &[],
         )
         .await
@@ -1793,8 +1793,8 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
     // Move t2 to state = 5 (stop requested).
     client
         .execute(
-            "UPDATE horsies.horsies_attempt_queue \
-             SET state = 5, stop_cause = 3, stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
+            "UPDATE perennial.perennial_attempt_queue \
+             SET state = 5, stop_cause = 3, stop_requested_at = greatest(perennial.perennial_clock_timestamp(), begun_at) \
              WHERE task_run_id = $1",
             &[&t2],
         )
@@ -1938,7 +1938,7 @@ fn broken_superseded_rows_are_refused_with_their_attempt() {
 /// on it.
 fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> RegistrationRequest {
     let opts = b"{}".to_vec();
-    let opts_digest = digest_plain_bytes(b"horsies.task_options", &[&opts]);
+    let opts_digest = digest_plain_bytes(b"perennial.task_options", &[&opts]);
     RegistrationRequest {
         worker: WorkerIdentity {
             pid: 7101,
@@ -2112,14 +2112,14 @@ async fn a_claimed_row_of_a_class_outside_the_check_is_refused_and_stays_waiting
     let task = send_plain(&fx, "plain_task", br#"{"n":1}"#).await;
     crate::test_support::broken_rows::lift_checks(
         &client,
-        "horsies_claim_routes",
-        &["horsies_claim_routes_mode_known"],
+        "perennial_claim_routes",
+        &["perennial_claim_routes_mode_known"],
     )
     .await;
     client
         .batch_execute(
-            "UPDATE horsies.horsies_claim_routes SET execution_mode = 9 WHERE route_id = (SELECT route_id \
-             FROM horsies.horsies_attempt_queue LIMIT 1)",
+            "UPDATE perennial.perennial_claim_routes SET execution_mode = 9 WHERE route_id = (SELECT route_id \
+             FROM perennial.perennial_attempt_queue LIMIT 1)",
         )
         .await
         .expect("store a class outside the check");
@@ -2137,7 +2137,7 @@ async fn a_claimed_row_of_a_class_outside_the_check_is_refused_and_stays_waiting
     }
     let state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&task],
         )
         .await
@@ -2286,7 +2286,7 @@ async fn a_release_outcome_outside_the_contract_fails_closed_with_its_statement(
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(
-            "CREATE OR REPLACE FUNCTION horsies.horsies_release_attempt( \
+            "CREATE OR REPLACE FUNCTION perennial.perennial_release_attempt( \
                  p_task_run_id uuid, p_worker_id integer, p_generation bigint, p_delay interval DEFAULT NULL \
              ) RETURNS text LANGUAGE sql AS $$ SELECT 'KEPT'::text $$",
         )
@@ -2319,7 +2319,7 @@ fn statements_of(capture: &crate::test_support::LogCapture) -> Vec<String> {
     capture
         .events()
         .iter()
-        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.target == "perennial.sql")
         .filter_map(|event| event.field("statement").map(str::to_owned))
         .collect()
 }
@@ -2371,7 +2371,7 @@ async fn a_claim_pass_runs_the_same_statements_whatever_the_rows_it_claims() {
 async fn mark_worker_dead(client: &tokio_postgres::Client, worker_id: i32) {
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1",
             &[&worker_id],
         )
@@ -2408,7 +2408,7 @@ async fn a_dead_worker_claims_nothing_and_the_pass_says_the_worker_is_not_live()
     }
     let states: Vec<i16> = client
         .query(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = ANY($1)",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = ANY($1)",
             &[&vec![plain, capped]],
         )
         .await
@@ -2438,7 +2438,7 @@ async fn a_stopped_worker_claims_nothing_and_the_pass_says_the_worker_is_not_liv
     let capped = send_plain(&fx, "capped_task", b"{}").await;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers SET stopped_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1",
             &[&fx.ids.worker_id],
         )
@@ -2454,7 +2454,7 @@ async fn a_stopped_worker_claims_nothing_and_the_pass_says_the_worker_is_not_liv
     }
     let states: Vec<i16> = client
         .query(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = ANY($1)",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = ANY($1)",
             &[&vec![plain, capped]],
         )
         .await
@@ -2541,11 +2541,11 @@ async fn seed_claimed_plain_task(fx: &TaskSendFixture) -> (Uuid, i64) {
         other => panic!("expected Sent, got {other:?}"),
     };
     let claim_generation: i64 = crate::test_support::sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 2, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(task_run_id)
@@ -2601,7 +2601,7 @@ async fn a_begin_that_waits_on_a_row_lock_ends_at_its_bound_and_leaves_the_claim
     let tx = lock_holder.transaction().await.expect("begin lock tx");
     let locked: i64 = tx
         .query_one(
-            "SELECT 1::bigint FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            "SELECT 1::bigint FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
             &[&task_run_id],
         )
         .await
@@ -2644,7 +2644,7 @@ async fn a_begin_that_waits_on_a_row_lock_ends_at_its_bound_and_leaves_the_claim
     assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
     let (state, begun_at): (i16, Option<chrono::DateTime<chrono::Utc>>) =
         crate::test_support::sql::query_as(
-            "SELECT state, begun_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, begun_at FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(task_run_id)
         .fetch_one(&fx.pool)
@@ -2655,7 +2655,7 @@ async fn a_begin_that_waits_on_a_row_lock_ends_at_its_bound_and_leaves_the_claim
     short_pool.close();
 }
 
-/// Each answer of `horsies_end_task_run` to a begin that owes an end has its
+/// Each answer of `perennial_end_task_run` to a begin that owes an end has its
 /// own reading: a lost claim, a state conflict and an absent task run are three
 /// answers, and none of them is another one.
 #[test]

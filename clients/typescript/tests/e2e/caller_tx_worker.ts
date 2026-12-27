@@ -2,14 +2,14 @@
 
 import { appendFileSync } from "node:fs";
 
-import { Duration, Horsies } from "../../horsies/src/index.ts";
+import { Duration, Perennial } from "../../perennial/src/index.ts";
 import { APP_DATABASE_NAME, DEFINITIONS } from "../support/caller_tx_defs.ts";
 
 
-const databaseUrl = process.env["HORSIES_E2E_DB_URL"] ?? "";
-const appDatabaseUrl = process.env["HORSIES_E2E_APP_DB_URL"] ?? "";
+const databaseUrl = process.env["PERENNIAL_E2E_DB_URL"] ?? "";
+const appDatabaseUrl = process.env["PERENNIAL_E2E_APP_DB_URL"] ?? "";
 
-const created = Horsies.create(DEFINITIONS, {
+const created = Perennial.create(DEFINITIONS, {
   database: { url: databaseUrl },
   appDatabases:
     appDatabaseUrl === ""
@@ -33,7 +33,7 @@ if (created.kind !== "OK") {
   process.exit(2);
 }
 
-const refusedCallsPath = process.env["HORSIES_E2E_REFUSED_CALLS"] ?? "";
+const refusedCallsPath = process.env["PERENNIAL_E2E_REFUSED_CALLS"] ?? "";
 
 created.value.ops.onNotice((event) => {
   if (event.kind === "HELD_CALL_REFUSED_EVENT" && refusedCallsPath !== "") {

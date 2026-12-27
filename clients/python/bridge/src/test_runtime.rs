@@ -1,4 +1,4 @@
-//! `CoreTestRuntime`: PyO3 wrapper around `horsies_core::testing::TestRuntime`.
+//! `CoreTestRuntime`: PyO3 wrapper around `perennial_core::testing::TestRuntime`.
 
 #![deny(
     clippy::too_many_lines,
@@ -11,19 +11,21 @@
 
 use std::sync::Arc;
 
-use horsies_core::catalog::CodeEnum;
-use horsies_core::client::{ClientCore, ClientFamily};
-use horsies_core::operations::ops::replay_test::{
+use perennial_core::catalog::CodeEnum;
+use perennial_core::client::{ClientCore, ClientFamily};
+use perennial_core::operations::ops::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
     ReplayReport,
 };
-use horsies_core::operations::wire::refusal_record::refusal_record;
-use horsies_core::operations::wire::WireCall;
-use horsies_core::operations::CallName;
-use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal};
-use horsies_core::testing::refusal::CreateRefusal;
-use horsies_core::testing::{CrashPoint, TestRuntime, TestRuntimeError, TestRuntimeInputs};
-use horsies_core::text_forms::WorkflowRunIdText;
+use perennial_core::operations::wire::refusal_record::refusal_record;
+use perennial_core::operations::wire::WireCall;
+use perennial_core::operations::CallName;
+use perennial_core::refusal::{
+    CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
+};
+use perennial_core::testing::refusal::CreateRefusal;
+use perennial_core::testing::{CrashPoint, TestRuntime, TestRuntimeError, TestRuntimeInputs};
+use perennial_core::text_forms::WorkflowRunIdText;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -64,7 +66,7 @@ use crate::parse_definitions::{
 use crate::process_core::core_for_call;
 
 /// Deterministic in-process test runtime backed by a real PostgreSQL test database.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct CoreTestRuntime {
     slot: Arc<RwLock<Option<TestRuntime>>>,
     loop_slot: EventLoopSlot,
@@ -73,7 +75,7 @@ pub struct CoreTestRuntime {
 }
 
 fn runtime_closed_defect() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::TestRuntime),
         cause: DefectCause::ClientUsedAfterClose,
     }
@@ -282,7 +284,7 @@ impl CoreTestRuntime {
                 }
                 if let Some(micros) = give_up_after_micros {
                     builder = builder
-                        .give_up_after(horsies_core::client::GiveUpAfter::from_micros(micros));
+                        .give_up_after(perennial_core::client::GiveUpAfter::from_micros(micros));
                 }
                 let result = Box::pin(std::future::IntoFuture::into_future(builder)).await;
                 PyCreateOutcome { result, loop_slot }

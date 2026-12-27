@@ -24,7 +24,7 @@ use crate::client::{Connected, FaultSeam};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
 use crate::operations::{dispatch, CallMode, CoreOperation};
-use crate::refusal::{HorsiesDefect, Refusal, RefusalKind, TaskRunId};
+use crate::refusal::{PerennialDefect, Refusal, RefusalKind, TaskRunId};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -94,10 +94,10 @@ impl ValueCodec for ErasableCodec {
 }
 
 /// The defect that a call raised: the panic payload of its future.
-pub(super) fn defect_of_panic_payload(payload: Box<dyn std::any::Any + Send>) -> HorsiesDefect {
-    match payload.downcast::<HorsiesDefect>() {
+pub(super) fn defect_of_panic_payload(payload: Box<dyn std::any::Any + Send>) -> PerennialDefect {
+    match payload.downcast::<PerennialDefect>() {
         Ok(defect) => *defect,
-        Err(other) => panic!("a HorsiesDefect payload was expected, got {other:?}"),
+        Err(other) => panic!("a PerennialDefect payload was expected, got {other:?}"),
     }
 }
 
@@ -137,7 +137,7 @@ pub(super) async fn send_task_run_with(
 /// Moves the waiting attempt of `run` to begun, and gives its claim generation.
 pub(super) async fn begin_attempt(fx: &TaskSendFixture, run: TaskRunId) -> i64 {
     sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue          SET state = 3, worker_id = $2,              claim_generation = nextval('horsies.horsies_claim_generation'),              claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(),              lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1          WHERE task_run_id = $1 RETURNING claim_generation",
+        "UPDATE perennial.perennial_attempt_queue          SET state = 3, worker_id = $2,              claim_generation = nextval('perennial.perennial_claim_generation'),              claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(),              lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(run.uuid())
     .bind(fx.ids.worker_id)
@@ -149,7 +149,7 @@ pub(super) async fn begin_attempt(fx: &TaskSendFixture, run: TaskRunId) -> i64 {
 /// Sends the owed notices of the database.
 pub(super) async fn send_owed_notices(fx: &TaskSendFixture) {
     let (_sent, _gaps): (i32, i32) = sql::query_as(
-        "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices(1000)",
+        "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices(1000)",
     )
     .fetch_one(&fx.pool)
     .await

@@ -31,7 +31,7 @@ use crate::operations::wire::refusal_read::read_refusal;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::CallName;
 use crate::refusal::{
-    CallField, ContractDefect, DefectCause, HorsiesDefect, Refusal, RefusalKind, TaskRunId,
+    CallField, ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind, TaskRunId,
 };
 use crate::worker::executor::protocol::{
     AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame, ChildFrame,
@@ -294,7 +294,7 @@ async fn defect_of_call(
     handle: &AttemptHandle,
     relay: &ChildRelay,
     reply: AttemptReply,
-) -> HorsiesDefect {
+) -> PerennialDefect {
     let call = {
         let handle = handle.clone();
         tokio::spawn(async move {
@@ -311,8 +311,8 @@ async fn defect_of_call(
     let outcome = tokio::time::timeout(WAIT, call).await.unwrap().unwrap();
     match outcome {
         Err(payload) => *payload
-            .downcast::<HorsiesDefect>()
-            .expect("the body raised a horsies defect"),
+            .downcast::<PerennialDefect>()
+            .expect("the body raised a Perennial defect"),
         Ok(reply) => panic!("the call should have raised a defect, got {reply:?}"),
     }
 }
@@ -358,8 +358,8 @@ async fn a_call_that_waits_when_the_link_ends_and_a_call_after_it_raise_the_link
             panic!("the call should have raised a defect");
         };
         let defect = payload
-            .downcast::<HorsiesDefect>()
-            .expect("a horsies defect");
+            .downcast::<PerennialDefect>()
+            .expect("a Perennial defect");
         assert_eq!(
             defect.cause,
             DefectCause::ContractBroken {

@@ -13,7 +13,7 @@
 //! that holds a runtime thread with that run as the culprit (Python: the
 //! loop watchdog names the run of the mark that the blocking code carries).
 //! The poll in which a body's result is encoded is not timed ([`in_end_path`]):
-//! the encode is horsies' work, not task code.
+//! the encode is Perennial's work, not task code.
 //!
 //! Each run has one cancel signal ([`run_cancel_signal`]) and its cause
 //! ([`run_cancel_state`]). It fires at most once, with the first cause:
@@ -1274,7 +1274,7 @@ pub(super) mod entry_counts {
 }
 
 /// Run `work`, the end path of a body that returned: its encode, or the
-/// envelope of its result. The end path is horsies' own work, not task
+/// envelope of its result. The end path is Perennial's own work, not task
 /// code, so for its length:
 ///
 /// - the poll that the calling thread is in is not timed: the poll watch

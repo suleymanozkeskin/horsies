@@ -198,7 +198,7 @@ pub enum BrokerError {
     /// A call ended a workflow run to cancelled or expired, named no ending
     /// cause, and the run is not ending, so the run has no cause to store.
     /// The call is a defect of the caller: the same call meets it again.
-    /// Nothing was written (SQLSTATE `22H01` of `horsies_end_workflow_run`).
+    /// Nothing was written (SQLSTATE `22H01` of `perennial_end_workflow_run`).
     #[error(
         "workflow run {workflow_run_id} cannot end in state {end_state:?} with no ending cause: \
          it is not ending and the call named none"
@@ -333,7 +333,7 @@ pub fn is_retryable_statement_failure(failure: &StatementFailure) -> bool {
 }
 
 /// Why the schema install lock could not be used (Python
-/// `clients/python/horsies/core/brokers/postgres.py:1466-1525`).
+/// `clients/python/perennial/core/brokers/postgres.py:1466-1525`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InstallLockFailure {
     /// Another installer held the lock for the whole wait bound `waited`.
@@ -492,7 +492,7 @@ mod tests {
         );
         assert!(!not_sent(NotSentCause::Checkout(
             CheckoutFailure::StatementPooledUrl {
-                masked_url: MaskedUrl::for_tests("postgresql://horsies:***@pgbouncer:6432/app"),
+                masked_url: MaskedUrl::for_tests("postgresql://perennial:***@pgbouncer:6432/app"),
             }
         ))
         .is_retryable());

@@ -14,7 +14,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use horsies_core::values::JsonText;
+use perennial_core::values::JsonText;
 
 use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{module_text, string_literal};
@@ -200,7 +200,7 @@ mod tests {
     /// A fresh, empty folder under the system temp folder for one test.
     fn scratch_folder(test: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!(
-            "horsies-typescript-codegen-version-{test}-{}",
+            "perennial-typescript-codegen-version-{test}-{}",
             std::process::id()
         ));
         let _absent_is_fine = std::fs::remove_dir_all(&folder);
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn the_module_exports_the_version_text() {
-        let file = generated_file(&version_of(r#"{"name": "horsies", "version": "0.8.1"}"#));
+        let file = generated_file(&version_of(r#"{"name": "perennial", "version": "0.8.1"}"#));
 
         assert_eq!(
             file.relative_path(),
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn an_object_without_a_version_is_refused() {
         assert_eq!(
-            parse_package_version(r#"{"name": "horsies"}"#),
+            parse_package_version(r#"{"name": "perennial"}"#),
             Err(ManifestRefusal::NoVersion)
         );
     }
@@ -292,7 +292,7 @@ mod tests {
         let folder = scratch_folder("read");
         std::fs::write(
             folder.join(PACKAGE_MANIFEST_FILE),
-            r#"{"name": "horsies", "version": "2.3.4"}"#,
+            r#"{"name": "perennial", "version": "2.3.4"}"#,
         )
         .expect("the manifest is written");
 
@@ -331,8 +331,11 @@ mod tests {
     #[test]
     fn a_refused_manifest_names_its_path() {
         let folder = scratch_folder("refused");
-        std::fs::write(folder.join(PACKAGE_MANIFEST_FILE), r#"{"name": "horsies"}"#)
-            .expect("the manifest is written");
+        std::fs::write(
+            folder.join(PACKAGE_MANIFEST_FILE),
+            r#"{"name": "perennial"}"#,
+        )
+        .expect("the manifest is written");
 
         match read_package_version(&folder) {
             Err(PackageVersionError::Refused { path, refusal }) => {
@@ -347,7 +350,7 @@ mod tests {
     /// form, so `write` and `check` of the package folder read it.
     #[test]
     fn the_package_of_the_repository_has_a_version() {
-        let package_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../horsies");
+        let package_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../perennial");
 
         let version = read_package_version(&package_dir).expect("the package version reads");
 

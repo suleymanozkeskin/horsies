@@ -16,7 +16,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Final, LiteralString, Never, assert_never
 
-import horsies
+import perennial
 
 from tests import environment
 from tests.e2e.body_ends_cases import Beside, BodyKind, Case, ChildAfter, Does, SeatKind, Stop, Then, seat_of
@@ -61,34 +61,34 @@ WORK_BEFORE_THE_LONG_STEP: Final[float] = 1.0
 its own timeout, which `check` wants below that limit."""
 TIMEOUT_OF_THE_LONG_STEP: Final[timedelta] = timedelta(seconds=2.5)
 
-PROCESS_LOSS_CODES: Final[tuple[horsies.BuiltInCode, ...]] = (
-    horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
-    horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
-    horsies.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
-    horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
-    horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
-    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
-    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
-    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
-    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
-    horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
-    horsies.BuiltInCode.NEIGHBOUR_STUCK,
+PROCESS_LOSS_CODES: Final[tuple[perennial.BuiltInCode, ...]] = (
+    perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
+    perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+    perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
+    perennial.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
+    perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
+    perennial.BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
+    perennial.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+    perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
+    perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
+    perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
+    perennial.BuiltInCode.NEIGHBOUR_STUCK,
 )
 """A policy that retries a crash names the whole family."""
-RETRIES: Final[horsies.Retry] = horsies.Retry.fixed(
+RETRIES: Final[perennial.Retry] = perennial.Retry.fixed(
     max_attempts=3,
     delay=timedelta(seconds=1),
     on=(
-        horsies.BuiltInCode.UNHANDLED_EXCEPTION,
-        horsies.BuiltInCode.TASK_TIMEOUT,
-        horsies.BuiltInCode.TASK_STUCK,
-        horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP,
+        perennial.BuiltInCode.UNHANDLED_EXCEPTION,
+        perennial.BuiltInCode.TASK_TIMEOUT,
+        perennial.BuiltInCode.TASK_STUCK,
+        perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP,
         *PROCESS_LOSS_CODES,
     ),
 )
 """The suite uses two attempts. A third one stays left: the last attempt of an isolated task asks for a child that ran nothing
 before, and a retry that is the last one would replace the child of the first body."""
-WEEK: Final[horsies.Retention] = horsies.Retention.days(7)
+WEEK: Final[perennial.Retention] = perennial.Retention.days(7)
 RUN_DEADLINE: Final[timedelta] = timedelta(minutes=5)
 
 
@@ -109,11 +109,11 @@ class Work:
     def writer(self, number: int) -> LineWriter:
         return LineWriter(Path(self.path), case=self.case, run=self.run, number=number)
 
-    def first_line_of(self, attempt: horsies.AsyncAttempt | horsies.Attempt) -> LineWriter:
+    def first_line_of(self, attempt: perennial.AsyncAttempt | perennial.Attempt) -> LineWriter:
         """Writes the start of `attempt`. Its later lines say when it reads a stop request."""
 
         def stop_is_requested() -> bool:
-            return isinstance(attempt.stop_request(), horsies.StopRequested)
+            return isinstance(attempt.stop_request(), perennial.StopRequested)
 
         lines = LineWriter(
             Path(self.path), case=self.case, run=self.run, number=attempt.number, stop_is_requested=stop_is_requested
@@ -143,39 +143,39 @@ class NotOfThisProgram(Exception):
         super().__init__(f'this program has no body that {does.value}')
 
 
-async def _work_and_end(lines: LineWriter) -> horsies.Ok[int]:
+async def _work_and_end(lines: LineWriter) -> perennial.Ok[int]:
     with lines.until_the_end():
         await lines.run_for(A_MOMENT)
-        return horsies.Ok(lines.number)
+        return perennial.Ok(lines.number)
 
 
-async def _stop_at_the_request(attempt: horsies.AsyncAttempt, lines: LineWriter) -> horsies.StopRequested | horsies.Ok[int]:
+async def _stop_at_the_request(attempt: perennial.AsyncAttempt, lines: LineWriter) -> perennial.StopRequested | perennial.Ok[int]:
     until = time.monotonic() + PAST_THE_SUITE
     with lines.until_the_end():
         while time.monotonic() < until:
             await lines.run_for(A_MOMENT / 3)
             request = attempt.stop_request()
-            if isinstance(request, horsies.StopRequested):
+            if isinstance(request, perennial.StopRequested):
                 return request
-        return horsies.Ok(lines.number)
+        return perennial.Ok(lines.number)
 
 
-async def _run_until_a_cancel(lines: LineWriter) -> horsies.Ok[int]:
+async def _run_until_a_cancel(lines: LineWriter) -> perennial.Ok[int]:
     with lines.until_the_end():
         await lines.run_for(PAST_THE_SUITE)
-        return horsies.Ok(lines.number)
+        return perennial.Ok(lines.number)
 
 
-async def _run_on_and_end(lines: LineWriter, seconds: float) -> horsies.Ok[int]:
+async def _run_on_and_end(lines: LineWriter, seconds: float) -> perennial.Ok[int]:
     with lines.until_the_end():
         await lines.run_on_for(seconds)
-        return horsies.Ok(lines.number)
+        return perennial.Ok(lines.number)
 
 
-async def _go_on_after_the_stop(lines: LineWriter) -> horsies.Ok[int]:
+async def _go_on_after_the_stop(lines: LineWriter) -> perennial.Ok[int]:
     with lines.until_the_end():
         await lines.run_on_after_its_stop(GOES_ON_FOR, at_most=WAITS_FOR_ITS_STOP)
-        return horsies.Ok(lines.number)
+        return perennial.Ok(lines.number)
 
 
 def _block_the_thread(seconds: float) -> None:
@@ -186,7 +186,7 @@ _LEFT_TASKS: Final[set[asyncio.Task[None]]] = set()
 """asyncio keeps no strong reference to a task: the tasks that a body leaves stay here until they end."""
 
 
-async def _leave_a_task(lines: LineWriter, work_of_the_task: Coroutine[None, None, None]) -> horsies.Ok[int]:
+async def _leave_a_task(lines: LineWriter, work_of_the_task: Coroutine[None, None, None]) -> perennial.Ok[int]:
     """Returns while an asyncio task of the body does `work_of_the_task`. That task writes the end."""
 
     async def left() -> None:
@@ -198,7 +198,7 @@ async def _leave_a_task(lines: LineWriter, work_of_the_task: Coroutine[None, Non
     task.add_done_callback(_LEFT_TASKS.discard)
     await asyncio.sleep(A_MOMENT)
     lines.write(Mark.RETURNS)
-    return horsies.Ok(lines.number)
+    return perennial.Ok(lines.number)
 
 
 def _work_on_a_thread(lines: LineWriter, seconds: float) -> None:
@@ -206,16 +206,16 @@ def _work_on_a_thread(lines: LineWriter, seconds: float) -> None:
         lines.block_for(seconds)
 
 
-async def _give_up_a_call_in_a_thread(lines: LineWriter, *, goes_on_for: float) -> horsies.Ok[int]:
+async def _give_up_a_call_in_a_thread(lines: LineWriter, *, goes_on_for: float) -> perennial.Ok[int]:
     """The body fails with the `TimeoutError` of `asyncio.wait_for`, and the call goes on: a thread cannot be cancelled."""
     try:
         await asyncio.wait_for(asyncio.to_thread(_work_on_a_thread, lines, A_MOMENT + goes_on_for), timeout=A_MOMENT)
     finally:
         lines.write(Mark.RETURNS)
-    return horsies.Ok(lines.number)
+    return perennial.Ok(lines.number)
 
 
-async def _first_body_of_a_task(attempt: horsies.AsyncAttempt, work: Work, lines: LineWriter) -> horsies.TaskResult[int]:
+async def _first_body_of_a_task(attempt: perennial.AsyncAttempt, work: Work, lines: LineWriter) -> perennial.TaskResult[int]:
     match work.does:
         case Does.RETURNS:
             return await _work_and_end(lines)
@@ -235,7 +235,7 @@ async def _first_body_of_a_task(attempt: horsies.AsyncAttempt, work: Work, lines
             return await _run_on_and_end(lines, PAST_THE_SUITE)
         case Does.BLOCKS_ITS_LOOP:
             _block_the_thread(PAST_THE_SUITE)
-            return horsies.Ok(lines.number)
+            return perennial.Ok(lines.number)
         case Does.LEAVES_WORK:
             return await _leave_a_task(lines, lines.run_on_for(A_MOMENT + LEFT_WORK_NEEDS))
         case Does.LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL:
@@ -246,18 +246,18 @@ async def _first_body_of_a_task(attempt: horsies.AsyncAttempt, work: Work, lines
             assert_never(work.does)
 
 
-async def _attempt_of_a_task(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def _attempt_of_a_task(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     lines = work.first_line_of(attempt)
     if attempt.number > 1:
         return await _work_and_end(lines)
     return await _first_body_of_a_task(attempt, work, lines)
 
 
-def _attempt_on_a_thread(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
+def _attempt_on_a_thread(attempt: perennial.Attempt, work: Work) -> perennial.TaskResult[int]:
     lines = work.first_line_of(attempt)
     if attempt.number > 1:
         _work_on_a_thread(lines, A_MOMENT)
-        return horsies.Ok(attempt.number)
+        return perennial.Ok(attempt.number)
     match work.does:
         case Does.RETURNS:
             _work_on_a_thread(lines, A_MOMENT)
@@ -268,181 +268,181 @@ def _attempt_on_a_thread(attempt: horsies.Attempt, work: Work) -> horsies.TaskRe
             _work_on_a_thread(lines, PAST_THE_SUITE)
         case _:
             raise NotOfThisProgram(work.does)
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
 FOLLOWER_NEEDS: Final[float] = 0.1
 """Seconds that a follower holds its seat."""
 
 
-@horsies.task('be_follower', execution=horsies.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
-async def follower(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+@perennial.task('be_follower', execution=perennial.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
+async def follower(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     """A short run that takes a free seat. The suite sends them all the time: a seat that is free too early gets one beside the
     body that still runs there, and each one wakes the worker, which then claims the retries and the wake-ups that are due."""
     return await _follow(attempt.number, work)
 
 
-@horsies.task('be_isolated_follower', execution=horsies.Execution.ISOLATED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
-async def isolated_follower(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+@perennial.task('be_isolated_follower', execution=perennial.Execution.ISOLATED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
+async def isolated_follower(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     return await _follow(attempt.number, work)
 
 
-@horsies.task('be_thread_follower', execution=horsies.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
-def thread_follower(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
+@perennial.task('be_thread_follower', execution=perennial.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
+def thread_follower(attempt: perennial.Attempt, work: Work) -> perennial.TaskResult[int]:
     lines = work.writer(attempt.number)
     lines.write(Mark.STARTS)
     _work_on_a_thread(lines, FOLLOWER_NEEDS)
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
-@horsies.task('be_neighbour', execution=horsies.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
-async def neighbour(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+@perennial.task('be_neighbour', execution=perennial.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
+async def neighbour(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     """A run that holds the other seat of a child. A child with a run that has time left is not killed when another body in it
     goes on after its cancel: that body then ends by itself."""
     return await _run_on_and_end(work.first_line_of(attempt), NEIGHBOUR_NEEDS)
 
 
-@horsies.task('be_thread_neighbour', execution=horsies.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
-def thread_neighbour(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
+@perennial.task('be_thread_neighbour', execution=perennial.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
+def thread_neighbour(attempt: perennial.Attempt, work: Work) -> perennial.TaskResult[int]:
     _work_on_a_thread(work.first_line_of(attempt), NEIGHBOUR_NEEDS)
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
-async def _follow(number: int, work: Work) -> horsies.Ok[int]:
+async def _follow(number: int, work: Work) -> perennial.Ok[int]:
     lines = work.writer(number)
     lines.write(Mark.STARTS)
     with lines.until_the_end():
         await lines.run_for(FOLLOWER_NEEDS)
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
 # --- tasks, which are steps of the durable functions below too
 
 
-@horsies.task(
+@perennial.task(
     'be_shared_async_past_its_grace',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=TIMEOUT,
     cancel_grace=SHORT_GRACE,
     retry=RETRIES,
     retention=WEEK,
 )
-async def shared_async_past_its_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def shared_async_past_its_grace(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     return await _attempt_of_a_task(attempt, work)
 
 
-@horsies.task(
+@perennial.task(
     'be_shared_async_in_its_grace',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=TIMEOUT,
     cancel_grace=LONG_GRACE,
     retry=RETRIES,
     retention=WEEK,
 )
-async def shared_async_in_its_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def shared_async_in_its_grace(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     return await _attempt_of_a_task(attempt, work)
 
 
-@horsies.task(
+@perennial.task(
     'be_shared_async_with_time_and_a_short_grace',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=LONGER_THAN_THE_SUITE,
     cancel_grace=SHORT_GRACE,
     retry=RETRIES,
     retention=WEEK,
 )
-async def shared_async_with_time_and_a_short_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def shared_async_with_time_and_a_short_grace(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     return await _attempt_of_a_task(attempt, work)
 
 
-@horsies.task(
+@perennial.task(
     'be_shared_async_with_time_and_a_long_grace',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=NO_TIMEOUT_IN_SIGHT,
     cancel_grace=LONG_GRACE,
     retry=RETRIES,
     retention=WEEK,
 )
-async def shared_async_with_time_and_a_long_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def shared_async_with_time_and_a_long_grace(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     return await _attempt_of_a_task(attempt, work)
 
 
-@horsies.task('be_quick', execution=horsies.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
-async def quick(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskResult[int]:
+@perennial.task('be_quick', execution=perennial.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
+async def quick(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
     """A step that ends at once. It writes no line."""
     _ = attempt
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-@horsies.task('be_counts_the_bodies', execution=horsies.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
-async def counts_the_bodies(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+@perennial.task('be_counts_the_bodies', execution=perennial.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
+async def counts_the_bodies(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     """A step that ends at once, with the count of the bodies that its run has started. It writes no line."""
     _ = attempt
-    return horsies.Ok(work.bodies_started())
+    return perennial.Ok(work.bodies_started())
 
 
-@horsies.task(
+@perennial.task(
     'be_shared_thread_past_its_timeout',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=TIMEOUT,
     retry=RETRIES,
     retention=WEEK,
 )
-def shared_thread_past_its_timeout(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
+def shared_thread_past_its_timeout(attempt: perennial.Attempt, work: Work) -> perennial.TaskResult[int]:
     return _attempt_on_a_thread(attempt, work)
 
 
-@horsies.task(
+@perennial.task(
     'be_shared_thread_with_time',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=LONGER_THAN_THE_SUITE,
     retry=RETRIES,
     retention=WEEK,
 )
-def shared_thread_with_time(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
+def shared_thread_with_time(attempt: perennial.Attempt, work: Work) -> perennial.TaskResult[int]:
     return _attempt_on_a_thread(attempt, work)
 
 
-async def _attempt_of_an_isolated_task(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def _attempt_of_an_isolated_task(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     """The work that an isolated body leaves is a call in a thread that the body gave up."""
     if work.does is Does.LEAVES_WORK and attempt.number == 1:
         return await _give_up_a_call_in_a_thread(work.first_line_of(attempt), goes_on_for=LEFT_WORK_NEEDS)
     return await _attempt_of_a_task(attempt, work)
 
 
-@horsies.task(
+@perennial.task(
     'be_isolated_past_its_timeout',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=TIMEOUT,
     cancel_grace=SHORT_GRACE,
     retry=RETRIES,
     retention=WEEK,
 )
-async def isolated_past_its_timeout(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def isolated_past_its_timeout(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     return await _attempt_of_an_isolated_task(attempt, work)
 
 
-@horsies.task(
+@perennial.task(
     'be_isolated_in_its_grace',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=TIMEOUT,
     cancel_grace=LONG_GRACE,
     retry=RETRIES,
     retention=WEEK,
 )
-async def isolated_in_its_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def isolated_in_its_grace(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     return await _attempt_of_an_isolated_task(attempt, work)
 
 
-@horsies.task(
+@perennial.task(
     'be_isolated_with_time',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=NO_TIMEOUT_IN_SIGHT,
     cancel_grace=LONG_GRACE,
     retry=RETRIES,
     retention=WEEK,
 )
-async def isolated_with_time(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def isolated_with_time(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     return await _attempt_of_an_isolated_task(attempt, work)
 
 
@@ -455,12 +455,12 @@ TABLE_OF_STATEMENTS: Final[LiteralString] = (
 """The table that the database steps write to. The suite makes it in the database of the worker."""
 
 
-async def _send_a_statement(tx: horsies.AsyncCallerTransaction, work: Work, lines: LineWriter) -> None:
+async def _send_a_statement(tx: perennial.AsyncCallerTransaction, work: Work, lines: LineWriter) -> None:
     _ = await tx.connection.execute('INSERT INTO statements_of_bodies (run, number) VALUES ($1, $2)', (work.run, lines.number))
 
 
-@horsies.database_step_task('be_database_step', timeout=TIMEOUT, retry=RETRIES)
-async def database_step(tx: horsies.AsyncCallerTransaction, work: Work) -> horsies.DatabaseStepResult[int]:
+@perennial.database_step_task('be_database_step', timeout=TIMEOUT, retry=RETRIES)
+async def database_step(tx: perennial.AsyncCallerTransaction, work: Work) -> perennial.DatabaseStepResult[int]:
     """The first body sends its one statement after its timeout: it must be refused. A later body sends its statement in time."""
     lines = work.first_line_of_the_next_body()
     if lines.number > 1:
@@ -472,41 +472,41 @@ async def database_step(tx: horsies.AsyncCallerTransaction, work: Work) -> horsi
                 await lines.run_on_for(TIMEOUT.total_seconds() + A_MOMENT)
                 try:
                     await _send_a_statement(tx, work, lines)
-                except horsies.DatabaseStatementFailed:
+                except perennial.DatabaseStatementFailed:
                     lines.is_stopped(Mark.REFUSED)
                 await lines.run_on_for(GOES_ON_FOR)
-                return horsies.Ok(lines.number)
+                return perennial.Ok(lines.number)
         case _:
             raise NotOfThisProgram(work.does)
 
 
-def _result_of(outcome: horsies.Completed[int] | horsies.NotCompleted) -> horsies.WorkflowResult[int]:
+def _result_of(outcome: perennial.Completed[int] | perennial.NotCompleted) -> perennial.WorkflowResult[int]:
     match outcome:
-        case horsies.Completed(number):
-            return horsies.Ok(number)
-        case horsies.NotCompleted() as failure:
+        case perennial.Completed(number):
+            return perennial.Ok(number)
+        case perennial.NotCompleted() as failure:
             return failure
 
 
-@horsies.durable_function(
-    'be_runs_an_inline_step', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+@perennial.durable_function(
+    'be_runs_an_inline_step', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
-async def runs_an_inline_step(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+async def runs_an_inline_step(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     if work.does is Does.GOES_ON_FOR_A_TIME:
         return _result_of(await ctx.run_inline_step(shared_async_past_its_grace, work))
     return _result_of(await ctx.run_inline_step(shared_async_in_its_grace, work))
 
 
-async def _run_a_step_and_sleep(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+async def _run_a_step_and_sleep(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     outcome = await ctx.run_inline_step(shared_async_with_time_and_a_long_grace, work)
     await ctx.sleep(SHORTER_THAN_LEFT_WORK)
     return _result_of(outcome)
 
 
-@horsies.durable_function(
-    'be_suspends_after_an_inline_step', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+@perennial.durable_function(
+    'be_suspends_after_an_inline_step', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
-async def suspends_after_an_inline_step(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+async def suspends_after_an_inline_step(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """The inline step of the first wake-up is the first body of the case. The next wake-up is due while the work that the step
     left still runs, and it is the second body."""
     if work.bodies_started() > 0:
@@ -515,61 +515,61 @@ async def suspends_after_an_inline_step(ctx: horsies.AsyncWorkflowContext, work:
     return await _run_a_step_and_sleep(ctx, work)
 
 
-@horsies.durable_function(
-    'be_runs_a_blocking_inline_step', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+@perennial.durable_function(
+    'be_runs_a_blocking_inline_step', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
-def runs_a_blocking_inline_step(ctx: horsies.WorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+def runs_a_blocking_inline_step(ctx: perennial.WorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     return _result_of(ctx.run_inline_step(shared_thread_past_its_timeout, work))
 
 
-@horsies.task(
+@perennial.task(
     'be_inline_with_time_and_a_short_grace',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=NO_TIMEOUT_IN_SIGHT,
     cancel_grace=SHORT_GRACE,
     retry=RETRIES,
     retention=WEEK,
 )
-async def inline_with_time_and_a_short_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def inline_with_time_and_a_short_grace(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     return await _attempt_of_a_task(attempt, work)
 
 
-@horsies.task(
+@perennial.task(
     'be_inline_on_a_thread_with_time',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=NO_TIMEOUT_IN_SIGHT,
     retry=RETRIES,
     retention=WEEK,
 )
-def inline_on_a_thread_with_time(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
+def inline_on_a_thread_with_time(attempt: perennial.Attempt, work: Work) -> perennial.TaskResult[int]:
     return _attempt_on_a_thread(attempt, work)
 
 
-@horsies.durable_function(
-    'be_runs_an_inline_step_with_time', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+@perennial.durable_function(
+    'be_runs_an_inline_step_with_time', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
-async def runs_an_inline_step_with_time(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+async def runs_an_inline_step_with_time(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """Only the cancel of the run stops the step."""
     if work.does is Does.GOES_ON_FOR_A_TIME:
         return _result_of(await ctx.run_inline_step(inline_with_time_and_a_short_grace, work))
     return _result_of(await ctx.run_inline_step(shared_async_with_time_and_a_long_grace, work))
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'be_runs_a_blocking_inline_step_with_time',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=RUN_DEADLINE,
     retention=WEEK,
 )
-def runs_a_blocking_inline_step_with_time(ctx: horsies.WorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+def runs_a_blocking_inline_step_with_time(ctx: perennial.WorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     return _result_of(ctx.run_inline_step(inline_on_a_thread_with_time, work))
 
 
-@horsies.durable_function(
-    'be_runs_a_database_step', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+@perennial.durable_function(
+    'be_runs_a_database_step', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
-async def runs_a_database_step(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+async def runs_a_database_step(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     return _result_of(await ctx.run_database_step(database_step, work))
 
 
@@ -605,10 +605,10 @@ async def _run_on_after_the_signal[T](call: Awaitable[T], lines: LineWriter, wor
         raise
 
 
-@horsies.durable_function(
-    'be_durable_body', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+@perennial.durable_function(
+    'be_durable_body', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
-async def durable_body(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+async def durable_body(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """Suspends in a sleep, or returns with work left."""
     lines = work.first_line_of_the_next_body()
     if work.does is Does.LEAVES_WORK:
@@ -619,35 +619,35 @@ async def durable_body(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies
             await _up_to_the_signal(ctx.sleep(SLEEP_OF_A_SUSPEND), lines)
         else:
             await _run_on_after_the_signal(ctx.sleep(SLEEP_OF_A_SUSPEND), lines, work)
-        return horsies.Ok(lines.number)
+        return perennial.Ok(lines.number)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'be_suspends_while_a_call_runs_in_a_thread',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=RUN_DEADLINE,
     retention=WEEK,
 )
 async def suspends_while_a_call_runs_in_a_thread(
-    ctx: horsies.AsyncWorkflowContext, work: Work
-) -> horsies.WorkflowResult[int]:
+    ctx: perennial.AsyncWorkflowContext, work: Work
+) -> perennial.WorkflowResult[int]:
     """The first body gives up a call in a thread and suspends. The next wake-up is due while the call runs."""
     lines = work.first_line_of_the_next_body()
     if lines.number == 1:
         with contextlib.suppress(TimeoutError):
             _ = await _give_up_a_call_in_a_thread(lines, goes_on_for=LEFT_WORK_NEEDS)
         await ctx.sleep(SHORTER_THAN_LEFT_WORK)
-        return horsies.Ok(lines.number)
+        return perennial.Ok(lines.number)
     with lines.until_the_end():
         await ctx.sleep(SHORTER_THAN_LEFT_WORK)
-        return horsies.Ok(lines.number)
+        return perennial.Ok(lines.number)
 
 
-@horsies.durable_function(
-    'be_awaits_a_step', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+@perennial.durable_function(
+    'be_awaits_a_step', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
-async def awaits_a_step(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+async def awaits_a_step(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """The step ends at once on another seat. So its end is there when the first body, or the work that it left, has ended, and
     the body runs again in the same wake-up."""
     lines = work.first_line_of_the_next_body()
@@ -658,32 +658,32 @@ async def awaits_a_step(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsie
         return _result_of(await _run_on_after_the_signal(ctx.run_step(quick, 1), lines, work))
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'be_leaves_work_and_starts_a_new_segment',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=RUN_DEADLINE,
     retention=WEEK,
 )
 async def leaves_work_and_starts_a_new_segment(
-    ctx: horsies.AsyncWorkflowContext, work: Work
-) -> horsies.WorkflowResult[int]:
+    ctx: perennial.AsyncWorkflowContext, work: Work
+) -> perennial.WorkflowResult[int]:
     """The next segment is due at once, while the task that the first body left still runs."""
     lines = work.first_line_of_the_next_body()
     if lines.number > 1:
         return await _work_and_end(lines)
     _ = await _leave_a_task(lines, lines.run_on_for(A_MOMENT + LEFT_WORK_NEEDS))
     match ctx.new_segment(leaves_work_and_starts_a_new_segment, work):
-        case horsies.Ok(segment):
+        case perennial.Ok(segment):
             return segment
-        case horsies.Err(refused):
+        case perennial.Err(refused):
             raise AssertionError(f'the body has no open step: {refused}')
 
 
-@horsies.durable_function(
-    'be_durable_body_with_no_call', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+@perennial.durable_function(
+    'be_durable_body_with_no_call', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
-async def durable_body_with_no_call(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+async def durable_body_with_no_call(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """The first body runs in its own code, whatever comes. Only the end of its process ends it."""
     _ = ctx
     lines = work.first_line_of_the_next_body()
@@ -695,10 +695,10 @@ CALLS_UNTIL_A_STOP: Final[int] = 500
 default."""
 
 
-@horsies.durable_function(
-    'be_durable_body_that_makes_calls', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+@perennial.durable_function(
+    'be_durable_body_that_makes_calls', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
-async def durable_body_that_makes_calls(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+async def durable_body_that_makes_calls(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """The cancel of a run, and the drain of a worker, reach a body at its next call of the context. The first body then goes on
     before it lets the signal pass. The next body makes the recorded calls again, and ends at the first new one: its step sees
     two bodies.
@@ -713,11 +713,11 @@ async def durable_body_that_makes_calls(ctx: horsies.AsyncWorkflowContext, work:
             if lines.number == 1:
                 await lines.run_for(A_MOMENT)
             step = await _run_on_after_the_signal(ctx.run_inline_step(counts_the_bodies, work), lines, work)
-            if isinstance(step, horsies.NotCompleted):
+            if isinstance(step, perennial.NotCompleted):
                 return step
             if step.value > 1:
-                return horsies.Ok(lines.number)
-        return horsies.Ok(lines.number)
+                return perennial.Ok(lines.number)
+        return perennial.Ok(lines.number)
 
 
 def _block_on_after_the_signal[T](call: Callable[[], T], lines: LineWriter, work: Work) -> T:
@@ -730,94 +730,94 @@ def _block_on_after_the_signal[T](call: Callable[[], T], lines: LineWriter, work
         raise
 
 
-@horsies.durable_function(
-    'be_blocking_durable_body', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+@perennial.durable_function(
+    'be_blocking_durable_body', version=1, execution=perennial.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
-def blocking_durable_body(ctx: horsies.WorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+def blocking_durable_body(ctx: perennial.WorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """Suspends in a sleep."""
     lines = work.first_line_of_the_next_body()
     with lines.until_the_end():
         lines.block_for(A_MOMENT)
         _block_on_after_the_signal(lambda: ctx.sleep(SLEEP_OF_A_SUSPEND), lines, work)
-        return horsies.Ok(lines.number)
+        return perennial.Ok(lines.number)
 
 
-@horsies.task(
+@perennial.task(
     'be_sleeps_past_the_time_limit',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=TIMEOUT_OF_THE_LONG_STEP,
     cancel_grace=SHORT_GRACE,
     retention=WEEK,
 )
-async def sleeps_past_the_time_limit(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskResult[int]:
+async def sleeps_past_the_time_limit(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
     _ = attempt
     await asyncio.sleep(TIMEOUT_OF_THE_LONG_STEP.total_seconds() * 2)
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'be_durable_body_past_its_time_limit',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=RUN_DEADLINE,
     retention=WEEK,
 )
-async def durable_body_past_its_time_limit(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+async def durable_body_past_its_time_limit(ctx: perennial.AsyncWorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """The time limit of the first wake-up passes in an inline step. The next wake-up reads the recorded end of that step."""
     lines = work.first_line_of_the_next_body()
     with lines.until_the_end():
         await lines.run_for(WORK_BEFORE_THE_LONG_STEP)
         step = await _run_on_after_the_signal(ctx.run_inline_step(sleeps_past_the_time_limit, 1), lines, work)
-        if isinstance(step, horsies.NotCompleted):
-            horsies.ignore(step)
-        return horsies.Ok(lines.number)
+        if isinstance(step, perennial.NotCompleted):
+            perennial.ignore(step)
+        return perennial.Ok(lines.number)
 
 
-@horsies.task(
+@perennial.task(
     'be_blocks_past_the_time_limit',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=TIMEOUT_OF_THE_LONG_STEP,
     retention=WEEK,
 )
-def blocks_past_the_time_limit(attempt: horsies.Attempt, number: int) -> horsies.TaskResult[int]:
+def blocks_past_the_time_limit(attempt: perennial.Attempt, number: int) -> perennial.TaskResult[int]:
     """Returns at its stop request, because nothing can cancel a call in a thread."""
     until = time.monotonic() + TIMEOUT_OF_THE_LONG_STEP.total_seconds() * 2
-    while time.monotonic() < until and isinstance(attempt.stop_request(), horsies.NoStopRequest):
+    while time.monotonic() < until and isinstance(attempt.stop_request(), perennial.NoStopRequest):
         time.sleep(BETWEEN_TWO_LINES)
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'be_blocking_durable_body_past_its_time_limit',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=RUN_DEADLINE,
     retention=WEEK,
 )
-def blocking_durable_body_past_its_time_limit(ctx: horsies.WorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+def blocking_durable_body_past_its_time_limit(ctx: perennial.WorkflowContext, work: Work) -> perennial.WorkflowResult[int]:
     """`durable_body_past_its_time_limit` with a blocking body and a blocking step."""
     lines = work.first_line_of_the_next_body()
     with lines.until_the_end():
         lines.block_for(WORK_BEFORE_THE_LONG_STEP)
         step = _block_on_after_the_signal(lambda: ctx.run_inline_step(blocks_past_the_time_limit, 1), lines, work)
-        if isinstance(step, horsies.NotCompleted):
-            horsies.ignore(step)
-        return horsies.Ok(lines.number)
+        if isinstance(step, perennial.NotCompleted):
+            perennial.ignore(step)
+        return perennial.Ok(lines.number)
 
 
-@horsies.task(
+@perennial.task(
     'be_goes_on_past_the_time_limit',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=TIMEOUT_OF_THE_LONG_STEP,
     cancel_grace=SHORT_GRACE,
-    retry=horsies.Retry.fixed(
+    retry=perennial.Retry.fixed(
         max_attempts=3,
         delay=timedelta(seconds=1),
-        on=(horsies.BuiltInCode.INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT, horsies.BuiltInCode.TASK_STUCK),
+        on=(perennial.BuiltInCode.INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT, perennial.BuiltInCode.TASK_STUCK),
     ),
     retention=WEEK,
 )
-async def goes_on_past_the_time_limit(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+async def goes_on_past_the_time_limit(attempt: perennial.AsyncAttempt, work: Work) -> perennial.TaskResult[int]:
     return await _attempt_of_a_task(attempt, work)
 
 
@@ -826,16 +826,16 @@ async def _work_before_the_long_step() -> None:
     await asyncio.sleep(WORK_BEFORE_THE_LONG_STEP)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'be_runs_an_inline_step_past_the_time_limit',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=RUN_DEADLINE,
     retention=WEEK,
 )
 async def runs_an_inline_step_past_the_time_limit(
-    ctx: horsies.AsyncWorkflowContext, work: Work
-) -> horsies.WorkflowResult[int]:
+    ctx: perennial.AsyncWorkflowContext, work: Work
+) -> perennial.WorkflowResult[int]:
     """The time limit of the first wake-up passes in the first attempt of the step, before the timeout of that attempt."""
     if work.bodies_started() == 0:
         await _work_before_the_long_step()
@@ -860,8 +860,8 @@ class Crew(Enum):
     """Its wake-ups have the time limit `WAKE_UP_TIME_LIMIT`."""
 
 
-type TaskProgram = horsies.Task[Work, int, Never]
-type DurableProgram = horsies.DurableFunction[Work, int, Never]
+type TaskProgram = perennial.Task[Work, int, Never]
+type DurableProgram = perennial.DurableFunction[Work, int, Never]
 
 
 @dataclass(frozen=True)
@@ -1050,10 +1050,10 @@ def needs_a_fresh_child(case: Case) -> bool:
 _ALL_FOLLOWERS: Final = (follower, isolated_follower, thread_follower)
 
 
-def definitions_of(crew: Crew) -> horsies.Definitions:
+def definitions_of(crew: Crew) -> perennial.Definitions:
     match crew:
         case Crew.MAIN | Crew.ONE_SEAT | Crew.TWO_SEATS:
-            return horsies.Definitions(
+            return perennial.Definitions(
                 tasks=(
                     shared_async_past_its_grace,
                     shared_async_in_its_grace,
@@ -1089,7 +1089,7 @@ def definitions_of(crew: Crew) -> horsies.Definitions:
                 ),
             )
         case Crew.DRAINS:
-            return horsies.Definitions(
+            return perennial.Definitions(
                 tasks=(
                     shared_async_with_time_and_a_short_grace,
                     shared_thread_with_time,
@@ -1099,7 +1099,7 @@ def definitions_of(crew: Crew) -> horsies.Definitions:
                 workflows=(durable_body_with_no_call, durable_body_that_makes_calls),
             )
         case Crew.SHORT_WAKE_UPS:
-            return horsies.Definitions(
+            return perennial.Definitions(
                 tasks=(
                     sleeps_past_the_time_limit,
                     blocks_past_the_time_limit,
@@ -1154,18 +1154,18 @@ def idle_in_transaction_timeout_of(crew: Crew) -> str:
     return '2s' if crew is Crew.SHORT_WAKE_UPS else '8s'
 
 
-def _wake_up_policy(crew: Crew) -> horsies.WorkflowPolicy:
+def _wake_up_policy(crew: Crew) -> perennial.WorkflowPolicy:
     match crew:
         case Crew.MAIN | Crew.TWO_SEATS:
-            return horsies.WorkflowPolicy(wake_up_crash_limit=3)
+            return perennial.WorkflowPolicy(wake_up_crash_limit=3)
         case Crew.ONE_SEAT:
             # A wake-up that lingers can end a cancelled run itself. With no linger, each suspend ends its wake-up.
-            return horsies.WorkflowPolicy(wake_up_crash_limit=3, linger=timedelta(0))
+            return perennial.WorkflowPolicy(wake_up_crash_limit=3, linger=timedelta(0))
         case Crew.DRAINS:
-            return horsies.WorkflowPolicy(wake_up_crash_limit=3, wake_up_time_limit=LONGER_THAN_THE_SUITE)
+            return perennial.WorkflowPolicy(wake_up_crash_limit=3, wake_up_time_limit=LONGER_THAN_THE_SUITE)
         case Crew.SHORT_WAKE_UPS:
             # The slice and the linger together stay below the limit, which `check` wants.
-            return horsies.WorkflowPolicy(
+            return perennial.WorkflowPolicy(
                 wake_up_crash_limit=3,
                 wake_up_time_limit=WAKE_UP_TIME_LIMIT,
                 wake_up_time_slice=timedelta(seconds=1),
@@ -1179,29 +1179,29 @@ SERVES_AFTER_THE_DRAIN: Final[Children] = Children(shared_async=2, shared_thread
 """The children of the worker that takes the runs of a drained one. It has few, so it starts soon."""
 
 
-def _app_of(crew: Crew, children: Children) -> horsies.AsyncHorsies:
+def _app_of(crew: Crew, children: Children) -> perennial.AsyncPerennial:
     max_drain_time = timedelta(seconds=20)
-    worker = horsies.Worker(
+    worker = perennial.Worker(
         f'body-ends-{crew.value.lower()}',
-        shared_async=horsies.SharedAsyncProcesses(
+        shared_async=perennial.SharedAsyncProcesses(
             count=children.shared_async, seats_per_process=children.seats, max_drain_time=max_drain_time
         ),
-        shared_thread=horsies.SharedThreadProcesses(
+        shared_thread=perennial.SharedThreadProcesses(
             count=children.shared_thread, seats_per_process=children.seats, max_drain_time=max_drain_time
         ),
-        isolated=horsies.IsolatedProcesses(count=children.isolated),
+        isolated=perennial.IsolatedProcesses(count=children.isolated),
         workflows=_wake_up_policy(crew),
         shutdown_wait_limit=DRAIN_WAIT if crew is Crew.DRAINS else timedelta(seconds=30),
     )
-    created = horsies.AsyncHorsies.create(
-        definitions_of(crew), database=horsies.Database(url=environment.app_database_url()), worker=worker
+    created = perennial.AsyncPerennial.create(
+        definitions_of(crew), database=perennial.Database(url=environment.app_database_url()), worker=worker
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
 def locator_of(crew: Crew) -> str:
-    """The place of the app of `crew` for `horsies worker`."""
+    """The place of the app of `crew` for `perennial worker`."""
     return f'{__name__}:{crew.value}'
 
 
@@ -1209,7 +1209,7 @@ WORKER_AFTER_THE_DRAIN: Final[str] = f'{__name__}:AFTER_THE_DRAIN'
 """The place of the app of the worker that serves after the drain."""
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name in Crew.__members__:
         return _app_of(Crew(name), children_of(Crew(name)))
     if name == 'AFTER_THE_DRAIN':

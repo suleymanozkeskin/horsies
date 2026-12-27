@@ -9,15 +9,15 @@ from typing import cast
 
 import pydantic
 
-import horsies
-from horsies.core.codec import decode_bytes, encode_value
+import perennial
+from perennial.core.codec import decode_bytes, encode_value
 
 
 # SAFETY: `value` is a value of any type of the wire.
 def encoded(value: object) -> bytes:
     """The stored form of `value`. A value that the codec refuses fails the test."""
     written = encode_value(value)
-    assert isinstance(written, horsies.Ok), written
+    assert isinstance(written, perennial.Ok), written
     return written.value
 
 
@@ -25,7 +25,7 @@ def encoded(value: object) -> bytes:
 def changes(given: object, declared: object) -> bool:
     """Whether `given`, written and read again as `declared`, is another value for a program or no value at all."""
     read = decode_bytes(encoded(given), declared)
-    return isinstance(read, horsies.Err) or not _is_same_value(read.value, given)
+    return isinstance(read, perennial.Err) or not _is_same_value(read.value, given)
 
 
 # SAFETY: the values are values of any type of the wire.

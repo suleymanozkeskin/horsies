@@ -3,14 +3,14 @@
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Once,
   type Database,
   type DurableRunRef,
   type Reason,
   type Worker,
-} from "horsies";
-import type { WorkflowRunEndReason } from "horsies/sets";
+} from "perennial-engine";
+import type { WorkflowRunEndReason } from "perennial-engine/sets";
 
 import { exitProcess, printLine, readSetting } from "./clients";
 import type { OrderInput, ShipmentRecord } from "./domain";
@@ -35,8 +35,8 @@ export const WORKER: Worker = {
   workflows: { wakeUpCrashLimit: 3 },
 };
 
-export function buildApp(): Horsies {
-  const created = Horsies.create(DEFINITIONS, { database: DATABASE, worker: WORKER });
+export function buildApp(): Perennial {
+  const created = Perennial.create(DEFINITIONS, { database: DATABASE, worker: WORKER });
   if (created.kind !== "OK") {
     return exitProcess(`invalid config: ${JSON.stringify(created.error.problems)}`);
   }
@@ -71,17 +71,17 @@ function endMessage(reason: WorkflowRunEndReason): string {
 }
 
 /** One keyed start. The key is the same in every call, so the same call again is safe after a lost reply. */
-function startOrder(app: Horsies, order: OrderInput) {
+function startOrder(app: Perennial, order: OrderInput) {
   const key = Once(`order-${order.orderId}`, { keep: Duration.days(7) });
   return app.startKeyed(processOrder, order, { key });
 }
 
 /** One signal with a dedup key, so the same call again is safe after a lost reply. */
-function sendPayment(app: Horsies, run: OrderRun, order: OrderInput, paymentId: string) {
+function sendPayment(app: Perennial, run: OrderRun, order: OrderInput, paymentId: string) {
   return app.signal(run, paymentConfirmed, { paymentId }, { dedupKey: `payment-${order.orderId}-${paymentId}` });
 }
 
-async function runOrderFlow(app: Horsies, order: OrderInput, paymentId: string): Promise<ExitOutcome> {
+async function runOrderFlow(app: Perennial, order: OrderInput, paymentId: string): Promise<ExitOutcome> {
   // Start the order with an idempotency key. A lost reply is repaired once, by the same call again.
   let started = await startOrder(app, order);
   if (started.kind === "MAYBE_KEYED_STARTED") {

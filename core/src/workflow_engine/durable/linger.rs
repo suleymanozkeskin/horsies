@@ -181,7 +181,7 @@ fn read_linger_sql(run_leaf: &str, steps_leaf: &str) -> String {
     format!(
         "WITH waiter AS ( \
              SELECT kind, step_seq, wait_member_step_seqs, signal_name_ids \
-             FROM horsies.{steps_leaf} \
+             FROM perennial.{steps_leaf} \
              WHERE workflow_run_id = $1 AND retention_class_id = $2 AND step_seq = $3), \
          awaited AS ( \
              SELECT member AS step_seq \
@@ -192,34 +192,34 @@ fn read_linger_sql(run_leaf: &str, steps_leaf: &str) -> String {
          open_awaited AS ( \
              SELECT (s.kind = $6 \
                      AND (q.state = ANY ($7) \
-                          OR (q.state = $8 AND q.due_at <= horsies.horsies_now()))) \
+                          OR (q.state = $8 AND q.due_at <= perennial.perennial_now()))) \
                  OR (s.kind = $10 \
                      AND (w.state = $11 \
-                          OR (w.state = $12 AND w.due_at <= horsies.horsies_now()))) \
+                          OR (w.state = $12 AND w.due_at <= perennial.perennial_now()))) \
                     AS in_flight \
              FROM awaited a \
              CROSS JOIN LATERAL ( \
                  SELECT st.kind, st.task_run_id, st.child_workflow_run_id \
-                 FROM horsies.{steps_leaf} st \
+                 FROM perennial.{steps_leaf} st \
                  WHERE st.workflow_run_id = $1 AND st.retention_class_id = $2 \
                    AND st.step_seq = a.step_seq AND st.state = $5 \
                  LIMIT 1) s \
              LEFT JOIN LATERAL ( \
-                 SELECT e.state, e.due_at FROM horsies.horsies_attempt_queue e \
+                 SELECT e.state, e.due_at FROM perennial.perennial_attempt_queue e \
                  WHERE e.task_run_id = s.task_run_id \
                  LIMIT 1) q ON true \
              LEFT JOIN LATERAL ( \
-                 SELECT e.state, e.due_at FROM horsies.horsies_wake_up_queue e \
+                 SELECT e.state, e.due_at FROM perennial.perennial_wake_up_queue e \
                  WHERE e.workflow_run_id = s.child_workflow_run_id \
                  LIMIT 1) w ON true) \
-         SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1) \
+         SELECT EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1) \
                     AS has_inbox_items, \
                 (SELECT count(*) FROM open_awaited) AS open_awaited, \
                 (SELECT count(*) FROM open_awaited WHERE in_flight) AS in_flight, \
                 coalesce((SELECT cardinality(signal_name_ids) > 0 FROM waiter), false) \
                     AS awaits_a_signal, \
-                horsies.horsies_now() AS db_now, \
-                least($9, (SELECT least(deadline, end_window_ends_at) FROM horsies.{run_leaf} \
+                perennial.perennial_now() AS db_now, \
+                least($9, (SELECT least(deadline, end_window_ends_at) FROM perennial.{run_leaf} \
                            WHERE id = $1 AND retention_class_id = $2)) AS next_due_at"
     )
 }
@@ -469,7 +469,7 @@ mod tests {
         let client = fx.db.connect().await;
         let run_leaf: String = client
             .query_one(
-                "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
+                "SELECT c.relname::text FROM perennial.perennial_workflow_runs r \
                  JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
                 &[&run],
             )
@@ -477,9 +477,10 @@ mod tests {
             .expect("the leaf of the run")
             .get(0);
         // The leaves of one run differ only in the name of their table.
-        let steps_leaf = run_leaf.replace("horsies_workflow_runs", "horsies_workflow_run_steps");
+        let steps_leaf =
+            run_leaf.replace("perennial_workflow_runs", "perennial_workflow_run_steps");
         let steps: i64 = client
-            .query_one(&format!("SELECT count(*) FROM horsies.{steps_leaf}"), &[])
+            .query_one(&format!("SELECT count(*) FROM perennial.{steps_leaf}"), &[])
             .await
             .expect("the steps leaf of the run")
             .get(0);
@@ -492,9 +493,9 @@ mod tests {
         fill_attempt_queue(&client).await;
         client
             .batch_execute(&format!(
-                "ANALYZE horsies.{run_leaf}; ANALYZE horsies.{steps_leaf}; \
-                 ANALYZE horsies.horsies_wake_up_queue; \
-                 ANALYZE horsies.horsies_workflow_run_inbox"
+                "ANALYZE perennial.{run_leaf}; ANALYZE perennial.{steps_leaf}; \
+                 ANALYZE perennial.perennial_wake_up_queue; \
+                 ANALYZE perennial.perennial_workflow_run_inbox"
             ))
             .await
             .expect("the statistics of the relations of the statement");

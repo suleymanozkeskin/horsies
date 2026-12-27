@@ -34,7 +34,7 @@
 //! - The recovery turn, at the shortest of the check interval, the claim lease
 //!   and the beat interval ([`crate::worker::liveness::recovery_turn_interval`]): the reaper pass of the
 //!   coordinator, with its expiry, deadline, arrival, grow, idle key and
-//!   change-waiter passes and the relay of the held commands of the horsies
+//!   change-waiter passes and the relay of the held commands of the Perennial
 //!   database. A failed turn is logged; the next turn runs.
 //! - The purge turn, at the start and then at each purge interval, in a loop
 //!   of its own beside the recovery turns ([`purge_turns`]): the deletes of the
@@ -43,7 +43,7 @@
 //! - The registry refresh, every `REGISTRY_REFRESH_INTERVAL`: the newest live
 //!   worker writes its declaration again when the worker that wrote the
 //!   registry last is gone ([`run_registry_refresh`]).
-//! - Beside them: the relay of the held commands of the horsies database at
+//! - Beside them: the relay of the held commands of the Perennial database at
 //!   each relay notice, the relays of the separate app databases and, when
 //!   the manifest asks for it, the scheduler, until the serve stop.
 //! - The settle tasks ([`SettleTasks`]), one for each dispatched attempt and

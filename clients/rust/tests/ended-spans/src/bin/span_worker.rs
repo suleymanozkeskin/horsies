@@ -4,8 +4,8 @@
 
 use std::process::ExitCode;
 
-use horsies::Client;
-use horsies_ended_spans_tests::{definitions, worker_config};
+use perennial::Client;
+use perennial_ended_spans_tests::{definitions, worker_config};
 
 const EXIT_STOPPED: u8 = 0;
 const EXIT_FAILED: u8 = 1;
@@ -23,7 +23,7 @@ async fn main() -> ExitCode {
     let app = match Client::create(definitions(), worker_config(&database_url, &endpoint)) {
         Ok(app) => app,
         Err(invalid) => {
-            eprintln!("invalid horsies config: {:?}", invalid.problems);
+            eprintln!("invalid Perennial config: {:?}", invalid.problems);
             return ExitCode::from(EXIT_FAILED);
         }
     };

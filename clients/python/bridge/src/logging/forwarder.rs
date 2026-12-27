@@ -43,7 +43,7 @@ pub const LEVEL_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 pub const FORWARD_BATCH: usize = 256;
 
 /// Name of the forwarder thread.
-pub const FORWARDER_THREAD_NAME: &str = "horsies-log-forwarder";
+pub const FORWARDER_THREAD_NAME: &str = "perennial-log-forwarder";
 
 /// The prefix of a field whose name the `LogRecord` already uses: the field
 /// `name` goes on the record as `field_name`.
@@ -439,7 +439,7 @@ mod tests {
         move |name| Ok(names.contains(&name))
     }
 
-    /// The `LogRecord` of a WARNING record of `horsies.monitoring` with
+    /// The `LogRecord` of a WARNING record of `perennial.monitoring` with
     /// `fields`.
     fn log_record_with(py: Python<'_>, fields: Vec<RecordField>) -> PyResult<Bound<'_, PyAny>> {
         let mut record = CoreLogRecord::bridge(RecordLevel::Warning, "the list is cut".to_owned());
@@ -531,7 +531,7 @@ mod tests {
 
             assert_eq!(
                 log_record.getattr("name")?.extract::<String>()?,
-                "horsies.monitoring"
+                "perennial.monitoring"
             );
             assert_eq!(
                 log_record.getattr("field_name")?.extract::<String>()?,
@@ -569,7 +569,7 @@ mod tests {
             );
             assert_eq!(
                 log_record.getattr("name")?.extract::<String>()?,
-                "horsies.monitoring"
+                "perennial.monitoring"
             );
             let values = log_record.getattr("__dict__")?.call_method0("values")?;
             assert!(!values.contains("second")?);
@@ -584,7 +584,7 @@ mod tests {
     /// interpreter is initialized and `Python::try_attach` returns `None`.
     #[test]
     fn a_push_during_forwarder_shutdown_is_not_stranded_in_the_channel() {
-        const ENV: &str = "HORSIES_TEST_FORWARDER_SHUTDOWN_PUSH";
+        const ENV: &str = "PERENNIAL_TEST_FORWARDER_SHUTDOWN_PUSH";
         const TEST_NAME: &str =
             "logging::forwarder::tests::a_push_during_forwarder_shutdown_is_not_stranded_in_the_channel";
         if std::env::var_os(ENV).is_some() {

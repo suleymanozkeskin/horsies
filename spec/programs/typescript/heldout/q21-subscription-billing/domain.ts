@@ -1,4 +1,4 @@
-import type { Instant } from "horsies";
+import type { Instant } from "perennial-engine";
 
 export interface SubscriptionStateInput {
   readonly customerId: string;

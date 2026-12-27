@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use horsies::{Client, InvalidConfig};
+use perennial::{Client, InvalidConfig};
 
 use crate::database::ScratchDatabase;
 use crate::error::SupportError;

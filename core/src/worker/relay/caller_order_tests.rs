@@ -1,7 +1,7 @@
 //! Live PostgreSQL tests of a held signal and the call that starts its run.
 //! The signal stays queued while a queued command can make the run, and it
 //! arrives when the run exists: for each form of a held start, with the calls
-//! queued on the horsies database and in the outbox of a separate app
+//! queued on the Perennial database and in the outbox of a separate app
 //! database, and for a signal whose transaction began before the transaction
 //! of the start. A call that stays queued holds back the later calls of its
 //! transaction. The question that the relay asks before it refuses a signal
@@ -55,8 +55,8 @@ const SIGNAL: &str = "ask";
 /// Where the calls of a caller's transaction are queued.
 #[derive(Debug, Clone, Copy)]
 enum Queue {
-    /// The held commands of the horsies database.
-    HorsiesDatabase,
+    /// The held commands of the Perennial database.
+    PerennialDatabase,
     /// The outbox of the separate app database.
     AppOutbox,
 }
@@ -133,7 +133,7 @@ impl StartCall {
         }
     }
 
-    /// Holds the call in the caller's transaction on the horsies database.
+    /// Holds the call in the caller's transaction on the Perennial database.
     async fn hold(
         &self,
         tx: &mut Transaction<'_>,
@@ -219,7 +219,7 @@ enum Call<'a> {
 }
 
 impl Call<'_> {
-    /// Holds the call in the caller's transaction on the horsies database.
+    /// Holds the call in the caller's transaction on the Perennial database.
     async fn hold(&self, tx: &mut Transaction<'_>, deadline: WorkDeadline) {
         match self {
             Self::Start(start) => start.hold(tx, deadline).await.expect("the held start"),
@@ -258,7 +258,7 @@ impl Call<'_> {
 /// of `queue`.
 async fn commit_in_one_transaction(world: &RelayWorld, queue: Queue, calls: &[Call<'_>]) {
     let pool = match queue {
-        Queue::HorsiesDatabase => world.h.pool.as_ref(),
+        Queue::PerennialDatabase => world.h.pool.as_ref(),
         Queue::AppOutbox => &world.app_pool,
     };
     let deadline = pool.caller_work_deadline();
@@ -271,7 +271,7 @@ async fn commit_in_one_transaction(world: &RelayWorld, queue: Queue, calls: &[Ca
         .expect("begin the caller's transaction");
     for call in calls {
         match queue {
-            Queue::HorsiesDatabase => call.hold(&mut tx, deadline).await,
+            Queue::PerennialDatabase => call.hold(&mut tx, deadline).await,
             Queue::AppOutbox => {
                 call.write_to_outbox(&mut tx, &world.outbox, deadline).await;
             }
@@ -282,15 +282,15 @@ async fn commit_in_one_transaction(world: &RelayWorld, queue: Queue, calls: &[Ca
 
 /// One relay pass over `queue`.
 async fn relay_pass(world: &RelayWorld, queue: Queue) -> RelayPassReport {
-    let horsies = world.h.pool.as_ref();
+    let perennial = world.h.pool.as_ref();
     let log = StatementLog::Off;
     let relayed = match queue {
-        Queue::HorsiesDatabase => {
-            relay_same_db_commands(horsies, log, None, None, RELAY_BATCH).await
+        Queue::PerennialDatabase => {
+            relay_same_db_commands(perennial, log, None, None, RELAY_BATCH).await
         }
         Queue::AppOutbox => {
             let app = &world.app_pool;
-            relay_app_outbox(horsies, app, &world.outbox, log, None, None, RELAY_BATCH).await
+            relay_app_outbox(perennial, app, &world.outbox, log, None, None, RELAY_BATCH).await
         }
     };
     relayed.expect("a relay pass")
@@ -304,7 +304,7 @@ async fn refuse_first_wake_up(h: &GraphTestHarness, run: Uuid) {
         "CREATE FUNCTION relay_test_refuse_wake_up() RETURNS trigger LANGUAGE plpgsql AS $$ \
          BEGIN RAISE EXCEPTION 'the test refuses the first wake-up of %', NEW.workflow_run_id; \
          END $$; \
-         CREATE TRIGGER relay_test_refuse_wake_up BEFORE INSERT ON horsies.horsies_wake_up_queue \
+         CREATE TRIGGER relay_test_refuse_wake_up BEFORE INSERT ON perennial.perennial_wake_up_queue \
          FOR EACH ROW WHEN (NEW.workflow_run_id = '{run}') \
          EXECUTE FUNCTION relay_test_refuse_wake_up();"
     );
@@ -325,7 +325,7 @@ async fn accept_wake_ups(h: &GraphTestHarness) {
 async fn arrivals(h: &GraphTestHarness, signal: &PreparedSignal) -> i64 {
     h.db.client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
+            "SELECT count(*) FROM perennial.perennial_workflow_run_signals \
              WHERE workflow_run_id = $1 AND request_id = $2",
             &[&signal.target().workflow_run_id, &signal.request_id],
         )
@@ -431,7 +431,7 @@ async fn a_signal_to_a_locked_run_waits_with_its_transaction(world: &RelayWorld,
     step.batch_execute("BEGIN").await.expect("begin the step");
     let _locked = step
         .execute(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
             &[&LOCK_NS_WORKFLOW_RUN, &run],
         )
         .await
@@ -457,7 +457,7 @@ async fn a_signal_to_a_locked_run_waits_with_its_transaction(world: &RelayWorld,
 #[tokio::test]
 async fn a_signal_to_a_locked_run_does_not_hold_up_the_calls_of_the_other_transactions() {
     let world = world().await;
-    for queue in [Queue::HorsiesDatabase, Queue::AppOutbox] {
+    for queue in [Queue::PerennialDatabase, Queue::AppOutbox] {
         a_signal_to_a_locked_run_waits_with_its_transaction(&world, queue).await;
     }
     world.teardown().await;
@@ -466,7 +466,7 @@ async fn a_signal_to_a_locked_run_does_not_hold_up_the_calls_of_the_other_transa
 async fn run_exists(h: &GraphTestHarness, run: Uuid) -> bool {
     h.db.client()
         .query_one(
-            "SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = $1)",
             &[&run],
         )
         .await
@@ -477,7 +477,7 @@ async fn run_exists(h: &GraphTestHarness, run: Uuid) -> bool {
 #[tokio::test]
 async fn a_call_that_stays_queued_holds_back_the_later_calls_of_its_transaction_only() {
     let world = world().await;
-    for queue in [Queue::HorsiesDatabase, Queue::AppOutbox] {
+    for queue in [Queue::PerennialDatabase, Queue::AppOutbox] {
         the_calls_behind_a_failing_call_of_their_transaction_wait(&world, queue).await;
     }
     world.teardown().await;
@@ -487,7 +487,7 @@ async fn a_call_that_stays_queued_holds_back_the_later_calls_of_its_transaction_
 async fn a_held_signal_waits_while_the_start_of_its_run_fails_and_arrives_after_the_start() {
     let world = world().await;
     for form in START_FORMS {
-        a_signal_waits_for_its_failing_start(&world, Queue::HorsiesDatabase, form).await;
+        a_signal_waits_for_its_failing_start(&world, Queue::PerennialDatabase, form).await;
     }
     world.teardown().await;
 }
@@ -535,7 +535,7 @@ async fn a_signal_whose_transaction_began_before_the_transaction_of_its_start_ar
         .expect("the held signal");
     signal_tx.commit(deadline).await.expect("commit the signal");
 
-    let first = relay_pass(&world, Queue::HorsiesDatabase).await;
+    let first = relay_pass(&world, Queue::PerennialDatabase).await;
     assert_eq!(
         (
             first.applied,
@@ -546,7 +546,7 @@ async fn a_signal_whose_transaction_began_before_the_transaction_of_its_start_ar
         "the pass meets the signal before the start: {first:?}"
     );
     assert!(first.asks_for_another_pass());
-    let second = relay_pass(&world, Queue::HorsiesDatabase).await;
+    let second = relay_pass(&world, Queue::PerennialDatabase).await;
     assert_eq!((second.applied, second.refused.len()), (1, 0), "{second:?}");
     assert_eq!(arrivals(h, &signal).await, 1);
     world.teardown().await;
@@ -561,7 +561,7 @@ async fn queue_commands(h: &GraphTestHarness, kind: i16, count: i64, payload: &[
     let _inserted =
         h.db.client()
             .execute(
-                "INSERT INTO horsies.horsies_caller_commands \
+                "INSERT INTO perennial.perennial_caller_commands \
                  (command_id, queued_at, kind, state, payload) \
                  SELECT id, now(), $2, 1, $3 FROM unnest($1::uuid[]) AS id",
                 &[&ids, &kind, &payload],
@@ -610,7 +610,7 @@ async fn a_queued_start_signal_or_start_or_rerun_makes_the_run_of_its_command_id
     let _applied =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_caller_commands \
+                "UPDATE perennial.perennial_caller_commands \
                  SET state = 2, applied_at = now(), answer = 1, payload = NULL \
                  WHERE command_id = $1",
                 &[&applied],
@@ -643,9 +643,9 @@ async fn a_queued_batch_makes_the_runs_in_its_payload_and_too_many_batches_count
     let _unsearched =
         h.db.client()
             .execute(
-                "DELETE FROM horsies.horsies_caller_commands \
+                "DELETE FROM perennial.perennial_caller_commands \
              WHERE command_id = (SELECT min(command_id::text)::uuid \
-                                 FROM horsies.horsies_caller_commands WHERE command_id <> $1)",
+                                 FROM perennial.perennial_caller_commands WHERE command_id <> $1)",
                 &[&batch],
             )
             .await

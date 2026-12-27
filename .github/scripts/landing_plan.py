@@ -4,8 +4,8 @@
 
 A name in `--tests` is one of these, with spaces or line ends between them:
 - a filter of the core library tests:       workflow_engine::signals::tests
-- a filter of the Rust client library:      horsies::compile::tests
-- a test file of the Rust client:           clients/rust/horsies/tests/caller_transaction_e2e.rs
+- a filter of the Rust client library:      perennial::compile::tests
+- a test file of the Rust client:           clients/rust/perennial/tests/caller_transaction_e2e.rs
   (tests/client_integration.rs stands for the program with all files that have none of their own)
 - a pytest file or node id:                 clients/python/tests/unit/test_codec.py::test_round_trip
 - a test file of the TypeScript client:     clients/typescript/tests/integration/lost_call_parse.test.ts
@@ -41,7 +41,7 @@ REPOSITORY: Final[Path] = Path(__file__).resolve().parents[2]
 EXIT_REFUSED: Final[int] = 2
 # The root file of the crate whose library tests a filter chooses.
 CORE_LIBRARY: Final[str] = 'core/src/lib.rs'
-RUST_CLIENT_LIBRARY: Final[str] = 'clients/rust/horsies/src/lib.rs'
+RUST_CLIENT_LIBRARY: Final[str] = 'clients/rust/perennial/src/lib.rs'
 
 # The paths that each check reads. One that ends with `/` stands for everything below that folder.
 CHECKS: Final[dict[str, tuple[str, ...]]] = {
@@ -137,14 +137,14 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
                 python.append(name)
             elif re.fullmatch(r'(?:\.github/scripts|ci)/test_\w+\.py', file):
                 ci_scripts.append(name)
-            elif re.fullmatch(r'clients/rust/horsies/tests/\w+\.rs', name):
+            elif re.fullmatch(r'clients/rust/perennial/tests/\w+\.rs', name):
                 client_files.append(Path(name).stem)
             elif re.fullmatch(r'core/tests/\w+\.rs', file):
                 return NameRefused(name, 'a landing run of Rust code runs each test of core/tests/ that needs no server, and no other one')
             else:
                 return NameRefused(name, 'no landing job runs this file')
-        elif re.fullmatch(r'horsies::[\w:]+', name):
-            client_filters.append(name.removeprefix('horsies::'))
+        elif re.fullmatch(r'perennial::[\w:]+', name):
+            client_filters.append(name.removeprefix('perennial::'))
         elif re.fullmatch(r'\w[\w:]*', name) and name != 'none':
             core.append(name)
         else:
@@ -176,13 +176,13 @@ def check_filters(tests: NamedTests, repository: Path) -> FiltersChecked | NameR
         return core
     client = filters_of(tests.rust_client_filters, repository, RUST_CLIENT_LIBRARY)
     if isinstance(client, NameRefused):
-        return NameRefused(f'horsies::{client.name}', client.cause)
-    return FiltersChecked((*core.undecided, *(f'horsies::{name}' for name in client.undecided)))
+        return NameRefused(f'perennial::{client.name}', client.cause)
+    return FiltersChecked((*core.undecided, *(f'perennial::{name}' for name in client.undecided)))
 
 
 def rust_client_programs() -> frozenset[str]:
     """The test programs of the Rust client. Every other file of its tests is a module of the program `client_integration`."""
-    manifest = tomllib.loads((REPOSITORY / 'clients/rust/horsies/Cargo.toml').read_text(encoding='utf-8'))
+    manifest = tomllib.loads((REPOSITORY / 'clients/rust/perennial/Cargo.toml').read_text(encoding='utf-8'))
     return frozenset(program['name'] for program in manifest['test'])
 
 

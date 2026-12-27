@@ -639,7 +639,7 @@ fn check_stored_len(
 /// payload gives the type of the exception of a host language, and a
 /// [`CodecReturnedFailure`] payload gives the message of the codec.
 ///
-/// A [`HorsiesDefect`] payload is no refusal of the codec: it is a defect of
+/// A [`PerennialDefect`] payload is no refusal of the codec: it is a defect of
 /// the core or of the host (for example `HostCallbackTimedOut`), so it goes on
 /// unwinding to the supervisor of the thread that runs the call.
 fn codec_panic(
@@ -648,7 +648,7 @@ fn codec_panic(
     root: CodecRoot,
     operation: CodecOperation,
 ) -> ValueCodecError {
-    if payload.is::<crate::refusal::HorsiesDefect>() {
+    if payload.is::<crate::refusal::PerennialDefect>() {
         std::panic::resume_unwind(payload);
     }
     let crash = match payload.downcast::<CodecRaised>() {
@@ -1192,7 +1192,7 @@ mod tests {
         let ctx = CodecContext::new(CodecRole::Input, root);
         let plain = br#"{"customer":"c1","total":100}"#;
 
-        let d_before_plain = digest_plain_bytes(b"horsies:request", &[b"charge", plain]);
+        let d_before_plain = digest_plain_bytes(b"perennial:request", &[b"charge", plain]);
         let codec_a = XorCodec {
             key: 0x11,
             erased_root: None,
@@ -1212,11 +1212,11 @@ mod tests {
         let dec_a = decode_stored_bytes(Some(&codec_a), &stored_a, &ctx).unwrap();
         let dec_b = decode_stored_bytes(Some(&codec_b), &stored_b, &ctx).unwrap();
         assert_eq!(
-            digest_plain_bytes(b"horsies:request", &[b"charge", &dec_a]),
+            digest_plain_bytes(b"perennial:request", &[b"charge", &dec_a]),
             d_before_plain
         );
         assert_eq!(
-            digest_plain_bytes(b"horsies:request", &[b"charge", &dec_b]),
+            digest_plain_bytes(b"perennial:request", &[b"charge", &dec_b]),
             d_before_plain
         );
 

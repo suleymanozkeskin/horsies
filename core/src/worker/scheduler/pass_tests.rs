@@ -127,7 +127,7 @@ async fn five_days_later(fx: &TaskSendFixture) {
 /// does: it has no queue any more, and no fire can send it.
 async fn redeploy_as_a_database_step_task(fx: &TaskSendFixture, task: &str) {
     let changed = sql::query(
-        "UPDATE horsies.horsies_task_names \
+        "UPDATE perennial.perennial_task_names \
          SET kind = 2, queue_id = NULL, execution_mode = NULL, retention_class_id = NULL \
          WHERE name = $1",
     )
@@ -140,11 +140,13 @@ async fn redeploy_as_a_database_step_task(fx: &TaskSendFixture, task: &str) {
 
 /// The number of runs of `schedule`.
 async fn runs_of(fx: &TaskSendFixture, schedule: i32) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE schedule_name_id = $1")
-        .bind(schedule)
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count the runs of a schedule")
+    sql::query_scalar(
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE schedule_name_id = $1",
+    )
+    .bind(schedule)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the runs of a schedule")
 }
 
 /// The scheduler loop of a worker, on a pool of its own.
@@ -307,9 +309,9 @@ async fn a_schedule_with_a_long_backlog_never_keeps_another_schedule_from_its_tu
 
     assert!(fired, "the other schedule has a run");
     let backlog_runs_before: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_runs \
+        "SELECT count(*) FROM perennial.perennial_task_runs \
          WHERE schedule_name_id = $1 \
-           AND sent_at < (SELECT min(sent_at) FROM horsies.horsies_task_runs WHERE schedule_name_id = $2)",
+           AND sent_at < (SELECT min(sent_at) FROM perennial.perennial_task_runs WHERE schedule_name_id = $2)",
     )
     .bind(backlog)
     .bind(other)
@@ -344,7 +346,7 @@ async fn make_the_stored_input_unreadable(fx: &TaskSendFixture, schedule: i32) {
     let mut stored = vec![CODEC_HEADER_PLAIN];
     stored.extend_from_slice(b"42");
     let changed = sql::query(
-        "UPDATE horsies.horsies_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
+        "UPDATE perennial.perennial_schedule_definitions SET input = $2 WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .bind(stored)
@@ -384,7 +386,7 @@ async fn schedules_refused_each_time(fx: &TaskSendFixture) -> Vec<(i32, Schedule
         }
         made.push((id, cause));
     }
-    sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+    sql::query("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024")
         .execute(&fx.pool)
         .await
         .expect("lower the registered limit");
@@ -420,7 +422,7 @@ async fn a_schedule_that_is_refused_at_each_fire_time_moves_on_and_stops_no_othe
     assert_eq!(runs_of(&fx, healthy).await, 3);
     for (schedule, cause) in refused {
         let causes: Vec<i16> = sql::query_scalar(
-            "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+            "SELECT refusal_cause FROM perennial.perennial_schedule_fire_refusals \
              WHERE schedule_name_id = $1 ORDER BY fire_time",
         )
         .bind(schedule)
@@ -429,7 +431,7 @@ async fn a_schedule_that_is_refused_at_each_fire_time_moves_on_and_stops_no_othe
         .expect("read the refused fires");
         assert_eq!(causes, vec![cause.to_db_code(); 3], "{cause}");
         let next_fire_at: DateTime<Utc> = sql::query_scalar(
-            "SELECT next_fire_at FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+            "SELECT next_fire_at FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
         )
         .bind(schedule)
         .fetch_one(&fx.pool)
@@ -475,7 +477,7 @@ async fn a_tick_that_refuses_many_fire_times_of_one_schedule_reads_its_name_once
     let name_reads = capture
         .events()
         .iter()
-        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.target == "perennial.sql")
         .filter(|event| event.field("statement") == Some("scheduler_read_refused_schedule_name"))
         .count();
     assert_eq!(name_reads, 1);
@@ -502,7 +504,7 @@ async fn a_deferred_fire_is_logged_once_with_its_schedule_and_its_fire_time() {
     }
 
     let deferred_at: DateTime<Utc> = sql::query_scalar(
-        "SELECT next_fire_at FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+        "SELECT next_fire_at FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
     )
     .bind(schedule)
     .fetch_one(&fx.pool)

@@ -22,7 +22,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
     CLAIM_LEASE,
@@ -71,13 +71,13 @@ class Sold:
     item: str
 
 
-@horsies.signal('sig04_quote', buffer_limit=QUOTE_BUFFER)
+@perennial.signal('sig04_quote', buffer_limit=QUOTE_BUFFER)
 @dataclass(frozen=True)
-class Quote(horsies.Signal[Offer]):
+class Quote(perennial.Signal[Offer]):
     item: str
 
 
-class NoOffer(horsies.Error, code='NO_OFFER'):
+class NoOffer(perennial.Error, code='NO_OFFER'):
     item: str
 
 
@@ -89,94 +89,94 @@ def offer_for(item: str) -> Offer:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    seller: horsies.DurableFunction[SellerIn, Sold, Any]
-    buyer: horsies.DurableFunction[Label, Offer, NoOffer]
-    buyer_or_start: horsies.DurableFunction[Label, Offer, NoOffer]
-    price: horsies.Task[Label, Done, Any]
-    hold: horsies.Task[Label, Done, Any]
+    definitions: perennial.Definitions
+    seller: perennial.DurableFunction[SellerIn, Sold, Any]
+    buyer: perennial.DurableFunction[Label, Offer, NoOffer]
+    buyer_or_start: perennial.DurableFunction[Label, Offer, NoOffer]
+    price: perennial.Task[Label, Done, Any]
+    hold: perennial.Task[Label, Done, Any]
 
 
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
     price = gated_task(
-        'sig04_price', 'price', mode, retry=horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+        'sig04_price', 'price', mode, retry=perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
     )
     hold = gated_task('sig04_hold', 'hold', mode)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'sig04_seller', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Quote,)
     )
-    async def seller(ctx: horsies.AsyncWorkflowContext, value: SellerIn) -> horsies.WorkflowResult[Sold, Any]:
+    async def seller(ctx: perennial.AsyncWorkflowContext, value: SellerIn) -> perennial.WorkflowResult[Sold, Any]:
         item = Label(label=value.item)
         if value.plan is not Plan.NORMAL:
             match await ctx.run_step(hold, item):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
         if value.plan is Plan.ENDS_UNASKED:
-            return horsies.Ok(Sold(item=value.item))
+            return perennial.Ok(Sold(item=value.item))
         match await ctx.wait(Quote.arrival(), until=QUOTE_WINDOW):
-            case horsies.SignalReceived() as received:
+            case perennial.SignalReceived() as received:
                 match await ctx.run_step(price, item):
-                    case horsies.Completed():
+                    case perennial.Completed():
                         await ctx.reply(received, offer_for(value.item))
-                    case horsies.NotCompleted() as failure:
+                    case perennial.NotCompleted() as failure:
                         return failure
-            case horsies.TimeReached():
-                return horsies.Ok(Sold(item=value.item))
+            case perennial.TimeReached():
+                return perennial.Ok(Sold(item=value.item))
         match await ctx.wait(Quote.arrival(), until=QUOTE_WINDOW):
-            case horsies.SignalReceived():
-                return horsies.Ok(Sold(item=value.item))
-            case horsies.TimeReached():
-                return horsies.Ok(Sold(item=value.item))
+            case perennial.SignalReceived():
+                return perennial.Ok(Sold(item=value.item))
+            case perennial.TimeReached():
+                return perennial.Ok(Sold(item=value.item))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'sig04_buyer', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(seller,)
     )
-    async def buyer(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Offer, NoOffer]:
+    async def buyer(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Offer, NoOffer]:
         match await ctx.start(seller, SellerIn(item=value.label, plan=Plan.NORMAL)):
-            case horsies.Started(run=seller_run):
+            case perennial.Started(run=seller_run):
                 pass
-            case horsies.NotStarted() as failure:
+            case perennial.NotStarted() as failure:
                 return failure
         match await ctx.signal(seller_run, Quote(item=value.label)):
-            case horsies.Signaled(sent=sent):
+            case perennial.Signaled(sent=sent):
                 pass
-            case horsies.NotSignaled() as failure:
+            case perennial.NotSignaled() as failure:
                 return failure
-        match await ctx.wait(horsies.ChangeOf.reply(sent), until=QUOTE_WINDOW):
-            case horsies.Replied(value=offer):
-                return horsies.Ok(offer)
+        match await ctx.wait(perennial.ChangeOf.reply(sent), until=QUOTE_WINDOW):
+            case perennial.Replied(value=offer):
+                return perennial.Ok(offer)
             case _:
-                return horsies.Err(NoOffer(item=value.label))
+                return perennial.Err(NoOffer(item=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'sig04_buyer_or_start', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(seller,)
     )
-    async def buyer_or_start(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Offer, NoOffer]:
+    async def buyer_or_start(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Offer, NoOffer]:
         match await ctx.signal_or_start(
             seller,
             SellerIn(item=value.label, plan=Plan.NORMAL),
             Quote(item=value.label),
-            key=horsies.Once.forever(f'sig04-{value.label}'),
+            key=perennial.Once.forever(f'sig04-{value.label}'),
         ):
-            case horsies.StartedWithSignal(sent=sent) | horsies.SignaledOpenRun(sent=sent):
+            case perennial.StartedWithSignal(sent=sent) | perennial.SignaledOpenRun(sent=sent):
                 pass
             case _:
-                return horsies.Err(NoOffer(item=value.label))
-        match await ctx.wait(horsies.ChangeOf.reply(sent), until=QUOTE_WINDOW):
-            case horsies.Replied(value=offer):
-                return horsies.Ok(offer)
+                return perennial.Err(NoOffer(item=value.label))
+        match await ctx.wait(perennial.ChangeOf.reply(sent), until=QUOTE_WINDOW):
+            case perennial.Replied(value=offer):
+                return perennial.Ok(offer)
             case _:
-                return horsies.Err(NoOffer(item=value.label))
+                return perennial.Err(NoOffer(item=value.label))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(price, hold),
         workflows=(seller, buyer, buyer_or_start),
-        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
     )
     return Program(
         mode=mode,
@@ -189,13 +189,13 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _worker(mode: Mode) -> horsies.Worker:
-    return horsies.Worker(
+def _worker(mode: Mode) -> perennial.Worker:
+    return perennial.Worker(
         f'sig04-{mode.value}',
-        isolated=horsies.IsolatedProcesses(count=6),
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=MAX_DRAIN_TIME),
-        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=8, max_drain_time=MAX_DRAIN_TIME),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        isolated=perennial.IsolatedProcesses(count=6),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=MAX_DRAIN_TIME),
+        shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=8, max_drain_time=MAX_DRAIN_TIME),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -204,7 +204,7 @@ def _worker(mode: Mode) -> horsies.Worker:
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':
             return worker_app(program(mode).definitions, _worker(mode))

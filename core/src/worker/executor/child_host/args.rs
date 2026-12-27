@@ -1,4 +1,4 @@
-//! The arguments of child mode: `<binary> --horsies-child <fd> <worker pid>`.
+//! The arguments of child mode: `<binary> --perennial-child <fd> <worker pid>`.
 //! The supervisor appends the descriptor number of the child's socket and
 //! the worker's pid, as for the Python child program. A program that cannot
 //! come to its child host tells it to the worker with them
@@ -17,7 +17,7 @@ use crate::worker::executor::protocol::{
 };
 
 /// The first argument that starts the app program again in child mode.
-pub const CHILD_MODE_ARGUMENT: &str = "--horsies-child";
+pub const CHILD_MODE_ARGUMENT: &str = "--perennial-child";
 
 /// The arguments of a child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

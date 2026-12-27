@@ -12,33 +12,33 @@ from typing import Any, Final, LiteralString, cast
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
-import horsies._core as _core
-from horsies._catalog import wire_context as wc
-from horsies.core.durable import DurableContextEngine, checked_named_members
+import perennial.sets
+import perennial._core as _core
+from perennial._catalog import wire_context as wc
+from perennial.core.durable import DurableContextEngine, checked_named_members
 
 ENDS_AT = datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc)
 RUN = uuid.UUID('01930000-0000-7000-8000-0000000000aa')
 
 
-@horsies.signal('answers_ping', buffer_limit=8)
+@perennial.signal('answers_ping', buffer_limit=8)
 @dataclass(frozen=True)
-class Ping(horsies.Signal[str]):
+class Ping(perennial.Signal[str]):
     value: str
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'answers_receiver',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=5),
     signals=(Ping,),
 )
-async def receiver(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+async def receiver(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 def _engine() -> DurableContextEngine:
@@ -51,21 +51,21 @@ def _engine() -> DurableContextEngine:
     [
         (
             wc.CtxRequestEndAnsAnsweredAnswerRecorded(window_ends_at=ENDS_AT),
-            horsies.EndRequestRecorded(window_ends_at=ENDS_AT),
+            perennial.EndRequestRecorded(window_ends_at=ENDS_AT),
         ),
         (
             wc.CtxRequestEndAnsAnsweredAnswerAlreadyApplied(window_ends_at=ENDS_AT),
-            horsies.EndRequestRecorded(window_ends_at=ENDS_AT),
+            perennial.EndRequestRecorded(window_ends_at=ENDS_AT),
         ),
         (
             wc.CtxRequestEndAnsAnsweredAnswerAlreadyRequested(window_ends_at=ENDS_AT),
-            horsies.EarlierEndRequestKept(window_ends_at=ENDS_AT),
+            perennial.EarlierEndRequestKept(window_ends_at=ENDS_AT),
         ),
     ],
     ids=['recorded', 'the_same_command_again', 'an_earlier_request'],
 )
 def test_an_end_request_that_finds_its_own_row_again_is_the_recorded_request(
-    answer: wc.CtxRequestEndAnsAnsweredAnswer, expected: horsies.sets.RecordedRequestEndOutcome
+    answer: wc.CtxRequestEndAnsAnsweredAnswer, expected: perennial.sets.RecordedRequestEndOutcome
 ) -> None:
     assert _engine().decode_request_end_answer(wc.CtxRequestEndAnsAnswered(answer=answer)) == expected
 
@@ -84,7 +84,7 @@ def test_each_answer_of_a_version_move_names_the_version_of_the_call(
     answer: wc.CtxCommandWorkflowRunAnsAnsweredAnswer,
 ) -> None:
     decoded = _engine().decode_move_to_version_answer(wc.CtxCommandWorkflowRunAnsAnswered(answer=answer), 3)
-    assert decoded == horsies.VersionMoveRecorded(version=3)
+    assert decoded == perennial.VersionMoveRecorded(version=3)
 
 
 def _refused(refusal: wc.CtxSignalOrStartAnsRefusedRefusalSignalRefusal) -> wc.CtxSignalOrStartAnsRefused:
@@ -96,22 +96,22 @@ def _refused(refusal: wc.CtxSignalOrStartAnsRefusedRefusalSignalRefusal) -> wc.C
     [
         (
             wc.CtxSignalOrStartAnsRefusedRefusalSignalRefusalNotDeclared(),
-            horsies.InvalidCallCode.SIGNAL_NOT_DECLARED,
+            perennial.InvalidCallCode.SIGNAL_NOT_DECLARED,
         ),
         (
             wc.CtxSignalOrStartAnsRefusedRefusalSignalRefusalPayloadOverLimit(stored_bytes=9, limit_bytes=4),
-            horsies.InvalidCallCode.VALUE_TOO_LARGE,
+            perennial.InvalidCallCode.VALUE_TOO_LARGE,
         ),
     ],
     ids=['not_declared', 'payload_over_limit'],
 )
 def test_a_signal_that_the_open_run_of_a_key_refuses_keeps_the_code_of_its_cause(
-    refusal: wc.CtxSignalOrStartAnsRefusedRefusalSignalRefusal, code: horsies.InvalidCallCode
+    refusal: wc.CtxSignalOrStartAnsRefusedRefusalSignalRefusal, code: perennial.InvalidCallCode
 ) -> None:
     decoded = _engine().decode_signal_or_start_answer(_refused(refusal), receiver, Ping(value='a'))
     match decoded:
-        case horsies.NotSignaledOrStarted(
-            reason=horsies.InvalidCall(code=horsies.InvalidCallCode() as read, field=str() as field)
+        case perennial.NotSignaledOrStarted(
+            reason=perennial.InvalidCall(code=perennial.InvalidCallCode() as read, field=str() as field)
         ):
             assert (read, field) == (code, 'payload'), decoded
         case _:
@@ -130,7 +130,7 @@ def test_a_signal_that_the_open_run_of_a_key_refuses_keeps_the_code_of_its_cause
 def test_a_signal_refusal_that_an_open_run_of_a_key_cannot_give_is_a_defect(
     refusal: wc.CtxSignalOrStartAnsRefusedRefusalSignalRefusal,
 ) -> None:
-    with pytest.raises(horsies.HorsiesDefect, match='the open run of the key refused the signal'):
+    with pytest.raises(perennial.PerennialDefect, match='the open run of the key refused the signal'):
         _engine().decode_signal_or_start_answer(_refused(refusal), receiver, Ping(value='a'))
 
 
@@ -138,10 +138,10 @@ def test_a_signal_refusal_that_an_open_run_of_a_key_cannot_give_is_a_defect(
 
 
 class _RefusingCodec:
-    def encode(self, data: bytes, context: horsies.CodecContext) -> bytes:
+    def encode(self, data: bytes, context: perennial.CodecContext) -> bytes:
         return data
 
-    def decode(self, data: bytes, context: horsies.CodecContext) -> bytes | None:
+    def decode(self, data: bytes, context: perennial.CodecContext) -> bytes | None:
         raise ValueError('the key is not here')
 
 
@@ -170,7 +170,7 @@ def test_a_stored_value_that_no_codec_reads_ends_the_wake_up_as_an_unreadable_re
             )
         ),
     )
-    member = horsies.ChangeOf.end(receiver.ref(horsies.WorkflowRunId(RUN)))
+    member = perennial.ChangeOf.end(receiver.ref(perennial.WorkflowRunId(RUN)))
     with pytest.raises(BaseException, match=rf'WAIT_ANSWER \(OUTPUT\): {cause}') as unreadable:
         engine.decode_wait_answer(ended, member)
     assert not isinstance(unreadable.value, Exception), 'a handler of the body must not catch it'
@@ -207,21 +207,21 @@ def test_a_completed_run_with_no_stored_value_is_a_defect_and_not_a_null_value(
     fact: wc.CtxWaitFirstAnsChangedAnswerObservedFact,
 ) -> None:
     ended = wc.CtxWaitFirstAnsChanged(member=0, answer=wc.CtxWaitFirstAnsChangedAnswerObserved(fact=fact))
-    member = horsies.ChangeOf.end(receiver.ref(horsies.WorkflowRunId(RUN)))
-    with pytest.raises(horsies.HorsiesDefect, match='the ended fact of a completed run carries no value'):
-        _engine_with(_RefusingCodec()).decode_wait_first_answer(ended, [horsies.Named('ended', member)])
+    member = perennial.ChangeOf.end(receiver.ref(perennial.WorkflowRunId(RUN)))
+    with pytest.raises(perennial.PerennialDefect, match='the ended fact of a completed run carries no value'):
+        _engine_with(_RefusingCodec()).decode_wait_first_answer(ended, [perennial.Named('ended', member)])
 
 
 def test_an_answer_of_new_segment_that_is_no_new_segment_is_a_defect() -> None:
     engine = DurableContextEngine(_core_that_yields_at_new_segment(), 'answers_receiver')
-    with pytest.raises(horsies.HorsiesDefect, match='the core answered with CtxNewSegmentAnsYield'):
+    with pytest.raises(perennial.PerennialDefect, match='the core answered with CtxNewSegmentAnsYield'):
         engine.new_segment(receiver, 1)
 
 
-@horsies.task('answers_step', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=10))
-async def step(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+@perennial.task('answers_step', execution=perennial.Execution.SHARED, timeout=timedelta(seconds=10))
+async def step(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 # --- the change tokens
@@ -229,13 +229,13 @@ async def step(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[
 
 def test_the_state_token_of_a_run_reads_back_as_its_run_and_its_state_change() -> None:
     text = _core.format_state_change_token(RUN, 4)
-    assert horsies.ChangeToken.parse(text) == horsies.Ok(horsies.ChangeToken(text))
+    assert perennial.ChangeToken.parse(text) == perennial.Ok(perennial.ChangeToken(text))
     assert _core.read_change_token(text) == (RUN, 'STATE', 4)
 
 
 def test_the_published_value_token_of_a_run_reads_back_as_its_run_and_its_publish() -> None:
     text = _core.format_published_change_token(RUN, 12, 5)
-    assert horsies.ChangeToken.parse(text) == horsies.Ok(horsies.ChangeToken(text))
+    assert perennial.ChangeToken.parse(text) == perennial.Ok(perennial.ChangeToken(text))
     assert _core.read_change_token(text) == (RUN, 'PUBLISHED', 5)
 
 
@@ -247,7 +247,7 @@ def test_a_text_that_is_no_change_token_is_refused(text: str) -> None:
 
 # --- the codec role and the codec root of a value of another run
 
-PRICE: Final = horsies.PublishedValue('price', int)
+PRICE: Final = perennial.PublishedValue('price', int)
 CHAIN_ROOT: Final = uuid.UUID('019f0000-0000-7000-8000-00000000ac12')
 TREE_ROOT: Final = uuid.UUID('019f0000-0000-7000-8000-00000000ac13')
 STORED: Final = b'\x01sealed'
@@ -257,19 +257,19 @@ class _CodecThatKeepsContexts:
     """Reads each value as `7` and keeps the context that it got."""
 
     def __init__(self) -> None:
-        self.contexts: list[horsies.CodecContext] = []
+        self.contexts: list[perennial.CodecContext] = []
 
-    def encode(self, data: bytes, context: horsies.CodecContext) -> bytes:
+    def encode(self, data: bytes, context: perennial.CodecContext) -> bytes:
         _ = context
         return data
 
-    def decode(self, data: bytes, context: horsies.CodecContext) -> bytes | None:
+    def decode(self, data: bytes, context: perennial.CodecContext) -> bytes | None:
         _ = data
         self.contexts.append(context)
         return b'7'
 
 
-def _engine_with(codec: horsies.ValueCodec) -> DurableContextEngine:
+def _engine_with(codec: perennial.ValueCodec) -> DurableContextEngine:
     by_caller = {'kind': 'SENT_BY_CALLER'}
     # SAFETY: the constructor reads only the two origins of the core context.
     core = cast('_core.CoreDurableContext', SimpleNamespace(origin=by_caller, root_origin=by_caller))
@@ -288,30 +288,30 @@ def _observed(fact: wc.CtxWaitFirstAnsChangedAnswerObservedFact) -> wc.CtxWaitFi
                 step_seq=1, publish_count=1, value_name_id=1, stored_value=STORED, codec_role='SIGNAL_PAYLOAD',
                 codec_root=TREE_ROOT,
             ),
-            horsies.ChangeOf.published(receiver.ref(horsies.WorkflowRunId(RUN)), PRICE),
-            horsies.CodecContext(role=horsies.CodecRole.SIGNAL_PAYLOAD, root=horsies.WorkflowRunId(TREE_ROOT)),
+            perennial.ChangeOf.published(receiver.ref(perennial.WorkflowRunId(RUN)), PRICE),
+            perennial.CodecContext(role=perennial.CodecRole.SIGNAL_PAYLOAD, root=perennial.WorkflowRunId(TREE_ROOT)),
         ),
         (
             wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(
                 publish_count=1, value_name_id=1, stored_value=STORED,
                 codec_root=wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun(id=TREE_ROOT),
             ),
-            horsies.ChangeOf.published(step.ref(horsies.TaskRunId(RUN)), PRICE),
-            horsies.CodecContext(role=horsies.CodecRole.PUBLISHED_VALUE, root=horsies.WorkflowRunId(TREE_ROOT)),
+            perennial.ChangeOf.published(step.ref(perennial.TaskRunId(RUN)), PRICE),
+            perennial.CodecContext(role=perennial.CodecRole.PUBLISHED_VALUE, root=perennial.WorkflowRunId(TREE_ROOT)),
         ),
         (
             wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(
                 outcome='COMPLETED', ended_at=ENDS_AT, stored_result=STORED,
                 codec_root=wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun(id=CHAIN_ROOT),
             ),
-            horsies.ChangeOf.end(step.ref(horsies.TaskRunId(RUN))),
-            horsies.CodecContext(role=horsies.CodecRole.OUTPUT, root=horsies.TaskRunId(CHAIN_ROOT)),
+            perennial.ChangeOf.end(step.ref(perennial.TaskRunId(RUN))),
+            perennial.CodecContext(role=perennial.CodecRole.OUTPUT, root=perennial.TaskRunId(CHAIN_ROOT)),
         ),
     ],
     ids=['a_published_signal_payload', 'a_published_value_of_a_step', 'the_end_of_a_rerun'],
 )
 def test_a_wait_gives_the_codec_the_role_and_the_root_that_the_core_names(
-    fact: wc.CtxWaitFirstAnsChangedAnswerObservedFact, member: horsies.WaitMember[object], expected: horsies.CodecContext
+    fact: wc.CtxWaitFirstAnsChangedAnswerObservedFact, member: perennial.WaitMember[object], expected: perennial.CodecContext
 ) -> None:
     codec = _CodecThatKeepsContexts()
     _ = _engine_with(codec).decode_wait_answer(_observed(fact), member)
@@ -327,25 +327,25 @@ def test_a_recorded_read_gives_the_codec_the_role_and_the_root_that_the_core_nam
     of_task = wc.CtxReadOtherRunAnsTaskPublished(
         publish_count=1, stored_value=STORED, codec_root=wc.CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun(id=CHAIN_ROOT)
     )
-    assert engine.decode_read_published_answer(of_flow, PRICE, receiver.ref(horsies.WorkflowRunId(RUN))) == horsies.Published(7)
-    assert engine.decode_read_published_answer(of_task, PRICE, step.ref(horsies.TaskRunId(RUN))) == horsies.Published(7)
+    assert engine.decode_read_published_answer(of_flow, PRICE, receiver.ref(perennial.WorkflowRunId(RUN))) == perennial.Published(7)
+    assert engine.decode_read_published_answer(of_task, PRICE, step.ref(perennial.TaskRunId(RUN))) == perennial.Published(7)
     assert codec.contexts == [
-        horsies.CodecContext(role=horsies.CodecRole.OUTPUT, root=horsies.WorkflowRunId(TREE_ROOT)),
-        horsies.CodecContext(role=horsies.CodecRole.PUBLISHED_VALUE, root=horsies.TaskRunId(CHAIN_ROOT)),
+        perennial.CodecContext(role=perennial.CodecRole.OUTPUT, root=perennial.WorkflowRunId(TREE_ROOT)),
+        perennial.CodecContext(role=perennial.CodecRole.PUBLISHED_VALUE, root=perennial.TaskRunId(CHAIN_ROOT)),
     ]
 
 
 # --- the names and the positions of the members of `wait_first` and `wait_first_list`
 
 
-class _Go(horsies.Signal):
+class _Go(perennial.Signal):
     n: int
 
 
-def _named(*names: str) -> list[horsies.Named[Any, Any]]:
+def _named(*names: str) -> list[perennial.Named[Any, Any]]:
     """Members with `names`, as a caller without a type checker writes them."""
     # SAFETY: `Named` takes a literal name; the test gives it a text of any form, and the call must refuse it at run time.
-    return [horsies.Named(cast('Any', name), _Go.arrival()) for name in names]
+    return [perennial.Named(cast('Any', name), _Go.arrival()) for name in names]
 
 
 @pytest.mark.parametrize(
@@ -361,13 +361,13 @@ def _named(*names: str) -> list[horsies.Named[Any, Any]]:
     ids=['one_member', 'nine_members', 'an_empty_name', 'no_identifier', 'an_underscore_alone', 'a_repeated_name'],
 )
 def test_wait_first_refuses_members_that_an_answer_cannot_name(names: tuple[str, ...], cause: str) -> None:
-    with pytest.raises(horsies.HorsiesDefect, match=cause):
+    with pytest.raises(perennial.PerennialDefect, match=cause):
         _ = checked_named_members(_named(*names))
 
 
 def test_wait_first_refuses_a_member_with_no_name() -> None:
-    with pytest.raises(horsies.HorsiesDefect, match=r'member 2 is a SignalArrival: wrap it in Named\(name, member\)'):
-        _ = checked_named_members([horsies.Named('a', _Go.arrival()), _Go.arrival()])
+    with pytest.raises(perennial.PerennialDefect, match=r'member 2 is a SignalArrival: wrap it in Named\(name, member\)'):
+        _ = checked_named_members([perennial.Named('a', _Go.arrival()), _Go.arrival()])
 
 
 def test_a_member_that_the_wait_does_not_have_is_a_defect_of_the_core_in_both_forms() -> None:
@@ -375,9 +375,9 @@ def test_a_member_that_the_wait_does_not_have_is_a_defect_of_the_core_in_both_fo
     requested = wc.CtxWaitFirstAnsEndRequested(
         member=2, requested=wc.CtxWaitFirstAnsEndRequestedRequested(requested_at=ENDS_AT, window_ends_at=ENDS_AT, reason='stop', command_id=RUN)
     )
-    with pytest.raises(horsies.HorsiesDefect, match='the core answered the wait member 2, and the wait has 2 members'):
+    with pytest.raises(perennial.PerennialDefect, match='the core answered the wait member 2, and the wait has 2 members'):
         _ = engine.decode_wait_first_answer(requested, checked_named_members(_named('a', 'b')))
-    with pytest.raises(horsies.HorsiesDefect, match='the core answered the wait member 2, and the wait has 1 members'):
+    with pytest.raises(perennial.PerennialDefect, match='the core answered the wait member 2, and the wait has 1 members'):
         _ = engine.decode_wait_first_list_answer(requested, [_Go.arrival()])
 
 
@@ -388,11 +388,11 @@ def test_wait_first_answers_the_name_and_wait_first_list_the_index_of_the_member
     )
     members = checked_named_members(_named('go', 'end'))
     # SAFETY: the core answered a member that ended the wait, so the answer is a `First`; the next line tests its class.
-    first = cast('horsies.First[LiteralString, object]', engine.decode_wait_first_answer(requested, members))
-    assert (type(first), first.member, type(first.answer)) == (horsies.First, 'end', horsies.EndRequested)
+    first = cast('perennial.First[LiteralString, object]', engine.decode_wait_first_answer(requested, members))
+    assert (type(first), first.member, type(first.answer)) == (perennial.First, 'end', perennial.EndRequested)
     # SAFETY: as above for the list form: the answer is a `FirstOfList`, and the last line tests its class.
     listed = cast(
-        'horsies.FirstOfList[object]',
-        engine.decode_wait_first_list_answer(requested, [_Go.arrival(), horsies.EndRequest.arrival()]),
+        'perennial.FirstOfList[object]',
+        engine.decode_wait_first_list_answer(requested, [_Go.arrival(), perennial.EndRequest.arrival()]),
     )
-    assert (type(listed), listed.index, type(listed.answer)) == (horsies.FirstOfList, 1, horsies.EndRequested)
+    assert (type(listed), listed.index, type(listed.answer)) == (perennial.FirstOfList, 1, perennial.EndRequested)

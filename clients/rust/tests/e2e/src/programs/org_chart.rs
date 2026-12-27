@@ -1,7 +1,7 @@
 //! Scenario CMP-07: an org-chart walk that reaches the tree depth limit and unwinds typed, and a chain of end hooks
 //! that stops at the same limit.
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, EndHook, Execution, NoError, RunEndHookInput, RunStop, Task, TaskSpec, Worker,
     WorkflowContext,
@@ -56,7 +56,7 @@ pub mod shared_async {
 
     pub struct Visit;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for Visit {
         const NAME: &'static str = "cmp07_visit";
         type Input = Stamp;
@@ -76,7 +76,7 @@ pub mod shared_async {
 
     pub struct StampTask;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for StampTask {
         const NAME: &'static str = "cmp07_stamp";
         type Input = Stamp;
@@ -96,7 +96,7 @@ pub mod shared_async {
 
     pub struct WalkDefinition;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for WalkDefinition {
         const NAME: &'static str = "cmp07_walk";
         const VERSION: u16 = 1;
@@ -173,7 +173,7 @@ pub mod shared_async {
 
     pub struct Chain0;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain0 {
         const NAME: &'static str = "cmp07_chain_0";
         const VERSION: u16 = 1;
@@ -201,7 +201,7 @@ pub mod shared_async {
 
     pub struct Chain1;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain1 {
         const NAME: &'static str = "cmp07_chain_1";
         const VERSION: u16 = 1;
@@ -229,7 +229,7 @@ pub mod shared_async {
 
     pub struct Chain2;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain2 {
         const NAME: &'static str = "cmp07_chain_2";
         const VERSION: u16 = 1;
@@ -257,7 +257,7 @@ pub mod shared_async {
 
     pub struct Chain3;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain3 {
         const NAME: &'static str = "cmp07_chain_3";
         const VERSION: u16 = 1;
@@ -285,7 +285,7 @@ pub mod shared_async {
 
     pub struct Chain4;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain4 {
         const NAME: &'static str = "cmp07_chain_4";
         const VERSION: u16 = 1;
@@ -313,7 +313,7 @@ pub mod shared_async {
 
     pub struct Chain5;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain5 {
         const NAME: &'static str = "cmp07_chain_5";
         const VERSION: u16 = 1;
@@ -341,7 +341,7 @@ pub mod shared_async {
 
     pub struct Chain6;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain6 {
         const NAME: &'static str = "cmp07_chain_6";
         const VERSION: u16 = 1;
@@ -369,7 +369,7 @@ pub mod shared_async {
 
     pub struct Chain7;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain7 {
         const NAME: &'static str = "cmp07_chain_7";
         const VERSION: u16 = 1;
@@ -397,7 +397,7 @@ pub mod shared_async {
 
     pub struct Chain8;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain8 {
         const NAME: &'static str = "cmp07_chain_8";
         const VERSION: u16 = 1;
@@ -425,7 +425,7 @@ pub mod shared_async {
 
     pub struct Chain9;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain9 {
         const NAME: &'static str = "cmp07_chain_9";
         const VERSION: u16 = 1;
@@ -453,7 +453,7 @@ pub mod shared_async {
 
     pub struct Chain10;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain10 {
         const NAME: &'static str = "cmp07_chain_10";
         const VERSION: u16 = 1;
@@ -481,7 +481,7 @@ pub mod shared_async {
 
     pub struct Chain11;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain11 {
         const NAME: &'static str = "cmp07_chain_11";
         const VERSION: u16 = 1;
@@ -509,7 +509,7 @@ pub mod shared_async {
 
     pub struct Chain12;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain12 {
         const NAME: &'static str = "cmp07_chain_12";
         const VERSION: u16 = 1;
@@ -537,7 +537,7 @@ pub mod shared_async {
 
     pub struct Chain13;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain13 {
         const NAME: &'static str = "cmp07_chain_13";
         const VERSION: u16 = 1;
@@ -565,7 +565,7 @@ pub mod shared_async {
 
     pub struct Chain14;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain14 {
         const NAME: &'static str = "cmp07_chain_14";
         const VERSION: u16 = 1;
@@ -593,7 +593,7 @@ pub mod shared_async {
 
     pub struct Chain15;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain15 {
         const NAME: &'static str = "cmp07_chain_15";
         const VERSION: u16 = 1;
@@ -621,7 +621,7 @@ pub mod shared_async {
 
     pub struct Chain16;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain16 {
         const NAME: &'static str = "cmp07_chain_16";
         const VERSION: u16 = 1;
@@ -649,7 +649,7 @@ pub mod shared_async {
 
     pub struct Chain17;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain17 {
         const NAME: &'static str = "cmp07_chain_17";
         const VERSION: u16 = 1;
@@ -677,7 +677,7 @@ pub mod shared_async {
 
     pub struct Chain18;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain18 {
         const NAME: &'static str = "cmp07_chain_18";
         const VERSION: u16 = 1;
@@ -705,7 +705,7 @@ pub mod shared_async {
 
     pub struct Chain19;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain19 {
         const NAME: &'static str = "cmp07_chain_19";
         const VERSION: u16 = 1;
@@ -733,7 +733,7 @@ pub mod shared_async {
 
     pub struct Chain20;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain20 {
         const NAME: &'static str = "cmp07_chain_20";
         const VERSION: u16 = 1;
@@ -761,7 +761,7 @@ pub mod shared_async {
 
     pub struct Chain21;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain21 {
         const NAME: &'static str = "cmp07_chain_21";
         const VERSION: u16 = 1;
@@ -789,7 +789,7 @@ pub mod shared_async {
 
     pub struct Chain22;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain22 {
         const NAME: &'static str = "cmp07_chain_22";
         const VERSION: u16 = 1;
@@ -817,7 +817,7 @@ pub mod shared_async {
 
     pub struct Chain23;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain23 {
         const NAME: &'static str = "cmp07_chain_23";
         const VERSION: u16 = 1;
@@ -845,7 +845,7 @@ pub mod shared_async {
 
     pub struct Chain24;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain24 {
         const NAME: &'static str = "cmp07_chain_24";
         const VERSION: u16 = 1;
@@ -873,7 +873,7 @@ pub mod shared_async {
 
     pub struct Chain25;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain25 {
         const NAME: &'static str = "cmp07_chain_25";
         const VERSION: u16 = 1;
@@ -901,7 +901,7 @@ pub mod shared_async {
 
     pub struct Chain26;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain26 {
         const NAME: &'static str = "cmp07_chain_26";
         const VERSION: u16 = 1;
@@ -929,7 +929,7 @@ pub mod shared_async {
 
     pub struct Chain27;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain27 {
         const NAME: &'static str = "cmp07_chain_27";
         const VERSION: u16 = 1;
@@ -957,7 +957,7 @@ pub mod shared_async {
 
     pub struct Chain28;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain28 {
         const NAME: &'static str = "cmp07_chain_28";
         const VERSION: u16 = 1;
@@ -985,7 +985,7 @@ pub mod shared_async {
 
     pub struct Chain29;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain29 {
         const NAME: &'static str = "cmp07_chain_29";
         const VERSION: u16 = 1;
@@ -1013,7 +1013,7 @@ pub mod shared_async {
 
     pub struct Chain30;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain30 {
         const NAME: &'static str = "cmp07_chain_30";
         const VERSION: u16 = 1;
@@ -1041,7 +1041,7 @@ pub mod shared_async {
 
     pub struct Chain31;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain31 {
         const NAME: &'static str = "cmp07_chain_31";
         const VERSION: u16 = 1;
@@ -1069,7 +1069,7 @@ pub mod shared_async {
 
     pub struct Chain32;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain32 {
         const NAME: &'static str = "cmp07_chain_32";
         const VERSION: u16 = 1;
@@ -1097,7 +1097,7 @@ pub mod shared_async {
 
     pub struct Chain33;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for Chain33 {
         const NAME: &'static str = "cmp07_chain_33";
         const VERSION: u16 = 1;
@@ -1203,17 +1203,17 @@ pub fn chain_call(mode: Mode, value: Level) -> DurableFunctionCall<Level, Done, 
 pub type WalkRef = DurableRunRef<Walk, Depth, NoError>;
 pub type ChainRef = DurableRunRef<serde_json::Value, Done, NoError>;
 
-pub fn walk_ref(id: horsies::WorkflowRunId) -> WalkRef {
+pub fn walk_ref(id: perennial::WorkflowRunId) -> WalkRef {
     shared_async::WalkDefinition::ref_of(id)
 }
 
-pub fn walk_definition() -> horsies::DefinitionRef<WalkRef> {
+pub fn walk_definition() -> perennial::DefinitionRef<WalkRef> {
     shared_async::WalkDefinition::definition()
 }
 
 /// A ref to chain run `level`, by its definition name and version, with no input decode: the chain inputs nest deeper
 /// at every level.
-pub fn chain_ref(level: usize, id: horsies::WorkflowRunId) -> ChainRef {
+pub fn chain_ref(level: usize, id: perennial::WorkflowRunId) -> ChainRef {
     let wire = serde_json::json!({
         "id": id.to_string(),
         "form": "DURABLE_FUNCTION",

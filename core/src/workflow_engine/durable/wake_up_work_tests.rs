@@ -212,13 +212,13 @@ impl RunNow {
         let row = client
             .query_one(
                 "SELECT r.state, \
-                     EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue q \
+                     EXISTS (SELECT 1 FROM perennial.perennial_wake_up_queue q \
                              WHERE q.workflow_run_id = r.id AND q.state = 2), \
-                     (SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups w \
+                     (SELECT count(*) FROM perennial.perennial_workflow_run_wake_ups w \
                       WHERE w.workflow_run_id = r.id), \
-                     (SELECT count(*) FROM horsies.horsies_task_runs t \
+                     (SELECT count(*) FROM perennial.perennial_task_runs t \
                       WHERE t.workflow_run_id = r.id AND t.origin = 6) \
-                 FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
+                 FROM perennial.perennial_workflow_runs r WHERE r.id = $1",
                 &[&run],
             )
             .await
@@ -1018,7 +1018,7 @@ async fn until_a_step_waits(url: &str, run: Uuid) {
     loop {
         let waits: bool = client
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue \
+                "SELECT EXISTS (SELECT 1 FROM perennial.perennial_attempt_queue \
                  WHERE workflow_run_id = $1 AND state = 1)",
                 &[&run],
             )

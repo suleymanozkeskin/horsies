@@ -1,16 +1,16 @@
-"""Shared horsies declarations for graph_fanout: queues, declared error and fan-in input."""
+"""Shared Perennial declarations for graph_fanout: queues, declared error and fan-in input."""
 
 from dataclasses import dataclass
 
-import horsies
-from horsies import Queue
-from horsies.sets import NodeOutcome
+import perennial
+from perennial import Queue
+from perennial.sets import NodeOutcome
 
 FILES = Queue("files", priority=1)
 WORKFLOWS = Queue("batch_workflows", priority=2)
 
 
-class FileCorrupt(horsies.Error, code="FILE_CORRUPT"):
+class FileCorrupt(perennial.Error, code="FILE_CORRUPT"):
     file_name: str
     reason: str
 

@@ -17,7 +17,7 @@ from datetime import timedelta
 from typing import Any, Final, Never
 from zoneinfo import ZoneInfo
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_g import worker_app_with_scheduler
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker
@@ -44,10 +44,10 @@ class Done:
     label: str
 
 
-def fire_key(origin: horsies.Origin) -> str:
+def fire_key(origin: perennial.Origin) -> str:
     """The effect key of a run made by a schedule: its fire time."""
     match origin:
-        case horsies.ScheduledFire(fire_time=fire_time):
+        case perennial.ScheduledFire(fire_time=fire_time):
             return fire_time.isoformat()
         case other:
             raise AssertionError(f'a scheduled run with the origin {other}')
@@ -56,21 +56,21 @@ def fire_key(origin: horsies.Origin) -> str:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    tick: horsies.Task[Label, Done, Any]
-    roll_node: horsies.Task[Label, Done, Any]
-    audit_step: horsies.Task[Label, Done, Any]
-    nightly_graph: horsies.Graph[Label, Done]
-    audit: horsies.DurableFunction[Label, Done, Any]
+    definitions: perennial.Definitions
+    tick: perennial.Task[Label, Done, Any]
+    roll_node: perennial.Task[Label, Done, Any]
+    audit_step: perennial.Task[Label, Done, Any]
+    nightly_graph: perennial.Graph[Label, Done]
+    audit: perennial.DurableFunction[Label, Done, Any]
 
 
-def _body(effect: str, name: str, execution: horsies.Execution) -> horsies.Task[Label, Done, Never]:
-    @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT)
-    async def body(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+def _body(effect: str, name: str, execution: perennial.Execution) -> perennial.Task[Label, Done, Never]:
+    @perennial.task(name, execution=execution, timeout=BODY_TIMEOUT)
+    async def body(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         key = fire_key(attempt.root_origin)
         await ledger.record_start_async(effect, key, facts_of(attempt))
         await ledger.apply_effect_async(effect, key, facts_of(attempt))
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
     return body
 
@@ -83,34 +83,34 @@ def program(mode: Mode) -> Program:
     roll_node = _body('nightly', 'sch02_roll', execution)
     audit_step = _body('audit', 'sch02_audit_step', execution)
 
-    @horsies.graph(
+    @perennial.graph(
         'sch02_nightly_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Label(label='check'),),
     )
-    def nightly_graph(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+    def nightly_graph(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         roll = g.task('roll', roll_node, Label(label=value.label))
-        return g.end(output=roll, completes_when=horsies.AllOf(roll))
+        return g.end(output=roll, completes_when=perennial.AllOf(roll))
 
-    @horsies.durable_function('sch02_audit', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def audit(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    @perennial.durable_function('sch02_audit', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def audit(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(audit_step, Label(label=value.label)):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failed:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failed:
                 return failed
 
     schedules = (
-        horsies.Schedule(
-            'tick', tick, Label(label='tick'), pattern=horsies.SchedulePattern.interval(TICK_EVERY), timezone=UTC,
+        perennial.Schedule(
+            'tick', tick, Label(label='tick'), pattern=perennial.SchedulePattern.interval(TICK_EVERY), timezone=UTC,
             catch_up=TICK_CATCH_UP,
         ),
-        horsies.Schedule(
-            'nightly', nightly_graph, Label(label='nightly'), pattern=horsies.SchedulePattern.interval(NIGHTLY_EVERY),
+        perennial.Schedule(
+            'nightly', nightly_graph, Label(label='nightly'), pattern=perennial.SchedulePattern.interval(NIGHTLY_EVERY),
             timezone=UTC, catch_up=NIGHTLY_CATCH_UP,
         ),
     )
-    definitions = horsies.Definitions(
-        tasks=(tick, roll_node, audit_step), workflows=(nightly_graph, audit), schedules=horsies.ScheduleSet('test', schedules)
+    definitions = perennial.Definitions(
+        tasks=(tick, roll_node, audit_step), workflows=(nightly_graph, audit), schedules=perennial.ScheduleSet('test', schedules)
     )
     return Program(
         mode=mode, definitions=definitions, tick=tick, roll_node=roll_node, audit_step=audit_step,
@@ -118,12 +118,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker('sch02-shared-async', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app_with_scheduler(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == 'app_shared_async':
         return _app(Mode.SHARED_ASYNC)
     raise AttributeError(name)

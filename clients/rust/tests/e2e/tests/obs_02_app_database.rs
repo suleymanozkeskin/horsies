@@ -1,27 +1,27 @@
-//! Scenario OBS-02 app database identity: the installation-id check refuses the horsies database itself, and an
+//! Scenario OBS-02 app database identity: the installation-id check refuses the Perennial database itself, and an
 //! unreachable app database does not refuse the boot.
 
-use horsies::{
+use perennial::{
     CheckProblemCode, LiveCheckAnswer, OutboxInstallOutcome, Reason, ReasonCode, SendOutcome,
     WaitAnswer, sets::OutboxInstallReason,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, WORKER_STOP_BOUND, WorkerExit, WorkerStart, live_worker_id, producer, try_wait_until,
     when_range_open, worker_start,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::app_database_identity::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::app_database_identity::{
     self as identity, APP_DATABASE_NAME, APP_DATABASE_URL_VARIABLE, IdOut,
 };
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const DEPLOYMENT_PROBLEM_EXIT_CODE: i32 = 3;
-const UNREACHABLE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/horsies_identity_missing";
+const UNREACHABLE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/perennial_identity_missing";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app_database() {
+async fn obs_02_the_installation_id_check_refuses_the_perennial_database_as_an_app_database() {
     let mut scenario = Scenario::start(WORKER, "obs02_app")
         .await
         .expect("the scenario starts");
@@ -80,7 +80,7 @@ async fn obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app
     // guarantee: O03p
     assert!(
         matches!(reason, OutboxInstallReason::DeployError(_))
-            && Reason::code(reason) == ReasonCode::AppDatabaseIsHorsiesDatabase,
+            && Reason::code(reason) == ReasonCode::AppDatabaseIsEngineDatabase,
         "{installed:?}"
     );
     let checked = app_with_app_db
@@ -96,7 +96,7 @@ async fn obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app
     };
     let same_problems: Vec<_> = problems
         .iter()
-        .filter(|problem| problem.code == CheckProblemCode::AppDatabaseIsHorsiesDatabase)
+        .filter(|problem| problem.code == CheckProblemCode::AppDatabaseIsEngineDatabase)
         .collect();
     // guarantee: O03p
     assert!(
@@ -119,7 +119,7 @@ async fn obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app
     .await;
     assert!(
         stopped.is_some(),
-        "the worker with the horsies database as its app database did not refuse: {}",
+        "the worker with the Perennial database as its app database did not refuse: {}",
         scenario.workers.get(same).log_tail()
     );
     let exit = scenario
@@ -144,7 +144,7 @@ async fn obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app
     assert!(
         lines
             .iter()
-            .any(|line| line.starts_with("worker refused (APP_DATABASE_IS_HORSIES_DATABASE)")),
+            .any(|line| line.starts_with("worker refused (APP_DATABASE_IS_ENGINE_DATABASE)")),
         "{lines:?}"
     );
     assert_eq!(
@@ -212,11 +212,11 @@ async fn database_behind(url: &str) -> String {
         .get(0)
 }
 
-/// The app database URL differs from the horsies URL in its text and reaches the same database. The two databases are
+/// The app database URL differs from the Perennial URL in its text and reaches the same database. The two databases are
 /// compared by the installation ids that they hold, so the install of the outbox, the live check and the start of a
-/// worker refuse it, and no outbox is written into the horsies database.
+/// worker refuse it, and no outbox is written into the Perennial database.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_database() {
+async fn obs_02_the_perennial_database_under_another_url_is_refused_as_an_app_database() {
     let mut scenario = Scenario::start(WORKER, "obs02_other_url")
         .await
         .expect("the scenario starts");
@@ -228,7 +228,7 @@ async fn obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_data
         database_behind(&url).await
     );
 
-    // A worker installs the horsies schema, with the installation id of the database.
+    // A worker installs the Perennial schema, with the installation id of the database.
     let selection = Selection::standard(Program::AppDatabaseIdentity, Mode::SharedAsync);
     let setup = scenario
         .workers
@@ -252,19 +252,19 @@ async fn obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_data
         matches!(
             &installed,
             OutboxInstallOutcome::OutboxNotInstalled(reason @ OutboxInstallReason::DeployError(_))
-                if Reason::code(reason) == ReasonCode::AppDatabaseIsHorsiesDatabase
+                if Reason::code(reason) == ReasonCode::AppDatabaseIsEngineDatabase
         ),
-        "install_outbox on the horsies database under {other_url}: {installed:?}"
+        "install_outbox on the Perennial database under {other_url}: {installed:?}"
     );
     let outbox_is_there: bool = ledger::connect(&url)
         .await
-        .expect("the horsies database connection")
+        .expect("the Perennial database connection")
         .query_one(
-            "SELECT to_regclass('public.horsies_app_outbox') IS NOT NULL",
+            "SELECT to_regclass('public.perennial_app_outbox') IS NOT NULL",
             &[],
         )
         .await
-        .expect("look for an outbox in the horsies database")
+        .expect("look for an outbox in the Perennial database")
         .get(0);
     assert!(!outbox_is_there);
 
@@ -275,7 +275,7 @@ async fn obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_data
         } => problems
             .iter()
             .chain(findings.iter())
-            .filter(|problem| problem.code == CheckProblemCode::AppDatabaseIsHorsiesDatabase)
+            .filter(|problem| problem.code == CheckProblemCode::AppDatabaseIsEngineDatabase)
             .map(|problem| problem.subject.text.as_str())
             .collect(),
         other => panic!("check_live: {other:?}"),
@@ -284,7 +284,7 @@ async fn obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_data
     assert_eq!(
         same,
         [APP_DATABASE_NAME],
-        "check_live with the horsies database under {other_url}: {checked:?}"
+        "check_live with the Perennial database under {other_url}: {checked:?}"
     );
 
     let refused = scenario
@@ -302,12 +302,12 @@ async fn obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_data
     assert_eq!(
         started,
         WorkerStart::Exited(WorkerExit::Code(DEPLOYMENT_PROBLEM_EXIT_CODE)),
-        "a worker with the horsies database under {other_url}: {log}"
+        "a worker with the Perennial database under {other_url}: {log}"
     );
     // guarantee: O03p
     assert!(
         log.lines()
-            .any(|line| line.starts_with("worker refused (APP_DATABASE_IS_HORSIES_DATABASE)")),
+            .any(|line| line.starts_with("worker refused (APP_DATABASE_IS_ENGINE_DATABASE)")),
         "{log}"
     );
     assert_eq!(

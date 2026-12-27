@@ -22,7 +22,7 @@ import {
   type DurableFunctionDefinition,
   type GraphDefinition,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as helpersN from "../helpers_n.ts";
 import * as ledger from "../ledger.ts";

@@ -4,11 +4,11 @@
 use tokio_postgres::NoTls;
 
 /// The variable that names the URL of the test server (its admin database).
-const URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL";
+const URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL";
 /// The variable that names the prefix of the databases of the life.
-const PREFIX_VARIABLE: &str = "HORSIES_TEST_DATABASE_PREFIX";
+const PREFIX_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_PREFIX";
 /// The prefix when the variable names none.
-const DEFAULT_PREFIX: &str = "horsies_outside_";
+const DEFAULT_PREFIX: &str = "perennial_outside_";
 
 /// Why a database of the life is not there.
 #[derive(Debug, thiserror::Error)]

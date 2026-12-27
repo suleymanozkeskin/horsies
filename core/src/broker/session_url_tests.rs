@@ -62,7 +62,7 @@ async fn holds_the_bookkeeping(database: &TestDatabase) -> bool {
     database
         .client()
         .query_one(
-            "SELECT to_regclass('horsies.horsies_migrations') IS NOT NULL",
+            "SELECT to_regclass('perennial.perennial_migrations') IS NOT NULL",
             &[],
         )
         .await
@@ -115,7 +115,7 @@ async fn a_session_url_on_another_database_fails_the_session_check_as_not_retrya
     assert!(!refused.is_retryable(), "{refused}");
     let schema: Option<String> = session
         .client()
-        .query_one("SELECT to_regnamespace('horsies')::text", &[])
+        .query_one("SELECT to_regnamespace('perennial')::text", &[])
         .await
         .expect("read the schemas of the other database")
         .get(0);
@@ -169,8 +169,8 @@ async fn an_app_connects_when_its_session_url_cannot_be_checked() {
     let silent_port = silent.local_addr().expect("the bound address").port();
 
     for session_url in [
-        "postgresql://postgres@127.0.0.1:1/horsies".to_owned(),
-        format!("postgresql://postgres@127.0.0.1:{silent_port}/horsies?connect_timeout=60"),
+        "postgresql://postgres@127.0.0.1:1/perennial".to_owned(),
+        format!("postgresql://postgres@127.0.0.1:{silent_port}/perennial?connect_timeout=60"),
     ] {
         let connection = connect_process(
             &split_config_of(
@@ -312,7 +312,7 @@ async fn a_split_config_installs_the_schema_through_the_session_url() {
 /// may clear.
 #[tokio::test]
 async fn an_unreachable_session_url_refuses_the_connect_and_the_refusal_may_clear() {
-    const UNREACHABLE_URL: &str = "postgresql://postgres@127.0.0.1:1/horsies";
+    const UNREACHABLE_URL: &str = "postgresql://postgres@127.0.0.1:1/perennial";
     let main = TestDatabase::create_empty().await;
 
     let refused = connect_process(

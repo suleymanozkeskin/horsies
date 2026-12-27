@@ -42,7 +42,7 @@ from typing import Any, Final, Never
 
 import psycopg
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -270,26 +270,26 @@ class Posted:
     bad: str
 
 
-class FeeServiceBusy(horsies.Error, code='FEE_SERVICE_BUSY'):
+class FeeServiceBusy(perennial.Error, code='FEE_SERVICE_BUSY'):
     entry_id: str
 
 
-class FxQuoteBusy(horsies.Error, code='FX_QUOTE_BUSY'):
+class FxQuoteBusy(perennial.Error, code='FX_QUOTE_BUSY'):
     entry_id: str
 
 
-class EntryRejected(horsies.Error, code='ENTRY_REJECTED'):
+class EntryRejected(perennial.Error, code='ENTRY_REJECTED'):
     entry_id: str
 
 
-class FlakyEntry(horsies.Error, code='FLAKY_ENTRY'):
+class FlakyEntry(perennial.Error, code='FLAKY_ENTRY'):
     entry_id: str
 
 
 def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The text of a step outcome that `Posted` carries."""
     match outcome:
-        case horsies.Completed(value):
+        case perennial.Completed(value):
             return f'COMPLETED {type(value).__name__}'
         case FeeServiceBusy():
             return 'FEE_SERVICE_BUSY'
@@ -299,7 +299,7 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
             return 'ENTRY_REJECTED'
         case FlakyEntry():
             return 'FLAKY_ENTRY'
-        case horsies.NotCompleted(horsies.BuiltInFailure(code=code)):
+        case perennial.NotCompleted(perennial.BuiltInFailure(code=code)):
             return code.value
         case _:
             return f'OTHER {outcome!r}'
@@ -308,63 +308,63 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
 # --- Inline step bodies: one sync core each
 
 
-def _compute_fee(facts: ledger.AttemptFacts, value: PostingRef) -> horsies.TaskResult[Fee, FeeServiceBusy]:
+def _compute_fee(facts: ledger.AttemptFacts, value: PostingRef) -> perennial.TaskResult[Fee, FeeServiceBusy]:
     ledger.record_start('compute_fee', value.entry_id, facts)
     if facts.attempt < 3:
-        return horsies.Err(FeeServiceBusy(entry_id=value.entry_id))
+        return perennial.Err(FeeServiceBusy(entry_id=value.entry_id))
     ledger.apply_effect('fee', value.entry_id, facts)
-    return horsies.Ok(Fee(entry_id=value.entry_id))
+    return perennial.Ok(Fee(entry_id=value.entry_id))
 
 
-def _quote_fx(facts: ledger.AttemptFacts, value: PostingRef) -> horsies.TaskResult[FxQuote, FxQuoteBusy]:
+def _quote_fx(facts: ledger.AttemptFacts, value: PostingRef) -> perennial.TaskResult[FxQuote, FxQuoteBusy]:
     ledger.record_start('quote_fx', value.entry_id, facts)
     if facts.attempt < 2:
-        return horsies.Err(FxQuoteBusy(entry_id=value.entry_id))
+        return perennial.Err(FxQuoteBusy(entry_id=value.entry_id))
     ledger.apply_effect('fx', value.entry_id, facts)
-    return horsies.Ok(FxQuote(entry_id=value.entry_id))
+    return perennial.Ok(FxQuote(entry_id=value.entry_id))
 
 
-def _check_limits(facts: ledger.AttemptFacts, value: PostingRef) -> horsies.TaskResult[LimitsChecked, FeeServiceBusy]:
+def _check_limits(facts: ledger.AttemptFacts, value: PostingRef) -> perennial.TaskResult[LimitsChecked, FeeServiceBusy]:
     ledger.record_start('check_limits', value.entry_id, facts)
-    return horsies.Err(FeeServiceBusy(entry_id=value.entry_id))
+    return perennial.Err(FeeServiceBusy(entry_id=value.entry_id))
 
 
-def _sign(facts: ledger.AttemptFacts, value: PostingRef) -> horsies.TaskResult[Signed]:
+def _sign(facts: ledger.AttemptFacts, value: PostingRef) -> perennial.TaskResult[Signed]:
     ledger.record_start('sign', value.entry_id, facts)
     closed = ledger.wait_gate(GATE_SIGN)
     if closed is not None:
         raise RuntimeError(f'sign: the gate {closed.gate} was never opened')
     ledger.apply_effect('sign', value.entry_id, facts)
-    return horsies.Ok(Signed(entry_id=value.entry_id))
+    return perennial.Ok(Signed(entry_id=value.entry_id))
 
 
-def _stamp(facts: ledger.AttemptFacts, value: PostingRef) -> horsies.TaskResult[Stamped]:
+def _stamp(facts: ledger.AttemptFacts, value: PostingRef) -> perennial.TaskResult[Stamped]:
     ledger.record_start('stamp', value.entry_id, facts)
     closed = ledger.wait_gate(GATE_STAMP)
     if closed is not None:
         raise RuntimeError(f'stamp: the gate {closed.gate} was never opened')
     ledger.apply_effect('stamp', value.entry_id, facts)
-    return horsies.Ok(Stamped(entry_id=value.entry_id))
+    return perennial.Ok(Stamped(entry_id=value.entry_id))
 
 
-def _seal(facts: ledger.AttemptFacts, value: PostingRef) -> horsies.TaskResult[Sealed]:
+def _seal(facts: ledger.AttemptFacts, value: PostingRef) -> perennial.TaskResult[Sealed]:
     ledger.record_start('seal', value.entry_id, facts)
     closed = ledger.wait_gate(GATE_SEAL)
     if closed is not None:
         raise RuntimeError(f'seal: the gate {closed.gate} was never opened')
-    return horsies.Ok(Sealed(entry_id=value.entry_id))
+    return perennial.Ok(Sealed(entry_id=value.entry_id))
 
 
-def _notify(facts: ledger.AttemptFacts, value: NotifyIn) -> horsies.TaskResult[Notified]:
+def _notify(facts: ledger.AttemptFacts, value: NotifyIn) -> perennial.TaskResult[Notified]:
     ledger.record_start('notify', value.entry_id, facts)
     ledger.apply_effect('notify', value.entry_id, facts)
-    return horsies.Ok(Notified(entry_id=value.entry_id))
+    return perennial.Ok(Notified(entry_id=value.entry_id))
 
 
-def _reconcile_step(facts: ledger.AttemptFacts, value: ReconcileIn) -> horsies.TaskResult[Reconciled]:
+def _reconcile_step(facts: ledger.AttemptFacts, value: ReconcileIn) -> perennial.TaskResult[Reconciled]:
     ledger.record_start('reconcile', value.entry_id, facts)
     ledger.apply_effect('reconcile', value.entry_id, facts)
-    return horsies.Ok(Reconciled(entry_id=value.entry_id))
+    return perennial.Ok(Reconciled(entry_id=value.entry_id))
 
 
 @dataclass(frozen=True)
@@ -372,99 +372,99 @@ class Program:
     """The definitions of one mode and the handles that the scenario test reads."""
 
     mode: Mode
-    definitions: horsies.Definitions
-    post_ledger: horsies.DurableFunction[PostingRef, Posted, Any]
-    reconcile: horsies.DurableFunction[ReconcileIn, Reconciled, Any]
-    compute_fee: horsies.Task[PostingRef, Fee, FeeServiceBusy]
-    quote_fx: horsies.Task[PostingRef, FxQuote, FxQuoteBusy]
-    check_limits: horsies.Task[PostingRef, LimitsChecked, FeeServiceBusy]
-    sign: horsies.Task[PostingRef, Signed, Any]
-    stamp: horsies.Task[PostingRef, Stamped, Any]
-    notify: horsies.Task[NotifyIn, Notified, Any]
-    reconcile_step: horsies.Task[ReconcileIn, Reconciled, Any]
-    post_entry: horsies.DatabaseStepTask[PostingRef, EntryPosted, Any]
-    reject_entry: horsies.DatabaseStepTask[PostingRef, EntryPosted, EntryRejected]
-    flaky_entry: horsies.DatabaseStepTask[PostingRef, EntryFlaked, FlakyEntry]
-    bad_entry: horsies.DatabaseStepTask[PostingRef, EntryPosted, Any]
-    book_transfer: horsies.DurableFunction[TransferIn, Transferred, Never]
-    transfer: horsies.DatabaseStepTask[TransferIn, Transferred, Never]
-    seal_entry: horsies.DurableFunction[PostingRef, Sealed, Never]
-    seal: horsies.Task[PostingRef, Sealed, Never]
+    definitions: perennial.Definitions
+    post_ledger: perennial.DurableFunction[PostingRef, Posted, Any]
+    reconcile: perennial.DurableFunction[ReconcileIn, Reconciled, Any]
+    compute_fee: perennial.Task[PostingRef, Fee, FeeServiceBusy]
+    quote_fx: perennial.Task[PostingRef, FxQuote, FxQuoteBusy]
+    check_limits: perennial.Task[PostingRef, LimitsChecked, FeeServiceBusy]
+    sign: perennial.Task[PostingRef, Signed, Any]
+    stamp: perennial.Task[PostingRef, Stamped, Any]
+    notify: perennial.Task[NotifyIn, Notified, Any]
+    reconcile_step: perennial.Task[ReconcileIn, Reconciled, Any]
+    post_entry: perennial.DatabaseStepTask[PostingRef, EntryPosted, Any]
+    reject_entry: perennial.DatabaseStepTask[PostingRef, EntryPosted, EntryRejected]
+    flaky_entry: perennial.DatabaseStepTask[PostingRef, EntryFlaked, FlakyEntry]
+    bad_entry: perennial.DatabaseStepTask[PostingRef, EntryPosted, Any]
+    book_transfer: perennial.DurableFunction[TransferIn, Transferred, Never]
+    transfer: perennial.DatabaseStepTask[TransferIn, Transferred, Never]
+    seal_entry: perennial.DurableFunction[PostingRef, Sealed, Never]
+    seal: perennial.Task[PostingRef, Sealed, Never]
 
 
 def _inline_tasks(mode: Mode) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The inline step tasks and the queued tasks of the program, as `def` bodies on a thread seat and as `async def`
     bodies otherwise. Inline tasks are always shared (an isolated task is refused as an inline step)."""
-    shared = horsies.Execution.SHARED
-    fee_retry = horsies.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=(FeeServiceBusy,))
-    fx_retry = horsies.Retry.fixed(max_attempts=2, delay=LONG_RETRY_DELAY, on=(FxQuoteBusy,))
-    limits_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(FeeServiceBusy,))
-    stamp_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    shared = perennial.Execution.SHARED
+    fee_retry = perennial.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=(FeeServiceBusy,))
+    fx_retry = perennial.Retry.fixed(max_attempts=2, delay=LONG_RETRY_DELAY, on=(FxQuoteBusy,))
+    limits_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(FeeServiceBusy,))
+    stamp_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
     queued = mode.execution
     if mode.blocking:
 
-        @horsies.task('dur02_compute_fee', execution=shared, timeout=INLINE_TIMEOUT, retry=fee_retry)
-        def compute_fee(attempt: horsies.Attempt, value: PostingRef) -> horsies.TaskResult[Fee, FeeServiceBusy]:
+        @perennial.task('dur02_compute_fee', execution=shared, timeout=INLINE_TIMEOUT, retry=fee_retry)
+        def compute_fee(attempt: perennial.Attempt, value: PostingRef) -> perennial.TaskResult[Fee, FeeServiceBusy]:
             return _compute_fee(facts_of(attempt), value)
 
-        @horsies.task('dur02_quote_fx', execution=shared, timeout=INLINE_TIMEOUT, retry=fx_retry)
-        def quote_fx(attempt: horsies.Attempt, value: PostingRef) -> horsies.TaskResult[FxQuote, FxQuoteBusy]:
+        @perennial.task('dur02_quote_fx', execution=shared, timeout=INLINE_TIMEOUT, retry=fx_retry)
+        def quote_fx(attempt: perennial.Attempt, value: PostingRef) -> perennial.TaskResult[FxQuote, FxQuoteBusy]:
             return _quote_fx(facts_of(attempt), value)
 
-        @horsies.task('dur02_check_limits', execution=shared, timeout=INLINE_TIMEOUT, retry=limits_retry)
-        def check_limits(attempt: horsies.Attempt, value: PostingRef) -> horsies.TaskResult[LimitsChecked, FeeServiceBusy]:
+        @perennial.task('dur02_check_limits', execution=shared, timeout=INLINE_TIMEOUT, retry=limits_retry)
+        def check_limits(attempt: perennial.Attempt, value: PostingRef) -> perennial.TaskResult[LimitsChecked, FeeServiceBusy]:
             return _check_limits(facts_of(attempt), value)
 
-        @horsies.task('dur02_sign', execution=shared, timeout=INLINE_GATED_TIMEOUT)
-        def sign(attempt: horsies.Attempt, value: PostingRef) -> horsies.TaskResult[Signed]:
+        @perennial.task('dur02_sign', execution=shared, timeout=INLINE_GATED_TIMEOUT)
+        def sign(attempt: perennial.Attempt, value: PostingRef) -> perennial.TaskResult[Signed]:
             return _sign(facts_of(attempt), value)
 
-        @horsies.task('dur02_stamp', execution=shared, timeout=INLINE_GATED_TIMEOUT, retry=stamp_retry)
-        def stamp(attempt: horsies.Attempt, value: PostingRef) -> horsies.TaskResult[Stamped]:
+        @perennial.task('dur02_stamp', execution=shared, timeout=INLINE_GATED_TIMEOUT, retry=stamp_retry)
+        def stamp(attempt: perennial.Attempt, value: PostingRef) -> perennial.TaskResult[Stamped]:
             return _stamp(facts_of(attempt), value)
 
-        @horsies.task('dur02_notify', execution=queued, timeout=BODY_TIMEOUT)
-        def notify(attempt: horsies.Attempt, value: NotifyIn) -> horsies.TaskResult[Notified]:
+        @perennial.task('dur02_notify', execution=queued, timeout=BODY_TIMEOUT)
+        def notify(attempt: perennial.Attempt, value: NotifyIn) -> perennial.TaskResult[Notified]:
             return _notify(facts_of(attempt), value)
 
-        @horsies.task('dur02_reconcile_step', execution=queued, timeout=BODY_TIMEOUT)
-        def reconcile_step(attempt: horsies.Attempt, value: ReconcileIn) -> horsies.TaskResult[Reconciled]:
+        @perennial.task('dur02_reconcile_step', execution=queued, timeout=BODY_TIMEOUT)
+        def reconcile_step(attempt: perennial.Attempt, value: ReconcileIn) -> perennial.TaskResult[Reconciled]:
             return _reconcile_step(facts_of(attempt), value)
 
     else:
 
-        @horsies.task('dur02_compute_fee', execution=shared, timeout=INLINE_TIMEOUT, retry=fee_retry)
+        @perennial.task('dur02_compute_fee', execution=shared, timeout=INLINE_TIMEOUT, retry=fee_retry)
         async def compute_fee(
-            attempt: horsies.AsyncAttempt, value: PostingRef
-        ) -> horsies.TaskResult[Fee, FeeServiceBusy]:
+            attempt: perennial.AsyncAttempt, value: PostingRef
+        ) -> perennial.TaskResult[Fee, FeeServiceBusy]:
             return await asyncio.to_thread(_compute_fee, facts_of(attempt), value)
 
-        @horsies.task('dur02_quote_fx', execution=shared, timeout=INLINE_TIMEOUT, retry=fx_retry)
+        @perennial.task('dur02_quote_fx', execution=shared, timeout=INLINE_TIMEOUT, retry=fx_retry)
         async def quote_fx(
-            attempt: horsies.AsyncAttempt, value: PostingRef
-        ) -> horsies.TaskResult[FxQuote, FxQuoteBusy]:
+            attempt: perennial.AsyncAttempt, value: PostingRef
+        ) -> perennial.TaskResult[FxQuote, FxQuoteBusy]:
             return await asyncio.to_thread(_quote_fx, facts_of(attempt), value)
 
-        @horsies.task('dur02_check_limits', execution=shared, timeout=INLINE_TIMEOUT, retry=limits_retry)
+        @perennial.task('dur02_check_limits', execution=shared, timeout=INLINE_TIMEOUT, retry=limits_retry)
         async def check_limits(
-            attempt: horsies.AsyncAttempt, value: PostingRef
-        ) -> horsies.TaskResult[LimitsChecked, FeeServiceBusy]:
+            attempt: perennial.AsyncAttempt, value: PostingRef
+        ) -> perennial.TaskResult[LimitsChecked, FeeServiceBusy]:
             return await asyncio.to_thread(_check_limits, facts_of(attempt), value)
 
-        @horsies.task('dur02_sign', execution=shared, timeout=INLINE_GATED_TIMEOUT)
-        async def sign(attempt: horsies.AsyncAttempt, value: PostingRef) -> horsies.TaskResult[Signed]:
+        @perennial.task('dur02_sign', execution=shared, timeout=INLINE_GATED_TIMEOUT)
+        async def sign(attempt: perennial.AsyncAttempt, value: PostingRef) -> perennial.TaskResult[Signed]:
             return await asyncio.to_thread(_sign, facts_of(attempt), value)
 
-        @horsies.task('dur02_stamp', execution=shared, timeout=INLINE_GATED_TIMEOUT, retry=stamp_retry)
-        async def stamp(attempt: horsies.AsyncAttempt, value: PostingRef) -> horsies.TaskResult[Stamped]:
+        @perennial.task('dur02_stamp', execution=shared, timeout=INLINE_GATED_TIMEOUT, retry=stamp_retry)
+        async def stamp(attempt: perennial.AsyncAttempt, value: PostingRef) -> perennial.TaskResult[Stamped]:
             return await asyncio.to_thread(_stamp, facts_of(attempt), value)
 
-        @horsies.task('dur02_notify', execution=queued, timeout=BODY_TIMEOUT)
-        async def notify(attempt: horsies.AsyncAttempt, value: NotifyIn) -> horsies.TaskResult[Notified]:
+        @perennial.task('dur02_notify', execution=queued, timeout=BODY_TIMEOUT)
+        async def notify(attempt: perennial.AsyncAttempt, value: NotifyIn) -> perennial.TaskResult[Notified]:
             return await asyncio.to_thread(_notify, facts_of(attempt), value)
 
-        @horsies.task('dur02_reconcile_step', execution=queued, timeout=BODY_TIMEOUT)
-        async def reconcile_step(attempt: horsies.AsyncAttempt, value: ReconcileIn) -> horsies.TaskResult[Reconciled]:
+        @perennial.task('dur02_reconcile_step', execution=queued, timeout=BODY_TIMEOUT)
+        async def reconcile_step(attempt: perennial.AsyncAttempt, value: ReconcileIn) -> perennial.TaskResult[Reconciled]:
             return await asyncio.to_thread(_reconcile_step, facts_of(attempt), value)
 
     return {
@@ -475,79 +475,79 @@ def _inline_tasks(mode: Mode) -> dict[str, Any]:  # SAFETY: the values differ by
 
 def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The four database step tasks. The body of each runs inside the step transaction of the wake-up."""
-    flaky_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(FlakyEntry,))
+    flaky_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(FlakyEntry,))
     if mode.blocking:
 
-        @horsies.database_step_task('dur02_post_entry', timeout=DB_STEP_TIMEOUT)
-        def post_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryPosted]:
+        @perennial.database_step_task('dur02_post_entry', timeout=DB_STEP_TIMEOUT)
+        def post_entry(tx: perennial.CallerTransaction, value: PostingRef) -> perennial.DatabaseStepResult[EntryPosted]:
             number = record_db_step_start('post_entry', value.entry_id)
             tx.connection.execute(INSERT_ROW, (value.entry_id, 'post', number))
             sent = tx.now.send(notify, NotifyIn(entry_id=value.entry_id))
-            assert isinstance(sent, horsies.SentOnCommit), sent
+            assert isinstance(sent, perennial.SentOnCommit), sent
             started = tx.now.start(reconcile, ReconcileIn(entry_id=value.entry_id))
-            assert isinstance(started, horsies.StartedOnCommit), started
+            assert isinstance(started, perennial.StartedOnCommit), started
             ledger.record_start(POST_ENTRY_OPEN, value.entry_id, open_facts(number))
             closed = ledger.wait_gate(GATE_POST_ENTRY)
             if closed is not None:
                 raise RuntimeError(f'post_entry: the gate {closed.gate} was never opened')
-            return horsies.Ok(EntryPosted(entry_id=value.entry_id))
+            return perennial.Ok(EntryPosted(entry_id=value.entry_id))
 
-        @horsies.database_step_task('dur02_reject_entry', timeout=DB_STEP_TIMEOUT)
-        def reject_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryPosted, EntryRejected]:
+        @perennial.database_step_task('dur02_reject_entry', timeout=DB_STEP_TIMEOUT)
+        def reject_entry(tx: perennial.CallerTransaction, value: PostingRef) -> perennial.DatabaseStepResult[EntryPosted, EntryRejected]:
             number = record_db_step_start('reject_entry', value.entry_id)
             tx.connection.execute(INSERT_ROW, (value.entry_id, 'reject', number))
-            return horsies.Err(EntryRejected(entry_id=value.entry_id))
+            return perennial.Err(EntryRejected(entry_id=value.entry_id))
 
-        @horsies.database_step_task('dur02_flaky_entry', timeout=DB_STEP_TIMEOUT, retry=flaky_retry)
-        def flaky_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryFlaked, FlakyEntry]:
+        @perennial.database_step_task('dur02_flaky_entry', timeout=DB_STEP_TIMEOUT, retry=flaky_retry)
+        def flaky_entry(tx: perennial.CallerTransaction, value: PostingRef) -> perennial.DatabaseStepResult[EntryFlaked, FlakyEntry]:
             number = record_db_step_start('flaky_entry', value.entry_id)
             tx.connection.execute(INSERT_ROW, (value.entry_id, 'flaky', number))
             if number == 1:
-                return horsies.Err(FlakyEntry(entry_id=value.entry_id))
-            return horsies.Ok(EntryFlaked(entry_id=value.entry_id))
+                return perennial.Err(FlakyEntry(entry_id=value.entry_id))
+            return perennial.Ok(EntryFlaked(entry_id=value.entry_id))
 
-        @horsies.database_step_task('dur02_bad_entry', timeout=DB_STEP_TIMEOUT)
-        def bad_entry(tx: horsies.CallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryPosted]:
+        @perennial.database_step_task('dur02_bad_entry', timeout=DB_STEP_TIMEOUT)
+        def bad_entry(tx: perennial.CallerTransaction, value: PostingRef) -> perennial.DatabaseStepResult[EntryPosted]:
             number = record_db_step_start('bad_entry', value.entry_id)
             tx.connection.execute(INSERT_ROW, (value.entry_id, 'bad', number))
             raise RuntimeError('bad_entry raises on purpose')
 
     else:
 
-        @horsies.database_step_task('dur02_post_entry', timeout=DB_STEP_TIMEOUT)
-        async def post_entry(tx: horsies.AsyncCallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryPosted]:
+        @perennial.database_step_task('dur02_post_entry', timeout=DB_STEP_TIMEOUT)
+        async def post_entry(tx: perennial.AsyncCallerTransaction, value: PostingRef) -> perennial.DatabaseStepResult[EntryPosted]:
             number = await record_db_step_start_async('post_entry', value.entry_id)
             await tx.connection.execute(INSERT_ROW, (value.entry_id, 'post', number))
             sent = await tx.now.send(notify, NotifyIn(entry_id=value.entry_id))
-            assert isinstance(sent, horsies.SentOnCommit), sent
+            assert isinstance(sent, perennial.SentOnCommit), sent
             started = await tx.now.start(reconcile, ReconcileIn(entry_id=value.entry_id))
-            assert isinstance(started, horsies.StartedOnCommit), started
+            assert isinstance(started, perennial.StartedOnCommit), started
             await ledger.record_start_async(POST_ENTRY_OPEN, value.entry_id, open_facts(number))
             closed = await ledger.wait_gate_async(GATE_POST_ENTRY)
             if closed is not None:
                 raise RuntimeError(f'post_entry: the gate {closed.gate} was never opened')
-            return horsies.Ok(EntryPosted(entry_id=value.entry_id))
+            return perennial.Ok(EntryPosted(entry_id=value.entry_id))
 
-        @horsies.database_step_task('dur02_reject_entry', timeout=DB_STEP_TIMEOUT)
+        @perennial.database_step_task('dur02_reject_entry', timeout=DB_STEP_TIMEOUT)
         async def reject_entry(
-            tx: horsies.AsyncCallerTransaction, value: PostingRef
-        ) -> horsies.DatabaseStepResult[EntryPosted, EntryRejected]:
+            tx: perennial.AsyncCallerTransaction, value: PostingRef
+        ) -> perennial.DatabaseStepResult[EntryPosted, EntryRejected]:
             number = await record_db_step_start_async('reject_entry', value.entry_id)
             await tx.connection.execute(INSERT_ROW, (value.entry_id, 'reject', number))
-            return horsies.Err(EntryRejected(entry_id=value.entry_id))
+            return perennial.Err(EntryRejected(entry_id=value.entry_id))
 
-        @horsies.database_step_task('dur02_flaky_entry', timeout=DB_STEP_TIMEOUT, retry=flaky_retry)
+        @perennial.database_step_task('dur02_flaky_entry', timeout=DB_STEP_TIMEOUT, retry=flaky_retry)
         async def flaky_entry(
-            tx: horsies.AsyncCallerTransaction, value: PostingRef
-        ) -> horsies.DatabaseStepResult[EntryFlaked, FlakyEntry]:
+            tx: perennial.AsyncCallerTransaction, value: PostingRef
+        ) -> perennial.DatabaseStepResult[EntryFlaked, FlakyEntry]:
             number = await record_db_step_start_async('flaky_entry', value.entry_id)
             await tx.connection.execute(INSERT_ROW, (value.entry_id, 'flaky', number))
             if number == 1:
-                return horsies.Err(FlakyEntry(entry_id=value.entry_id))
-            return horsies.Ok(EntryFlaked(entry_id=value.entry_id))
+                return perennial.Err(FlakyEntry(entry_id=value.entry_id))
+            return perennial.Ok(EntryFlaked(entry_id=value.entry_id))
 
-        @horsies.database_step_task('dur02_bad_entry', timeout=DB_STEP_TIMEOUT)
-        async def bad_entry(tx: horsies.AsyncCallerTransaction, value: PostingRef) -> horsies.DatabaseStepResult[EntryPosted]:
+        @perennial.database_step_task('dur02_bad_entry', timeout=DB_STEP_TIMEOUT)
+        async def bad_entry(tx: perennial.AsyncCallerTransaction, value: PostingRef) -> perennial.DatabaseStepResult[EntryPosted]:
             number = await record_db_step_start_async('bad_entry', value.entry_id)
             await tx.connection.execute(INSERT_ROW, (value.entry_id, 'bad', number))
             raise RuntimeError('bad_entry raises on purpose')
@@ -555,11 +555,11 @@ def _database_steps(mode: Mode, notify: Any, reconcile: Any) -> dict[str, Any]: 
     return {'post_entry': post_entry, 'reject_entry': reject_entry, 'flaky_entry': flaky_entry, 'bad_entry': bad_entry}
 
 
-def _transfer_step(mode: Mode) -> horsies.DatabaseStepTask[TransferIn, Transferred, Never]:
+def _transfer_step(mode: Mode) -> perennial.DatabaseStepTask[TransferIn, Transferred, Never]:
     if mode.blocking:
 
-        @horsies.database_step_task('dur02_transfer', timeout=DB_STEP_TIMEOUT)
-        def transfer(tx: horsies.CallerTransaction, value: TransferIn) -> horsies.DatabaseStepResult[Transferred]:
+        @perennial.database_step_task('dur02_transfer', timeout=DB_STEP_TIMEOUT)
+        def transfer(tx: perennial.CallerTransaction, value: TransferIn) -> perennial.DatabaseStepResult[Transferred]:
             number = record_db_step_start('transfer', value.transfer_id)
             tx.connection.execute(INSERT_ROW, (value.transfer_id, 'debit', number))
             if value.credit is CreditRow.BEFORE_THE_GATE:
@@ -570,12 +570,12 @@ def _transfer_step(mode: Mode) -> horsies.DatabaseStepTask[TransferIn, Transferr
                 raise RuntimeError(f'transfer {value.transfer_id}: the gate {closed.gate} was never opened')
             if value.credit is CreditRow.AFTER_THE_GATE:
                 tx.connection.execute(INSERT_ROW, (value.transfer_id, 'credit', number))
-            return horsies.Ok(Transferred(transfer_id=value.transfer_id))
+            return perennial.Ok(Transferred(transfer_id=value.transfer_id))
 
         return transfer
 
-    @horsies.database_step_task('dur02_transfer', timeout=DB_STEP_TIMEOUT)
-    async def async_transfer(tx: horsies.AsyncCallerTransaction, value: TransferIn) -> horsies.DatabaseStepResult[Transferred]:
+    @perennial.database_step_task('dur02_transfer', timeout=DB_STEP_TIMEOUT)
+    async def async_transfer(tx: perennial.AsyncCallerTransaction, value: TransferIn) -> perennial.DatabaseStepResult[Transferred]:
         number = await record_db_step_start_async('transfer', value.transfer_id)
         await tx.connection.execute(INSERT_ROW, (value.transfer_id, 'debit', number))
         if value.credit is CreditRow.BEFORE_THE_GATE:
@@ -586,77 +586,77 @@ def _transfer_step(mode: Mode) -> horsies.DatabaseStepTask[TransferIn, Transferr
             raise RuntimeError(f'transfer {value.transfer_id}: the gate {closed.gate} was never opened')
         if value.credit is CreditRow.AFTER_THE_GATE:
             await tx.connection.execute(INSERT_ROW, (value.transfer_id, 'credit', number))
-        return horsies.Ok(Transferred(transfer_id=value.transfer_id))
+        return perennial.Ok(Transferred(transfer_id=value.transfer_id))
 
     return async_transfer
 
 
 def _book_transfer(
-    mode: Mode, transfer: horsies.DatabaseStepTask[TransferIn, Transferred, Never]
-) -> horsies.DurableFunction[TransferIn, Transferred, Never]:
+    mode: Mode, transfer: perennial.DatabaseStepTask[TransferIn, Transferred, Never]
+) -> perennial.DurableFunction[TransferIn, Transferred, Never]:
     if mode.blocking:
 
-        @horsies.durable_function('dur02_book_transfer', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-        def book_transfer(ctx: horsies.WorkflowContext, value: TransferIn) -> horsies.WorkflowResult[Transferred]:
+        @perennial.durable_function('dur02_book_transfer', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        def book_transfer(ctx: perennial.WorkflowContext, value: TransferIn) -> perennial.WorkflowResult[Transferred]:
             match ctx.run_database_step(transfer, value):
-                case horsies.Completed(done):
-                    return horsies.Ok(done)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(done):
+                    return perennial.Ok(done)
+                case perennial.NotCompleted() as failure:
                     return failure
 
         return book_transfer
 
-    @horsies.durable_function('dur02_book_transfer', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-    async def async_book_transfer(ctx: horsies.AsyncWorkflowContext, value: TransferIn) -> horsies.WorkflowResult[Transferred]:
+    @perennial.durable_function('dur02_book_transfer', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    async def async_book_transfer(ctx: perennial.AsyncWorkflowContext, value: TransferIn) -> perennial.WorkflowResult[Transferred]:
         match await ctx.run_database_step(transfer, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
     return async_book_transfer
 
 
-def _seal_step(mode: Mode) -> horsies.Task[PostingRef, Sealed, Never]:
-    retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+def _seal_step(mode: Mode) -> perennial.Task[PostingRef, Sealed, Never]:
+    retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
     if mode.blocking:
 
-        @horsies.task('dur02_seal', execution=horsies.Execution.SHARED, timeout=INLINE_GATED_TIMEOUT, retry=retry)
-        def seal(attempt: horsies.Attempt, value: PostingRef) -> horsies.TaskResult[Sealed]:
+        @perennial.task('dur02_seal', execution=perennial.Execution.SHARED, timeout=INLINE_GATED_TIMEOUT, retry=retry)
+        def seal(attempt: perennial.Attempt, value: PostingRef) -> perennial.TaskResult[Sealed]:
             return _seal(facts_of(attempt), value)
 
         return seal
 
-    @horsies.task('dur02_seal', execution=horsies.Execution.SHARED, timeout=INLINE_GATED_TIMEOUT, retry=retry)
-    async def async_seal(attempt: horsies.AsyncAttempt, value: PostingRef) -> horsies.TaskResult[Sealed]:
+    @perennial.task('dur02_seal', execution=perennial.Execution.SHARED, timeout=INLINE_GATED_TIMEOUT, retry=retry)
+    async def async_seal(attempt: perennial.AsyncAttempt, value: PostingRef) -> perennial.TaskResult[Sealed]:
         return await asyncio.to_thread(_seal, facts_of(attempt), value)
 
     return async_seal
 
 
 def _seal_entry(
-    mode: Mode, seal: horsies.Task[PostingRef, Sealed, Never]
-) -> horsies.DurableFunction[PostingRef, Sealed, Never]:
+    mode: Mode, seal: perennial.Task[PostingRef, Sealed, Never]
+) -> perennial.DurableFunction[PostingRef, Sealed, Never]:
     if mode.blocking:
 
-        @horsies.durable_function('dur02_seal_entry', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-        def seal_entry(ctx: horsies.WorkflowContext, value: PostingRef) -> horsies.WorkflowResult[Sealed]:
+        @perennial.durable_function('dur02_seal_entry', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        def seal_entry(ctx: perennial.WorkflowContext, value: PostingRef) -> perennial.WorkflowResult[Sealed]:
             ledger.record_start(SEAL_WAKE_UP, value.entry_id, WAKE_UP_FACTS)
             match ctx.run_inline_step(seal, value):
-                case horsies.Completed(done):
-                    return horsies.Ok(done)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(done):
+                    return perennial.Ok(done)
+                case perennial.NotCompleted() as failure:
                     return failure
 
         return seal_entry
 
-    @horsies.durable_function('dur02_seal_entry', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-    async def async_seal_entry(ctx: horsies.AsyncWorkflowContext, value: PostingRef) -> horsies.WorkflowResult[Sealed]:
+    @perennial.durable_function('dur02_seal_entry', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    async def async_seal_entry(ctx: perennial.AsyncWorkflowContext, value: PostingRef) -> perennial.WorkflowResult[Sealed]:
         ledger.record_start(SEAL_WAKE_UP, value.entry_id, WAKE_UP_FACTS)
         match await ctx.run_inline_step(seal, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
     return async_seal_entry
@@ -670,24 +670,24 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.durable_function('dur02_reconcile', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-        def reconcile(ctx: horsies.WorkflowContext, value: ReconcileIn) -> horsies.WorkflowResult[Reconciled]:
+        @perennial.durable_function('dur02_reconcile', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        def reconcile(ctx: perennial.WorkflowContext, value: ReconcileIn) -> perennial.WorkflowResult[Reconciled]:
             match ctx.run_step(reconcile_step, value):
-                case horsies.Completed(done):
-                    return horsies.Ok(done)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(done):
+                    return perennial.Ok(done)
+                case perennial.NotCompleted() as failure:
                     return failure
 
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
     else:
 
-        @horsies.durable_function('dur02_reconcile', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-        async def reconcile(ctx: horsies.AsyncWorkflowContext, value: ReconcileIn) -> horsies.WorkflowResult[Reconciled]:
+        @perennial.durable_function('dur02_reconcile', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        async def reconcile(ctx: perennial.AsyncWorkflowContext, value: ReconcileIn) -> perennial.WorkflowResult[Reconciled]:
             match await ctx.run_step(reconcile_step, value):
-                case horsies.Completed(done):
-                    return horsies.Ok(done)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(done):
+                    return perennial.Ok(done)
+                case perennial.NotCompleted() as failure:
                     return failure
 
                 case other:
@@ -699,8 +699,8 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.durable_function('dur02_post_ledger', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-        def post_ledger(ctx: horsies.WorkflowContext, value: PostingRef) -> horsies.WorkflowResult[Posted]:
+        @perennial.durable_function('dur02_post_ledger', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        def post_ledger(ctx: perennial.WorkflowContext, value: PostingRef) -> perennial.WorkflowResult[Posted]:
             fee = ctx.run_inline_step(compute_fee, value)
             fx = ctx.run_inline_step(quote_fx, value)
             limits = ctx.run_inline_step(check_limits, value)
@@ -710,7 +710,7 @@ def program(mode: Mode) -> Program:
             rejected = ctx.run_database_step(reject_entry, value)
             flaky = ctx.run_database_step(flaky_entry, value)
             bad = ctx.run_database_step(bad_entry, value)
-            return horsies.Ok(
+            return perennial.Ok(
                 Posted(
                     entry_id=value.entry_id, fee=describe(fee), fx=describe(fx), limits=describe(limits),
                     sign=describe(signed), stamp=describe(stamped), entry=describe(entry), reject=describe(rejected),
@@ -720,8 +720,8 @@ def program(mode: Mode) -> Program:
 
     else:
 
-        @horsies.durable_function('dur02_post_ledger', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-        async def post_ledger(ctx: horsies.AsyncWorkflowContext, value: PostingRef) -> horsies.WorkflowResult[Posted]:
+        @perennial.durable_function('dur02_post_ledger', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+        async def post_ledger(ctx: perennial.AsyncWorkflowContext, value: PostingRef) -> perennial.WorkflowResult[Posted]:
             fee = await ctx.run_inline_step(compute_fee, value)
             fx = await ctx.run_inline_step(quote_fx, value)
             limits = await ctx.run_inline_step(check_limits, value)
@@ -731,7 +731,7 @@ def program(mode: Mode) -> Program:
             rejected = await ctx.run_database_step(reject_entry, value)
             flaky = await ctx.run_database_step(flaky_entry, value)
             bad = await ctx.run_database_step(bad_entry, value)
-            return horsies.Ok(
+            return perennial.Ok(
                 Posted(
                     entry_id=value.entry_id, fee=describe(fee), fx=describe(fx), limits=describe(limits),
                     sign=describe(signed), stamp=describe(stamped), entry=describe(entry), reject=describe(rejected),
@@ -743,7 +743,7 @@ def program(mode: Mode) -> Program:
     book_transfer = _book_transfer(mode, transfer)
     seal = _seal_step(mode)
     seal_entry = _seal_entry(mode, seal)
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(
             compute_fee, quote_fx, check_limits, sign, stamp, notify, reconcile_step, post_entry, reject_entry, flaky_entry,
             bad_entry, transfer, seal,
@@ -758,20 +758,20 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _worker(name: str) -> horsies.Worker:
+def _worker(name: str) -> perennial.Worker:
     """All three child groups; the shared groups hold connections for database steps; the linger window is `LINGER`."""
-    return horsies.Worker(
+    return perennial.Worker(
         name,
-        isolated=horsies.IsolatedProcesses(count=ISOLATED_PROCESSES),
-        shared_async=horsies.SharedAsyncProcesses(
+        isolated=perennial.IsolatedProcesses(count=ISOLATED_PROCESSES),
+        shared_async=perennial.SharedAsyncProcesses(
             count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME,
             database_step_connections=DATABASE_STEP_CONNECTIONS,
         ),
-        shared_thread=horsies.SharedThreadProcesses(
+        shared_thread=perennial.SharedThreadProcesses(
             count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME,
             database_step_connections=DATABASE_STEP_CONNECTIONS,
         ),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, linger=LINGER),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, linger=LINGER),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -780,11 +780,11 @@ def _worker(name: str) -> horsies.Worker:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     return worker_app(program(mode).definitions, _worker(f'dur02-{mode.value}'))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async, shared_thread)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

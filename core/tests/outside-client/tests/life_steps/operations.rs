@@ -4,32 +4,32 @@
 use std::future::Future;
 use std::time::Duration;
 
-use horsies_core::catalog::{InvalidCallCode, RunEndKind};
-use horsies_core::client::{CallForm, CallGiveUp, ClientCore};
-use horsies_core::definitions::WorkflowForm;
-use horsies_core::operations::commands::queues::{
+use perennial_core::catalog::{InvalidCallCode, RunEndKind};
+use perennial_core::client::{CallForm, CallGiveUp, ClientCore};
+use perennial_core::definitions::WorkflowForm;
+use perennial_core::operations::commands::queues::{
     PauseQueue, QueueClaiming, ReadQueueState, ResumeQueue,
 };
-use horsies_core::operations::commands::types::OperatorReason;
-use horsies_core::operations::reads::{
+use perennial_core::operations::commands::types::OperatorReason;
+use perennial_core::operations::reads::{
     DecodedValue, ExpectedDefinition, ExpectedForm, PublicWorkflowRunEnd, ReadTaskState,
     TaskWaitAnswer, WaitTaskRun, WaitWorkflowRun, WorkflowWaitAnswer,
 };
-use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask};
-use horsies_core::operations::sends::workflow_start::{StartWorkflow, StartWorkflowItemOutcome};
-use horsies_core::operations::wire::families::commands::{NameArgs, NamedCommandArgs};
-use horsies_core::operations::wire::families::reads::MaxWait;
-use horsies_core::operations::wire::families::sends::requests::{
+use perennial_core::operations::sends::task_send::{SendItemOutcome, SendTask};
+use perennial_core::operations::sends::workflow_start::{StartWorkflow, StartWorkflowItemOutcome};
+use perennial_core::operations::wire::families::commands::{NameArgs, NamedCommandArgs};
+use perennial_core::operations::wire::families::reads::MaxWait;
+use perennial_core::operations::wire::families::sends::requests::{
     SendTaskRequest, StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget, WorkflowItem,
     WorkflowTarget,
 };
-use horsies_core::operations::wire::families::sends::values::{
+use perennial_core::operations::wire::families::sends::values::{
     DueWire, RetentionWire, TaskSendDue, WorkflowDeadlineWire, WorkflowStartDeadline,
 };
-use horsies_core::operations::wire::read::{ReadWire, Reader, ValueArea};
-use horsies_core::operations::wire::scalars::{Int, SmallInt, UserJson};
-use horsies_core::refusal::{RefusalCode, RegisteredName, TaskRunId, WorkflowRunId};
-use horsies_outside_client::{
+use perennial_core::operations::wire::read::{ReadWire, Reader, ValueArea};
+use perennial_core::operations::wire::scalars::{Int, SmallInt, UserJson};
+use perennial_core::refusal::{RefusalCode, RegisteredName, TaskRunId, WorkflowRunId};
+use perennial_outside_client::{
     DB_SEND_FLOW, DB_SEND_PAYLOAD, ECHO_FLOW, ECHO_GRAPH, ECHO_TASK, QUEUE, RETENTION_DAYS,
 };
 
@@ -63,7 +63,7 @@ const NOT_READY_CODES: [RefusalCode; 6] = [
 /// The name `text`.
 fn name(text: &str) -> Result<RegisteredName, LifeFailure> {
     Ok(RegisteredName::new(text.to_owned())
-        .map_err(horsies_outside_client::OutsideAppRefused::from)?)
+        .map_err(perennial_outside_client::OutsideAppRefused::from)?)
 }
 
 /// Repeats `call` while it answers a refusal of [`NOT_READY_CODES`], for

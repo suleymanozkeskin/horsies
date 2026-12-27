@@ -234,7 +234,7 @@ fn init_frame(kind: SharedChildKindOfTest) -> InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
         database: None,
-        process_name: "horsies-test-shared".to_owned(),
+        process_name: "perennial-test-shared".to_owned(),
         start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
         stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
             1_048_576,

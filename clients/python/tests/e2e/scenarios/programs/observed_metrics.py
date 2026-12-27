@@ -1,4 +1,4 @@
-"""Scenario OBS-01: programs on a worker with a metrics endpoint on `HORSIES_METRICS_PORT`.
+"""Scenario OBS-01: programs on a worker with a metrics endpoint on `PERENNIAL_METRICS_PORT`.
 
 The shared_async plan of the CMP-01 programme runs on one worker with `Telemetry(metrics=...)`, and the test
 scrapes its `/metrics` endpoint and compares the series with the database history.
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, mixed_worker
@@ -26,7 +26,7 @@ from tests.e2e.scenarios.programs.fulfilment import (
 )
 from tests.e2e.scenarios.programs.fulfilment import program as cmp01_program
 
-METRICS_PORT_VARIABLE: Final = 'HORSIES_METRICS_PORT'
+METRICS_PORT_VARIABLE: Final = 'PERENNIAL_METRICS_PORT'
 PLAN: Final = uniform(Mode.SHARED_ASYNC)
 WORKFLOW_DEADLINE: Final = timedelta(minutes=10)
 LETTER_WINDOW: Final = timedelta(minutes=5)
@@ -38,9 +38,9 @@ def program() -> Program:
     return cmp01_program(PLAN)
 
 
-@horsies.signal('obs01_letter', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('obs01_letter', buffer_limit=4, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class Letter(horsies.Signal):
+class Letter(perennial.Signal):
     text: str
 
 
@@ -57,50 +57,50 @@ class ReceiverOut:
 
 @dataclass(frozen=True)
 class ReceiverProgram:
-    definitions: horsies.Definitions
-    receiver: horsies.DurableFunction[ReceiverIn, ReceiverOut, None]
+    definitions: perennial.Definitions
+    receiver: perennial.DurableFunction[ReceiverIn, ReceiverOut, None]
 
 
 @functools.cache
 def receiver_program() -> ReceiverProgram:
     execution = Mode.ISOLATED.execution
 
-    @horsies.task('obs01_receiver_ended', execution=execution, timeout=BODY_TIMEOUT)
+    @perennial.task('obs01_receiver_ended', execution=execution, timeout=BODY_TIMEOUT)
     async def receiver_ended(
-        attempt: horsies.AsyncAttempt, value: horsies.RunEndHookInput[ReceiverIn, ReceiverOut, Any]
-    ) -> horsies.TaskResult[ReceiverOut]:
+        attempt: perennial.AsyncAttempt, value: perennial.RunEndHookInput[ReceiverIn, ReceiverOut, Any]
+    ) -> perennial.TaskResult[ReceiverOut]:
         _ = attempt
-        return horsies.Ok(ReceiverOut(text=value.input.awaited))
+        return perennial.Ok(ReceiverOut(text=value.input.awaited))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'obs01_receiver', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Letter,),
-        end_hooks=(horsies.EndHook.task(receiver_ended),),
+        end_hooks=(perennial.EndHook.task(receiver_ended),),
     )
-    async def receiver(ctx: horsies.AsyncWorkflowContext, value: ReceiverIn) -> horsies.WorkflowResult[ReceiverOut]:
+    async def receiver(ctx: perennial.AsyncWorkflowContext, value: ReceiverIn) -> perennial.WorkflowResult[ReceiverOut]:
         match await ctx.wait(Letter.arrival(match_key=value.awaited), until=LETTER_WINDOW):
-            case horsies.SignalReceived(payload=Letter(text=text)):
-                return horsies.Ok(ReceiverOut(text=text))
+            case perennial.SignalReceived(payload=Letter(text=text)):
+                return perennial.Ok(ReceiverOut(text=text))
             case other:
                 raise RuntimeError(f'obs01_receiver: the wait for {value.awaited} gave {other}')
 
     return ReceiverProgram(
-        definitions=horsies.Definitions(tasks=(receiver_ended,), workflows=(receiver,)), receiver=receiver
+        definitions=perennial.Definitions(tasks=(receiver_ended,), workflows=(receiver,)), receiver=receiver
     )
 
 
-def _app(definitions: horsies.Definitions, worker: horsies.Worker) -> horsies.AsyncHorsies:
+def _app(definitions: perennial.Definitions, worker: perennial.Worker) -> perennial.AsyncPerennial:
     port_text = environment.optional_variable(METRICS_PORT_VARIABLE)
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         definitions,
-        database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
+        database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
         worker=worker,
-        telemetry=horsies.Telemetry(metrics=None if port_text is None else horsies.MetricsEndpoint(port=int(port_text))),
+        telemetry=perennial.Telemetry(metrics=None if port_text is None else perennial.MetricsEndpoint(port=int(port_text))),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_shared_async':
             worker = mixed_worker(

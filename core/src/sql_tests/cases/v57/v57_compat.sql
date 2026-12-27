@@ -25,7 +25,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v52_compat BEFORE INSERT OR UPDATE ON horsies_workflow_runs
+CREATE TRIGGER bench_v52_compat BEFORE INSERT OR UPDATE ON perennial_workflow_runs
     FOR EACH ROW EXECUTE FUNCTION bench_v52_compat();
 -- The release statement, the reaper and the end batch of name no child process exit. For a seat
 -- end code that follows a child process exit, the trigger writes exit_kind 5 (not seen), the one value that needs no
@@ -37,11 +37,11 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v52_compat_exit BEFORE INSERT ON horsies_workflow_run_wake_ups
+CREATE TRIGGER bench_v52_compat_exit BEFORE INSERT ON perennial_workflow_run_wake_ups
     FOR EACH ROW EXECUTE FUNCTION bench_v52_compat_exit();
-CREATE TRIGGER bench_v52_compat_exit BEFORE INSERT ON horsies_task_run_ends
+CREATE TRIGGER bench_v52_compat_exit BEFORE INSERT ON perennial_task_run_ends
     FOR EACH ROW EXECUTE FUNCTION bench_v52_compat_exit();
-CREATE TRIGGER bench_v52_compat_exit BEFORE INSERT ON horsies_task_run_superseded_attempts
+CREATE TRIGGER bench_v52_compat_exit BEFORE INSERT ON perennial_task_run_superseded_attempts
     FOR EACH ROW EXECUTE FUNCTION bench_v52_compat_exit();
 -- a quarantine carries its feed position; a statement
 -- written for sets or clears the reason only.
@@ -50,11 +50,11 @@ BEGIN
     IF NEW.quarantine_reason IS NULL THEN
         NEW.quarantined_at := NULL;
     ELSIF NEW.quarantined_at IS NULL THEN
-        NEW.quarantined_at := horsies_now();
+        NEW.quarantined_at := perennial_now();
     END IF;
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v53_compat_quarantine BEFORE INSERT OR UPDATE ON horsies_workflow_runs
+CREATE TRIGGER bench_v53_compat_quarantine BEFORE INSERT OR UPDATE ON perennial_workflow_runs
     FOR EACH ROW EXECUTE FUNCTION bench_v53_compat_quarantine();
 -- a signal stores its request id and its first answer, and always a dedup digest; a statement
 -- written for names neither the first two and can leave the third NULL.
@@ -65,7 +65,7 @@ BEGIN
     NEW.accept_answer := coalesce(NEW.accept_answer, CASE WHEN NEW.consumed_by_step_seq IS NULL THEN 2 ELSE 1 END);
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v53_compat_signal BEFORE INSERT ON horsies_workflow_run_signals
+CREATE TRIGGER bench_v53_compat_signal BEFORE INSERT ON perennial_workflow_run_signals
     FOR EACH ROW EXECUTE FUNCTION bench_v53_compat_signal();
 -- a workflow run has a due time and an end position exactly with
 -- its end; a statement written for names neither.
@@ -79,7 +79,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v54_compat_run BEFORE INSERT OR UPDATE ON horsies_workflow_runs
+CREATE TRIGGER bench_v54_compat_run BEFORE INSERT OR UPDATE ON perennial_workflow_runs
     FOR EACH ROW EXECUTE FUNCTION bench_v54_compat_run();
 -- a task run end names its task and its origin; a statement written for names neither. The values come
 -- from the task run, or from its queue entry when the check wrote no task run row; else task 1, origin 1.
@@ -88,18 +88,18 @@ BEGIN
     IF NEW.task_name_id IS NULL OR NEW.origin IS NULL THEN
         SELECT coalesce(NEW.task_name_id, t.task_name_id), coalesce(NEW.origin, t.origin)
         INTO NEW.task_name_id, NEW.origin
-        FROM horsies_task_runs t WHERE t.id = NEW.task_run_id AND t.retention_class_id = NEW.retention_class_id;
+        FROM perennial_task_runs t WHERE t.id = NEW.task_run_id AND t.retention_class_id = NEW.retention_class_id;
     END IF;
     IF NEW.task_name_id IS NULL OR NEW.origin IS NULL THEN
         SELECT coalesce(NEW.task_name_id, e.task_name_id), coalesce(NEW.origin, e.origin)
         INTO NEW.task_name_id, NEW.origin
-        FROM horsies_attempt_queue e WHERE e.task_run_id = NEW.task_run_id;
+        FROM perennial_attempt_queue e WHERE e.task_run_id = NEW.task_run_id;
     END IF;
     NEW.task_name_id := coalesce(NEW.task_name_id, 1);
     NEW.origin := coalesce(NEW.origin, 1);
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v54_compat_end BEFORE INSERT ON horsies_task_run_ends
+CREATE TRIGGER bench_v54_compat_end BEFORE INSERT ON perennial_task_run_ends
     FOR EACH ROW EXECUTE FUNCTION bench_v54_compat_end();
 -- a wait for first or a wait for all named whether the end request is a member. the end
 -- request is a signal of the reserved name; the column names_end_request is gone, so this trigger is gone.
@@ -113,9 +113,9 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v55_compat_fire BEFORE INSERT ON horsies_task_runs
+CREATE TRIGGER bench_v55_compat_fire BEFORE INSERT ON perennial_task_runs
     FOR EACH ROW EXECUTE FUNCTION bench_v55_compat_fire();
-CREATE TRIGGER bench_v55_compat_fire BEFORE INSERT ON horsies_workflow_runs
+CREATE TRIGGER bench_v55_compat_fire BEFORE INSERT ON perennial_workflow_runs
     FOR EACH ROW EXECUTE FUNCTION bench_v55_compat_fire();
 -- a period class has its leaf width; a statement written for names none.
 CREATE FUNCTION bench_v55_compat_class() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -125,7 +125,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v55_compat_class BEFORE INSERT ON horsies_retention_classes
+CREATE TRIGGER bench_v55_compat_class BEFORE INSERT ON perennial_retention_classes
     FOR EACH ROW EXECUTE FUNCTION bench_v55_compat_class();
 -- a signal stores the digest of its plain payload (payload_digest NOT NULL); a statement written for
 -- names none. The check payloads are plain, so the trigger writes the md5 of the stored bytes.
@@ -134,7 +134,7 @@ BEGIN
     NEW.payload_digest := coalesce(NEW.payload_digest, md5(NEW.payload)::uuid);
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v56_compat_signal BEFORE INSERT ON horsies_workflow_run_signals
+CREATE TRIGGER bench_v56_compat_signal BEFORE INSERT ON perennial_workflow_run_signals
     FOR EACH ROW EXECUTE FUNCTION bench_v56_compat_signal();
 -- a key stores the end kind of its run; a statement written for names no end kind: an ended key
 -- ended completed. one window, keep (the generator writes keep where a statement named
@@ -146,7 +146,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v56_compat_key BEFORE INSERT ON horsies_idempotency_keys
+CREATE TRIGGER bench_v56_compat_key BEFORE INSERT ON perennial_idempotency_keys
     FOR EACH ROW EXECUTE FUNCTION bench_v56_compat_key();
 -- a schedule definition stores the request digest of its target and plain input; a statement written
 -- for names none: the md5 of the stored input.
@@ -155,7 +155,7 @@ BEGIN
     NEW.request_digest := coalesce(NEW.request_digest, md5(NEW.input)::uuid);
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v56_compat_schedule BEFORE INSERT ON horsies_schedule_definitions
+CREATE TRIGGER bench_v56_compat_schedule BEFORE INSERT ON perennial_schedule_definitions
     FOR EACH ROW EXECUTE FUNCTION bench_v56_compat_schedule();
 -- a task run deadline has its scope; a statement written for names a deadline with no scope: the
 -- released deadline, before every attempt (2).
@@ -166,7 +166,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v56_compat_deadline BEFORE INSERT ON horsies_task_runs
+CREATE TRIGGER bench_v56_compat_deadline BEFORE INSERT ON perennial_task_runs
     FOR EACH ROW EXECUTE FUNCTION bench_v56_compat_deadline();
 -- a run limit declares WAIT (1) or REFUSE (2); a statement written for names none: WAIT, the
 -- behaviour.
@@ -175,7 +175,7 @@ BEGIN
     NEW.when_full := coalesce(NEW.when_full, 1);
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v57_compat_run_limit BEFORE INSERT ON horsies_run_limits
+CREATE TRIGGER bench_v57_compat_run_limit BEFORE INSERT ON perennial_run_limits
     FOR EACH ROW EXECUTE FUNCTION bench_v57_compat_run_limit();
 -- a value name is owned by a task or a workflow; a statement written for names a workflow.
 CREATE FUNCTION bench_v57_compat_value_name() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -183,7 +183,7 @@ BEGIN
     NEW.owner_kind := coalesce(NEW.owner_kind, CASE WHEN NEW.task_name_id IS NOT NULL THEN 1 ELSE 2 END);
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v57_compat_value_name BEFORE INSERT ON horsies_value_names
+CREATE TRIGGER bench_v57_compat_value_name BEFORE INSERT ON perennial_value_names
     FOR EACH ROW EXECUTE FUNCTION bench_v57_compat_value_name();
 -- a schedule's state row holds its firing state; a statement written for names none: firing.
 CREATE FUNCTION bench_v57_compat_schedule_state() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -191,7 +191,7 @@ BEGIN
     NEW.firing_state := coalesce(NEW.firing_state, 1);
     RETURN NEW;
 END $$;
-CREATE TRIGGER bench_v57_compat_schedule_state BEFORE INSERT ON horsies_schedule_state
+CREATE TRIGGER bench_v57_compat_schedule_state BEFORE INSERT ON perennial_schedule_state
     FOR EACH ROW EXECUTE FUNCTION bench_v57_compat_schedule_state();
 -- a test view of the entries of both queue tables, read by the check expressions of the earlier cases
 -- that name an entry by its run id alone (never by a path statement: every path statement names its table).
@@ -200,10 +200,10 @@ SELECT task_run_id AS subject_id, 1::smallint AS kind, workflow_run_id, limit_ke
        claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, deadline, route_id, worker_id,
        task_name_id, run_limit_id, priority, state, attempt, claims, origin, suspect_count, stop_cause, retention_class_id,
        queue_stripe, cluster_stripe
-FROM horsies_attempt_queue
+FROM perennial_attempt_queue
 UNION ALL
 SELECT workflow_run_id, 2::smallint, NULL::uuid, limit_key_digest, due_at, arrives_at, NULL::timestamptz, claimed_at,
        parked_at, claim_generation, limit_wait_seq, NULL::timestamptz, NULL::timestamptz, deadline, route_id, worker_id,
        NULL::integer, run_limit_id, priority, state, NULL::smallint, NULL::smallint, NULL::smallint, NULL::smallint,
        NULL::smallint, retention_class_id, queue_stripe, cluster_stripe
-FROM horsies_wake_up_queue;
+FROM perennial_wake_up_queue;

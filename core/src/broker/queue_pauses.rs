@@ -1,23 +1,23 @@
-//! Queue claim-gate pause and resume operations (`horsies_queue_pauses`).
+//! Queue claim-gate pause and resume operations (`perennial_queue_pauses`).
 //!
 //! Each queue pause (operator command kind `17`) and queue resume (operator
 //! command kind `18`) executes in a single synchronous `READ COMMITTED`
 //! transaction:
-//! 1. Lock the target `horsies_queues` row `FOR UPDATE` (serializing concurrent
+//! 1. Lock the target `perennial_queues` row `FOR UPDATE` (serializing concurrent
 //!    pause/resume commands on the same queue and guaranteeing the repeat probe
 //!    observes any command that committed while waiting).
-//! 2. Probe `horsies_operator_commands` and `horsies_sweep_marks (record_kind = 2)`
+//! 2. Probe `perennial_operator_commands` and `perennial_sweep_marks (record_kind = 2)`
 //!    by `command_id` (returning `AlreadyApplied` after
-//!    `horsies_commit_waits_for_replication()`, `CommandIdReused` on kind/subject
+//!    `perennial_commit_waits_for_replication()`, `CommandIdReused` on kind/subject
 //!    mismatch, or `RequestRecordLostToRetention` if the command timestamp minus
 //!    `MAX_CLIENT_CLOCK_SKEW_SECS` is below `deleted_below`).
-//! 3. Apply the compare-and-swap on `horsies_queue_pauses` (`INSERT ... ON
+//! 3. Apply the compare-and-swap on `perennial_queue_pauses` (`INSERT ... ON
 //!    CONFLICT DO NOTHING` for pause; `DELETE ... RETURNING` for resume). A
-//!    no-op returns `AlreadyInTargetState` and writes NO `horsies_operator_commands`
+//!    no-op returns `AlreadyInTargetState` and writes NO `perennial_operator_commands`
 //!    row.
-//! 4. On state change, insert the `horsies_operator_commands` row (`answer = 1`),
-//!    emit owed notices via `horsies_owe_notice` (on resume, waking every
-//!    `horsies_route_<route_id>` of the queue; on pause, emitting a queue-pause
+//! 4. On state change, insert the `perennial_operator_commands` row (`answer = 1`),
+//!    emit owed notices via `perennial_owe_notice` (on resume, waking every
+//!    `perennial_route_<route_id>` of the queue; on pause, emitting a queue-pause
 //!    notice), commit synchronously, and poke [`NoticePump`] when supplied.
 
 use std::sync::Arc;
@@ -41,25 +41,25 @@ use crate::db::{
     Transaction, TypedStatement, WorkDeadline,
 };
 
-/// Operator command kind (`horsies_operator_commands.kind`) for pausing a queue.
+/// Operator command kind (`perennial_operator_commands.kind`) for pausing a queue.
 pub const OPERATOR_COMMAND_QUEUE_PAUSE: i16 = 17;
 
-/// Operator command kind (`horsies_operator_commands.kind`) for resuming a queue.
+/// Operator command kind (`perennial_operator_commands.kind`) for resuming a queue.
 pub const OPERATOR_COMMAND_QUEUE_RESUME: i16 = 18;
 
-/// Operator command answer (`horsies_operator_commands.answer`) for applied pause/resume.
+/// Operator command answer (`perennial_operator_commands.answer`) for applied pause/resume.
 pub const OPERATOR_COMMAND_ANSWER_APPLIED: i16 = 1;
 
-/// Sweep mark record kind (`horsies_sweep_marks.record_kind`) for operator commands.
+/// Sweep mark record kind (`perennial_sweep_marks.record_kind`) for operator commands.
 pub const SWEEP_MARK_OPERATOR_COMMANDS: i16 = 2;
 
 /// Owed-notice channel emitted when a queue enters paused state.
-pub const QUEUE_PAUSE_NOTICE_CHANNEL: &str = "horsies_queue_pause";
+pub const QUEUE_PAUSE_NOTICE_CHANNEL: &str = "perennial_queue_pause";
 
 static LOCK_QUEUE_BY_NAME: TypedStatement = TypedStatement::new(
     "queue_pause_lock_queue_by_name",
     "SELECT queue_id \
-     FROM horsies.horsies_queues \
+     FROM perennial.perennial_queues \
      WHERE name = $1 \
      FOR UPDATE",
     &[ParameterType::Text],
@@ -77,25 +77,25 @@ static PROBE_QUEUE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 2",
+     LEFT JOIN perennial.perennial_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN perennial.perennial_sweep_marks m ON m.record_kind = 2",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "queue_pause_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
 static INSERT_QUEUE_PAUSE: TypedStatement = TypedStatement::new(
     "queue_pause_insert",
-    "INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
-     VALUES ($1, horsies.horsies_now(), $2) \
+    "INSERT INTO perennial.perennial_queue_pauses (command_id, paused_at, queue_id) \
+     VALUES ($1, perennial.perennial_now(), $2) \
      ON CONFLICT (queue_id) DO NOTHING \
      RETURNING paused_at",
     &[ParameterType::Uuid, ParameterType::Int2],
@@ -104,22 +104,22 @@ static INSERT_QUEUE_PAUSE: TypedStatement = TypedStatement::new(
 static READ_EXISTING_PAUSE_TIME: TypedStatement = TypedStatement::new(
     "queue_pause_read_existing_paused_at",
     "SELECT paused_at \
-     FROM horsies.horsies_queue_pauses \
+     FROM perennial.perennial_queue_pauses \
      WHERE queue_id = $1",
     &[ParameterType::Int2],
 );
 
 static DELETE_QUEUE_PAUSE: TypedStatement = TypedStatement::new(
     "queue_pause_delete",
-    "DELETE FROM horsies.horsies_queue_pauses \
+    "DELETE FROM perennial.perennial_queue_pauses \
      WHERE queue_id = $1 \
-     RETURNING horsies.horsies_now() AS resumed_at",
+     RETURNING perennial.perennial_now() AS resumed_at",
     &[ParameterType::Int2],
 );
 
 static INSERT_QUEUE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
     "queue_pause_insert_operator_command",
-    "INSERT INTO horsies.horsies_operator_commands ( \
+    "INSERT INTO perennial.perennial_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
          issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) \
@@ -138,14 +138,14 @@ static INSERT_QUEUE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
 
 static OWE_QUEUE_PAUSE_NOTICE: TypedStatement = TypedStatement::new(
     "queue_pause_owe_pause_notice",
-    "SELECT horsies.horsies_owe_notice($1, $2)",
+    "SELECT perennial.perennial_owe_notice($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 
 static OWE_QUEUE_RESUME_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
     "queue_pause_owe_resume_route_notices",
-    "SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id, 'queue_resumed') \
-     FROM horsies.horsies_claim_routes r \
+    "SELECT perennial.perennial_owe_notice('perennial_route_' || r.route_id, 'queue_resumed') \
+     FROM perennial.perennial_claim_routes r \
      WHERE r.queue_id = $1 \
      ORDER BY r.route_id",
     &[ParameterType::Int2],
@@ -157,8 +157,8 @@ static READ_QUEUE_PAUSE_STATE: TypedStatement = TypedStatement::new(
          q.queue_id, \
          qp.paused_at, \
          qp.command_id \
-     FROM horsies.horsies_queues q \
-     LEFT JOIN horsies.horsies_queue_pauses qp ON qp.queue_id = q.queue_id \
+     FROM perennial.perennial_queues q \
+     LEFT JOIN perennial.perennial_queue_pauses qp ON qp.queue_id = q.queue_id \
      WHERE q.name = $1",
     &[ParameterType::Text],
 );
@@ -170,8 +170,8 @@ static LIST_PAUSED_QUEUES: TypedStatement = TypedStatement::new(
          q.name AS queue_name, \
          qp.paused_at, \
          qp.command_id \
-     FROM horsies.horsies_queue_pauses qp \
-     JOIN horsies.horsies_queues q ON q.queue_id = qp.queue_id \
+     FROM perennial.perennial_queue_pauses qp \
+     JOIN perennial.perennial_queues q ON q.queue_id = qp.queue_id \
      ORDER BY q.name",
     &[],
 );
@@ -412,7 +412,7 @@ async fn commit_or_outcome_unknown(
 /// Pauses claiming on a registered queue (operator command kind `17`).
 ///
 /// Claim statements started after commit observe the pause row in
-/// `horsies_queue_pauses` and claim nothing from that queue. Waiting entries
+/// `perennial_queue_pauses` and claim nothing from that queue. Waiting entries
 /// keep their order and due times; claimed/begun attempts finish normally.
 pub(crate) async fn pause_queue(
     pool: &CorePool,
@@ -551,8 +551,8 @@ pub(crate) async fn pause_queue(
 
 /// Resumes claiming on a paused queue (operator command kind `18`).
 ///
-/// Deletes the queue's row in `horsies_queue_pauses`, records the operator
-/// command, and emits owed route notices (`horsies_route_<route_id>`) for
+/// Deletes the queue's row in `perennial_queue_pauses`, records the operator
+/// command, and emits owed route notices (`perennial_route_<route_id>`) for
 /// every registered claim route of the queue so idle workers claim waiting work.
 pub(crate) async fn resume_queue(
     pool: &CorePool,
@@ -711,7 +711,7 @@ pub(crate) async fn read_queue_pause_state(
 
 /// The pause state of queue `queue_id` from the columns of its pause row,
 /// which the read joins (`LEFT JOIN`): both absent with no row, both present
-/// with one (both are NOT NULL in `horsies_queue_pauses`). Pure.
+/// with one (both are NOT NULL in `perennial_queue_pauses`). Pure.
 ///
 /// Errors: [`RowDecodeError::Shape`] naming the queue for one column without
 /// the other: a row that the table cannot hold, never an active queue.
@@ -731,7 +731,7 @@ fn pause_state_of(
             statement: READ_QUEUE_PAUSE_STATE.name(),
             reason: format!(
                 "the pause of queue {queue_id} has only one of paused_at and command_id, which \
-                 horsies_queue_pauses holds together"
+                 perennial_queue_pauses holds together"
             ),
         }),
     }
@@ -741,8 +741,8 @@ static COUNT_QUEUE_ENTRIES: TypedStatement = TypedStatement::new(
     "queue_pauses_count_entries",
     "SELECT count(*) FILTER (WHERE q.state = 1) AS waiting, \
             count(*) FILTER (WHERE q.state IN (2, 3, 5)) AS claimed \
-     FROM horsies.horsies_attempt_queue q \
-     JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
+     FROM perennial.perennial_attempt_queue q \
+     JOIN perennial.perennial_claim_routes r ON r.route_id = q.route_id \
      WHERE r.queue_id = $1",
     &[ParameterType::Int2],
 );
@@ -870,7 +870,7 @@ mod tests {
         let pool = session_core_pool_for_test_url(test_pool.url(), 4);
         let mut client = crate::test_support::connect(test_pool.url()).await;
         let options_bytes = b"{}".to_vec();
-        let options_digest = digest_plain_bytes(b"horsies.task_options", &[&options_bytes]);
+        let options_digest = digest_plain_bytes(b"perennial.task_options", &[&options_bytes]);
         let reg = register_worker(
             &mut client,
             &RegistrationRequest {
@@ -938,7 +938,7 @@ mod tests {
         let beta_id = reg.queues["beta"];
         let alpha_route_id: i32 = client
             .query_one(
-                "SELECT route_id FROM horsies.horsies_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+                "SELECT route_id FROM perennial.perennial_claim_routes WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
                 &[&alpha_id],
             )
             .await
@@ -1041,7 +1041,7 @@ mod tests {
         let recorded_second: i64 = db
             .client
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_operator_commands WHERE command_id = $1",
+                "SELECT count(*) FROM perennial.perennial_operator_commands WHERE command_id = $1",
                 &[&second_pause_cmd],
             )
             .await
@@ -1051,7 +1051,7 @@ mod tests {
 
         // Clear notice outbox so we can assert resume route notice emission cleanly.
         db.client
-            .execute("DELETE FROM horsies.horsies_notice_outbox", &[])
+            .execute("DELETE FROM perennial.perennial_notice_outbox", &[])
             .await
             .unwrap();
 
@@ -1106,12 +1106,12 @@ mod tests {
             QueueResumeOutcome::AlreadyInTargetState { queue_id: alpha_id }
         );
 
-        // Verify horsies_operator_commands recorded kind 17 and kind 18 with answer = 1.
+        // Verify perennial_operator_commands recorded kind 17 and kind 18 with answer = 1.
         let cmd_rows = db
             .client
             .query(
                 "SELECT command_id, kind, subject_number, answer, operator_reason \
-                 FROM horsies.horsies_operator_commands \
+                 FROM perennial.perennial_operator_commands \
                  ORDER BY kind",
                 &[],
             )
@@ -1134,11 +1134,11 @@ mod tests {
         );
 
         // Verify owed route notice for alpha's claim route was emitted on resume.
-        let expected_channel = format!("horsies_route_{alpha_route_id}");
+        let expected_channel = format!("perennial_route_{alpha_route_id}");
         let route_notices: i64 = db
             .client
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1 AND payload = 'queue_resumed'",
+                "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1 AND payload = 'queue_resumed'",
                 &[&expected_channel],
             )
             .await
@@ -1307,7 +1307,7 @@ mod tests {
         let future_mark = Utc::now() + ChronoDuration::hours(2);
         db.client
             .execute(
-                "UPDATE horsies.horsies_sweep_marks SET deleted_below = $1 WHERE record_kind = 2",
+                "UPDATE perennial.perennial_sweep_marks SET deleted_below = $1 WHERE record_kind = 2",
                 &[&future_mark],
             )
             .await

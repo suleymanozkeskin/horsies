@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from typing import Final
 
-from horsies import PROCESS_LOSS_CODES, BuiltInCode, Err, Error, Ok, Retry
+from perennial import PROCESS_LOSS_CODES, BuiltInCode, Err, Error, Ok, Retry
 
 from .. import store, tuning
 from ..domain import StoreUnavailable

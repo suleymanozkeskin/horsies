@@ -39,7 +39,7 @@ use crate::host::{
     AppCode, ContextAnswer, ContextCall, ContextReply, DurableBody, DurableBodyFuture,
     DurableContextHandle, DurableSuspendToken, HostedCode,
 };
-use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
+use crate::refusal::{BoundedText, DefectCause, PerennialDefect};
 use crate::workflow_engine::durable::frontier::dry_replay::{
     dry_replay_hosted, DryReplayEnd, DryReplayInputs,
 };
@@ -117,7 +117,7 @@ pub(super) async fn journal(fx: &DurableFixture, run: Uuid) -> Vec<(i32, i16, i1
     fx.db
         .client()
         .query(
-            "SELECT step_seq, kind, state FROM horsies.horsies_workflow_run_steps \
+            "SELECT step_seq, kind, state FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
@@ -641,7 +641,7 @@ async fn a_suspend_token_with_no_suspend_armed_raises_the_defect() {
         .await;
     let defect = unwound
         .expect_err("the engine raises the defect")
-        .downcast::<HorsiesDefect>()
+        .downcast::<PerennialDefect>()
         .expect("the payload is the defect");
     assert_eq!(defect.cause, DefectCause::SuspendTokenWithoutSuspend);
 }
@@ -723,7 +723,7 @@ async fn a_raised_record_compute_quarantines_with_the_recorded_function_place() 
         .db
         .client()
         .query_one(
-            "SELECT quarantine_detail FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_detail FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -848,7 +848,9 @@ async fn an_oversized_carry_is_the_answer_of_new_segment_in_the_next_wake_up() {
     );
     fx.db
         .client()
-        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 16777216")
+        .batch_execute(
+            "UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 16777216",
+        )
         .await
         .expect("raise the limit");
     let second = run_hosted(&fx, &begin(&fx).await, &body).await;
@@ -1164,7 +1166,7 @@ async fn a_call_between_a_record_begin_and_its_finish_quarantines_the_run() {
     );
 }
 
-/// Installs a one-shot `BEFORE INSERT` trigger on `horsies_workflow_run_steps`
+/// Installs a one-shot `BEFORE INSERT` trigger on `perennial_workflow_run_steps`
 /// that raises `SQLSTATE 40001` (serialization failure) on the first insert
 /// only, using a non-transactional sequence so the rollback still consumes the
 /// first shot.
@@ -1172,19 +1174,19 @@ async fn arm_one_shot_step_serialization_failure(fx: &DurableFixture) {
     fx.db
         .client()
         .batch_execute(
-            "CREATE SEQUENCE horsies.test_seal_40001_once;
-             CREATE OR REPLACE FUNCTION horsies.test_fail_first_step_40001()
+            "CREATE SEQUENCE perennial.test_seal_40001_once;
+             CREATE OR REPLACE FUNCTION perennial.test_fail_first_step_40001()
              RETURNS trigger LANGUAGE plpgsql AS $$
              BEGIN
-                 IF nextval('horsies.test_seal_40001_once') = 1 THEN
+                 IF nextval('perennial.test_seal_40001_once') = 1 THEN
                      RAISE EXCEPTION 'simulated serialization failure' USING ERRCODE = '40001';
                  END IF;
                  RETURN NEW;
              END;
              $$;
              CREATE TRIGGER test_fail_first_step_40001
-             BEFORE INSERT ON horsies.horsies_workflow_run_steps
-             FOR EACH ROW EXECUTE FUNCTION horsies.test_fail_first_step_40001();",
+             BEFORE INSERT ON perennial.perennial_workflow_run_steps
+             FOR EACH ROW EXECUTE FUNCTION perennial.test_fail_first_step_40001();",
         )
         .await
         .expect("install one-shot 40001 trigger");
@@ -1488,7 +1490,7 @@ async fn after_the_release_delay(fx: &DurableFixture) {
     fx.db
         .client()
         .execute(
-            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '61 seconds')",
             &[],
         )
         .await
@@ -1501,7 +1503,7 @@ async fn store_input_with_the_header_of_a_codec(fx: &DurableFixture, run: Uuid) 
         .db
         .client()
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET input = set_byte(input, 0, $2) WHERE id = $1",
+            "UPDATE perennial.perennial_workflow_runs SET input = set_byte(input, 0, $2) WHERE id = $1",
             &[&run, &i32::from(CODEC_HEADER_CUSTOM)],
         )
         .await

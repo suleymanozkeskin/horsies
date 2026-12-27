@@ -1,7 +1,7 @@
 //! The rerun of a workflow run in a caller's transaction.
 //!
 //! The call reads its source before the caller's statements, on the client's
-//! own horsies connection, with no lock (an ended run never changes), checks
+//! own Perennial connection, with no lock (an ended run never changes), checks
 //! it as the app form does, decodes its input and prepares the new run's root
 //! start (its input encoded for the new run's tree, the source's version,
 //! class and limit key, due now, the version's run deadline)
@@ -60,7 +60,7 @@ use crate::workflow_engine::start_statement::{
 /// caller commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerWorkflowRerunOutcome {
-    /// Unkeyed, on the horsies database: the new run, written inline in the
+    /// Unkeyed, on the Perennial database: the new run, written inline in the
     /// caller's transaction. `notice_routes`: the route notices that the
     /// commit makes due.
     Written {
@@ -71,7 +71,7 @@ pub enum CallerWorkflowRerunOutcome {
         call: DeferredCallRecord,
         notice_routes: Vec<i32>,
     },
-    /// Keyed, on the horsies database: held as caller command kind 8; the
+    /// Keyed, on the Perennial database: held as caller command kind 8; the
     /// relay applies it after the commit and `call_answer` reads its answer.
     Held {
         call: DeferredCallRecord,
@@ -94,29 +94,29 @@ pub enum CallerRerunWriteError {
 
 /// Reads and checks the source and prepares the new run's root start, before
 /// the caller's statements; writes the route priority pair of an unkeyed
-/// rerun on the horsies database. Both steps run on the client's own pool.
+/// rerun on the Perennial database. Both steps run on the client's own pool.
 ///
 /// Errors: an invalid command, a refusal (`Refused`), an input that cannot be
 /// decoded now, an invalid start, a failed statement. Nothing of the caller's
 /// transaction is touched.
 pub(crate) async fn prepare_workflow_rerun_in_caller(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     request: &WorkflowRerunRequest,
     database: &CallerDatabase,
 ) -> Result<(WorkflowRerunCommand, RunDefinition), WorkflowRerunError> {
     validate_rerun(request)?;
-    let source = read_rerun_source(horsies_pool, log, request.source).await?;
+    let source = read_rerun_source(perennial_pool, log, request.source).await?;
     let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
-    let plain_input = source_plain_input(horsies_pool, log, codec, &source).await?;
+    let plain_input = source_plain_input(perennial_pool, log, codec, &source).await?;
     let command = rerun_command(request, &source, &plain_input, codec)?;
     match (database, &request.key) {
-        (CallerDatabase::Horsies, RerunKey::Unkeyed) => {
-            ensure_start_route_pairs(horsies_pool, log, std::slice::from_ref(&command.start))
+        (CallerDatabase::Engine, RerunKey::Unkeyed) => {
+            ensure_start_route_pairs(perennial_pool, log, std::slice::from_ref(&command.start))
                 .await?;
         }
-        (CallerDatabase::Horsies, RerunKey::Keyed(_)) | (CallerDatabase::App(_), _) => {}
+        (CallerDatabase::Engine, RerunKey::Keyed(_)) | (CallerDatabase::App(_), _) => {}
     }
     Ok((command, source.definition()))
 }
@@ -138,7 +138,7 @@ pub(super) fn rerun_command(
 }
 
 /// Writes the rerun `command` in the caller's open transaction `run`: inline
-/// when unkeyed on the horsies database, held (kind 8) when keyed there, an
+/// when unkeyed on the Perennial database, held (kind 8) when keyed there, an
 /// outbox row on a separate app database. `app_database` names the call for
 /// `call_answer`. The outcome comes with what the caller's transaction owes
 /// at its commit: the doorbell of an inline run, the relay notice of a held
@@ -156,10 +156,10 @@ pub(crate) async fn write_workflow_rerun_in_caller<T: CallerTransaction>(
     origin: HeldCallOrigin,
 ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, CallerRerunWriteError> {
     match (database, key) {
-        (CallerDatabase::Horsies, RerunKey::Unkeyed) => {
+        (CallerDatabase::Engine, RerunKey::Unkeyed) => {
             Ok(write_inline_rerun(run, app_database, command, definition, origin).await?)
         }
-        (CallerDatabase::Horsies, RerunKey::Keyed(_)) => {
+        (CallerDatabase::Engine, RerunKey::Keyed(_)) => {
             Ok(hold_rerun(run, app_database, command, definition, origin).await?)
         }
         (CallerDatabase::App(outbox), RerunKey::Unkeyed | RerunKey::Keyed(_)) => {

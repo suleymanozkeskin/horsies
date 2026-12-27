@@ -2,8 +2,8 @@
 //! the mode that task info reports.
 //!
 //! Python reference: `Execution` and `TaskInfo.execution`
-//! (`clients/python/horsies/core/models/tasks.py`), and `stored_execution`
-//! (`clients/python/horsies/core/codec/task_options.py`).
+//! (`clients/python/perennial/core/models/tasks.py`), and `stored_execution`
+//! (`clients/python/perennial/core/codec/task_options.py`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -38,8 +38,8 @@ pub const MAX_CANCEL_GRACE_MICROS: i64 = i64::MAX;
     Ord,
     Serialize,
     Deserialize,
-    horsies_core_derive::ManifestSchema,
-    horsies_core_derive::EventSchema,
+    perennial_core_derive::ManifestSchema,
+    perennial_core_derive::EventSchema,
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionMode {

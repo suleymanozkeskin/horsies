@@ -1,4 +1,4 @@
-//! `WebHandler`: PyO3 bridge to `horsies_core::web::WebHandler`.
+//! `WebHandler`: PyO3 bridge to `perennial_core::web::WebHandler`.
 //!
 //! The Python ASGI adapter checks `route_access` (pure), runs the user's
 //! access policy for those verdicts only, and passes the request + `AccessGrant`
@@ -16,8 +16,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use horsies_core::catalog::InvalidCallCode;
-use horsies_core::web::{
+use perennial_core::catalog::InvalidCallCode;
+use perennial_core::web::{
     AccessGrant as CoreGrant, AccessNeed, Bytes, Method, RequestParts, ResponseParts,
     RouteAccess as CoreRouteAccess, TraceLink, TraceLinkRefusal, TraceLinkTemplate, Verdict,
     WebHandler as CoreWebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES,
@@ -33,7 +33,7 @@ use crate::errors::refusal_error;
 use crate::process_core::core_for_call;
 
 /// The access verdict set a request needs (`PUBLIC`, `VIEW`, `VIEW_REPORT_ACT`, `VIEW_AND_ACT`).
-#[pyclass(module = "horsies._core", frozen, get_all)]
+#[pyclass(module = "perennial._core", frozen, get_all)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteAccess {
     pub need: String,
@@ -78,7 +78,7 @@ fn parse_method(method: &str) -> PyResult<Method> {
 }
 
 /// The verdicts the host's run of the user's policy produced for one request.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 #[derive(Clone, Copy, Debug)]
 pub struct AccessGrant {
     grant: CoreGrant,
@@ -108,7 +108,7 @@ impl AccessGrant {
 }
 
 /// One HTTP request passed from the ASGI adapter to `WebHandler.handle_async`.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 #[derive(Clone, Debug)]
 pub struct WebRequest {
     parts: RequestParts,
@@ -147,7 +147,7 @@ impl WebRequest {
 }
 
 /// One HTTP response returned from `WebHandler.handle_async`.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 #[derive(Clone, Debug)]
 pub struct WebResponse {
     status: u16,
@@ -221,7 +221,7 @@ pub fn parse_trace_link(text: &str) -> PyResult<String> {
 }
 
 /// Framework-neutral web UI handler backed by one `CoreClient`.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct WebHandler {
     inner: Arc<CoreWebHandler>,
 }

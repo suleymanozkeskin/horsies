@@ -31,7 +31,7 @@ async fn runtime_with_feed(database: &TestDatabase) -> TestRuntime {
     database
         .client()
         .batch_execute(
-            "INSERT INTO horsies.horsies_feed_counter (next_position, dropped_below) \
+            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) \
              VALUES (1, 1) ON CONFLICT ((true)) DO NOTHING",
         )
         .await
@@ -50,7 +50,7 @@ async fn runtime_with_feed(database: &TestDatabase) -> TestRuntime {
 async fn pending_groups(database: &TestDatabase) -> i64 {
     database
         .client()
-        .query_one("SELECT count(*) FROM horsies.horsies_feed_pending", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_feed_pending", &[])
         .await
         .expect("count the pending groups")
         .get(0)

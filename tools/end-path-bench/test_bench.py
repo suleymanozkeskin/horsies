@@ -78,7 +78,7 @@ class DeadlineReadingTests(unittest.TestCase):
             (cell_dir / "worker.log").write_text(json.dumps({
                 "ts": stamp,
                 "level": "INFO",
-                "logger": "horsies_core::worker::executor::slots::shared_slot",
+                "logger": "perennial_core::worker::executor::slots::shared_slot",
                 "message": "a task reached its timeout_micros",
                 "task_run_id": RUN_UUID,
             }) + "\n")
@@ -113,10 +113,10 @@ class DeadlineReadingTests(unittest.TestCase):
         })
         sql, database = calls[0]
         self.assertEqual(database, bench.CELL_DB)
-        self.assertIn("horsies.horsies_task_runs", sql)
-        self.assertIn("horsies.horsies_task_run_ends", sql)
-        self.assertIn("horsies.horsies_error_codes", sql)
-        self.assertNotIn("horsies_task_history", sql)
+        self.assertIn("perennial.perennial_task_runs", sql)
+        self.assertIn("perennial.perennial_task_run_ends", sql)
+        self.assertIn("perennial.perennial_error_codes", sql)
+        self.assertNotIn("perennial_task_history", sql)
         self.assertIn(f"'{RUN_UUID}'", sql)
 
     def test_matrix_and_commands_cover_all_three_clients(self) -> None:

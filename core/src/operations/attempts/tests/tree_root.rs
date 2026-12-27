@@ -91,7 +91,7 @@ fn root_reads(capture: &LogCapture) -> usize {
     capture
         .events()
         .iter()
-        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.target == "perennial.sql")
         .filter_map(|event| event.field("statement").map(str::to_owned))
         .filter(|name| name == TASK_RUN_TREE_FACTS_STATEMENT || name == WORKFLOW_RUN_ROOT_STATEMENT)
         .count()

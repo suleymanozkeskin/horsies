@@ -11,7 +11,7 @@ import {
   Retention,
   Retry,
   type TaskResult,
-} from "horsies";
+} from "perennial-engine";
 
 import { inventoryClient, paymentClient, shippingClient } from "./clients";
 import type { RefundRecord, ShipmentRecord, StockReservation } from "./domain";

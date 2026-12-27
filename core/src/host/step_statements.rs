@@ -445,7 +445,7 @@ mod tests {
         for (sql, word) in [
             ("COMMIT", Some("COMMIT")),
             ("  rollback to savepoint x", Some("ROLLBACK")),
-            ("release savepoint horsies_db_step_body", Some("RELEASE")),
+            ("release savepoint perennial_db_step_body", Some("RELEASE")),
             ("Begin", Some("BEGIN")),
             ("start transaction", Some("START")),
             ("/* paid */ COMMIT", Some("COMMIT")),

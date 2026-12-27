@@ -1,5 +1,5 @@
 //! The builds of the outbox calls of a caller transaction on a separate app
-//! database: pure, with no horsies database read. The call checks only what it
+//! database: pure, with no Perennial database read. The call checks only what it
 //! can know alone (the app's definitions, sizes, times and the batch bound)
 //! and writes a row that holds names, the encoded input and the pre-assigned
 //! run id. The relay resolves the names when it applies the row.
@@ -76,7 +76,7 @@ use crate::workflow_engine::start::{
 
 fn to_i16(value: i64) -> i16 {
     i16::try_from(value).unwrap_or_else(|_| {
-        crate::refusal::HorsiesDefect {
+        crate::refusal::PerennialDefect {
             subject: crate::refusal::DefectSubject::Component(
                 crate::refusal::CoreComponent::Dispatch,
             ),

@@ -1,8 +1,8 @@
 // The runner of generated cases on the TypeScript test runtime: selection, case run, observation files and one Python
 // checker call per batch. The Python runner's options come from the environment because `bun test` gives the test
-// process no custom options: HORSIES_GEN_SEED (one seed or a comma list), HORSIES_GEN_CASE (a case text file),
-// HORSIES_GEN_SET (landing, nightly or gate), HORSIES_GEN_SHARD (INDEX/COUNT), HORSIES_GEN_DATE (YYYY-MM-DD) and
-// HORSIES_GEN_OUT (the folder for plan, observations, manifest and verdicts). HORSIES_GEN_PYTHON_COMMIT optionally
+// process no custom options: PERENNIAL_GEN_SEED (one seed or a comma list), PERENNIAL_GEN_CASE (a case text file),
+// PERENNIAL_GEN_SET (landing, nightly or gate), PERENNIAL_GEN_SHARD (INDEX/COUNT), PERENNIAL_GEN_DATE (YYYY-MM-DD) and
+// PERENNIAL_GEN_OUT (the folder for plan, observations, manifest and verdicts). PERENNIAL_GEN_PYTHON_COMMIT optionally
 // names a Python generated worktree commit to read instead of the working tree files.
 
 import { spawnSync } from "node:child_process";
@@ -131,13 +131,13 @@ function parseSeeds(text: string | undefined): number[] {
     const trimmed = part.trim();
 
     if (!/^[0-9]+$/.test(trimmed)) {
-      throw new Error(`HORSIES_GEN_SEED has a part that is not a seed: ${JSON.stringify(part)}`);
+      throw new Error(`PERENNIAL_GEN_SEED has a part that is not a seed: ${JSON.stringify(part)}`);
     }
 
     const value = Number(trimmed);
 
     if (!Number.isSafeInteger(value)) {
-      throw new Error(`HORSIES_GEN_SEED is not a safe whole number: ${JSON.stringify(trimmed)}`);
+      throw new Error(`PERENNIAL_GEN_SEED is not a safe whole number: ${JSON.stringify(trimmed)}`);
     }
 
     return value;
@@ -161,7 +161,7 @@ function positiveWhole(env: NodeJS.ProcessEnv, name: string, fallback: number): 
 function absolutePath(value: string, cwd: string, name: string): string {
   const resolved = path.isAbsolute(value) ? value : path.resolve(cwd, value);
 
-  if (name === "HORSIES_GEN_PYTHON" && !path.isAbsolute(value)) {
+  if (name === "PERENNIAL_GEN_PYTHON" && !path.isAbsolute(value)) {
     throw new Error(`${name} must be an absolute path: ${JSON.stringify(value)}`);
   }
 
@@ -173,15 +173,15 @@ export function optionsFromEnvironment(
   cwd: string,
   generatedDir: string,
 ): RunnerOptions {
-  const seedText = optionalEnv(env, "HORSIES_GEN_SEED");
-  const caseText = optionalEnv(env, "HORSIES_GEN_CASE");
-  const setName = optionalEnv(env, "HORSIES_GEN_SET") ?? null;
+  const seedText = optionalEnv(env, "PERENNIAL_GEN_SEED");
+  const caseText = optionalEnv(env, "PERENNIAL_GEN_CASE");
+  const setName = optionalEnv(env, "PERENNIAL_GEN_SET") ?? null;
 
   if (setName !== null && !SET_NAMES.includes(setName)) {
-    throw new Error(`HORSIES_GEN_SET must be one of ${SET_NAMES.join(", ")}: ${JSON.stringify(setName)}`);
+    throw new Error(`PERENNIAL_GEN_SET must be one of ${SET_NAMES.join(", ")}: ${JSON.stringify(setName)}`);
   }
 
-  const outText = optionalEnv(env, "HORSIES_GEN_OUT");
+  const outText = optionalEnv(env, "PERENNIAL_GEN_OUT");
 
   const outDir =
     outText === undefined
@@ -189,28 +189,28 @@ export function optionsFromEnvironment(
       : path.resolve(cwd, outText);
 
   const pythonRoot = absolutePath(
-    optionalEnv(env, "HORSIES_GEN_PYTHON_ROOT") ?? DEFAULT_PYTHON_ROOT,
+    optionalEnv(env, "PERENNIAL_GEN_PYTHON_ROOT") ?? DEFAULT_PYTHON_ROOT,
     cwd,
-    "HORSIES_GEN_PYTHON_ROOT",
+    "PERENNIAL_GEN_PYTHON_ROOT",
   );
 
-  const python = absolutePath(optionalEnv(env, "HORSIES_GEN_PYTHON") ?? DEFAULT_PYTHON, cwd, "HORSIES_GEN_PYTHON");
-  const commitText = env["HORSIES_GEN_PYTHON_COMMIT"];
+  const python = absolutePath(optionalEnv(env, "PERENNIAL_GEN_PYTHON") ?? DEFAULT_PYTHON, cwd, "PERENNIAL_GEN_PYTHON");
+  const commitText = env["PERENNIAL_GEN_PYTHON_COMMIT"];
   const pythonCommit = commitText === undefined || commitText === "" || commitText === "working-tree" ? null : commitText;
 
   return {
     seeds: parseSeeds(seedText),
     caseFiles: caseText === undefined ? [] : [path.resolve(cwd, caseText)],
     setName,
-    shard: optionalEnv(env, "HORSIES_GEN_SHARD") ?? "0/1",
-    date: optionalEnv(env, "HORSIES_GEN_DATE") ?? null,
+    shard: optionalEnv(env, "PERENNIAL_GEN_SHARD") ?? "0/1",
+    date: optionalEnv(env, "PERENNIAL_GEN_DATE") ?? null,
     outDir,
     pythonRoot,
     python,
     pythonCommit,
     helperTimeoutMs: positiveWhole(
       env,
-      "HORSIES_GEN_HELPER_TIMEOUT_MS",
+      "PERENNIAL_GEN_HELPER_TIMEOUT_MS",
       Math.min(MAX_TIMER_MS, CASE_REAL_TIME_BOUND_MS),
     ),
   };
@@ -239,8 +239,8 @@ function runPythonHelper(options: RunnerOptions, args: readonly string[]): void 
       ...process.env,
       PYTHONPATH: pythonPath,
       PYTHONDONTWRITEBYTECODE: "1",
-      HORSIES_GEN_PYTHON_COMMIT: options.pythonCommit ?? "",
-      HORSIES_GEN_GIT_ROOT: gitRoot,
+      PERENNIAL_GEN_PYTHON_COMMIT: options.pythonCommit ?? "",
+      PERENNIAL_GEN_GIT_ROOT: gitRoot,
     },
     timeout: options.helperTimeoutMs,
   });

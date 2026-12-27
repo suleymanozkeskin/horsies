@@ -1,6 +1,6 @@
 // `app.step` of a signal wait node of a graph: it is read with the signal that it waits for. A signal wait can be the output
 // of a graph, and a later node can read the outcome of a signal wait, a sleep and a join.
-// Needs Postgres (HORSIES_TEST_DATABASE_URL) and the addon (HORSIES_NATIVE_ADDON_PATH).
+// Needs Postgres (PERENNIAL_TEST_DATABASE_URL) and the addon (PERENNIAL_NATIVE_ADDON_PATH).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -18,8 +18,8 @@ import {
   h,
   implement,
   ok,
-} from "horsies";
-import type { NodeOutcome } from "horsies/sets";
+} from "perennial-engine";
+import type { NodeOutcome } from "perennial-engine/sets";
 
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";

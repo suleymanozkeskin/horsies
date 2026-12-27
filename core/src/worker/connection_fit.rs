@@ -23,7 +23,7 @@
 //! The relay connections of each separate app database are counted per app
 //! database (`app_database_relays`) and compared per server (`servers`):
 //! with the worker's own connections when the app database is on the server
-//! of the horsies database, and with the other app databases on its server.
+//! of the Perennial database, and with the other app databases on its server.
 //!
 //! The sum is compared against the usable slots on the PostgreSQL server:
 //! `max_connections - superuser_reserved_connections - reserved_connections`
@@ -52,7 +52,7 @@ use crate::core::config::worker_profile::{
 #[cfg(test)]
 use crate::core::config::AppConfig;
 use crate::core::config::PostgresConfig;
-use crate::core::error::{HorsiesError, HorsiesErrorCode};
+use crate::core::error::{EngineErrorCode, PerennialError};
 use crate::core::task::ExecutionMode;
 use crate::db::{CheckoutClass, CorePool, TypedStatement};
 
@@ -61,7 +61,7 @@ use crate::db::{CheckoutClass, CorePool, TypedStatement};
 pub const LISTENER_CONNECTIONS_PER_WORKER: u32 = 1;
 
 /// Dedicated connection over which the worker beat writer thread updates
-/// `horsies_workers` (`beat_count`, `alive_at`). A worker with a separate
+/// `perennial_workers` (`beat_count`, `alive_at`). A worker with a separate
 /// session database has one more ([`beat_connections`]).
 pub const WORKER_BEAT_CONNECTIONS_PER_WORKER: u32 = 1;
 
@@ -506,7 +506,7 @@ pub fn compare_connections_for_workload(
     }
 }
 
-/// The connections of the worker beat writer: one on the horsies database, and
+/// The connections of the worker beat writer: one on the Perennial database, and
 /// one more on a separate session database, which each beat checks too. Pure.
 fn beat_connections(session_pool: SessionPoolTerm) -> u32 {
     match session_pool {
@@ -599,13 +599,13 @@ fn exceeds_server_error(
     name: &str,
     need: &WorkerConnectionNeed,
     limit: ServerConnectionLimit,
-) -> HorsiesError {
-    HorsiesError::new(format!(
+) -> PerennialError {
+    PerennialError::new(format!(
         "{}: {}",
         profile_path(name),
         exceeds_server_text(need, limit)
     ))
-    .with_code(HorsiesErrorCode::CheckWorkerConnections)
+    .with_code(EngineErrorCode::CheckWorkerConnections)
     .with_note(need.formula())
     .with_note(need.relay_places_note())
     .with_help(CONNECTIONS_HELP)
@@ -617,7 +617,7 @@ pub fn worker_connection_errors(
     profiles: &BTreeMap<String, WorkerProfile>,
     broker: &PostgresConfig,
     limit: ServerConnectionLimit,
-) -> Vec<HorsiesError> {
+) -> Vec<PerennialError> {
     profiles
         .iter()
         .filter_map(

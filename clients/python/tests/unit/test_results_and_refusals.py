@@ -9,9 +9,9 @@ from typing import cast
 
 import pytest
 
-import horsies
-from horsies._catalog import wire_ops as wo
-from horsies import (
+import perennial
+from perennial._catalog import wire_ops as wo
+from perennial import (
     ApplyRefused,
     AttemptLostClaim,
     BatchItemKeyConflict,
@@ -33,7 +33,7 @@ from horsies import (
     FeedReaderNotRegistered,
     FireTimeTakenByAnotherRun,
     GraphNotBuiltYet,
-    HorsiesDefect,
+    PerennialDefect,
     IdRangeClosed,
     InvalidCall,
     KeyRunEndedInsideWindow,
@@ -96,10 +96,10 @@ from horsies import (
     WorkerNotFound,
     WorkflowRunId,
 )
-from horsies._catalog import catalog as cat
-from horsies.core.events_conv import convert_state_change_cause, decode_origin_dict
+from perennial._catalog import catalog as cat
+from perennial.core.events_conv import convert_state_change_cause, decode_origin_dict
 # SAFETY: the test pins the private set `_NO_PAYLOAD_CLASSES` of payload-free refusal classes against the catalog
-from horsies.core.refusals import _NO_PAYLOAD_CLASSES, KeyConflictWire, ScheduleNameTakenWire, decode_refusal  # pyright: ignore[reportPrivateUsage]
+from perennial.core.refusals import _NO_PAYLOAD_CLASSES, KeyConflictWire, ScheduleNameTakenWire, decode_refusal  # pyright: ignore[reportPrivateUsage]
 
 _UID = uuid.UUID('0195b77c-8a7a-7d00-9f1a-000000000123')
 _TS_US = 1_780_000_000_000_000
@@ -124,9 +124,9 @@ def test_ok_and_err_value_equality_pattern_match_and_repr() -> None:
             assert e == 'boom'
 
 
-def test_horsies_defect_preserves_subject_and_cause() -> None:
-    """`HorsiesDefect` is a `BaseException` subclass carrying `subject` and `cause`."""
-    defect = HorsiesDefect('wire', 'corrupt frame')
+def test_perennial_defect_preserves_subject_and_cause() -> None:
+    """`PerennialDefect` is a `BaseException` subclass carrying `subject` and `cause`."""
+    defect = PerennialDefect('wire', 'corrupt frame')
     assert isinstance(defect, BaseException)
     assert defect.subject == 'wire'
     assert defect.cause == 'corrupt frame'
@@ -205,7 +205,7 @@ def test_a_reused_command_id_is_a_defect_because_the_client_makes_each_id() -> N
         'subject': {'call': 'CANCEL_RUN', 'target': None},
         'detail': 'another command',
     }
-    with pytest.raises(HorsiesDefect, match='was used for another command'):
+    with pytest.raises(PerennialDefect, match='was used for another command'):
         decode_refusal(json.dumps(rec).encode('utf-8'))
 
 
@@ -338,7 +338,7 @@ def test_a_reused_command_id_is_a_defect_because_the_client_makes_each_id() -> N
             id='QuarantineNotCurrent_current',
         ),
         pytest.param(
-            {'class': 'FeedGap', 'code': 'FEED_GAP', 'retry': 'NEVER', 'subject': {'call': 'READ_FEED', 'target': None}, 'detail': 'gap', 'lowest_position': {'text': horsies.FeedPosition('EVENT', 1, 5).to_text()}},
+            {'class': 'FeedGap', 'code': 'FEED_GAP', 'retry': 'NEVER', 'subject': {'call': 'READ_FEED', 'target': None}, 'detail': 'gap', 'lowest_position': {'text': perennial.FeedPosition('EVENT', 1, 5).to_text()}},
             FeedGap,
             id='FeedGap',
         ),
@@ -396,9 +396,9 @@ def test_quarantine_not_current_current_carries_the_run_id_of_the_subject() -> N
         ),
     ],
 )
-def test_decode_refusal_corrupt_wire_raises_horsies_defect(bad_meta: bytes) -> None:
-    """Malformed refusal JSON or unknown refusal class raises `HorsiesDefect`."""
-    with pytest.raises(HorsiesDefect):
+def test_decode_refusal_corrupt_wire_raises_perennial_defect(bad_meta: bytes) -> None:
+    """Malformed refusal JSON or unknown refusal class raises `PerennialDefect`."""
+    with pytest.raises(PerennialDefect):
         decode_refusal(bad_meta)
 
 
@@ -411,7 +411,7 @@ def test_decode_refusal_corrupt_wire_raises_horsies_defect(bad_meta: bytes) -> N
         pytest.param(WorkerId, WorkerId(42), id='worker_id'),
         pytest.param(ChildProcessIncidentId, ChildProcessIncidentId(42), id='child_process_incident_id'),
         # SAFETY: `parse` answers `Ok` for the text that the core just formatted, so `.value` exists; the extension stub types `_core` loosely
-        pytest.param(FeedPosition, FeedPosition.parse(horsies._core.format_feed_position('EVENT', 1, 9)).value, id='feed_position'),  # type: ignore[union-attr]
+        pytest.param(FeedPosition, FeedPosition.parse(perennial._core.format_feed_position('EVENT', 1, 9)).value, id='feed_position'),  # type: ignore[union-attr]
     ],
 )
 def test_typed_ids_and_tokens_round_trip(
@@ -458,23 +458,23 @@ def test_a_run_list_with_no_set_asks_for_every_member() -> None:
     open_tasks = _wire_filter_of(RunFilter.open_task_runs())
     open_workflows = _wire_filter_of(RunFilter.open_workflow_runs())
     ended_tasks = _wire_filter_of(RunFilter.ended_task_runs())
-    ended_workflows = _wire_filter_of(RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED))
+    ended_workflows = _wire_filter_of(RunFilter.ended_workflow_runs(children=perennial.ChildRuns.INCLUDED))
     quarantined = _wire_filter_of(RunFilter.quarantined_workflow_runs())
     assert isinstance(open_tasks, wo.ListRunsReqFilterOpenTaskRuns)
     assert set(open_tasks.states) == {code.value for code in TaskRunStateCode} - {'ENDED'}
     assert isinstance(open_workflows, wo.ListRunsReqFilterOpenWorkflowRuns)
     assert set(open_workflows.states) == {'ACTIVE', 'PAUSED', 'ENDING'}
     assert isinstance(ended_tasks, wo.ListRunsReqFilterEndedTaskRuns)
-    assert set(ended_tasks.ends) == {end.value for end in horsies.RunEndKind}
+    assert set(ended_tasks.ends) == {end.value for end in perennial.RunEndKind}
     assert isinstance(ended_workflows, wo.ListRunsReqFilterEndedWorkflowRuns)
-    assert (set(ended_workflows.ends), ended_workflows.children) == ({end.value for end in horsies.RunEndKind}, 'INCLUDED')
+    assert (set(ended_workflows.ends), ended_workflows.children) == ({end.value for end in perennial.RunEndKind}, 'INCLUDED')
     assert isinstance(quarantined, wo.ListRunsReqFilterQuarantinedWorkflowRuns)
     assert set(quarantined.reasons) == {reason.value for reason in QuarantineReason}
 
 
 def test_a_run_list_keeps_its_narrowings() -> None:
     now = datetime(2026, 6, 1, tzinfo=timezone.utc)
-    wire = _wire_filter_of(RunFilter.ended_task_runs(task='pay', ends=horsies.NOT_COMPLETED_ENDS, before=now))
+    wire = _wire_filter_of(RunFilter.ended_task_runs(task='pay', ends=perennial.NOT_COMPLETED_ENDS, before=now))
     assert isinstance(wire, wo.ListRunsReqFilterEndedTaskRuns)
     assert wire.target == wo.ListRunsReqFilterOpenTaskRunsTargetTask(name='pay')
     assert (set(wire.ends), wire.before) == ({'FAILED', 'CANCELLED', 'DEADLINE_PASSED'}, now)
@@ -508,14 +508,14 @@ def test_events_conv_convert_every_state_change_cause(member: cat.StateChangeCau
 def test_events_conv_decode_feed_event_json_string() -> None:
     """`decode_feed_event_raw` parses JSON strings delivered by Rust `on_notice` callbacks."""
     import json
-    from horsies.core.events_conv import decode_feed_event_raw
-    from horsies._runs import TaskRunSentEvent
+    from perennial.core.events_conv import decode_feed_event_raw
+    from perennial._runs import TaskRunSentEvent
 
     payload = json.dumps(['FeedNotice', ['TaskRun', ['Sent', str(_UID), 'pay', ['SentByCaller']]]])
     decoded = decode_feed_event_raw(payload)
     assert isinstance(decoded, TaskRunSentEvent)
     assert decoded.task_name == 'pay'
-    with pytest.raises(HorsiesDefect):
+    with pytest.raises(PerennialDefect):
         decode_feed_event_raw('{not-valid-json')
 
 
@@ -544,20 +544,20 @@ def test_decode_refusal_schema_versions_target(oldest_served_wire: int | None, e
 
 
 def test_required_dedup_digest_gives_the_digest_and_refuses_a_missing_one_as_a_defect() -> None:
-    """A signal that awaits a reply carries its dedup digest; a missing digest is a `HorsiesDefect`, not a made-up id."""
-    from horsies._runs import SignalAwaitingReply, SignalDelivery
-    from horsies.core.wire_reads import required_dedup_digest
+    """A signal that awaits a reply carries its dedup digest; a missing digest is a `PerennialDefect`, not a made-up id."""
+    from perennial._runs import SignalAwaitingReply, SignalDelivery
+    from perennial.core.wire_reads import required_dedup_digest
 
     digest = uuid.uuid4()
     with_digest = SignalAwaitingReply[int](WorkflowRunId(_UID), SignalDelivery.DELIVERED, None, 7, int, 1, digest)
     without_digest = SignalAwaitingReply[int](WorkflowRunId(_UID), SignalDelivery.DELIVERED, None, 7, int, 1, None)
     assert required_dedup_digest(with_digest, 'test') == digest
-    with pytest.raises(HorsiesDefect, match='no dedup digest'):
+    with pytest.raises(PerennialDefect, match='no dedup digest'):
         required_dedup_digest(without_digest, 'test')
 
 
 def test_the_maybe_outcomes_of_commands_and_schedules_carry_the_lost_reply_that_reads_the_state() -> None:
-    assert horsies.LostReplyReadsTheState is not None
-    assert horsies.MaybeApplied.__annotations__['reason'] == 'LostReplyReadsTheState'
-    assert horsies.MaybeScheduleCreated.__annotations__['reason'] == 'LostReplyReadsTheState'
-    assert horsies.MaybeFired.__annotations__['reason'] == 'LostReplyReadsTheState'
+    assert perennial.LostReplyReadsTheState is not None
+    assert perennial.MaybeApplied.__annotations__['reason'] == 'LostReplyReadsTheState'
+    assert perennial.MaybeScheduleCreated.__annotations__['reason'] == 'LostReplyReadsTheState'
+    assert perennial.MaybeFired.__annotations__['reason'] == 'LostReplyReadsTheState'

@@ -72,7 +72,7 @@ def lost_attempts_of(works: JsonObject) -> dict[str, dict[int, str]]:
             continue  # the attempts of this task run could not be read: `read_defects` has the defect
         assert isinstance(attempts, list)
         lost = {
-            int(a['n']): str(a['code']) for a in attempts if a['end'] == 'ended_by_horsies' and a['code'] in LOSS_CODE_TEXTS
+            int(a['n']): str(a['code']) for a in attempts if a['end'] == 'ended_by_engine' and a['code'] in LOSS_CODE_TEXTS
         }
         if lost:
             found[path] = lost
@@ -99,7 +99,7 @@ def _attempt_matches(behaviour: Behaviour, attempt: JsonObject) -> bool:
         case ScriptDeclaredError(code=code):
             return attempt.get('end') == 'failed' and attempt.get('error_code') == code
         case ScriptRaises():
-            return attempt.get('end') == 'ended_by_horsies' and attempt.get('code') == 'UNHANDLED_EXCEPTION'
+            return attempt.get('end') == 'ended_by_engine' and attempt.get('code') == 'UNHANDLED_EXCEPTION'
 
 
 def _extra_start_allocation(script: tuple[Behaviour, ...], attempts: list[JsonObject], total: int) -> dict[int, int]:

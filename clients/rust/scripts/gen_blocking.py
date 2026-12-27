@@ -1,4 +1,4 @@
-"""Writes horsies/src/blocking_forms.rs from the async surfaces of client.rs and context.rs.
+"""Writes perennial/src/blocking_forms.rs from the async surfaces of client.rs and context.rs.
 
 The blocking forms have the same calls, names and outcomes as the async forms; a call blocks until its answer. The
 generator copies each async impl block, drops `async`, keeps every signature, and writes the body: each blocking call
@@ -18,7 +18,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # `python3 -I` does not put the script folder on the path
 from rustfmt_text import formatted  # noqa: E402
 
-SOURCE = pathlib.Path(__file__).resolve().parent.parent / "horsies" / "src"
+SOURCE = pathlib.Path(__file__).resolve().parent.parent / "perennial" / "src"
 CHECK = "--check" in sys.argv
 
 # (source file, impl header as written in the source) of the surfaces that have a blocking twin.
@@ -73,13 +73,13 @@ impl BlockingRuntime {
         let built = SHARED.get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
-                .thread_name("horsies-blocking")
+                .thread_name("perennial-blocking")
                 .build()
                 .map_err(|cause| cause.to_string())
         });
         match built {
             Ok(runtime) => BlockingRuntime { runtime: runtime.handle().clone() },
-            Err(cause) => std::panic::panic_any(HorsiesDefect {
+            Err(cause) => std::panic::panic_any(PerennialDefect {
                 subject: "blocking runtime".to_owned(),
                 cause: cause.clone(),
             }),
@@ -97,12 +97,12 @@ impl BlockingRuntime {
     /// Runs `future` to its end on the calling thread. `call` names the blocking call (`Ops::database_time`).
     ///
     /// Defect: a call from a thread that a runtime drives (an async task, or the thread that blocks on a runtime's own
-    /// future) is a defect of the caller. It panics with a [`HorsiesDefect`] whose subject is `blocking <call>` and
+    /// future) is a defect of the caller. It panics with a [`PerennialDefect`] whose subject is `blocking <call>` and
     /// whose cause says to call the async form. A blocking body runs on a thread of the blocking pool, which no
     /// runtime drives as a task thread, so it is allowed.
     pub(crate) fn run<F: Future>(&self, call: &'static str, future: F) -> F::Output {
         fn defect_inside_runtime(call: &str) -> ! {
-            std::panic::panic_any(HorsiesDefect {
+            std::panic::panic_any(PerennialDefect {
                 subject: format!("blocking {call}"),
                 cause: "a blocking call ran on a thread that an async runtime drives; call the async form of the call, \\
                         or call it from a thread that no async runtime drives"
@@ -205,7 +205,7 @@ impl StepConnection {
     }
 }
 
-/// The caller's own transaction on the horsies database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
+/// The caller's own transaction on the Perennial database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
 /// in the transaction, `after_commit()` holds it. No `Drop`.
 pub struct CallerTransaction<'c, C: TransactionConnection = StepConnection> {
     connection: ConnectionAdapter<'c, C>,
@@ -388,7 +388,7 @@ impl Attempt {
     ///
     /// Defect: a call outside the scope of a blocking body.
     pub(crate) fn of_current_scope(inner: crate::Attempt) -> Attempt {
-        let runtime = match horsies_core::host::attempt_scope::runtime_of_blocking_attempt() {
+        let runtime = match perennial_core::host::attempt_scope::runtime_of_blocking_attempt() {
             Ok(runtime) => BlockingRuntime::of_body(runtime),
             Err(missing) => crate::link::defect("Attempt".to_owned(), missing.to_string()),
         };
@@ -417,7 +417,7 @@ impl WorkflowContext {
     /// The slot that holds the end request that the body accepted.
     pub(crate) fn end_run_cancelled_slot(
         &self,
-    ) -> std::sync::Arc<std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>>> {
+    ) -> std::sync::Arc<std::sync::Mutex<Option<perennial_core::host::EndRunCancelled>>> {
         self.inner.end_run_cancelled_slot()
     }
 }

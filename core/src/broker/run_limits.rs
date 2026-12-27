@@ -1,16 +1,16 @@
 //! Run-limit runtime operations: state-7 delayed/transactional arrivals,
 //! operator `set_max_open` command (kind 19), bounded grow pass
-//! (`horsies_run_limit_growths`), idle key sweep, and live limit fact reads.
+//! (`perennial_run_limit_growths`), idle key sweep, and live limit fact reads.
 //!
 //! Lock order discipline:
 //! - Every transaction that mutates run-limit key state acquires all required
 //!   advisory locks (`LOCK_NS_LIMIT_KEY = 1213354828`, sorted ascending by
-//!   `horsies_run_limit_lock_key(run_limit_id, key_digest)`) BEFORE locking or
+//!   `perennial_run_limit_lock_key(run_limit_id, key_digest)`) BEFORE locking or
 //!   modifying any in-flight row.
-//! - `set_max_open` locks only the single `horsies_run_limits` row (`FOR UPDATE`),
-//!   probes `horsies_operator_commands` and `horsies_sweep_marks`, updates
+//! - `set_max_open` locks only the single `perennial_run_limits` row (`FOR UPDATE`),
+//!   probes `perennial_operator_commands` and `perennial_sweep_marks`, updates
 //!   `max_open`, records the operator command row, and upserts
-//!   `horsies_run_limit_growths` on raises without acquiring any limit-key lock.
+//!   `perennial_run_limit_growths` on raises without acquiring any limit-key lock.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -52,13 +52,13 @@ pub(crate) use call_arrivals::{
 /// Default number of run-limit keys promoted per grow-pass transaction.
 pub const DEFAULT_GROW_BATCH: usize = GROW_BATCH;
 
-/// Operator command kind for `set_max_open` (`horsies_operator_commands.kind`).
+/// Operator command kind for `set_max_open` (`perennial_operator_commands.kind`).
 pub const OPERATOR_COMMAND_SET_MAX_OPEN: i16 = 19;
 
-/// Closed answer code written to `horsies_operator_commands.answer` when applied.
+/// Closed answer code written to `perennial_operator_commands.answer` when applied.
 pub const OPERATOR_COMMAND_ANSWER_APPLIED: i16 = 1;
 
-/// Record kind for operator commands in `horsies_sweep_marks`.
+/// Record kind for operator commands in `perennial_sweep_marks`.
 pub const SWEEP_MARK_OPERATOR_COMMANDS: i16 = 2;
 
 static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
@@ -75,10 +75,10 @@ static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
 static SCAN_DUE_STATE7_BATCH: TypedStatement = TypedStatement::new(
     "run_limit_scan_due_state7_batch",
     "SELECT task_run_id, \
-            horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest) AS lock_key \
-     FROM horsies.horsies_attempt_queue \
+            perennial.perennial_run_limit_lock_key(run_limit_id, limit_key_digest) AS lock_key \
+     FROM perennial.perennial_attempt_queue \
      WHERE arrives_at >= '-infinity'::timestamptz \
-       AND arrives_at <= horsies.horsies_now() \
+       AND arrives_at <= perennial.perennial_now() \
      ORDER BY arrives_at, task_run_id \
      LIMIT $1",
     &[ParameterType::Int4],
@@ -90,15 +90,15 @@ static ARRIVE_DUE_ATTEMPTS: TypedStatement = TypedStatement::new(
     "run_limit_arrive_due_attempts",
     "WITH due AS MATERIALIZED ( \
          SELECT task_run_id \
-         FROM horsies.horsies_attempt_queue \
+         FROM perennial.perennial_attempt_queue \
          WHERE task_run_id = ANY($1::uuid[]) \
            AND state = 7 \
            AND arrives_at >= '-infinity'::timestamptz \
-           AND arrives_at <= horsies.horsies_now() \
+           AND arrives_at <= perennial.perennial_now() \
          ORDER BY arrives_at, task_run_id \
          FOR UPDATE \
      ) \
-     SELECT horsies.horsies_run_limit_arrive_attempt_locked(due.task_run_id) AS status FROM due",
+     SELECT perennial.perennial_run_limit_arrive_attempt_locked(due.task_run_id) AS status FROM due",
     &[ParameterType::UuidArray],
 );
 
@@ -107,12 +107,12 @@ static SCAN_DUE_STATE7_WAKE_UP_BATCH: TypedStatement = TypedStatement::new(
     "SELECT \
          workflow_run_id, \
          retention_class_id, \
-         horsies.horsies_workflow_run_lock_key(workflow_run_id) AS wf_lock_key, \
-         horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest) AS limit_lock_key, \
-         horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', retention_class_id, workflow_run_id) AS run_leaf \
-     FROM horsies.horsies_wake_up_queue \
+         perennial.perennial_workflow_run_lock_key(workflow_run_id) AS wf_lock_key, \
+         perennial.perennial_run_limit_lock_key(run_limit_id, limit_key_digest) AS limit_lock_key, \
+         perennial.perennial_workflow_fact_leaf_name('perennial_workflow_runs', retention_class_id, workflow_run_id) AS run_leaf \
+     FROM perennial.perennial_wake_up_queue \
      WHERE arrives_at >= '-infinity'::timestamptz \
-       AND arrives_at <= horsies.horsies_now() \
+       AND arrives_at <= perennial.perennial_now() \
      ORDER BY arrives_at, workflow_run_id \
      LIMIT $1",
     &[ParameterType::Int4],
@@ -125,13 +125,13 @@ static READ_NEXT_ARRIVAL: TypedStatement = TypedStatement::new(
     "run_limit_read_next_arrival",
     "SELECT extract(epoch FROM \
                 least( \
-                    (SELECT q.arrives_at FROM horsies.horsies_attempt_queue q \
-                     WHERE q.arrives_at > horsies.horsies_now() \
+                    (SELECT q.arrives_at FROM perennial.perennial_attempt_queue q \
+                     WHERE q.arrives_at > perennial.perennial_now() \
                      ORDER BY q.arrives_at LIMIT 1), \
-                    (SELECT q.arrives_at FROM horsies.horsies_wake_up_queue q \
-                     WHERE q.arrives_at > horsies.horsies_now() \
+                    (SELECT q.arrives_at FROM perennial.perennial_wake_up_queue q \
+                     WHERE q.arrives_at > perennial.perennial_now() \
                      ORDER BY q.arrives_at LIMIT 1) \
-                ) - horsies.horsies_clock_timestamp() \
+                ) - perennial.perennial_clock_timestamp() \
             )::float8 AS next_arrival_seconds",
     &[],
 );
@@ -144,25 +144,25 @@ static ACQUIRE_SINGLE_ADVISORY_LOCK: TypedStatement = TypedStatement::new(
 
 static ARRIVE_WAKE_UP_LOCKED: TypedStatement = TypedStatement::new(
     "run_limit_arrive_wake_up_locked",
-    "SELECT horsies.horsies_run_limit_arrive_wake_up_locked($1, true) AS status",
+    "SELECT perennial.perennial_run_limit_arrive_wake_up_locked($1, true) AS status",
     &[ParameterType::Uuid],
 );
 
 static MOVE_PROMOTED_ATTEMPTS: TypedStatement = TypedStatement::new(
     "run_limit_move_promoted_attempts",
     "WITH moved AS ( \
-         UPDATE horsies.horsies_attempt_queue q \
+         UPDATE perennial.perennial_attempt_queue q \
          SET state = 1::smallint, \
              parked_at = NULL, \
              limit_wait_seq = NULL, \
              due_at = greatest(q.due_at, p.taken_from) \
-         FROM horsies.horsies_run_limit_places p \
+         FROM perennial.perennial_run_limit_places p \
          WHERE q.task_run_id = ANY($1::uuid[]) \
            AND q.state = 6 \
            AND p.holder_id = q.task_run_id \
          RETURNING q.route_id, q.task_run_id \
      ) \
-     SELECT horsies.horsies_owe_notice('horsies_route_' || m.route_id, m.task_run_id::text) \
+     SELECT perennial.perennial_owe_notice('perennial_route_' || m.route_id, m.task_run_id::text) \
      FROM moved m",
     &[ParameterType::UuidArray],
 );
@@ -170,19 +170,19 @@ static MOVE_PROMOTED_ATTEMPTS: TypedStatement = TypedStatement::new(
 static MOVE_PROMOTED_WAKE_UPS: TypedStatement = TypedStatement::new(
     "run_limit_move_promoted_wake_ups",
     "WITH moved AS ( \
-         UPDATE horsies.horsies_wake_up_queue q \
+         UPDATE perennial.perennial_wake_up_queue q \
          SET state = 1::smallint, \
              parked_at = NULL, \
              limit_wait_seq = NULL, \
              due_at = least(greatest(q.due_at, p.taken_from), q.deadline), \
              deadline = NULL \
-         FROM horsies.horsies_run_limit_places p \
+         FROM perennial.perennial_run_limit_places p \
          WHERE q.workflow_run_id = ANY($1::uuid[]) \
            AND q.state = 6 \
            AND p.holder_id = q.workflow_run_id \
          RETURNING q.route_id, q.workflow_run_id \
      ) \
-     SELECT horsies.horsies_owe_notice('horsies_route_' || m.route_id, m.workflow_run_id::text) \
+     SELECT perennial.perennial_owe_notice('perennial_route_' || m.route_id, m.workflow_run_id::text) \
      FROM moved m",
     &[ParameterType::UuidArray],
 );
@@ -190,7 +190,7 @@ static MOVE_PROMOTED_WAKE_UPS: TypedStatement = TypedStatement::new(
 static LOCK_RUN_LIMIT_BY_NAME: TypedStatement = TypedStatement::new(
     "run_limit_lock_by_name",
     "SELECT run_limit_id, max_open \
-     FROM horsies.horsies_run_limits \
+     FROM perennial.perennial_run_limits \
      WHERE name = $1 \
      FOR UPDATE",
     &[ParameterType::Text],
@@ -209,24 +209,24 @@ static PROBE_SET_MAX_OPEN_COMMAND: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 2",
+     LEFT JOIN perennial.perennial_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN perennial.perennial_sweep_marks m ON m.record_kind = 2",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "run_limit_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
 static UPDATE_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
     "run_limit_update_max_open",
-    "UPDATE horsies.horsies_run_limits \
+    "UPDATE perennial.perennial_run_limits \
      SET max_open = $1 \
      WHERE run_limit_id = $2",
     &[ParameterType::Int4, ParameterType::Int4],
@@ -234,12 +234,12 @@ static UPDATE_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
 
 static INSERT_SET_MAX_OPEN_COMMAND: TypedStatement = TypedStatement::new(
     "run_limit_insert_set_max_open_command",
-    "INSERT INTO horsies.horsies_operator_commands ( \
+    "INSERT INTO perennial.perennial_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
          issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) \
      VALUES ( \
-         $1, NULL, NULL, horsies.horsies_now(), $2, \
+         $1, NULL, NULL, perennial.perennial_now(), $2, \
          NULL, 19::smallint, 1::smallint, $3, $4 \
      )",
     &[
@@ -252,7 +252,7 @@ static INSERT_SET_MAX_OPEN_COMMAND: TypedStatement = TypedStatement::new(
 
 static UPSERT_RUN_LIMIT_GROWTH: TypedStatement = TypedStatement::new(
     "run_limit_upsert_growth",
-    "INSERT INTO horsies.horsies_run_limit_growths (run_limit_id, command_id, grown_below) \
+    "INSERT INTO perennial.perennial_run_limit_growths (run_limit_id, command_id, grown_below) \
      VALUES ($1, $2, NULL) \
      ON CONFLICT (run_limit_id) DO UPDATE \
      SET command_id = EXCLUDED.command_id, \
@@ -263,7 +263,7 @@ static UPSERT_RUN_LIMIT_GROWTH: TypedStatement = TypedStatement::new(
 static COUNT_HOLDERS_OVER_MAXIMUM: TypedStatement = TypedStatement::new(
     "run_limit_count_holders_over_maximum",
     "SELECT coalesce(sum(holders - $2), 0)::bigint AS holders_over \
-     FROM horsies.horsies_run_limit_keys \
+     FROM perennial.perennial_run_limit_keys \
      WHERE run_limit_id = $1 \
        AND holders > $2",
     &[ParameterType::Int4, ParameterType::Int4],
@@ -272,7 +272,7 @@ static COUNT_HOLDERS_OVER_MAXIMUM: TypedStatement = TypedStatement::new(
 static LIST_PENDING_GROWTHS: TypedStatement = TypedStatement::new(
     "run_limit_list_pending_growths",
     "SELECT run_limit_id, command_id, grown_below \
-     FROM horsies.horsies_run_limit_growths \
+     FROM perennial.perennial_run_limit_growths \
      ORDER BY run_limit_id",
     &[],
 );
@@ -329,14 +329,14 @@ static WAIT_FOR_HELD_KEY_LOCKS: SqlScript = SqlScript::new(
 static SCAN_GROWTH_KEYS: TypedStatement = TypedStatement::new(
     "run_limit_scan_growth_keys",
     "SELECT k.key_digest, \
-            horsies.horsies_run_limit_lock_key($1, k.key_digest) AS lock_key \
-     FROM horsies.horsies_run_limit_keys k \
+            perennial.perennial_run_limit_lock_key($1, k.key_digest) AS lock_key \
+     FROM perennial.perennial_run_limit_keys k \
      WHERE k.run_limit_id = $1 \
        AND k.key_digest >= coalesce($2, '00000000-0000-0000-0000-000000000000'::uuid) \
        AND k.key_digest IS DISTINCT FROM $2 \
        AND k.waiters > 0 \
        AND k.places < ( \
-           SELECT l.max_open FROM horsies.horsies_run_limits l WHERE l.run_limit_id = $1 \
+           SELECT l.max_open FROM perennial.perennial_run_limits l WHERE l.run_limit_id = $1 \
        ) \
      ORDER BY k.key_digest \
      LIMIT $3",
@@ -351,14 +351,14 @@ static SCAN_GROWTH_KEYS: TypedStatement = TypedStatement::new(
 /// key. The caller holds the lock of each key.
 static GROW_KEYS: TypedStatement = TypedStatement::new(
     "run_limit_grow_keys",
-    "SELECT horsies.horsies_run_limit_grow_key($1, k.key_digest) AS promoted \
+    "SELECT perennial.perennial_run_limit_grow_key($1, k.key_digest) AS promoted \
      FROM unnest($2::uuid[]) AS k(key_digest)",
     &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
 static ADVANCE_GROWTH_CURSOR: TypedStatement = TypedStatement::new(
     "run_limit_advance_growth_cursor",
-    "UPDATE horsies.horsies_run_limit_growths \
+    "UPDATE perennial.perennial_run_limit_growths \
      SET grown_below = $4 \
      WHERE run_limit_id = $1 \
        AND command_id = $2 \
@@ -373,7 +373,7 @@ static ADVANCE_GROWTH_CURSOR: TypedStatement = TypedStatement::new(
 
 static DELETE_COMPLETED_GROWTH: TypedStatement = TypedStatement::new(
     "run_limit_delete_completed_growth",
-    "DELETE FROM horsies.horsies_run_limit_growths \
+    "DELETE FROM perennial.perennial_run_limit_growths \
      WHERE run_limit_id = $1 \
        AND command_id = $2 \
        AND grown_below IS NOT DISTINCT FROM $3",
@@ -387,10 +387,10 @@ static DELETE_COMPLETED_GROWTH: TypedStatement = TypedStatement::new(
 static SCAN_IDLE_LIMIT_KEYS: TypedStatement = TypedStatement::new(
     "run_limit_scan_idle_keys",
     "SELECT run_limit_id, key_digest, \
-            horsies.horsies_run_limit_lock_key(run_limit_id, key_digest) AS lock_key \
-     FROM horsies.horsies_run_limit_keys \
+            perennial.perennial_run_limit_lock_key(run_limit_id, key_digest) AS lock_key \
+     FROM perennial.perennial_run_limit_keys \
      WHERE idle_from IS NOT NULL \
-       AND idle_from <= horsies.horsies_now() \
+       AND idle_from <= perennial.perennial_now() \
      ORDER BY idle_from, run_limit_id, key_digest \
      LIMIT $1",
     &[ParameterType::Int4],
@@ -399,20 +399,20 @@ static SCAN_IDLE_LIMIT_KEYS: TypedStatement = TypedStatement::new(
 static RECHECK_IDLE_LIMIT_KEY: TypedStatement = TypedStatement::new(
     "run_limit_recheck_idle_key",
     "SELECT 1 AS still_idle \
-     FROM horsies.horsies_run_limit_keys \
+     FROM perennial.perennial_run_limit_keys \
      WHERE run_limit_id = $1 \
        AND key_digest = $2 \
        AND holders = 0 \
        AND waiters = 0 \
        AND idle_from IS NOT NULL \
-       AND idle_from <= horsies.horsies_now() \
+       AND idle_from <= perennial.perennial_now() \
      FOR UPDATE",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static DELETE_IDLE_KEY_PLACES: TypedStatement = TypedStatement::new(
     "run_limit_delete_idle_key_places",
-    "DELETE FROM horsies.horsies_run_limit_places \
+    "DELETE FROM perennial.perennial_run_limit_places \
      WHERE run_limit_id = $1 \
        AND key_digest = $2",
     &[ParameterType::Int4, ParameterType::Uuid],
@@ -420,7 +420,7 @@ static DELETE_IDLE_KEY_PLACES: TypedStatement = TypedStatement::new(
 
 static DELETE_IDLE_KEY_ROW: TypedStatement = TypedStatement::new(
     "run_limit_delete_idle_key_row",
-    "DELETE FROM horsies.horsies_run_limit_keys \
+    "DELETE FROM perennial.perennial_run_limit_keys \
      WHERE run_limit_id = $1 \
        AND key_digest = $2",
     &[ParameterType::Int4, ParameterType::Uuid],
@@ -441,8 +441,8 @@ static READ_RUN_LIMIT_FACTS: TypedStatement = TypedStatement::new(
          coalesce(sum(k.holders), 0)::bigint AS total_holders, \
          coalesce(sum(k.waiters), 0)::bigint AS total_waiters, \
          count(k.key_digest)::bigint AS active_keys \
-     FROM horsies.horsies_run_limits l \
-     LEFT JOIN horsies.horsies_run_limit_keys k ON k.run_limit_id = l.run_limit_id \
+     FROM perennial.perennial_run_limits l \
+     LEFT JOIN perennial.perennial_run_limit_keys k ON k.run_limit_id = l.run_limit_id \
      WHERE l.name = $1 \
      GROUP BY l.run_limit_id, l.name, l.max_open, l.initial_max_open, l.when_full, \
               l.place_reuse_after, l.place_reuse_from",
@@ -481,7 +481,7 @@ pub struct SetMaxOpenRequest {
 /// Outcome returned by [`set_max_open`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetMaxOpenOutcome {
-    /// `max_open` was updated and recorded in `horsies_operator_commands`.
+    /// `max_open` was updated and recorded in `perennial_operator_commands`.
     Applied {
         run_limit_id: i32,
         old_max_open: i32,
@@ -611,8 +611,8 @@ pub(crate) async fn read_next_arrival(
     Ok(NextDue::from_seconds_away(seconds_away, answered_at))
 }
 
-/// The answer of `horsies_run_limit_arrive_attempt_locked` and of
-/// `horsies_run_limit_arrive_wake_up_locked` for one entry.
+/// The answer of `perennial_run_limit_arrive_attempt_locked` and of
+/// `perennial_run_limit_arrive_wake_up_locked` for one entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArrivalStatus {
     Held,
@@ -644,7 +644,7 @@ impl ArrivalStatus {
     }
 }
 
-/// Bounded background pass arriving due state-7 attempts (`arrives_at <= horsies_now()`).
+/// Bounded background pass arriving due state-7 attempts (`arrives_at <= perennial_now()`).
 ///
 /// Acquires all distinct `(run_limit_id, limit_key_digest)` advisory locks in
 /// strictly ascending lock-key order BEFORE re-locking attempt entries `FOR UPDATE`.
@@ -735,12 +735,12 @@ pub(crate) async fn move_promoted_entries_in(
 }
 
 /// Bounded background pass arriving due state-7 workflow wake-up entries
-/// (`arrives_at <= horsies_now()`).
+/// (`arrives_at <= perennial_now()`).
 ///
 /// Processes each scanned candidate in strict lock order:
-/// `horsies_workflow_runs` leaf row `FOR UPDATE` -> `LOCK_NS_WORKFLOW_RUN`
+/// `perennial_workflow_runs` leaf row `FOR UPDATE` -> `LOCK_NS_WORKFLOW_RUN`
 /// (`1213354823`) -> `LOCK_NS_LIMIT_KEY` (`1213354828`) ->
-/// `horsies_run_limit_arrive_wake_up_locked(workflow_run_id, true)`, allowing
+/// `perennial_run_limit_arrive_wake_up_locked(workflow_run_id, true)`, allowing
 /// full `REFUSE` limits to end delayed/caller-transaction runs cleanly without
 /// lock-order inversion.
 pub async fn run_workflow_arrival_pass(
@@ -863,7 +863,7 @@ async fn arrive_workflow_run_in(
         retention_class_id,
     } = run.location;
     let lock_run_sql = format!(
-        "SELECT 1 FROM horsies.{} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
+        "SELECT 1 FROM perennial.{} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
         run.run_leaf
     );
     let locked = query_unnamed_in(
@@ -1260,7 +1260,7 @@ enum SweepRest {
 
 /// Gives the new places of each raised limit to its oldest waiters, in rounds:
 /// a round grows at most `grow_batch` (default [`DEFAULT_GROW_BATCH`]) waiting
-/// keys of each limit in `horsies_run_limit_growths`, the keys of each limit in
+/// keys of each limit in `perennial_run_limit_growths`, the keys of each limit in
 /// a synchronous transaction of their own.
 ///
 /// One more round starts while a limit has keys left and half of the time of the
@@ -1500,7 +1500,7 @@ async fn record_sweep_in(
 }
 
 /// Bounded sweep deleting idle run-limit keys (`holders = 0 AND waiters = 0 AND
-/// idle_from <= horsies_now()`) and their free place rows under their advisory
+/// idle_from <= perennial_now()`) and their free place rows under their advisory
 /// key locks acquired in strictly ascending order.
 pub async fn sweep_idle_limit_keys(
     pool: &CorePool,
@@ -1647,7 +1647,7 @@ pub async fn read_run_limit_facts(
     }))
 }
 
-/// The reuse delay that a row of `horsies_run_limits` holds: its length in
+/// The reuse delay that a row of `perennial_run_limits` holds: its length in
 /// microseconds and the code of the point from which it counts. Pure.
 ///
 /// Errors: [`BrokerError::RowDecode`] for a length that is not above 0, an
@@ -1684,7 +1684,7 @@ static LOCK_RUN_AND_HOOK_LIMIT_KEYS: TypedStatement = TypedStatement::new(
          SELECT DISTINCT k FROM ( \
              SELECT $2::int4 AS k \
              UNION ALL \
-             SELECT horsies.horsies_run_limit_lock_key(lim_id, key_digest) \
+             SELECT perennial.perennial_run_limit_lock_key(lim_id, key_digest) \
              FROM unnest($3::int4[], $4::uuid[]) AS u(lim_id, key_digest) \
          ) keys \
          ORDER BY 1 \
@@ -1825,14 +1825,14 @@ mod tests {
         fx.end_task_run_completed(sent_ids[0], fx.period_14d_class)
             .await;
         let s2_state: i16 = sql::query_scalar(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(sent_ids[2])
         .fetch_one(&fx.pool)
         .await
         .unwrap();
         let s3_state: i16 = sql::query_scalar(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(sent_ids[3])
         .fetch_one(&fx.pool)
@@ -1845,7 +1845,7 @@ mod tests {
         fx.end_task_run_completed(sent_ids[1], fx.period_14d_class)
             .await;
         let s3_state_after: i16 = sql::query_scalar(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(sent_ids[3])
         .fetch_one(&fx.pool)
@@ -1900,10 +1900,11 @@ mod tests {
             ),
             "{refused:?}"
         );
-        let run_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+        let run_count: i64 =
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
         assert_eq!(run_count, 0, "a refused send writes no run");
 
         item.declared_run_limit = Some(DeclaredRunLimitBinding::input_field(
@@ -1957,10 +1958,11 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, SendTaskError::RunLimitFull { .. }));
 
-        let run_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+        let run_count: i64 =
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
         assert_eq!(run_count, 1, "refused send writes zero rows");
 
         fx.end_task_run_completed(id1, fx.period_14d_class).await;
@@ -2040,7 +2042,7 @@ mod tests {
             "expected may_run_from ({may_run_from}) >= reuse_from ({min_expected_reuse})"
         );
         let q_due: DateTime<Utc> = sql::query_scalar(
-            "SELECT due_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT due_at FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(h2)
         .fetch_one(&fx.pool)
@@ -2063,7 +2065,7 @@ mod tests {
             .unwrap();
         assert_eq!(facts.active_keys, 0);
         let remaining_places: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_run_limit_places WHERE run_limit_id = $1",
+            "SELECT count(*) FROM perennial.perennial_run_limit_places WHERE run_limit_id = $1",
         )
         .bind(fx.ids.run_limits["wait_reuse"])
         .fetch_one(&fx.pool)
@@ -2145,7 +2147,7 @@ mod tests {
     /// When the held place of `run` may be used.
     async fn place_taken_from(fx: &TaskSendFixture, run: Uuid) -> DateTime<Utc> {
         sql::query_scalar(
-            "SELECT taken_from FROM horsies.horsies_run_limit_places WHERE holder_id = $1",
+            "SELECT taken_from FROM perennial.perennial_run_limit_places WHERE holder_id = $1",
         )
         .bind(run)
         .fetch_one(&fx.pool)
@@ -2161,7 +2163,7 @@ mod tests {
     async fn a_reuse_delay_from_the_end_is_a_gap_after_the_end_of_each_holder() {
         let fx = TaskSendFixture::new().await;
         sql::query(
-            "UPDATE horsies.horsies_run_limits SET place_reuse_from = 2 WHERE name = 'wait_reuse'",
+            "UPDATE perennial.perennial_run_limits SET place_reuse_from = 2 WHERE name = 'wait_reuse'",
         )
         .execute(&fx.pool)
         .await
@@ -2296,8 +2298,8 @@ mod tests {
 
         let end_row = sql::query(
             "SELECT e.outcome, e.ended_by, ec.code \
-             FROM horsies.horsies_task_run_ends e \
-             JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+             FROM perennial.perennial_task_run_ends e \
+             JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         )
         .bind(delayed_ref_id)
@@ -2381,7 +2383,7 @@ mod tests {
         );
 
         let d2_state: i16 = sql::query_scalar(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(d2_id)
         .fetch_one(&fx.pool)
@@ -2555,7 +2557,7 @@ mod tests {
             }
         );
         let cmd2_exists: bool = sql::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM horsies.horsies_operator_commands WHERE command_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM perennial.perennial_operator_commands WHERE command_id = $1)",
         )
         .bind(cmd2.command_id)
         .fetch_one(&fx.pool)
@@ -2579,7 +2581,7 @@ mod tests {
         );
 
         let growth_rows: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies.horsies_run_limit_growths")
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_run_limit_growths")
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
@@ -2614,8 +2616,8 @@ mod tests {
 
         // Retention mark beyond command_time - 5m -> RequestRecordLostToRetention.
         sql::query(
-            "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
-             VALUES (horsies.horsies_now() + interval '1 hour', 2) \
+            "INSERT INTO perennial.perennial_sweep_marks (deleted_below, record_kind) \
+             VALUES (perennial.perennial_now() + interval '1 hour', 2) \
              ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
         )
         .execute(&fx.pool)

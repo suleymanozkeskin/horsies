@@ -69,7 +69,7 @@ CLIENT_PROXIES: Final[tuple[str, ...]] = (
     'producer-pg',
 )
 DEFAULT_FAKETIME_DIRECT_DB_URL: Final = (
-    'postgresql://horsies:horsies@pg-faketime:5432/horsies_faults'
+    'postgresql://perennial:perennial@pg-faketime:5432/perennial_faults'
     '?application_name=fault_faketime_admin'
 )
 PARTITION_SERVICES: Final[tuple[str, ...]] = (
@@ -112,7 +112,7 @@ FAST_SCHEDULE_INTERVAL_S: Final = 10
 # core/src/core/defaults.rs:434 LOCK_NS_PARTITION_DDL, the namespace of the
 # partition DDL advisory lock that coverage tries before creating one leaf.
 PARTITION_DDL_LOCK_NS: Final = 1_213_354_833
-TASK_FACT_TABLE: Final = 'horsies_task_runs'
+TASK_FACT_TABLE: Final = 'perennial_task_runs'
 
 _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
     psycopg.Error,
@@ -169,7 +169,7 @@ def _worker_row_alive(db_url: str, *, hostname: str, since_utc: datetime) -> boo
         with conn.cursor() as cur:
             try:
                 cur.execute(
-                    'SELECT COUNT(*)::int FROM horsies.horsies_workers '
+                    'SELECT COUNT(*)::int FROM perennial.perennial_workers '
                     'WHERE hostname = %s AND booted_at >= %s AND dead_at IS NULL AND stopped_at IS NULL',
                     (hostname, since_utc),
                 )
@@ -292,8 +292,8 @@ def _read_ranges(db_url: str) -> tuple[RangeRow, ...]:
                 """
                 SELECT r.range_id, c.retention_class_id, c.family, c.period_days, c.leaf_days, r.state,
                        r.lower_id::text, r.upper_id::text, r.closed_at, r.dropped_at
-                FROM horsies.horsies_partition_ranges r
-                JOIN horsies.horsies_retention_classes c
+                FROM perennial.perennial_partition_ranges r
+                JOIN perennial.perennial_retention_classes c
                   ON c.retention_class_id = r.retention_class_id
                 WHERE c.kind = 1
                 ORDER BY r.range_id
@@ -343,7 +343,7 @@ def _find_class_range(
 
 
 def _run_retention_class(db_url: str, *, table: str, run_id: str) -> int | None:
-    if table not in ('horsies.horsies_task_runs', 'horsies.horsies_workflow_runs'):
+    if table not in ('perennial.perennial_task_runs', 'perennial.perennial_workflow_runs'):
         raise ValueError(f'unsupported run table {table}')
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
@@ -359,8 +359,8 @@ def _read_schedule_state(db_url: str, schedule_name: str) -> ScheduleStateRow | 
                 """
                 SELECT s.next_fire_at, s.fire_deferred, s.fire_count, s.last_fire_at,
                        s.last_fire_subject_id::text
-                FROM horsies.horsies_schedule_state s
-                JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = s.schedule_name_id
+                FROM perennial.perennial_schedule_state s
+                JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = s.schedule_name_id
                 WHERE n.name = %s
                 """,
                 (schedule_name,),
@@ -383,8 +383,8 @@ def _schedule_fire_refusal_count(db_url: str, schedule_name: str, fire_time: dat
             cur.execute(
                 """
                 SELECT COUNT(*)::int
-                FROM horsies.horsies_schedule_fire_refusals f
-                JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = f.schedule_name_id
+                FROM perennial.perennial_schedule_fire_refusals f
+                JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = f.schedule_name_id
                 WHERE n.name = %s AND f.fire_time = %s
                 """,
                 (schedule_name, fire_time),
@@ -399,9 +399,9 @@ def _open_child_task_count(db_url: str, task_name: str) -> int:
             cur.execute(
                 """
                 SELECT COUNT(*)::int
-                FROM horsies.horsies_task_runs t
-                JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id
-                LEFT JOIN horsies.horsies_task_run_ends e ON e.task_run_id = t.id
+                FROM perennial.perennial_task_runs t
+                JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id
+                LEFT JOIN perennial.perennial_task_run_ends e ON e.task_run_id = t.id
                 WHERE n.name = %s AND e.task_run_id IS NULL
                 """,
                 (task_name,),
@@ -416,9 +416,9 @@ def _open_child_task_id(db_url: str, task_name: str) -> str | None:
             cur.execute(
                 """
                 SELECT t.id::text
-                FROM horsies.horsies_task_runs t
-                JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id
-                LEFT JOIN horsies.horsies_task_run_ends e ON e.task_run_id = t.id
+                FROM perennial.perennial_task_runs t
+                JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id
+                LEFT JOIN perennial.perennial_task_run_ends e ON e.task_run_id = t.id
                 WHERE n.name = %s AND e.task_run_id IS NULL
                 ORDER BY t.id
                 LIMIT 1
@@ -445,7 +445,7 @@ def _retention_class_id(db_url: str, *, family: int, period_days: int) -> int | 
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT retention_class_id FROM horsies.horsies_retention_classes '
+                'SELECT retention_class_id FROM perennial.perennial_retention_classes '
                 'WHERE family = %s AND kind = 1 AND period_days = %s',
                 (family, period_days),
             )
@@ -761,13 +761,13 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
             held_task_class = await asyncio.to_thread(
                 _run_retention_class,
                 faketime_db_url,
-                table='horsies.horsies_task_runs',
+                table='perennial.perennial_task_runs',
                 run_id=held_child_task_id,
             )
             held_workflow_class = await asyncio.to_thread(
                 _run_retention_class,
                 faketime_db_url,
-                table='horsies.horsies_workflow_runs',
+                table='perennial.perennial_workflow_runs',
                 run_id=held_workflow_id,
             )
 

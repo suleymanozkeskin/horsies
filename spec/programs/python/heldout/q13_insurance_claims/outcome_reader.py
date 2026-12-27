@@ -1,7 +1,7 @@
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Cancelled,
     ChildStepKeptRunning,
     Completed,
@@ -27,7 +27,7 @@ from horsies import (
     WorkflowRunQuarantinedWhilePaused,
     WorkflowRunState,
 )
-from horsies.sets import RunEndReason
+from perennial.sets import RunEndReason
 
 from .claim_graph import (
     ApprovalLedgerDownError,
@@ -77,7 +77,7 @@ def _not_completed_text(step_name: str, reason: RunEndReason) -> str | None:
             return None
 
 
-async def _find_claim_failure_cause(app: AsyncHorsies, run_id: WorkflowRunId) -> str:
+async def _find_claim_failure_cause(app: AsyncPerennial, run_id: WorkflowRunId) -> str:
     ref = process_insurance_claim.ref(run_id)
     not_read: list[str] = []
 
@@ -128,7 +128,7 @@ async def _find_claim_failure_cause(app: AsyncHorsies, run_id: WorkflowRunId) ->
     return "required claim step did not complete"
 
 
-async def _read_quarantine(app: AsyncHorsies, run_id: WorkflowRunId) -> ClaimQuarantineView:
+async def _read_quarantine(app: AsyncPerennial, run_id: WorkflowRunId) -> ClaimQuarantineView:
     match await app.state(process_insurance_claim.ref(run_id)):
         case Found(wf_state):
             quarantine = current_quarantine(wf_state.state)
@@ -139,7 +139,7 @@ async def _read_quarantine(app: AsyncHorsies, run_id: WorkflowRunId) -> ClaimQua
             return ClaimQuarantineNotRead(code=refused.code.value)
 
 
-async def read_claim_outcome(app: AsyncHorsies, run_id_text: str) -> ClaimOutcomeView:
+async def read_claim_outcome(app: AsyncPerennial, run_id_text: str) -> ClaimOutcomeView:
     match WorkflowRunId.parse(run_id_text):
         case Ok(run_id):
             pass

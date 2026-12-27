@@ -13,8 +13,8 @@ from __future__ import annotations
 
 from typing import Final
 
-import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd
+import perennial
+from perennial import AllOf, Execution, GraphBuilder, GraphEnd
 
 from ..domain import CacheWarm
 from ..tasks.promotions import (
@@ -32,7 +32,7 @@ _CHECK_PARAMS: Final[CampaignParams] = CampaignParams(
 )
 
 
-@horsies.graph(
+@perennial.graph(
     'price_sync',
     version=1,
     execution=Execution.SHARED,

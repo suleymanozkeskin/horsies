@@ -26,7 +26,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
 use crate::broker::history_reads::read_task_run_definition;
 use crate::broker::outbox::{
-    call_answer_horsies, call_answer_outbox, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
+    call_answer_outbox, call_answer_perennial, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
     CallRefusedAtApply, CallerCommandKind, DeferredCallRecord, DeferredVerb, Keying,
     SignalRefusedAtApply,
 };
@@ -58,16 +58,16 @@ use crate::refusal::{
 /// The name and the capacity of the run limit with the id `$1`.
 static RUN_LIMIT_BY_ID: TypedStatement = TypedStatement::new(
     "call_answer_run_limit_by_id",
-    "SELECT name, max_open FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+    "SELECT name, max_open FROM perennial.perennial_run_limits WHERE run_limit_id = $1",
     &[ParameterType::Int4],
 );
 
 /// Where the call was deferred, and what the answer reads for it.
 #[derive(Debug, Clone)]
 pub enum CallAnswerSource {
-    /// The call was made on the horsies database. `expected_database` is the
+    /// The call was made on the Perennial database. `expected_database` is the
     /// name that the client gives its app database; the call must name it.
-    Horsies { expected_database: AppDatabaseName },
+    Perennial { expected_database: AppDatabaseName },
     /// The call was deferred into the outbox of a separate app database.
     App(Arc<SeparateOutbox>),
 }
@@ -80,7 +80,7 @@ pub struct SeparateOutbox {
     pub outbox: AppOutbox,
     /// The app database as the client declares it.
     pub declared: SeparateAppDatabase,
-    /// The settings of the horsies database of the client: the pool takes its
+    /// The settings of the Perennial database of the client: the pool takes its
     /// checkout wait and its socket settings from them.
     pub config: PostgresConfig,
 }
@@ -108,7 +108,7 @@ impl SeparateOutbox {
 pub enum CallAnswerState {
     /// The call committed and was applied; this is its own answer.
     Applied(AppliedCommandOutcome),
-    /// The call committed in the caller's transaction; horsies has not
+    /// The call committed in the caller's transaction; Perennial has not
     /// applied it yet.
     NotYetApplied,
     /// No record of the call yet, and its id can still commit: the caller's
@@ -668,8 +668,8 @@ impl CoreOperation for CallAnswer {
             let pools = on.open_pools().map_err(|error| error.failure(&site))?;
             let log = on.statement_log();
             let outcome = match &self.source {
-                CallAnswerSource::Horsies { expected_database } => {
-                    call_answer_horsies(pools.main(), log, expected_database, &self.call).await
+                CallAnswerSource::Perennial { expected_database } => {
+                    call_answer_perennial(pools.main(), log, expected_database, &self.call).await
                 }
                 CallAnswerSource::App(separate) => {
                     let app_pool = separate.open_pool(&site)?;

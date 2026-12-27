@@ -48,7 +48,7 @@ use crate::core::history::purge::options::PurgeOptions;
 use crate::core::history::purge::range::{PurgeRange, RangeLeaves};
 use crate::db::{
     CorePool, ParameterType, PooledConnection, StatementFailure, TypedStatement, WorkDeadline,
-    HORSIES_SCHEMA,
+    PERENNIAL_SCHEMA,
 };
 
 /// The autovacuum scale factor of a purging leaf (and of its TOAST table).
@@ -117,7 +117,7 @@ pub(super) async fn first_unattached_leaf(
     let statement = &READ_FIRST_UNATTACHED_LEAF;
     let mut conn = checkout_maintenance(pool, statement.name(), deadline).await?;
     let names: Vec<String> = leaves.names().into_iter().map(str::to_owned).collect();
-    let schema = HORSIES_SCHEMA;
+    let schema = PERENNIAL_SCHEMA;
     let bound = statement.bind().value(&names).value(&schema).finish();
     let rows = query_on(&mut conn, log, &bound, deadline).await?;
     match first_row(rows) {
@@ -136,7 +136,7 @@ async fn read_index_states_on(
     deadline: WorkDeadline,
 ) -> Result<BTreeMap<String, IndexState>, HistoryError> {
     let names = names.to_vec();
-    let schema = HORSIES_SCHEMA;
+    let schema = PERENNIAL_SCHEMA;
     let bound = READ_INDEX_VALIDITY
         .bind()
         .value(&names)
@@ -243,7 +243,7 @@ async fn build_locked_index(
     match state {
         IndexState::Valid => return Ok(IndexBuild::AlreadyValid),
         IndexState::Invalid => {
-            let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS horsies.{}", index.name);
+            let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS perennial.{}", index.name);
             let step = "purge_drop_invalid_index";
             match run_upkeep_statement_on(conn, log, step, &drop_sql, options).await? {
                 UpkeepEnd::Ran => {}
@@ -342,7 +342,7 @@ pub(super) async fn tune_leaf_autovacuum(
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, READ_LEAF_STORAGE.name(), deadline).await?;
     let names: Vec<String> = leaves.names().into_iter().map(str::to_owned).collect();
-    let schema = HORSIES_SCHEMA;
+    let schema = PERENNIAL_SCHEMA;
     let read = READ_LEAF_STORAGE
         .bind()
         .value(&names)
@@ -368,7 +368,7 @@ pub(super) async fn tune_leaf_autovacuum(
             ),
             false => heap,
         };
-        let sql = format!("ALTER TABLE horsies.{leaf} SET ({settings})");
+        let sql = format!("ALTER TABLE perennial.{leaf} SET ({settings})");
         let step = "purge_tune_leaf_autovacuum";
         match run_upkeep_statement_on(&mut conn, log, step, &sql, options).await? {
             UpkeepEnd::Ran | UpkeepEnd::WaitLimitReached => {}
@@ -394,7 +394,7 @@ pub(super) async fn vacuum_leaves(
         let deadline = pool.worker_parent_work_deadline();
         let step = "purge_vacuum_leaf";
         let mut conn = checkout_maintenance(pool, step, deadline).await?;
-        let sql = format!("VACUUM (TRUNCATE ON) horsies.{leaf}");
+        let sql = format!("VACUUM (TRUNCATE ON) perennial.{leaf}");
         match run_upkeep_statement_on(&mut conn, log, step, &sql, options).await? {
             UpkeepEnd::Ran => vacuumed += 1,
             UpkeepEnd::WaitLimitReached => {}

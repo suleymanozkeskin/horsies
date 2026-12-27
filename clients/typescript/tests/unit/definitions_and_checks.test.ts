@@ -20,7 +20,7 @@ import {
   EndHook,
   EndRequest,
   h,
-  Horsies,
+  Perennial,
   implement,
   ok,
   Once,
@@ -34,9 +34,9 @@ import {
   Schedule,
   ScheduleSet,
   SchedulePattern,
-} from "../../horsies/src/index.ts";
-import type { GraphBody, GraphDefinition } from "../../horsies/src/index.ts";
-import { makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
+} from "../../perennial/src/index.ts";
+import type { GraphBody, GraphDefinition } from "../../perennial/src/index.ts";
+import { makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 
 /** The latest time that a `Date` holds (ECMAScript: 100,000,000 days after 1970), in the year 275760. The core ends in the
  * year 262142. */
@@ -691,7 +691,7 @@ describe("check(definitions) static verification", () => {
     assert.equal(scheduleRes.kind, "ERR");
     assert.ok(scheduleRes.error.problems.some((p) => p.code === "TEXT_NOT_UTF8" && p.subject.text === "schedule name"));
 
-    const created = Horsies.create(Definitions({ tasks: [badTask.impl] }), {
+    const created = Perennial.create(Definitions({ tasks: [badTask.impl] }), {
       database: { url: "postgresql://postgres@127.0.0.1:55433/postgres" },
     });
 

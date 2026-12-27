@@ -50,7 +50,7 @@ impl Code {
         Box::pin(async move {
             self.gate.begin().await;
             self.gate
-                .batch("LOCK TABLE horsies.horsies_feed_pending IN SHARE MODE")
+                .batch("LOCK TABLE perennial.perennial_feed_pending IN SHARE MODE")
                 .await;
             self.proxy.arm(WireFaultRule::ResetOnNextCommitReply);
             let (bodies, config) = (self.bodies, InlineStepConfig::default());
@@ -112,8 +112,8 @@ async fn begin_around(command: WorkflowRunCommandAction) -> Left {
     let (_ended, ()) = tokio::join!(wake_up, between_the_tries);
     let ends = observer
         .query(
-            "SELECT e.outcome, e.final_attempt FROM horsies.horsies_task_runs t \
-             JOIN horsies.horsies_task_run_ends e \
+            "SELECT e.outcome, e.final_attempt FROM perennial.perennial_task_runs t \
+             JOIN perennial.perennial_task_run_ends e \
                ON e.task_run_id = t.id AND e.retention_class_id = t.retention_class_id \
              WHERE t.workflow_run_id = $1",
             &[&run],

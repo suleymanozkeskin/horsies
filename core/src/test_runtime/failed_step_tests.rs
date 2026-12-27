@@ -54,25 +54,25 @@ struct Refused {
 
 /// A wake-up suspends its run.
 const SUSPEND: Refused = Refused {
-    table: "horsies_workflow_run_wake_ups",
+    table: "perennial_workflow_run_wake_ups",
     event: "INSERT",
     when: "NEW.ended_how = 1",
 };
 /// A wake-up ends its run.
 const RUN_END: Refused = Refused {
-    table: "horsies_workflow_run_wake_ups",
+    table: "perennial_workflow_run_wake_ups",
     event: "INSERT",
     when: "NEW.ended_how = 4",
 };
 /// The worker begins an attempt.
 const BEGIN: Refused = Refused {
-    table: "horsies_attempt_queue",
+    table: "perennial_attempt_queue",
     event: "UPDATE",
     when: "NEW.state = 3",
 };
 /// The worker ends a task run. The recovery writes another `ended_by`.
 const END_BY_THE_WORKER: Refused = Refused {
-    table: "horsies_task_run_ends",
+    table: "perennial_task_run_ends",
     event: "INSERT",
     when: "NEW.ended_by = 1",
 };
@@ -104,7 +104,7 @@ impl Refused {
                      END IF; \
                      RETURN NEW; \
                  END $$; \
-                 CREATE TRIGGER test_refuse BEFORE {event} ON horsies.{table} \
+                 CREATE TRIGGER test_refuse BEFORE {event} ON perennial.{table} \
                      FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION public.test_refuse()"
             ))
             .await
@@ -117,7 +117,7 @@ async fn wake_up_ends(database: &TestDatabase, run: Uuid) -> Vec<i16> {
     database
         .client()
         .query(
-            "SELECT ended_how FROM horsies.horsies_workflow_run_wake_ups \
+            "SELECT ended_how FROM perennial.perennial_workflow_run_wake_ups \
              WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
             &[&run],
         )
@@ -132,7 +132,7 @@ async fn quarantine_reason(database: &TestDatabase, run: Uuid) -> Option<i16> {
     database
         .client()
         .query_one(
-            "SELECT quarantine_reason FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_reason FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await

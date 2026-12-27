@@ -15,7 +15,7 @@
 //!   counts its events as `forwarder_queue_full`.
 //! - A group that does not decode counts its events as `undecodable_group`,
 //!   and a read of names that fails counts them as `name_read_failed`
-//!   (`horsies.telemetry.events.dropped{cause}`). An event with no wire form
+//!   (`perennial.telemetry.events.dropped{cause}`). An event with no wire form
 //!   is dropped and counted in the forwarder's own counter only. The feed
 //!   holds every such event.
 //! - Events of external client processes are not here: they are on the feed

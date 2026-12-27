@@ -29,7 +29,7 @@ fn id_at(day: i64, millis: i64) -> Uuid {
 async fn class_with_days(client: &Client, days: &[i64]) {
     client
         .execute(
-            "INSERT INTO horsies.horsies_retention_classes \
+            "INSERT INTO perennial.perennial_retention_classes \
                  (retention_class_id, family, kind, period_days, leaf_days) VALUES ($1, 1, 1, 14, 1)",
             &[&CLASS],
         )
@@ -45,7 +45,7 @@ async fn class_with_days(client: &Client, days: &[i64]) {
     let open: Vec<bool> = days.iter().map(|day| Some(*day) == newest).collect();
     client
         .execute(
-            "INSERT INTO horsies.horsies_partition_ranges \
+            "INSERT INTO perennial.perennial_partition_ranges \
                  (range_id, lower_id, upper_id, retention_class_id, state, closed_at, dropped_at) \
              SELECT u.range_id, u.lower_id, u.upper_id, $5, CASE WHEN u.open THEN 1 ELSE 4 END, \
                     CASE WHEN u.open THEN NULL ELSE now() END, CASE WHEN u.open THEN NULL ELSE now() END \
@@ -69,7 +69,7 @@ async fn range_of(client: &Client, id: Uuid) -> Option<i32> {
 fn range_rows_read(node: &serde_json::Value) -> i64 {
     let of = |name: &str| node[name].as_f64().unwrap_or(0.0);
     let own = match node["Relation Name"].as_str() {
-        Some("horsies_partition_ranges") => {
+        Some("perennial_partition_ranges") => {
             (of("Actual Rows") + of("Rows Removed by Filter")) * of("Actual Loops")
         }
         Some(_) | None => 0.0,
@@ -152,7 +152,7 @@ async fn both_admission_functions_admit_an_open_range_only() {
     ] {
         let row = client
             .query_one(
-                "SELECT horsies.horsies_id_range_admit_one($1), horsies.horsies_id_range_admit(ARRAY[$1])",
+                "SELECT perennial.perennial_id_range_admit_one($1), perennial.perennial_id_range_admit(ARRAY[$1])",
                 &[&range],
             )
             .await
@@ -163,7 +163,7 @@ async fn both_admission_functions_admit_an_open_range_only() {
     }
     let row = client
         .query_one(
-            "SELECT horsies.horsies_id_range_admit(ARRAY[99, 3, 2, 99])",
+            "SELECT perennial.perennial_id_range_admit(ARRAY[99, 3, 2, 99])",
             &[],
         )
         .await
@@ -175,8 +175,8 @@ async fn both_admission_functions_admit_an_open_range_only() {
     );
 }
 
-const ADMIT_ONE: &str = "SELECT horsies.horsies_id_range_admit_one(1)";
-const ADMIT_LIST: &str = "SELECT horsies.horsies_id_range_admit(ARRAY[1]) = '{}'";
+const ADMIT_ONE: &str = "SELECT perennial.perennial_id_range_admit_one(1)";
+const ADMIT_LIST: &str = "SELECT perennial.perennial_id_range_admit(ARRAY[1]) = '{}'";
 
 /// What `admission` answers in a transaction of `level` that waits for the lock of range 1
 /// while a close of the range holds it, and commits.
@@ -188,7 +188,7 @@ async fn admitted_while_the_range_closes(
     let closer = connect(url).await;
     closer
         .batch_execute(
-            "UPDATE horsies.horsies_partition_ranges SET state = 1, closed_at = NULL, \
+            "UPDATE perennial.perennial_partition_ranges SET state = 1, closed_at = NULL, \
                  dropped_at = NULL WHERE range_id = 1",
         )
         .await
@@ -196,7 +196,7 @@ async fn admitted_while_the_range_closes(
     closer
         .batch_execute(
             "BEGIN; SELECT pg_advisory_xact_lock(1213354825, 1); \
-             UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = now() \
+             UPDATE perennial.perennial_partition_ranges SET state = 2, closed_at = now() \
              WHERE range_id = 1",
         )
         .await
@@ -282,7 +282,7 @@ async fn the_admission_locks_the_row_of_the_range_only_above_read_committed() {
         let locked: bool = client
             .query_one(
                 "SELECT xmax::text = coalesce(pg_current_xact_id_if_assigned()::text, 'none') \
-                 FROM horsies.horsies_partition_ranges WHERE range_id = 1",
+                 FROM perennial.perennial_partition_ranges WHERE range_id = 1",
                 &[],
             )
             .await

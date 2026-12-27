@@ -1,17 +1,17 @@
 // The stored data of an error that is no UTF-8 text: a value codec of the app that has another key gives such bytes. A
 // reader that knows no declaration of the error gives the data as text, so these bytes are a failure of the read with its
-// reason, never a defect. Needs the addon for the ids: set HORSIES_NATIVE_ADDON_PATH.
+// reason, never a defect. Needs the addon for the ids: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { ReadAttemptsAnsAttemptsItem } from "../../horsies/src/_catalog/wire_ops.ts";
-import { decodeAttemptEnd } from "../../horsies/src/engine/app.ts";
-import { ChangeOf, UnreadableRecordSignal } from "../../horsies/src/engine/context.ts";
-import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
-import { DurableRunRef, TaskRunRef } from "../../horsies/src/index.ts";
-import type { ValueCodec } from "../../horsies/src/index.ts";
+import type { ReadAttemptsAnsAttemptsItem } from "../../perennial/src/_catalog/wire_ops.ts";
+import { decodeAttemptEnd } from "../../perennial/src/engine/app.ts";
+import { ChangeOf, UnreadableRecordSignal } from "../../perennial/src/engine/context.ts";
+import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
+import { DurableRunRef, TaskRunRef } from "../../perennial/src/index.ts";
+import type { ValueCodec } from "../../perennial/src/index.ts";
 import { scriptedContextWith } from "../support/fake_durable_core.ts";
 import type { ScriptedAnswer } from "../support/fake_durable_core.ts";
 

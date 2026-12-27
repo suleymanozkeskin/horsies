@@ -5,13 +5,13 @@
 //! - compact separators;
 //! - escapes only `"`, `\` and U+0000..=U+001F (`\b \f \n \r \t`, else `\u00xx`
 //!   lowercase); U+007F, U+2028 and U+2029 stay raw;
-//! - floats formatted on the stack via `horsies_core::values::format_stored_float`
+//! - floats formatted on the stack via `perennial_core::values::format_stored_float`
 //!   (single shared float writer across all clients, 0 heap allocations);
 //! - integers via `itoa` (2-digit lookup table);
 //! - RFC 4648 standard base64 encode/decode matching Python
 //!   `base64.b64encode` / `base64.b64decode(..., validate=True)`.
 
-use horsies_core::values::{format_stored_float, FloatNotFinite, STORED_FLOAT_TEXT_MAXIMUM};
+use perennial_core::values::{format_stored_float, FloatNotFinite, STORED_FLOAT_TEXT_MAXIMUM};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
@@ -126,7 +126,7 @@ pub(super) enum FloatStop {
 }
 
 /// Write a finite float in the exact `repr` form of Python with zero heap
-/// allocations via the shared core writer (`horsies_core::values::format_stored_float`).
+/// allocations via the shared core writer (`perennial_core::values::format_stored_float`).
 #[inline]
 pub(super) fn push_float(out: &mut OutputBlocks, value: f64) -> Result<(), FloatStop> {
     let mut buffer = [0u8; STORED_FLOAT_TEXT_MAXIMUM];

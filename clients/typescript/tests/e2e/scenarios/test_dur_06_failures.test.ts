@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -86,7 +86,7 @@ function expectedEnd(name: string, mode: Mode): string {
 }
 
 async function runNames(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   names: readonly string[],
   options: { readonly bound: H.Duration },
@@ -108,7 +108,7 @@ async function runNames(
 }
 
 async function checkSteps(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   run: H.DurableRunRef<CatalogueIn, Catalogue, never>,
   names: readonly string[],
@@ -162,9 +162,9 @@ async function checkSteps(
           assert.equal(attempt.end.error.code, `DUR06_${endCode}`, `${name}: ${JSON.stringify(attempt)}`);
         }
       } else {
-        assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${name}: ${JSON.stringify(attempt)}`);
+        assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", `${name}: ${JSON.stringify(attempt)}`);
 
-        if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+        if (attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
           // guarantee: R16
           assert.equal(attempt.end.code, endCode, `${name}: ${JSON.stringify(attempt)}`);
         }

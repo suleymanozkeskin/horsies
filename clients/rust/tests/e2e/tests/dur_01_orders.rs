@@ -2,38 +2,38 @@
 //! ships.
 
 use chrono::Utc;
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, DurableFunction, EndedBy, Origin, ReasonCode,
     ReplyWaitAnswer, RunEndKind, RunId, SignalDelivery, SignalOutcome, Signaled, StartOutcome,
     StepError, StepKind, StepStateCode, TaskRunOpenCode, TaskRunState, WaitError, WorkerId,
     WorkerStateCode, WorkflowRunEvent,
 };
-use horsies_e2e::flt_helpers::{task_status_within, worker_beat};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{
+use perennial_e2e::flt_helpers::{task_status_within, worker_beat};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{
     AttemptsOfBody, check_attempts_match_ledger, open_step_of_kind, step_numbers_of_kind,
     step_record_times, suspended_in_step_of_kind, wait_for_end, wait_for_open_step,
 };
-use horsies_e2e::invariants::{
+use perennial_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, failed_text, task_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::mix;
-use horsies_e2e::mix::{start_run, wait_body_starts};
-use horsies_e2e::mod_helpers::send_task;
-use horsies_e2e::programs::orders::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::mix;
+use perennial_e2e::mix::{start_run, wait_body_starts};
+use perennial_e2e::mod_helpers::send_task;
+use perennial_e2e::programs::orders::{
     self as program, COOL_OFF, OrderError, OrderInput, PAID_ORDER_WINDOW, PAYMENT_CONFIRMED,
     PAYMENT_WINDOW, PaymentAck, PaymentConfirmed, Shipment, ship_gate,
 };
-use horsies_e2e::programs::queue_claims::{self, ClaimIn, HoldIn};
-use horsies_e2e::programs::signal_window::{
+use perennial_e2e::programs::queue_claims::{self, ClaimIn, HoldIn};
+use perennial_e2e::programs::signal_window::{
     self as win, AllVsSignal, ChildVsSignal, Nudge, StepVsSignal, TimerVsSignal, WindowOut, Winner,
 };
-use horsies_e2e::run_lock::{HeldRunLock, run_uuid, wait_for_step_at_rest};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::sch_helpers::database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::run_lock::{HeldRunLock, run_uuid, wait_for_step_at_rest};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::sch_helpers::database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 use std::collections::BTreeMap;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
@@ -141,11 +141,11 @@ fn lost_attempt_is_recovered(facts: &[AttemptFacts], worker: &WorkerId, subject:
     match &facts[0] {
         AttemptFacts::Ended(ended) => {
             match &ended.end {
-                AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                AttemptEnd::EndedByEngine { code, ended_by, .. } => {
                     // guarantee: D21p
                     assert_eq!(
                         *code,
-                        horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+                        perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                         "{subject}: {:?}",
                         ended.end
                     );
@@ -166,7 +166,7 @@ fn lost_attempt_is_recovered(facts: &[AttemptFacts], worker: &WorkerId, subject:
 }
 
 /// The attempts of the task run `id` of the body `body`.
-async fn attempts_of(app: &Client, body: &str, id: horsies::TaskRunId) -> Vec<AttemptFacts> {
+async fn attempts_of(app: &Client, body: &str, id: perennial::TaskRunId) -> Vec<AttemptFacts> {
     match body {
         "reserve" => invariants::attempts(app, &program::reserve_task_ref(id)).await,
         "ship" => invariants::attempts(app, &program::ship_task_ref(id)).await,
@@ -176,7 +176,7 @@ async fn attempts_of(app: &Client, body: &str, id: horsies::TaskRunId) -> Vec<At
     }
 }
 
-async fn task_origin(app: &Client, body: &str, id: horsies::TaskRunId, expected: &Origin) {
+async fn task_origin(app: &Client, body: &str, id: perennial::TaskRunId, expected: &Origin) {
     match body {
         "reserve" => {
             invariants::check_task_origin(app, &program::reserve_task_ref(id), expected).await
@@ -286,7 +286,7 @@ async fn scenario(mode: Mode) {
     let _second_id = live_worker_id(&app, scenario.workers.pid(second)).await;
     for (order_id, _) in orders() {
         // D's gate opens too: its attempt is gone, no body starts.
-        horsies_e2e::ledger::open_gate(&url, &ship_gate(order_id))
+        perennial_e2e::ledger::open_gate(&url, &ship_gate(order_id))
             .await
             .expect("a gate opens");
     }
@@ -337,10 +337,13 @@ async fn scenario(mode: Mode) {
         Some(Err(WaitError::NotCompleted(lost))) => match lost.reason {
             // The body returned the lost ship step (`RunStop::from(lost)`): its cause is the failed outcome of the
             // step.
-            horsies::sets::DurableRunEndReason::FailedOutcomeReturned(returned) => {
+            perennial::sets::DurableRunEndReason::FailedOutcomeReturned(returned) => {
                 // guarantee: RR4
                 assert!(
-                    matches!(*returned.cause, horsies::ReturnedOutcome::FailedOutcome(_)),
+                    matches!(
+                        *returned.cause,
+                        perennial::ReturnedOutcome::FailedOutcome(_)
+                    ),
                     "order D: {returned:?}"
                 );
             }
@@ -402,7 +405,7 @@ async fn scenario(mode: Mode) {
         .map(|order_id| task_steps[order_id].len())
         .collect();
     assert_eq!(counts, vec![2, 4, 2, 4], "{task_steps:?}"); // A: reserve, ship; B: + release, refund
-    let mut task_runs: BTreeMap<(&str, &str), horsies::TaskRunId> = BTreeMap::new();
+    let mut task_runs: BTreeMap<(&str, &str), perennial::TaskRunId> = BTreeMap::new();
     let mut attempts: Vec<AttemptsOfBody> = Vec::new();
     for (order_id, steps) in &task_steps {
         assert_eq!(steps.len(), layout(order_id).len(), "{order_id}: {steps:?}");
@@ -449,7 +452,7 @@ async fn scenario(mode: Mode) {
     match &ship_step.outcome {
         Some(Err(StepError::NotCompleted(cause))) => {
             assert_eq!(
-                horsies::Reason::code(&cause.reason),
+                perennial::Reason::code(&cause.reason),
                 ReasonCode::AttemptLostWithWorker,
                 "{cause:?}"
             );
@@ -592,7 +595,7 @@ scenario_per_mode!(
     ]
 );
 
-type WindowRef = horsies::DurableRunRef<win::Label, WindowOut, horsies::NoError>;
+type WindowRef = perennial::DurableRunRef<win::Label, WindowOut, perennial::NoError>;
 
 /// The time of the wait of the tie. The test takes the lock of the run before it passes, and reads that it did. Measured
 /// in the Python client with three test files at a time: the test has the lock 2.8 s before it.
@@ -627,7 +630,7 @@ async fn end_of_wait_and_consumed_signal(
     }
 }
 
-fn nudge(value: &str) -> horsies::SignalCall<Nudge, std::convert::Infallible> {
+fn nudge(value: &str) -> perennial::SignalCall<Nudge, std::convert::Infallible> {
     win::NUDGE.with(Nudge {
         value: value.to_owned(),
     })
@@ -749,7 +752,7 @@ async fn dur_01_a_timer_wins_a_tie_with_a_signal() {
         .await
         .expect("a session for the wait step")
         .query_one(
-            "SELECT due_at FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 13",
+            "SELECT due_at FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 13",
             &[&run_uuid(&run)],
         )
         .await
@@ -778,7 +781,7 @@ async fn dur_01_a_timer_wins_a_tie_with_a_signal() {
     assert!(
         matches!(
             &refused,
-            SignalOutcome::NotSignaled(horsies::sets::SignalReason::SignalBufferFull(_))
+            SignalOutcome::NotSignaled(perennial::sets::SignalReason::SignalBufferFull(_))
         ),
         "the full buffer took a second signal: {refused:?}"
     );
@@ -921,9 +924,9 @@ async fn dur_01_a_queued_step_that_a_killed_worker_claimed_and_never_began_waits
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dur_01_an_err_return_stops_the_open_steps_before_the_run_fails() {
-    use horsies::sets::{TaskRunEndCancel, TaskRunEndReason};
-    use horsies_e2e::ledger;
-    use horsies_e2e::programs::orders::OrderKey;
+    use perennial::sets::{TaskRunEndCancel, TaskRunEndReason};
+    use perennial_e2e::ledger;
+    use perennial_e2e::programs::orders::OrderKey;
 
     let mut scenario = Scenario::start(WORKER, "dur01_err_stops_open")
         .await

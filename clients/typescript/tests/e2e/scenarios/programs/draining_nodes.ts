@@ -12,7 +12,7 @@ import {
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import {
   LOSS_CODES,

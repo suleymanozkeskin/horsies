@@ -85,7 +85,7 @@ static COUNT_HEADS: TypedStatement = TypedStatement::new(
     "feed_loop_count_heads",
     "WITH RECURSIVE g AS MATERIALIZED ( \
          SELECT e.events AS bytes, e.event_count AS remaining \
-         FROM horsies.horsies_feed_events e \
+         FROM perennial.perennial_feed_events e \
          WHERE e.position > $1 - $2 AND e.position <= $1), \
      w(bytes, remaining, at, data_length) AS ( \
          SELECT g.bytes, g.remaining::int4, 0, \

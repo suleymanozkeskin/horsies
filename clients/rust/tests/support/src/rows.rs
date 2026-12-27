@@ -12,12 +12,12 @@ use uuid::Uuid;
 
 use crate::poll::poll_until;
 
-/// The terminal states of a workflow (`horsies.horsies_workflow_runs.state` 7..=10).
+/// The terminal states of a workflow (`perennial.perennial_workflow_runs.state` 7..=10).
 /// `PAUSED` is not one: a resume continues it.
 pub const WORKFLOW_END_STATUSES: [&str; 4] = ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"];
 
-/// One task run as the tests read it, across `horsies_task_runs`,
-/// `horsies_attempt_queue` (while open), and `horsies_task_run_ends` (once ended).
+/// One task run as the tests read it, across `perennial_task_runs`,
+/// `perennial_attempt_queue` (while open), and `perennial_task_run_ends` (once ended).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRow {
     pub task_id: Uuid,
@@ -44,7 +44,7 @@ const TASK_COLUMNS: &str = "task_id, task_name, queue_name, priority, status, at
                             max_attempts, error_code, worker_id, sent_at, claimed_at, started_at, \
                             terminal_at, origin";
 
-/// Joined view over `horsies_task_runs`, `horsies_attempt_queue`, and `horsies_task_run_ends`.
+/// Joined view over `perennial_task_runs`, `perennial_attempt_queue`, and `perennial_task_run_ends`.
 const TASK_ROWS: &str = "(SELECT \
     r.id AS task_id, \
     tn.name::text AS task_name, \
@@ -73,16 +73,16 @@ const TASK_ROWS: &str = "(SELECT \
     COALESCE(e.began_at, aq.begun_at) AS started_at, \
     e.ended_at AS terminal_at, \
     r.origin \
- FROM horsies.horsies_task_runs r \
- JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \
- LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = r.route_id \
- LEFT JOIN horsies.horsies_queues q ON q.queue_id = cr.queue_id \
- LEFT JOIN horsies.horsies_attempt_queue aq ON aq.task_run_id = r.id \
- LEFT JOIN horsies.horsies_workers aw ON aw.worker_id = aq.worker_id \
- LEFT JOIN horsies.horsies_task_run_ends e \
+ FROM perennial.perennial_task_runs r \
+ JOIN perennial.perennial_task_names tn ON tn.task_name_id = r.task_name_id \
+ LEFT JOIN perennial.perennial_claim_routes cr ON cr.route_id = r.route_id \
+ LEFT JOIN perennial.perennial_queues q ON q.queue_id = cr.queue_id \
+ LEFT JOIN perennial.perennial_attempt_queue aq ON aq.task_run_id = r.id \
+ LEFT JOIN perennial.perennial_workers aw ON aw.worker_id = aq.worker_id \
+ LEFT JOIN perennial.perennial_task_run_ends e \
      ON e.task_run_id = r.id AND e.retention_class_id = r.retention_class_id \
- LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
- LEFT JOIN horsies.horsies_workers ew ON ew.worker_id = e.worker_id) AS task_rows";
+ LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
+ LEFT JOIN perennial.perennial_workers ew ON ew.worker_id = e.worker_id) AS task_rows";
 
 const WORKFLOW_STATE_SQL: &str = "CASE state \
     WHEN 1 THEN 'RUNNING' \
@@ -168,7 +168,7 @@ pub async fn wait_for_task_status(client: &Client, task_id: Uuid, status: &str, 
     .await;
 }
 
-/// Wait until every task of `task_ids` has an end row in `horsies_task_run_ends`.
+/// Wait until every task of `task_ids` has an end row in `perennial_task_run_ends`.
 /// Panics when `limit` passes first.
 pub async fn wait_for_terminal(client: &Client, task_ids: &[Uuid], limit: Duration) {
     let ids = task_ids.to_vec();
@@ -179,7 +179,7 @@ pub async fn wait_for_terminal(client: &Client, task_ids: &[Uuid], limit: Durati
         async || {
             let ended = count(
                 client,
-                "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = ANY($1)",
+                "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = ANY($1)",
                 &[&ids],
             )
             .await;
@@ -222,7 +222,7 @@ pub async fn count_tasks_claimed_or_running(client: &Client, task_name: &str) ->
 /// The status of workflow `workflow_id`, or `None` when it has no row.
 pub async fn workflow_status(client: &Client, workflow_id: Uuid) -> Option<String> {
     let statement =
-        format!("SELECT {WORKFLOW_STATE_SQL} FROM horsies.horsies_workflow_runs WHERE id = $1");
+        format!("SELECT {WORKFLOW_STATE_SQL} FROM perennial.perennial_workflow_runs WHERE id = $1");
     client
         .query_opt(&statement, &[&workflow_id])
         .await
@@ -259,7 +259,7 @@ pub async fn wait_for_workflow_end(client: &Client, workflow_id: Uuid, limit: Du
     .await
 }
 
-/// One step of a workflow run (`horsies.horsies_workflow_run_steps`).
+/// One step of a workflow run (`perennial.perennial_workflow_run_steps`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepRow {
     pub step_seq: i32,
@@ -276,7 +276,7 @@ pub async fn workflow_steps(client: &Client, workflow_id: Uuid) -> Vec<StepRow> 
     let statement = format!(
         "SELECT step_seq, kind, {STEP_STATE_SQL}, task_run_id, child_workflow_run_id, \
          started_at, ended_at \
-         FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq"
+         FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq"
     );
     client
         .query(&statement, &[&workflow_id])
@@ -330,7 +330,7 @@ pub async fn wait_for_step_status(
 /// The child workflows of `workflow_id`, by parent 1-based `parent_step_seq`.
 pub async fn child_workflows(client: &Client, workflow_id: Uuid) -> Vec<(i32, Uuid, String)> {
     let statement = format!(
-        "SELECT parent_step_seq, id, {WORKFLOW_STATE_SQL} FROM horsies.horsies_workflow_runs \
+        "SELECT parent_step_seq, id, {WORKFLOW_STATE_SQL} FROM perennial.perennial_workflow_runs \
          WHERE parent_workflow_run_id = $1 ORDER BY parent_step_seq"
     );
     client

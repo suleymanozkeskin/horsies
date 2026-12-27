@@ -238,7 +238,7 @@ async fn a_timeout_with_a_policy_for_its_code_schedules_the_next_attempt() {
         "{settled:?}"
     );
     let (state, attempt): (i16, i16) = sql::query_as(
-        "SELECT state, attempt FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        "SELECT state, attempt FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(claimed.task_id)
     .fetch_one(&fx.pool)

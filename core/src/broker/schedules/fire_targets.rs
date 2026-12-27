@@ -68,9 +68,9 @@ static LOAD_WORKFLOW_FIRE_TARGET: TypedStatement = TypedStatement::new(
     "schedules_load_workflow_fire_target",
     "SELECT w.name AS workflow_name, wv.version, wv.run_limit_scope, \
             rl.name AS run_limit_name, rl.key_field AS run_limit_key_field \
-     FROM horsies.horsies_workflows w \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
-     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
+     FROM perennial.perennial_workflows w \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_id = w.workflow_id \
+     LEFT JOIN perennial.perennial_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
      WHERE w.workflow_id = $1 AND wv.version = $2",
     &[ParameterType::Int4, ParameterType::Int2],
 );
@@ -237,7 +237,7 @@ impl FireRefusal {
 
 static READ_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
     "schedule_fire_read_run_limit_max_open",
-    "SELECT max_open FROM horsies.horsies_run_limits WHERE name = $1",
+    "SELECT max_open FROM perennial.perennial_run_limits WHERE name = $1",
     &[ParameterType::Text],
 );
 
@@ -256,7 +256,7 @@ async fn read_run_limit_max_open_in_tx(
     let row = first_row(rows).ok_or_else(|| {
         ContractBreach::row_missing(
             format!("run limit {limit_name:?}, which refused a fire,"),
-            "horsies_run_limits",
+            "perennial_run_limits",
         )
     })?;
     Ok(column(&row, &READ_RUN_LIMIT_MAX_OPEN, "max_open").map_err(BrokerError::from)?)

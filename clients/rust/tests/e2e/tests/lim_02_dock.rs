@@ -4,29 +4,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, CommandOutcome, LimitKey, LimitPlace, LimitRole, LimitSetMaxOpenOutcome, PageRequest,
     Reason, ReasonCode, RunDeadline, RunEndKind, RunSummary, RunningSteps, StartBy, WaitAnswer,
     WaitError, WorkflowRunState,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::invariants::{
     self, BodyKey, StepAddress, Waited, body_key, completed_text, effect_set,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::mix_helpers::wait_step_run_id;
-use horsies_e2e::mod_helpers::wait_completed;
-use horsies_e2e::obs_ver_helpers::check_fresh_app_reads;
-use horsies_e2e::programs::dock::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::mix_helpers::wait_step_run_id;
+use perennial_e2e::mod_helpers::wait_completed;
+use perennial_e2e::obs_ver_helpers::check_fresh_app_reads;
+use perennial_e2e::programs::dock::{
     self as program, COOL_NAME, COOL_REUSE_DELAY, CoolIn, Cooled, DOCK_NAME, DOCK_RAISED_MAX_OPEN,
     DOOR_NAME, DockGraphRef, DockParentRef, DockSessionRef, DoorIn, DoorOut, ParentIn, SessionIn,
     SessionOut, UnloadIn, UnloadRef, dock_gate, door_gate,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::sch_helpers::pass_database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::sch_helpers::pass_database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const START_BY: Duration = Duration::from_secs(1);
@@ -39,13 +39,13 @@ trait HasPlace {
     fn place(&self) -> LimitPlace;
 }
 
-impl HasPlace for horsies::TaskRunFacts {
+impl HasPlace for perennial::TaskRunFacts {
     fn place(&self) -> LimitPlace {
         self.limit_place
     }
 }
 
-impl HasPlace for horsies::WorkflowRunFacts {
+impl HasPlace for perennial::WorkflowRunFacts {
     fn place(&self) -> LimitPlace {
         self.limit_place
     }
@@ -53,7 +53,7 @@ impl HasPlace for horsies::WorkflowRunFacts {
 
 async fn place_of<R>(app: &Client, run: &R) -> LimitPlace
 where
-    R: horsies::RunRef,
+    R: perennial::RunRef,
     R::Facts: HasPlace,
 {
     let state = app.state(run).await.expect("the state read");
@@ -65,7 +65,7 @@ async fn holders(
     name: &str,
     role: LimitRole,
     key: Option<&str>,
-) -> Vec<horsies::RunId> {
+) -> Vec<perennial::RunId> {
     let limit_key = match key {
         Some(key) => LimitKey::Text(key),
         None => LimitKey::All,
@@ -86,8 +86,8 @@ async fn holders(
 async fn wait_places(
     app: &Client,
     name: &str,
-    holding: &[horsies::RunId],
-    waiting: &[horsies::RunId],
+    holding: &[perennial::RunId],
+    waiting: &[perennial::RunId],
     key: Option<&str>,
     what: &str,
 ) {
@@ -135,7 +135,7 @@ async fn began(url: &str, body: &str, key: &str) -> bool {
 
 fn check_deadline_code<R>(outcome: &Waited<R>, code: ReasonCode, subject: &str)
 where
-    R: horsies::RunRef,
+    R: perennial::RunRef,
     R::EndReason: Reason,
 {
     match outcome {
@@ -184,7 +184,7 @@ async fn scenario(mode: Mode) {
     // limit_where wait|caller_send: five unloads, a limit of two: the first two hold, the other three wait.
     let mut unloads: Vec<UnloadRef> = Vec::new();
     for number in 1..=5 {
-        let sent = horsies_e2e::harness::when_range_open(async || {
+        let sent = perennial_e2e::harness::when_range_open(async || {
             app.send(program::unload_call(
                 mode,
                 UnloadIn {
@@ -195,13 +195,13 @@ async fn scenario(mode: Mode) {
         })
         .await;
         match sent {
-            horsies::SendOutcome::Sent(sent) => unloads.push(sent.run),
+            perennial::SendOutcome::Sent(sent) => unloads.push(sent.run),
             other => panic!("unload u{number}: {other:?}"),
         }
     }
-    let unload_ids: Vec<horsies::RunId> = unloads
+    let unload_ids: Vec<perennial::RunId> = unloads
         .iter()
-        .map(|run| horsies::RunId::Task(run.id().clone()))
+        .map(|run| perennial::RunId::Task(run.id().clone()))
         .collect();
     wait_places(
         &app,
@@ -278,7 +278,7 @@ async fn scenario(mode: Mode) {
         )
         .await;
     let late_unload = match late_unload {
-        horsies::SendOutcome::Sent(sent) => sent.run,
+        perennial::SendOutcome::Sent(sent) => sent.run,
         other => panic!("late unload: {other:?}"),
     };
     let late_session = app
@@ -294,7 +294,7 @@ async fn scenario(mode: Mode) {
         )
         .await;
     let late_session = match late_session {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("late session: {other:?}"),
     };
     let late_unload_end = app.wait(&late_unload, STEP_BOUND).await;
@@ -324,7 +324,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let parent: DockParentRef = match parent {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("parent start: {other:?}"),
     };
     wait_until(
@@ -348,7 +348,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let graph: DockGraphRef = match graph {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("graph start: {other:?}"),
     };
     wait_until(
@@ -448,7 +448,7 @@ async fn scenario(mode: Mode) {
     );
 
     // limit_where per_key|caller_start: door A twice and door B: B and the first A run, the second A waits.
-    let mut doors: BTreeMap<String, horsies::DurableRunRef<DoorIn, DoorOut, horsies::NoError>> =
+    let mut doors: BTreeMap<String, perennial::DurableRunRef<DoorIn, DoorOut, perennial::NoError>> =
         BTreeMap::new();
     for (door, number) in [("A", 1_u32), ("A", 2_u32), ("B", 1_u32)] {
         let started = app
@@ -461,14 +461,14 @@ async fn scenario(mode: Mode) {
             ))
             .await;
         let run = match started {
-            horsies::StartOutcome::Started(started) => started.run,
+            perennial::StartOutcome::Started(started) => started.run,
             other => panic!("door {door}:{number}: {other:?}"),
         };
         let _previous = doors.insert(format!("{door}:{number}"), run);
     }
-    let door_a1 = vec![horsies::RunId::Workflow(doors["A:1"].id().clone())];
-    let door_a2 = vec![horsies::RunId::Workflow(doors["A:2"].id().clone())];
-    let door_b1 = vec![horsies::RunId::Workflow(doors["B:1"].id().clone())];
+    let door_a1 = vec![perennial::RunId::Workflow(doors["A:1"].id().clone())];
+    let door_a2 = vec![perennial::RunId::Workflow(doors["A:2"].id().clone())];
+    let door_b1 = vec![perennial::RunId::Workflow(doors["B:1"].id().clone())];
     wait_places(
         &app,
         DOOR_NAME,
@@ -535,7 +535,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let bad: DockSessionRef = match bad {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("bad session start: {other:?}"),
     };
     wait_until(
@@ -549,7 +549,7 @@ async fn scenario(mode: Mode) {
     .await;
     assert_eq!(
         holders(&app, DOCK_NAME, LimitRole::HoldsPlace, None).await,
-        vec![horsies::RunId::Workflow(bad.id().clone())]
+        vec![perennial::RunId::Workflow(bad.id().clone())]
     );
     let cancelled = app
         .cancel(&bad, RunningSteps::StopRunningSteps, "scenario end")
@@ -577,7 +577,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let first_cool = match first_cool {
-        horsies::SendOutcome::Sent(sent) => sent.run,
+        perennial::SendOutcome::Sent(sent) => sent.run,
         other => panic!("first cool: {other:?}"),
     };
     let second_cool = app
@@ -589,7 +589,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let second_cool = match second_cool {
-        horsies::SendOutcome::Sent(sent) => sent.run,
+        perennial::SendOutcome::Sent(sent) => sent.run,
         other => panic!("second cool: {other:?}"),
     };
     let first_end = match app.wait(&first_cool, STEP_BOUND).await {
@@ -776,8 +776,8 @@ async fn paused_holder(mode: Mode) {
     let holder = mix::start_run(&app, || program::door_session_call(mode, door_a(1))).await;
     wait_starts(&url, "door", 1, "the step of the first run at its gate").await;
     let waiter = mix::start_run(&app, || program::door_session_call(mode, door_a(2))).await;
-    let holder_id = horsies::RunId::Workflow(holder.id().clone());
-    let waiter_id = horsies::RunId::Workflow(waiter.id().clone());
+    let holder_id = perennial::RunId::Workflow(holder.id().clone());
+    let waiter_id = perennial::RunId::Workflow(waiter.id().clone());
     wait_places(
         &app,
         DOOR_NAME,

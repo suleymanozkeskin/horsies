@@ -34,37 +34,37 @@ pub struct DueWorkNow {
 pub(super) static READ_DUE_WORK: TypedStatement = TypedStatement::new(
     "ops_read_due_work",
     "WITH due AS ( \
-         SELECT r.queue_id, d.n FROM horsies.horsies_claim_routes r \
-         JOIN horsies.horsies_route_priorities p ON p.route_id = r.route_id \
+         SELECT r.queue_id, d.n FROM perennial.perennial_claim_routes r \
+         JOIN perennial.perennial_route_priorities p ON p.route_id = r.route_id \
          CROSS JOIN LATERAL (SELECT count(*)::int8 AS n FROM ( \
-             SELECT 1 FROM horsies.horsies_attempt_queue a \
+             SELECT 1 FROM perennial.perennial_attempt_queue a \
              WHERE a.route_id = p.route_id AND a.priority = p.priority \
                AND a.claimed_at IS NULL AND a.parked_at IS NULL \
-               AND a.due_at <= horsies.horsies_now() \
+               AND a.due_at <= perennial.perennial_now() \
              LIMIT $1::int8) x) d \
          WHERE r.kind = 1 \
          UNION ALL \
-         SELECT r.queue_id, d.n FROM horsies.horsies_claim_routes r \
-         JOIN horsies.horsies_route_priorities p ON p.route_id = r.route_id \
+         SELECT r.queue_id, d.n FROM perennial.perennial_claim_routes r \
+         JOIN perennial.perennial_route_priorities p ON p.route_id = r.route_id \
          CROSS JOIN LATERAL (SELECT count(*)::int8 AS n FROM ( \
-             SELECT 1 FROM horsies.horsies_wake_up_queue w \
+             SELECT 1 FROM perennial.perennial_wake_up_queue w \
              WHERE w.route_id = p.route_id AND w.priority = p.priority \
                AND w.claimed_at IS NULL AND w.parked_at IS NULL \
-               AND w.due_at <= horsies.horsies_now() \
+               AND w.due_at <= perennial.perennial_now() \
              LIMIT $1::int8) x) d \
          WHERE r.kind = 2 \
      ), room AS ( \
          SELECT p.kind, p.queue_id, \
                 greatest(p.permit_limit - sum(s.capacity - s.free), 0)::int8 AS free \
-         FROM horsies.horsies_queue_permit_pools p \
-         JOIN horsies.horsies_queue_permit_stripes s ON s.pool_id = p.pool_id \
+         FROM perennial.perennial_queue_permit_pools p \
+         JOIN perennial.perennial_queue_permit_stripes s ON s.pool_id = p.pool_id \
          GROUP BY p.pool_id \
      ), queue AS ( \
          SELECT sum(d.n)::int8 AS due, bool_or(d.n >= $1::int8) AS past_limit, \
                 least((SELECT o.free FROM room o WHERE o.queue_id = d.queue_id), \
                       (SELECT c.free FROM room c WHERE c.kind = 2)) AS free \
          FROM due d \
-         WHERE NOT EXISTS (SELECT 1 FROM horsies.horsies_queue_pauses z \
+         WHERE NOT EXISTS (SELECT 1 FROM perennial.perennial_queue_pauses z \
                            WHERE z.queue_id = d.queue_id) \
          GROUP BY d.queue_id \
      ) \

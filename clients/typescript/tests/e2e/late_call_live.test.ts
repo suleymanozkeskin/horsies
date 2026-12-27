@@ -7,8 +7,8 @@ import path from "node:path";
 import { describe, test } from "bun:test";
 import { Client } from "pg";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -23,7 +23,7 @@ const SENDER = defineTask({ name: "late_call_sender", input: h.string(), output:
 const SCRIPT = [
   `import { existsSync, renameSync, writeFileSync } from "node:fs";`,
   `import path from "node:path";`,
-  `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+  `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
   `const options = { input: h.string(), output: h.string(), execution: "SHARED_ASYNC", retry: Retry.none(), retention: Retention.days(1) };`,
   `const target = defineTask({ name: "late_call_target", timeout: Duration.seconds(10), ...options });`,
   `const sender = defineTask({ name: "late_call_sender", timeout: Duration.seconds(60), ...options });`,
@@ -39,8 +39,8 @@ const SCRIPT = [
   `    return ok("sent");`,
   `  }),`,
   `] });`,
-  `const created = Horsies.create(definitions, {`,
-  `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+  `const created = Perennial.create(definitions, {`,
+  `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
   `  worker: { name: "late-call", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) } },`,
   `});`,
   `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
@@ -60,7 +60,7 @@ async function untilFile(file: string, stderr: () => string): Promise<void> {
 
 describe("a late call of an attempt", () => {
   test("a send of an attempt that lost its claim writes nothing and answers the lost claim", async () => {
-    const folder = mkdtempSync(path.join(tmpdir(), "horsies-late-call-"));
+    const folder = mkdtempSync(path.join(tmpdir(), "perennial-late-call-"));
 
     try {
       await withTempDatabase("late_call", async (databaseUrl) => {
@@ -69,7 +69,7 @@ describe("a late call of an attempt", () => {
         writeFileSync(scriptPath, SCRIPT, "utf8");
         const worker = spawnWorker([scriptPath], databaseUrl);
         const definitions = Definitions({ tasks: [implement(TARGET, async (_attempt, label) => ok(label)), implement(SENDER, async () => ok(""))] });
-        const created = Horsies.create(definitions, { database: { url: databaseUrl } });
+        const created = Perennial.create(definitions, { database: { url: databaseUrl } });
 
         assert.ok(created.kind === "OK", JSON.stringify(created));
         const app = created.value;
@@ -85,7 +85,7 @@ describe("a late call of an attempt", () => {
           await untilFile(path.join(folder, "started"), worker.stderr);
 
           const taken = await session.query(
-            "UPDATE horsies.horsies_attempt_queue SET claim_generation = nextval('horsies.horsies_claim_generation') WHERE state = $1",
+            "UPDATE perennial.perennial_attempt_queue SET claim_generation = nextval('perennial.perennial_claim_generation') WHERE state = $1",
             [RUNNING],
           );
 
@@ -93,7 +93,7 @@ describe("a late call of an attempt", () => {
           writeFileSync(path.join(folder, "send_now"), "");
           await untilFile(path.join(folder, "answered"), worker.stderr);
 
-          const entries = await session.query<{ count: string }>("SELECT count(*) AS count FROM horsies.horsies_attempt_queue");
+          const entries = await session.query<{ count: string }>("SELECT count(*) AS count FROM perennial.perennial_attempt_queue");
 
           assert.equal(readFileSync(path.join(folder, "answered"), "utf8"), "ATTEMPT_LOST_CLAIM NEVER");
           assert.equal(entries.rows[0]?.count, "1", "only the entry of the sender itself");

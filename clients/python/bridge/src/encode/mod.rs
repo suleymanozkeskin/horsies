@@ -18,7 +18,7 @@ mod text;
 mod walk_decode;
 mod walk_encode;
 
-use horsies_core::values::{MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM};
+use perennial_core::values::{MAX_VALUE_JSON_DEPTH, STORED_VALUE_MAXIMUM};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;

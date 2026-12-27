@@ -7,7 +7,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use horsies_core::host::ResultBlocks;
+use perennial_core::host::ResultBlocks;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -17,7 +17,7 @@ use pyo3::types::PyBytes;
 ///
 /// The internal lock only moves pure Rust `ResultBlocks` (never invokes any
 /// Python code or drops any Python object while held).
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct EncodedOutput {
     blocks: Mutex<Option<ResultBlocks>>,
     len: usize,

@@ -12,7 +12,7 @@ import re
 from collections.abc import Sequence
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.generated.palette_types import (
     BoundSpec,
     GenError,
@@ -43,16 +43,16 @@ def unmodelled(what: object) -> JsonObject:  # SAFETY: `what` is a value of any 
 def view_of_outcome(outcome: object) -> JsonObject:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The view of a step, child or node outcome."""
     match outcome:
-        case horsies.Completed():
+        case perennial.Completed():
             return {'class': 'completed'}
-        case horsies.NodeNotEnded():
+        case perennial.NodeNotEnded():
             return {'class': 'node_not_ended'}
-        case horsies.NotCompleted(reason=reason):
+        case perennial.NotCompleted(reason=reason):
             return view_of_reason(reason)
         case GenError(error_code=code):
             return {'class': 'declared_error', 'code': code}
-        case horsies.EncodedError(data=data) if outcome.code == GEN_ERROR_CODE:
-            assert isinstance(data, horsies.EncodedValue), data
+        case perennial.EncodedError(data=data) if outcome.code == GEN_ERROR_CODE:
+            assert isinstance(data, perennial.EncodedValue), data
             return {'class': 'declared_error', 'code': _error_code_of_text(data.text)}
         case _:
             return unmodelled(outcome)
@@ -68,11 +68,11 @@ def _error_code_of_text(text: str) -> str:
 def view_of_reason(reason: object) -> JsonObject:  # SAFETY: `reason` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The view of the reason of a `NotCompleted`."""
     match reason:
-        case horsies.FailedOutcomeReturned(detail=str() as detail):
+        case perennial.FailedOutcomeReturned(detail=str() as detail):
             return {'class': 'outcome_returned', 'cause': view_of_returned_code(detail)}
-        case horsies.BuiltInFailure(code=code):
+        case perennial.BuiltInFailure(code=code):
             return {'class': 'system_failure', 'code': str(code)}
-        case horsies.Cancelled(code=code):
+        case perennial.Cancelled(code=code):
             if str(code) in PARENT_ENDED_CAUSES:
                 return {'class': 'cancelled', 'cause': 'parent_ended'}
             if str(code) in _STOPPED_CAUSES:
@@ -80,9 +80,9 @@ def view_of_reason(reason: object) -> JsonObject:  # SAFETY: `reason` is a value
             if str(code) in _OPERATOR_CAUSES:
                 return {'class': 'cancelled', 'cause': 'operator'}
             return unmodelled(reason)
-        case horsies.NodeSkipped():
+        case perennial.NodeSkipped():
             return {'class': 'skipped'}
-        case horsies.EndJoinNotMet():
+        case perennial.EndJoinNotMet():
             return {'class': 'end_join_not_met'}
         case _:
             return unmodelled(reason)
@@ -91,8 +91,8 @@ def view_of_reason(reason: object) -> JsonObject:  # SAFETY: `reason` is a value
 _RETURNED_CODE: Final = re.compile(r'failed outcome \w+ \(([A-Z0-9_]+)\)')
 """The detail of `FAILED_OUTCOME_RETURNED` names the returned outcome and its code: `the code returned the failed outcome
 NotCompleted (UNHANDLED_EXCEPTION) of the call ...`."""
-_SYSTEM_FAILURE_CODES: Final[frozenset[str]] = frozenset(str(code) for code in horsies.BuiltInCode)
-_CANCEL_CODES: Final[frozenset[str]] = frozenset(str(code) for code in horsies.CancelCause)
+_SYSTEM_FAILURE_CODES: Final[frozenset[str]] = frozenset(str(code) for code in perennial.BuiltInCode)
+_CANCEL_CODES: Final[frozenset[str]] = frozenset(str(code) for code in perennial.CancelCause)
 
 
 def view_of_returned_code(detail: str) -> JsonObject:
@@ -118,7 +118,7 @@ def view_of_returned_code(detail: str) -> JsonObject:
 def value_json(value: object) -> object:  # SAFETY: `value` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The JSON form of a node value: the model's `node_value`."""
     match value:
-        case horsies.EncodedValue(text=text):
+        case perennial.EncodedValue(text=text):
             return json.loads(text)
         case WorkOut(path=path):
             return {'path': path}

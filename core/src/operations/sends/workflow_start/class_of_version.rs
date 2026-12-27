@@ -32,8 +32,8 @@ use crate::operations::sends::task_send::send::repeat_by_text_ran_as_first_copy;
 use crate::operations::wire::families::sends::resolve::workflow_default_retention_class_id;
 use crate::operations::CallSite;
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalKind,
-    RefusalOf,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
+    RefusalKind, RefusalOf,
 };
 use crate::workflow_engine::start::PreparedWorkflowStart;
 use crate::workflow_engine::start_statement::{
@@ -83,7 +83,7 @@ impl ClassOfStart {
 fn version_of_remembered(start: &PreparedWorkflowStart) -> i16 {
     match start.version {
         Some(version) => version,
-        None => HorsiesDefect {
+        None => PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::Dispatch),
             cause: DefectCause::ContractBroken {
                 what: ContractDefect::RememberedClassWithoutVersion,

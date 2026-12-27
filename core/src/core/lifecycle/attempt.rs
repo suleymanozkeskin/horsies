@@ -11,13 +11,13 @@ use crate::db::Row;
 /// PostgreSQL `smallint` ceiling).
 pub const MAX_TASK_ATTEMPTS: i16 = 32_767;
 
-/// Maximum suspect count tracked on `horsies_attempt_queue.suspect_count`.
+/// Maximum suspect count tracked on `perennial_attempt_queue.suspect_count`.
 pub const MAX_SUSPECT_COUNT: u8 = 2;
 
-/// In-flight state of a row in `horsies_attempt_queue` (`state IN (1..=7)`).
+/// In-flight state of a row in `perennial_attempt_queue` (`state IN (1..=7)`).
 ///
-/// Terminal states never exist in `horsies_attempt_queue`: every terminal write
-/// deletes the queue row and writes `horsies_task_run_ends`.
+/// Terminal states never exist in `perennial_attempt_queue`: every terminal write
+/// deletes the queue row and writes `perennial_task_run_ends`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AttemptQueueState {
     /// State 1: claimable from `due_at`.
@@ -30,7 +30,7 @@ pub enum AttemptQueueState {
     Parked,
     /// State 5: stop requested while begun; terminal write forces cancelled.
     StopRequested,
-    /// State 6: waiting in the run-limit wait line (`horsies_run_limit_waiters`).
+    /// State 6: waiting in the run-limit wait line (`perennial_run_limit_waiters`).
     WaitsForLimitPlace,
     /// State 7: delayed or caller-transaction limited run awaiting arrival at `arrives_at`.
     ArrivesWhenDue,
@@ -105,7 +105,7 @@ impl AttemptQueueState {
     }
 
     /// Whether a limited task run in this state holds a place in
-    /// `horsies_run_limit_places` (states 1..=5 hold a place; state 6 waits in
+    /// `perennial_run_limit_places` (states 1..=5 hold a place; state 6 waits in
     /// the wait line; state 7 has not arrived yet).
     pub const fn holds_limit_place(self) -> bool {
         matches!(
@@ -174,7 +174,7 @@ impl AttemptFence {
     }
 }
 
-/// Decoded result row of `horsies_end_task_run(...)`.
+/// Decoded result row of `perennial_end_task_run(...)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptEndOutcome {
     /// The write committed (terminal end when `next_attempt` is `None`, or
@@ -198,7 +198,7 @@ pub enum AttemptEndOutcome {
     TaskAbsent,
 }
 
-/// Wire contract decode error for `horsies_end_task_run`.
+/// Wire contract decode error for `perennial_end_task_run`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("attempt end row decode failed: {0}")]
 pub struct AttemptEndDecodeError(pub String);
@@ -219,7 +219,7 @@ impl AttemptEndOutcome {
         )
     }
 
-    /// Decode from extracted columns returned by `horsies_end_task_run`.
+    /// Decode from extracted columns returned by `perennial_end_task_run`.
     pub fn from_raw(
         write_status: &str,
         ended_at: Option<DateTime<Utc>>,
@@ -261,7 +261,7 @@ impl AttemptEndOutcome {
         }
     }
 
-    /// Decode a row returned directly by `SELECT * FROM horsies_end_task_run(...)`.
+    /// Decode a row returned directly by `SELECT * FROM perennial_end_task_run(...)`.
     pub fn decode_row(row: &Row) -> Result<Self, AttemptEndDecodeError> {
         let write_status: String = row
             .try_get("write_status")
@@ -279,8 +279,8 @@ impl AttemptEndOutcome {
     }
 }
 
-/// Child-process exit facts matching `horsies_task_run_ends` and
-/// `horsies_task_run_superseded_attempts`.
+/// Child-process exit facts matching `perennial_task_run_ends` and
+/// `perennial_task_run_superseded_attempts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExitFacts {
     pub kind: ChildProcessExitKind,
@@ -319,7 +319,7 @@ impl ExitFacts {
     }
 
     /// Validate optional `facts` against `seat_end`, enforcing the exact schema
-    /// CHECK rule on `horsies_task_run_ends` and `horsies_task_run_superseded_attempts`.
+    /// CHECK rule on `perennial_task_run_ends` and `perennial_task_run_superseded_attempts`.
     pub const fn validate_for_seat_end(
         facts: Option<Self>,
         seat_end: SeatEndCode,
@@ -368,7 +368,7 @@ pub enum SoloProbationDecision {
 }
 
 impl SoloProbationDecision {
-    /// Suspect count (`0..=2`) to store on the retry entry in `horsies_attempt_queue`.
+    /// Suspect count (`0..=2`) to store on the retry entry in `perennial_attempt_queue`.
     pub const fn next_suspect_count(self) -> u8 {
         match self {
             Self::DeclaredRoute { next_suspect_count }

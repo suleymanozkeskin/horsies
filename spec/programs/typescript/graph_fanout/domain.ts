@@ -1,4 +1,4 @@
-// Plain domain types for graph_fanout. No horsies name.
+// Plain domain types for graph_fanout. No Perennial name.
 
 export interface BatchInput {
   readonly fileNames: readonly string[];

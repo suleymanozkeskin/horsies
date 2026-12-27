@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 
 from tests import environment
 
@@ -30,7 +30,7 @@ SHORT_TIMEOUT: Final[timedelta] = timedelta(seconds=1)
 LONG_TIMEOUT: Final[timedelta] = timedelta(minutes=2)
 NEIGHBOUR_RUNS: Final[float] = 12.0
 """Seconds that the small task runs: it is in flight for the whole encode."""
-DAY: Final[horsies.Retention] = horsies.Retention.days(1)
+DAY: Final[perennial.Retention] = perennial.Retention.days(1)
 
 
 @dataclass(frozen=True)
@@ -51,56 +51,56 @@ class Rows:
     label_bytes: int
 
 
-def _made(rows: Rows) -> horsies.TaskResult[list[SlowRow]]:
-    return horsies.Ok([SlowRow('x' * rows.label_bytes)] * rows.count)
+def _made(rows: Rows) -> perennial.TaskResult[list[SlowRow]]:
+    return perennial.Ok([SlowRow('x' * rows.label_bytes)] * rows.count)
 
 
-@horsies.task('lr_shared', execution=horsies.Execution.SHARED, timeout=LONG_TIMEOUT, retention=DAY)
-async def shared_rows(attempt: horsies.AsyncAttempt, rows: Rows) -> horsies.TaskResult[list[SlowRow]]:
+@perennial.task('lr_shared', execution=perennial.Execution.SHARED, timeout=LONG_TIMEOUT, retention=DAY)
+async def shared_rows(attempt: perennial.AsyncAttempt, rows: Rows) -> perennial.TaskResult[list[SlowRow]]:
     return _made(rows)
 
 
-@horsies.task('lr_many', execution=horsies.Execution.SHARED, timeout=SHORT_TIMEOUT, retention=DAY)
-async def many_rows(attempt: horsies.AsyncAttempt, rows: Rows) -> horsies.TaskResult[list[SlowRow]]:
+@perennial.task('lr_many', execution=perennial.Execution.SHARED, timeout=SHORT_TIMEOUT, retention=DAY)
+async def many_rows(attempt: perennial.AsyncAttempt, rows: Rows) -> perennial.TaskResult[list[SlowRow]]:
     return _made(rows)
 
 
-@horsies.task('lr_thread', execution=horsies.Execution.SHARED, timeout=SHORT_TIMEOUT, retention=DAY)
-def thread_rows(attempt: horsies.Attempt, rows: Rows) -> horsies.TaskResult[list[SlowRow]]:
+@perennial.task('lr_thread', execution=perennial.Execution.SHARED, timeout=SHORT_TIMEOUT, retention=DAY)
+def thread_rows(attempt: perennial.Attempt, rows: Rows) -> perennial.TaskResult[list[SlowRow]]:
     return _made(rows)
 
 
-@horsies.task('lr_isolated', execution=horsies.Execution.ISOLATED, timeout=SHORT_TIMEOUT, retention=DAY)
-async def isolated_rows(attempt: horsies.AsyncAttempt, rows: Rows) -> horsies.TaskResult[list[SlowRow]]:
+@perennial.task('lr_isolated', execution=perennial.Execution.ISOLATED, timeout=SHORT_TIMEOUT, retention=DAY)
+async def isolated_rows(attempt: perennial.AsyncAttempt, rows: Rows) -> perennial.TaskResult[list[SlowRow]]:
     return _made(rows)
 
 
-@horsies.task('lr_neighbour', execution=horsies.Execution.SHARED, timeout=LONG_TIMEOUT, retention=DAY)
-async def neighbour(attempt: horsies.AsyncAttempt, input: None) -> horsies.TaskResult[int]:
+@perennial.task('lr_neighbour', execution=perennial.Execution.SHARED, timeout=LONG_TIMEOUT, retention=DAY)
+async def neighbour(attempt: perennial.AsyncAttempt, input: None) -> perennial.TaskResult[int]:
     """Waits, and returns the number of its attempt."""
     await asyncio.sleep(NEIGHBOUR_RUNS)
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
-DEFINITIONS: Final[horsies.Definitions] = horsies.Definitions(tasks=(shared_rows, many_rows, thread_rows, isolated_rows, neighbour))
+DEFINITIONS: Final[perennial.Definitions] = perennial.Definitions(tasks=(shared_rows, many_rows, thread_rows, isolated_rows, neighbour))
 
 
-def _app() -> horsies.AsyncHorsies:
-    created = horsies.AsyncHorsies.create(
+def _app() -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(
         DEFINITIONS,
-        database=horsies.Database(url=environment.app_database_url()),
-        worker=horsies.Worker(
+        database=perennial.Database(url=environment.app_database_url()),
+        worker=perennial.Worker(
             'large-returns',
-            shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=RETURNS_AT_ONCE, max_drain_time=timedelta(seconds=5)),
-            shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
-            isolated=horsies.IsolatedProcesses(count=1),
+            shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=RETURNS_AT_ONCE, max_drain_time=timedelta(seconds=5)),
+            shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
+            isolated=perennial.IsolatedProcesses(count=1),
         ),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == 'app':
         return _app()
     raise AttributeError(name)

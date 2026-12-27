@@ -1,12 +1,12 @@
 // Two mistakes of a definition that its schemas show: the key field of a run limit that the input does not have
 // (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an error whose data has the member `kind` (`ERROR_DATA_MEMBER_RESERVED`), and two different errors of one definition with one code (`ERROR_CODE_REPEATED`).
 // The problems of the client need no addon. The cases on `check` need the addon of this tree
-// (HORSIES_NATIVE_ADDON_PATH). No database is opened.
+// (PERENNIAL_NATIVE_ADDON_PATH). No database is opened.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
+import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
 import {
   AllOf,
   check,
@@ -23,7 +23,7 @@ import {
   type KeyedRunLimit,
   RunLimit,
   type Schema,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 const LIMIT = RunLimit("key_field_limit", { initialMaxOpen: 1, whenFull: "REFUSE" });
 const BASE = { output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(5) } as const;

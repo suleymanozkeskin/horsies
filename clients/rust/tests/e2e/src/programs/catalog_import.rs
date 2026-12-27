@@ -1,6 +1,6 @@
 //! Scenario CMP-05: catalog import, a deploy bug and its bulk repair.
 //!
-//! Two builds of one program, chosen by the worker environment variable `HORSIES_E2E_BUILD`:
+//! Two builds of one program, chosen by the worker environment variable `PERENNIAL_E2E_BUILD`:
 //! - build `bug`: the durable function `normalize_item` raises for a sku that starts with `X`, and the graph builder
 //!   `shard_index` builds two nodes with one id when the shard count is 3 (a graph that the engine refuses, so no node
 //!   was made and no body ran);
@@ -14,7 +14,7 @@ use std::convert::Infallible;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, BoundedWaitAnswer, ChildAtParentEnd, DefinitionRef, Definitions,
     DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph,
     GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, MatchKeyRequired, NoError,
@@ -27,7 +27,7 @@ use crate::ledger::{self, StoppableGateAnswer};
 use crate::programs::common::{BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, mixed_worker, start_only};
 use crate::selection::{Build, Mode};
 
-pub const BUILD_VARIABLE: &str = "HORSIES_E2E_BUILD";
+pub const BUILD_VARIABLE: &str = "PERENNIAL_E2E_BUILD";
 pub const BUGGY_SHARD_COUNT: u32 = 3;
 pub const BUGGY_SKU_PREFIX: char = 'X';
 pub const ISOLATED_PROCESSES: u32 = 6;
@@ -232,7 +232,7 @@ macro_rules! async_program {
 
             pub struct NormalizeItem;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for NormalizeItem {
                 const NAME: &'static str = "cmp05_normalize_item";
                 const VERSION: u16 = 1;
@@ -257,7 +257,7 @@ macro_rules! async_program {
 
             pub struct ShardIndex;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for ShardIndex {
                 const NAME: &'static str = "cmp05_shard_index";
                 const VERSION: u16 = 1;
@@ -309,7 +309,7 @@ macro_rules! async_program {
             /// The builder of build `bug` panics for `EXPLODE_SHARDS` shards.
             pub struct ExplodeIndex;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for ExplodeIndex {
                 const NAME: &'static str = "cmp05_explode_index";
                 const VERSION: u16 = 1;
@@ -357,7 +357,7 @@ macro_rules! async_program {
             /// The step stands at its gate until the test opens it or asks the attempt to stop.
             pub struct FrontierStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for FrontierStep {
                 const NAME: &'static str = "cmp05_frontier_step";
                 type Input = Item;
@@ -378,7 +378,7 @@ macro_rules! async_program {
 
             pub struct FrontierKid;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for FrontierKid {
                 const NAME: &'static str = "cmp05_frontier_kid";
                 const VERSION: u16 = 1;
@@ -412,7 +412,7 @@ macro_rules! async_program {
 
             pub struct Frontier;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Frontier {
                 const NAME: &'static str = "cmp05_frontier";
                 const VERSION: u16 = 1;
@@ -444,7 +444,7 @@ macro_rules! async_program {
 
             pub struct ImportCatalog;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for ImportCatalog {
                 const NAME: &'static str = "cmp05_import_catalog";
                 const VERSION: u16 = 1;
@@ -494,7 +494,7 @@ macro_rules! async_program {
 
             pub struct RebuildIndex;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for RebuildIndex {
                 const NAME: &'static str = "cmp05_rebuild_index";
                 const VERSION: u16 = 1;
@@ -603,19 +603,19 @@ pub type ShardTaskRef = TaskRunRef<ShardTaskIn, ShardPart, NoError>;
 pub type CollectTaskRef = TaskRunRef<CollectIn, Sharded, NoError>;
 pub type ReportTaskRef = TaskRunRef<ReportIn, Report, NoError>;
 
-pub fn import_ref(id: horsies::WorkflowRunId) -> ImportRef {
+pub fn import_ref(id: perennial::WorkflowRunId) -> ImportRef {
     isolated::ImportCatalog::ref_of(id)
 }
 
-pub fn rebuild_ref(id: horsies::WorkflowRunId) -> RebuildRef {
+pub fn rebuild_ref(id: perennial::WorkflowRunId) -> RebuildRef {
     isolated::RebuildIndex::ref_of(id)
 }
 
-pub fn normalize_ref(id: horsies::WorkflowRunId) -> NormalizeRef {
+pub fn normalize_ref(id: perennial::WorkflowRunId) -> NormalizeRef {
     isolated::NormalizeItem::ref_of(id)
 }
 
-pub fn shard_ref(id: horsies::WorkflowRunId) -> ShardRef {
+pub fn shard_ref(id: perennial::WorkflowRunId) -> ShardRef {
     isolated::ShardIndex::ref_of(id)
 }
 
@@ -627,7 +627,7 @@ pub fn shard_definition() -> DefinitionRef<ShardRef> {
     isolated::ShardIndex::definition()
 }
 
-pub fn normalize_step_ref(id: horsies::TaskRunId) -> NormalizeTaskRef {
+pub fn normalize_step_ref(id: perennial::TaskRunId) -> NormalizeTaskRef {
     isolated::NormalizeStep::ref_of(id)
 }
 
@@ -635,7 +635,7 @@ pub fn normalize_step_definition() -> DefinitionRef<NormalizeTaskRef> {
     isolated::NormalizeStep::definition()
 }
 
-pub fn shard_task_ref(id: horsies::TaskRunId) -> ShardTaskRef {
+pub fn shard_task_ref(id: perennial::TaskRunId) -> ShardTaskRef {
     isolated::ShardTask::ref_of(id)
 }
 
@@ -643,7 +643,7 @@ pub fn shard_task_definition() -> DefinitionRef<ShardTaskRef> {
     isolated::ShardTask::definition()
 }
 
-pub fn collect_task_ref(id: horsies::TaskRunId) -> CollectTaskRef {
+pub fn collect_task_ref(id: perennial::TaskRunId) -> CollectTaskRef {
     isolated::CollectTask::ref_of(id)
 }
 
@@ -651,7 +651,7 @@ pub fn collect_task_definition() -> DefinitionRef<CollectTaskRef> {
     isolated::CollectTask::definition()
 }
 
-pub fn report_task_ref(id: horsies::TaskRunId) -> ReportTaskRef {
+pub fn report_task_ref(id: perennial::TaskRunId) -> ReportTaskRef {
     isolated::ReportTask::ref_of(id)
 }
 
@@ -677,10 +677,10 @@ pub fn frontier_call(mode: Mode, input: Item) -> DurableFunctionCall<Item, Norma
     }
 }
 
-pub fn frontier_kid_ref(id: horsies::WorkflowRunId) -> FrontierRef {
+pub fn frontier_kid_ref(id: perennial::WorkflowRunId) -> FrontierRef {
     isolated::FrontierKid::ref_of(id)
 }
 
-pub fn frontier_step_ref(id: horsies::TaskRunId) -> NormalizeTaskRef {
+pub fn frontier_step_ref(id: perennial::TaskRunId) -> NormalizeTaskRef {
     isolated::FrontierStep::ref_of(id)
 }

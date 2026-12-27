@@ -31,10 +31,10 @@ async fn run_leaves(fx: &TaskSendFixture) -> u64 {
     let client = crate::test_support::connect(fx.pool.url()).await;
     let leaves: i64 = client
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies.horsies_partition_ranges p \
-                      JOIN horsies.horsies_retention_classes c USING (retention_class_id) \
+            "SELECT (SELECT count(*) FROM perennial.perennial_partition_ranges p \
+                      JOIN perennial.perennial_retention_classes c USING (retention_class_id) \
                      WHERE c.family IN (1, 2) AND c.kind = 1 AND p.state IN (1, 2, 5)) \
-                  + (SELECT count(*) FROM horsies.horsies_retention_classes \
+                  + (SELECT count(*) FROM perennial.perennial_retention_classes \
                       WHERE family IN (1, 2) AND kind <> 1)",
             &[],
         )

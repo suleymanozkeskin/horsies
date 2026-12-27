@@ -19,7 +19,7 @@ const PARENT_GONE_EXIT_CODE = 71;
 
 /** The parent of this test process: alive, and not the parent of the process that the test starts. */
 const ANOTHER_PROCESS = process.ppid;
-const MARKER = ["--horsies-child", "7", String(ANOTHER_PROCESS)];
+const MARKER = ["--perennial-child", "7", String(ANOTHER_PROCESS)];
 const RUNTIMES = { bun: process.execPath, node: execFileSync("which", ["node"], { encoding: "utf8" }).trim() } as const;
 
 const ENTRIES = {
@@ -33,7 +33,7 @@ describe("a process with the child marker of a worker that is gone", () => {
   for (const [runtime, runtimePath] of Object.entries(RUNTIMES)) {
     for (const [entry, argumentsOf] of Object.entries(ENTRIES)) {
       test(`ends with ${String(PARENT_GONE_EXIT_CODE)} and serves nothing: ${entry} [${runtime}]`, async () => {
-        const directory = mkdtempSync(path.join(tmpdir(), "horsies-no-parent-"));
+        const directory = mkdtempSync(path.join(tmpdir(), "perennial-no-parent-"));
 
         try {
           await withTempDatabase(`no_parent_${runtime}`, async (databaseUrl) => {

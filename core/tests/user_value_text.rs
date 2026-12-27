@@ -10,7 +10,7 @@
 //! `&RawValue`) or decode the asked type from the text.
 //!
 //! The scan lexes each production module of `core/src` and
-//! `clients/rust/horsies/src` into token trees (`proc-macro2`): `lib.rs`, then each
+//! `clients/rust/perennial/src` into token trees (`proc-macro2`): `lib.rs`, then each
 //! file that a `mod name;` declares, and skips each item that `#[cfg(test)]`
 //! gates. A site is one of [`SiteKind`]. A site is keyed by its file, its
 //! enclosing item (`module::Type::function`) and its kind, with a count. The
@@ -148,7 +148,7 @@ struct Known {
 
 const CORE: &str = "core/src/";
 
-/// Every read into `Value` of the active production modules of `horsies-core`,
+/// Every read into `Value` of the active production modules of `perennial-core`,
 /// with its reason.
 const KNOWN_SITES: &[Known] = &[
     Known {
@@ -1233,7 +1233,7 @@ fn crate_files(root: &Path, src: &str, row_types: &mut RowTypes) -> Vec<ModuleFi
     files
 }
 
-/// The sites of every active production module of `horsies-core`, keyed from
+/// The sites of every active production module of `perennial-core`, keyed from
 /// the repository root `root`: a first pass collects the module files and their
 /// row types, a second pass finds the sites.
 fn scan_crates(root: &Path) -> (BTreeSet<String>, BTreeMap<SiteKey, usize>) {

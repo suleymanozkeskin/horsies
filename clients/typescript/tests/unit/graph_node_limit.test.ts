@@ -15,8 +15,8 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+} from "../../perennial/src/index.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 
 requireDevAddon();
 

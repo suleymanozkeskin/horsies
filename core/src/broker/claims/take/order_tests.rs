@@ -143,7 +143,7 @@ async fn due_attempts(
         let queue_id = fx.ids.queues[queue];
         let route_id: i32 = client
             .query_one(
-                "SELECT route_id FROM horsies.horsies_claim_routes \
+                "SELECT route_id FROM perennial.perennial_claim_routes \
                  WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
                 &[&queue_id, &mode.to_db_code()],
             )
@@ -210,8 +210,8 @@ async fn due_wake_ups(
         for route in &routes {
             let name: String = client
                 .query_one(
-                    "SELECT w.name FROM horsies.horsies_workflow_versions v \
-                     JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+                    "SELECT w.name FROM perennial.perennial_workflow_versions v \
+                     JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
                      WHERE v.workflow_version_id = $1",
                     &[&route.workflow_version_id],
                 )
@@ -297,7 +297,7 @@ async fn a_take_whose_first_entries_are_held_goes_on_with_the_other_routes() {
         .collect();
     let _ = client
         .execute(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET due_at = due_at - interval '1 hour' WHERE task_run_id = ANY($1)",
             &[&held],
         )
@@ -306,7 +306,7 @@ async fn a_take_whose_first_entries_are_held_goes_on_with_the_other_routes() {
     client.batch_execute("BEGIN").await.expect("begin");
     let locked = client
         .query(
-            "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = ANY($1) FOR UPDATE",
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = ANY($1) FOR UPDATE",
             &[&held],
         )
         .await

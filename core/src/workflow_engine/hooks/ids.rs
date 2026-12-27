@@ -10,9 +10,9 @@ use uuid::Uuid;
 use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::workflow_engine::hooks::model::{HookIndex, HookOwnerRun, HookSubject};
 
-const STEP_HOOK_TASK_RUN_DOMAIN: &[u8] = b"horsies:0.9:step_end_hook_task_run";
-const RUN_HOOK_TASK_RUN_DOMAIN: &[u8] = b"horsies:0.9:run_end_hook_task_run";
-const HOOK_WORKFLOW_RUN_DOMAIN: &[u8] = b"horsies:0.9:end_hook_workflow_run";
+const STEP_HOOK_TASK_RUN_DOMAIN: &[u8] = b"perennial:0.9:step_end_hook_task_run";
+const RUN_HOOK_TASK_RUN_DOMAIN: &[u8] = b"perennial:0.9:run_end_hook_task_run";
+const HOOK_WORKFLOW_RUN_DOMAIN: &[u8] = b"perennial:0.9:end_hook_workflow_run";
 
 /// The stored step part of a workflow hook id: a run end has no step.
 const NO_STEP_PART: [u8; 1] = [0];

@@ -6,19 +6,19 @@ mod support;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     DurableFunction, ReasonCode, RunDeadline, RunEndKind, StateChangeCause, WaitError,
     WorkflowRunEvent,
 };
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{Scenario, producer, wait_for_workers};
-use horsies_e2e::helpers::{wait_body_keys, wait_for_end};
-use horsies_e2e::invariants::{self, body_key, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::payouts::{self as program, ChildForm, ROLES, child_label};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{Scenario, producer, wait_for_workers};
+use perennial_e2e::helpers::{wait_body_keys, wait_for_end};
+use perennial_e2e::invariants::{self, body_key, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::payouts::{self as program, ChildForm, ROLES, child_label};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 use support::*;
 

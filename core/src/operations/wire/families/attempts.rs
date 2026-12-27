@@ -134,7 +134,7 @@ const _: () = assert!(
 /// Runs one attempt call from its wire form as the attempt of `handle`. The
 /// text of the argument of a refusal follows the client family `family`. A
 /// refusal is a [`WireReply::Refused`]. A defect panics with a
-/// [`HorsiesDefect`] payload.
+/// [`PerennialDefect`] payload.
 pub async fn run_attempt_wire(
     call: WireCall,
     handle: &AttemptHandle,

@@ -1,25 +1,25 @@
--- horsies 0.9.0 task-path SQL functions.
+-- Perennial 0.9.0 task-path SQL functions.
 -- Target: PostgreSQL 16 to 18.
 --
 -- Scope:
 --   1. Run-limit helpers (grow, shrink, arrive, move place, remove waiter).
---   2. Leaf-name helper (`horsies_task_fact_leaf_name`) and the single unified
---      set-based task-run end batch writer (`horsies_end_task_run_batch`, with
---      `horsies_end_task_run` delegating to it) — the sole SQL writer to
---      `horsies_task_run_ends` and `horsies_task_run_superseded_attempts`.
+--   2. Leaf-name helper (`perennial_task_fact_leaf_name`) and the single unified
+--      set-based task-run end batch writer (`perennial_end_task_run_batch`, with
+--      `perennial_end_task_run` delegating to it) — the sole SQL writer to
+--      `perennial_task_run_ends` and `perennial_task_run_superseded_attempts`.
 --   3. State-7 delayed/transactional run-limit arrival helper.
 --   4. Attempt lease helpers (release, renew, lease-expiry pass).
---   5. The claim of a call that an attempt makes (`horsies_hold_claim_of_attempt`).
+--   5. The claim of a call that an attempt makes (`perennial_hold_claim_of_attempt`).
 --
 -- Rules enforced throughout:
---   - Every clock read goes through `horsies_now()` or `horsies_clock_timestamp()`.
+--   - Every clock read goes through `perennial_now()` or `perennial_clock_timestamp()`.
 --   - Advisory lock order: limit key lock (1213354828) before any in-flight row
 --     write or lock; queue permit stripes updated in ascending `(pool_id, stripe)`
 --     order, in one return that is the last lock of its function. A transaction of
---     several statements owes its returns up to its commit (`horsies_return_permits`).
---   - Every `INSERT` into `horsies_task_run_ends` and
---     `horsies_task_run_superseded_attempts` writes its matching
---     `horsies_feed_pending` group atomically in the same statement.
+--     several statements owes its returns up to its commit (`perennial_return_permits`).
+--   - Every `INSERT` into `perennial_task_run_ends` and
+--     `perennial_task_run_superseded_attempts` writes its matching
+--     `perennial_feed_pending` group atomically in the same statement.
 --   - Every `INSERT` supplies every column explicitly (no column defaults).
 
 ------------------------------------------------------------------------------------------------------------------------
@@ -28,17 +28,17 @@
 
 -- Owes the notice that a permit of a queue (p_kind 1) or of the cluster (p_kind 2) is free. The channel names the queue
 -- and not the pool: a registration gives a new pool a new id, which a worker that runs already does not know.
-CREATE FUNCTION horsies_owe_permit_notice(p_kind smallint, p_queue_id smallint) RETURNS void
+CREATE FUNCTION perennial_owe_permit_notice(p_kind smallint, p_queue_id smallint) RETURNS void
 LANGUAGE plpgsql
-AS $horsies$
+AS $perennial$
 BEGIN
     IF p_kind = 1 THEN
-        PERFORM horsies.horsies_owe_notice('horsies_permits_queue_' || p_queue_id, 'permit');
+        PERFORM perennial.perennial_owe_notice('perennial_permits_queue_' || p_queue_id, 'permit');
     ELSE
-        PERFORM horsies.horsies_owe_notice('horsies_permits_cluster', 'permit');
+        PERFORM perennial.perennial_owe_notice('perennial_permits_cluster', 'permit');
     END IF;
 END;
-$horsies$;
+$perennial$;
 
 -- Returns p_counts[i] permits to stripe p_stripes[i] of pool p_pool_ids[i]. Each (pool, stripe) is named once.
 --
@@ -54,16 +54,16 @@ $horsies$;
 -- Every return of a permit goes through here, so here is the one place that tells the workers: one notice for each pool
 -- in which a returned permit stayed free. The caller tells its notice pump after the commit.
 --
--- Only horsies_return_permits and horsies_return_owed_permits call it: every other function returns its permits with
--- horsies_return_permits, so that a transaction can owe them.
-CREATE FUNCTION horsies_return_permits_now(
+-- Only perennial_return_permits and perennial_return_owed_permits call it: every other function returns its permits with
+-- perennial_return_permits, so that a transaction can owe them.
+CREATE FUNCTION perennial_return_permits_now(
     p_pool_ids smallint[],
     p_stripes smallint[],
     p_counts integer[]
 ) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_rec record;
     v_pool record;
@@ -78,7 +78,7 @@ BEGIN
         FROM unnest(p_pool_ids, p_stripes, p_counts) AS r(pool_id, stripe, returned)
         ORDER BY r.pool_id, r.stripe
     LOOP
-        UPDATE horsies_queue_permit_stripes
+        UPDATE perennial_queue_permit_stripes
         SET free = free + v_rec.returned
         WHERE pool_id = v_rec.pool_id
           AND stripe = v_rec.stripe;
@@ -94,29 +94,29 @@ BEGIN
         SELECT p.pool_id, p.kind, p.queue_id,
                p.permit_limit < (
                    SELECT sum(s.capacity)
-                   FROM horsies_queue_permit_stripes s
+                   FROM perennial_queue_permit_stripes s
                    WHERE s.pool_id = p.pool_id
                ) AS is_above
-        FROM horsies_queue_permit_pools p
+        FROM perennial_queue_permit_pools p
         WHERE p.pool_id = ANY (v_pool_ids)
         ORDER BY p.pool_id
     LOOP
         IF NOT v_pool.is_above THEN
-            PERFORM horsies_owe_permit_notice(v_pool.kind, v_pool.queue_id);
+            PERFORM perennial_owe_permit_notice(v_pool.kind, v_pool.queue_id);
             CONTINUE;
         END IF;
 
         -- One return at a time counts the permits above the limit: two that read the same sum would both give up the
         -- last one, and the pool would stay below its limit.
         PERFORM 1
-        FROM horsies_queue_permit_pools
+        FROM perennial_queue_permit_pools
         WHERE pool_id = v_pool.pool_id
         FOR UPDATE;
 
         SELECT sum(s.capacity) - min(p.permit_limit)
         INTO v_above
-        FROM horsies_queue_permit_pools p
-        JOIN horsies_queue_permit_stripes s ON s.pool_id = p.pool_id
+        FROM perennial_queue_permit_pools p
+        JOIN perennial_queue_permit_stripes s ON s.pool_id = p.pool_id
         WHERE p.pool_id = v_pool.pool_id;
 
         FOR v_rec IN
@@ -127,7 +127,7 @@ BEGIN
         LOOP
             EXIT WHEN v_above <= 0;
             v_given_up := least(v_above, v_rec.returned);
-            UPDATE horsies_queue_permit_stripes
+            UPDATE perennial_queue_permit_stripes
             SET capacity = capacity - v_given_up,
                 free = free - v_given_up
             WHERE pool_id = v_pool.pool_id
@@ -138,66 +138,66 @@ BEGIN
         IF EXISTS (
             SELECT 1
             FROM unnest(v_pool_ids, v_stripes) AS r(pool_id, stripe)
-            JOIN horsies_queue_permit_stripes s ON s.pool_id = r.pool_id AND s.stripe = r.stripe
+            JOIN perennial_queue_permit_stripes s ON s.pool_id = r.pool_id AND s.stripe = r.stripe
             WHERE r.pool_id = v_pool.pool_id AND s.free > 0
         ) THEN
-            PERFORM horsies_owe_permit_notice(v_pool.kind, v_pool.queue_id);
+            PERFORM perennial_owe_permit_notice(v_pool.kind, v_pool.queue_id);
         END IF;
     END LOOP;
 END;
-$horsies$;
+$perennial$;
 
 -- The entries of the list p_owed of owed permit returns, summed by stripe: each (pool, stripe) is named once. An empty
 -- list has no entry.
 --
 -- The list is text, 'pool:stripe:count,' for each entry. Only this function reads that form, and only
--- horsies_return_permits writes it.
-CREATE FUNCTION horsies_owed_permit_returns_of(p_owed text)
+-- perennial_return_permits writes it.
+CREATE FUNCTION perennial_owed_permit_returns_of(p_owed text)
 RETURNS TABLE (pool_id smallint, stripe smallint, returned integer)
 LANGUAGE sql IMMUTABLE STRICT
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
     SELECT split_part(e.entry, ':', 1)::smallint,
            split_part(e.entry, ':', 2)::smallint,
            sum(split_part(e.entry, ':', 3)::integer)::integer
     FROM unnest(string_to_array(rtrim(p_owed, ','), ',')) AS e(entry)
     GROUP BY 1, 2;
-$horsies$;
+$perennial$;
 
 -- Returns p_counts[i] permits to stripe p_stripes[i] of pool p_pool_ids[i]. Each (pool, stripe) is named once. It is the
 -- entry of every permit return, and the transaction says when the return is made:
---   - with no setting, at once (horsies_return_permits_now);
---   - with the transaction-local setting 'horsies.permit_returns' = 'owed', at the commit. The function writes no row
---     and locks nothing: it adds its entries to the transaction-local setting 'horsies.permit_returns_owed', and
---     horsies_return_owed_permits returns the whole list as the last lock of the transaction. So no lock of the
+--   - with no setting, at once (perennial_return_permits_now);
+--   - with the transaction-local setting 'perennial.permit_returns' = 'owed', at the commit. The function writes no row
+--     and locks nothing: it adds its entries to the transaction-local setting 'perennial.permit_returns_owed', and
+--     perennial_return_owed_permits returns the whole list as the last lock of the transaction. So no lock of the
 --     transaction that waits comes after a permit stripe, however many statements it has.
 --
 -- The core sets 'owed' in the command that begins the transaction, and the command that commits it returns the list. A
--- session that sets it by hand must call horsies_return_owed_permits before its COMMIT, or the permits stay in use.
+-- session that sets it by hand must call perennial_return_owed_permits before its COMMIT, or the permits stay in use.
 --
 -- A rollback, also to a savepoint, restores the list with the rows. When the text is longer than c_fold_above_chars
 -- characters, the function sums it by stripe and writes it again. So the count of the stripes bounds the list, and no
 -- entry is dropped.
-CREATE FUNCTION horsies_return_permits(
+CREATE FUNCTION perennial_return_permits(
     p_pool_ids smallint[],
     p_stripes smallint[],
     p_counts integer[]
 ) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     -- Engine tuning. A larger value sums the list less often and copies a longer text at each return. The answer does
     -- not change: the return sums the entries of each stripe, whether they were summed before or not.
     c_fold_above_chars CONSTANT integer := 8192;
     v_owed text;
 BEGIN
-    IF coalesce(current_setting('horsies.permit_returns', true), '') <> 'owed' THEN
-        PERFORM horsies_return_permits_now(p_pool_ids, p_stripes, p_counts);
+    IF coalesce(current_setting('perennial.permit_returns', true), '') <> 'owed' THEN
+        PERFORM perennial_return_permits_now(p_pool_ids, p_stripes, p_counts);
         RETURN;
     END IF;
 
-    SELECT coalesce(current_setting('horsies.permit_returns_owed', true), '')
+    SELECT coalesce(current_setting('perennial.permit_returns_owed', true), '')
            || coalesce(string_agg(format('%s:%s:%s,', r.pool_id, r.stripe, r.returned), ''), '')
     INTO v_owed
     FROM unnest(p_pool_ids, p_stripes, p_counts) AS r(pool_id, stripe, returned);
@@ -205,125 +205,125 @@ BEGIN
     IF length(v_owed) > c_fold_above_chars THEN
         SELECT string_agg(format('%s:%s:%s,', f.pool_id, f.stripe, f.returned), '')
         INTO v_owed
-        FROM horsies_owed_permit_returns_of(v_owed) f;
+        FROM perennial_owed_permit_returns_of(v_owed) f;
     END IF;
-    PERFORM set_config('horsies.permit_returns_owed', v_owed, true);
+    PERFORM set_config('perennial.permit_returns_owed', v_owed, true);
 END;
-$horsies$;
+$perennial$;
 
--- Returns every permit that the transaction owes (horsies_return_permits), in one call and summed by stripe. The list is
+-- Returns every permit that the transaction owes (perennial_return_permits), in one call and summed by stripe. The list is
 -- empty after it, so a second call in the transaction finds nothing. Answers whether the transaction owed a return.
 --
--- Locks: those of horsies_return_permits_now. The commit command of the core calls it as the last lock of its
+-- Locks: those of perennial_return_permits_now. The commit command of the core calls it as the last lock of its
 -- transaction: only the COMMIT comes after it. A database step also calls it before the SQL of its body, so that the
 -- transaction owes nothing while that SQL runs; no statement before the body returns a permit, so that call finds an
 -- empty list and takes no lock.
-CREATE FUNCTION horsies_return_owed_permits() RETURNS boolean
+CREATE FUNCTION perennial_return_owed_permits() RETURNS boolean
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_owed text := coalesce(current_setting('horsies.permit_returns_owed', true), '');
+    v_owed text := coalesce(current_setting('perennial.permit_returns_owed', true), '');
 BEGIN
     IF v_owed = '' THEN
         RETURN false;
     END IF;
-    PERFORM set_config('horsies.permit_returns_owed', '', true);
-    PERFORM horsies_return_permits_now(array_agg(f.pool_id), array_agg(f.stripe), array_agg(f.returned))
-    FROM horsies_owed_permit_returns_of(v_owed) f;
+    PERFORM set_config('perennial.permit_returns_owed', '', true);
+    PERFORM perennial_return_permits_now(array_agg(f.pool_id), array_agg(f.stripe), array_agg(f.returned))
+    FROM perennial_owed_permit_returns_of(v_owed) f;
     RETURN true;
 END;
-$horsies$;
+$perennial$;
 
 -- Returns the permits that one attempt entry of route p_route_id held.
-CREATE FUNCTION horsies_return_attempt_permits(
+CREATE FUNCTION perennial_return_attempt_permits(
     p_route_id integer,
     p_queue_stripe smallint,
     p_cluster_stripe smallint
 ) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 BEGIN
     IF p_queue_stripe IS NULL AND p_cluster_stripe IS NULL THEN
         RETURN;
     END IF;
 
-    PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(1))
+    PERFORM perennial_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(1))
     FROM (
         SELECT p.pool_id, p_queue_stripe AS stripe
-        FROM horsies_claim_routes r
-        JOIN horsies_queue_permit_pools p
+        FROM perennial_claim_routes r
+        JOIN perennial_queue_permit_pools p
           ON p.kind = 1 AND p.queue_id = r.queue_id
         WHERE p_queue_stripe IS NOT NULL
           AND r.route_id = p_route_id
         UNION ALL
         SELECT p.pool_id, p_cluster_stripe AS stripe
-        FROM horsies_queue_permit_pools p
+        FROM perennial_queue_permit_pools p
         WHERE p_cluster_stripe IS NOT NULL
           AND p.kind = 2
     ) h;
 END;
-$horsies$;
+$perennial$;
 
 -- Returns the permits that a set of entries held: entry i has the route p_route_ids[i], the queue stripe
 -- p_queue_stripes[i] and the cluster stripe p_cluster_stripes[i] (NULL: the entry held no such permit). The three
 -- arrays have one length. The entries are attempts, wake-ups or both.
 --
--- It makes one call of horsies_return_permits, with one count for each (pool, stripe). Entries that held no permit, and
+-- It makes one call of perennial_return_permits, with one count for each (pool, stripe). Entries that held no permit, and
 -- an empty set, return nothing and owe no notice.
 --
--- Locks: those of horsies_return_permits, so the stripes in ascending (pool_id, stripe) order. This call is the last
+-- Locks: those of perennial_return_permits, so the stripes in ascending (pool_id, stripe) order. This call is the last
 -- lock of its caller: the caller has every entry and every other row that it waits for before it. A writer that waits
 -- for an entry while it holds a stripe can wait for a writer that holds the entry and returns a permit to that stripe.
-CREATE FUNCTION horsies_return_permits_of_entries(
+CREATE FUNCTION perennial_return_permits_of_entries(
     p_route_ids integer[],
     p_queue_stripes smallint[],
     p_cluster_stripes smallint[]
 ) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 BEGIN
-    PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(h.held))
+    PERFORM perennial_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(h.held))
     FROM (
         SELECT s.pool_id, s.stripe, count(*)::integer AS held
         FROM (
             SELECT p.pool_id, u.queue_stripe AS stripe
             FROM unnest(p_route_ids, p_queue_stripes) AS u(route_id, queue_stripe)
-            JOIN horsies_claim_routes r ON r.route_id = u.route_id
-            JOIN horsies_queue_permit_pools p
+            JOIN perennial_claim_routes r ON r.route_id = u.route_id
+            JOIN perennial_queue_permit_pools p
               ON p.kind = 1 AND p.queue_id = r.queue_id
             WHERE u.queue_stripe IS NOT NULL
             UNION ALL
             SELECT p.pool_id, u.cluster_stripe AS stripe
             FROM unnest(p_cluster_stripes) AS u(cluster_stripe)
-            JOIN horsies_queue_permit_pools p ON p.kind = 2
+            JOIN perennial_queue_permit_pools p ON p.kind = 2
             WHERE u.cluster_stripe IS NOT NULL
         ) s
         GROUP BY s.pool_id, s.stripe
     ) h
     HAVING count(*) > 0;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Internal helper: allocate next unused place number in 1..10000 under limit key lock
 ------------------------------------------------------------------------------------------------------------------------
 
-CREATE FUNCTION horsies_run_limit_next_place(
+CREATE FUNCTION perennial_run_limit_next_place(
     p_limit integer,
     p_key uuid
 ) RETURNS integer
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_next integer;
 BEGIN
     SELECT coalesce(max(place), 0) + 1
     INTO v_next
-    FROM horsies_run_limit_places
+    FROM perennial_run_limit_places
     WHERE run_limit_id = p_limit
       AND key_digest = p_key;
 
@@ -336,7 +336,7 @@ BEGIN
     FROM generate_series(1, 10000) AS g(p)
     WHERE NOT EXISTS (
         SELECT 1
-        FROM horsies_run_limit_places pl
+        FROM perennial_run_limit_places pl
         WHERE pl.run_limit_id = p_limit
           AND pl.key_digest = p_key
           AND pl.place = g.p
@@ -345,37 +345,37 @@ BEGIN
     LIMIT 1;
 
     IF v_next IS NULL THEN
-        RAISE EXCEPTION 'horsies_run_limit_next_place: no unused place available for limit % key %',
+        RAISE EXCEPTION 'perennial_run_limit_next_place: no unused place available for limit % key %',
             p_limit, p_key;
     END IF;
 
     RETURN v_next;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Run-limit helpers (caller holds limit key advisory lock 1213354828)
 ------------------------------------------------------------------------------------------------------------------------
 
 -- Promote oldest waiters into newly opened places while places < max_open.
-CREATE FUNCTION horsies_run_limit_grow_key(
+CREATE FUNCTION perennial_run_limit_grow_key(
     p_limit integer,
     p_key uuid
 ) RETURNS integer
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_limit horsies_run_limits%ROWTYPE;
-    v_key horsies_run_limit_keys%ROWTYPE;
+    v_limit perennial_run_limits%ROWTYPE;
+    v_key perennial_run_limit_keys%ROWTYPE;
     v_waiter record;
     v_place integer;
     v_route_id integer;
-    v_now timestamptz := horsies_now();
+    v_now timestamptz := perennial_now();
     v_grown integer := 0;
 BEGIN
     SELECT * INTO v_limit
-    FROM horsies_run_limits
+    FROM perennial_run_limits
     WHERE run_limit_id = p_limit;
     IF NOT FOUND THEN
         RETURN 0;
@@ -383,14 +383,14 @@ BEGIN
 
     LOOP
         SELECT * INTO v_key
-        FROM horsies_run_limit_keys
+        FROM perennial_run_limit_keys
         WHERE run_limit_id = p_limit
           AND key_digest = p_key
         FOR UPDATE;
         EXIT WHEN NOT FOUND OR v_key.waiters = 0 OR v_key.places >= v_limit.max_open;
 
         SELECT * INTO v_waiter
-        FROM horsies_run_limit_waiters
+        FROM perennial_run_limit_waiters
         WHERE run_limit_id = p_limit
           AND key_digest = p_key
         ORDER BY arrival_seq
@@ -398,21 +398,21 @@ BEGIN
         FOR UPDATE;
         EXIT WHEN NOT FOUND;
 
-        v_place := horsies_run_limit_next_place(p_limit, p_key);
+        v_place := perennial_run_limit_next_place(p_limit, p_key);
 
-        INSERT INTO horsies_run_limit_places (
+        INSERT INTO perennial_run_limit_places (
             key_digest, holder_id, taken_from, reuse_from, run_limit_id, place, holder_kind
         )
         VALUES (
             p_key, v_waiter.subject_id, v_now, NULL, p_limit, v_place, v_waiter.subject_kind
         );
 
-        DELETE FROM horsies_run_limit_waiters
+        DELETE FROM perennial_run_limit_waiters
         WHERE run_limit_id = p_limit
           AND key_digest = p_key
           AND arrival_seq = v_waiter.arrival_seq;
 
-        UPDATE horsies_run_limit_keys
+        UPDATE perennial_run_limit_keys
         SET places = places + 1,
             holders = holders + 1,
             waiters = waiters - 1,
@@ -422,7 +422,7 @@ BEGIN
 
         v_route_id := NULL;
         IF v_waiter.subject_kind = 1 THEN
-            UPDATE horsies_attempt_queue
+            UPDATE perennial_attempt_queue
             SET state = 1,
                 parked_at = NULL,
                 limit_wait_seq = NULL,
@@ -431,7 +431,7 @@ BEGIN
               AND state = 6
             RETURNING route_id INTO v_route_id;
         ELSIF v_waiter.subject_kind = 2 THEN
-            UPDATE horsies_wake_up_queue
+            UPDATE perennial_wake_up_queue
             SET state = 1,
                 parked_at = NULL,
                 limit_wait_seq = NULL,
@@ -443,7 +443,7 @@ BEGIN
         END IF;
 
         IF v_route_id IS NOT NULL THEN
-            PERFORM horsies_owe_notice('horsies_route_' || v_route_id, v_waiter.subject_id::text);
+            PERFORM perennial_owe_notice('perennial_route_' || v_route_id, v_waiter.subject_id::text);
         END IF;
 
         v_grown := v_grown + 1;
@@ -451,25 +451,25 @@ BEGIN
 
     RETURN v_grown;
 END;
-$horsies$;
+$perennial$;
 
 -- Delete excess free places while places > max_open.
-CREATE FUNCTION horsies_run_limit_shrink_free(
+CREATE FUNCTION perennial_run_limit_shrink_free(
     p_limit integer,
     p_key uuid
 ) RETURNS integer
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_limit horsies_run_limits%ROWTYPE;
-    v_key horsies_run_limit_keys%ROWTYPE;
+    v_limit perennial_run_limits%ROWTYPE;
+    v_key perennial_run_limit_keys%ROWTYPE;
     v_place integer;
-    v_now timestamptz := horsies_now();
+    v_now timestamptz := perennial_now();
     v_shrunk integer := 0;
 BEGIN
     SELECT * INTO v_limit
-    FROM horsies_run_limits
+    FROM perennial_run_limits
     WHERE run_limit_id = p_limit;
     IF NOT FOUND THEN
         RETURN 0;
@@ -477,14 +477,14 @@ BEGIN
 
     LOOP
         SELECT * INTO v_key
-        FROM horsies_run_limit_keys
+        FROM perennial_run_limit_keys
         WHERE run_limit_id = p_limit
           AND key_digest = p_key
         FOR UPDATE;
         EXIT WHEN NOT FOUND OR v_key.places <= v_limit.max_open;
 
         SELECT place INTO v_place
-        FROM horsies_run_limit_places
+        FROM perennial_run_limit_places
         WHERE run_limit_id = p_limit
           AND key_digest = p_key
           AND holder_id IS NULL
@@ -493,19 +493,19 @@ BEGIN
         FOR UPDATE;
         EXIT WHEN NOT FOUND;
 
-        DELETE FROM horsies_run_limit_places
+        DELETE FROM perennial_run_limit_places
         WHERE run_limit_id = p_limit
           AND key_digest = p_key
           AND place = v_place;
 
-        UPDATE horsies_run_limit_keys
+        UPDATE perennial_run_limit_keys
         SET places = places - 1,
             idle_from = CASE
                 WHEN holders = 0 AND waiters = 0 THEN
                     coalesce(
                         (
                             SELECT max(reuse_from)
-                            FROM horsies_run_limit_places
+                            FROM perennial_run_limit_places
                             WHERE run_limit_id = p_limit
                               AND key_digest = p_key
                         ),
@@ -521,11 +521,11 @@ BEGIN
 
     RETURN v_shrunk;
 END;
-$horsies$;
+$perennial$;
 
 -- Arrive one limited subject (kind 1 task run, kind 2 workflow run) under the limit key lock.
 -- Returns status IN ('HELD', 'WAITING', 'REFUSED'), due_at when HELD, wait_seq when WAITING.
-CREATE FUNCTION horsies_run_limit_arrive_locked(
+CREATE FUNCTION perennial_run_limit_arrive_locked(
     p_limit integer,
     p_key uuid,
     p_subject uuid,
@@ -537,37 +537,37 @@ CREATE FUNCTION horsies_run_limit_arrive_locked(
     wait_seq bigint
 )
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 #variable_conflict use_column
 DECLARE
-    v_limit horsies_run_limits%ROWTYPE;
-    v_key horsies_run_limit_keys%ROWTYPE;
+    v_limit perennial_run_limits%ROWTYPE;
+    v_key perennial_run_limit_keys%ROWTYPE;
     v_place integer;
     v_from timestamptz;
     v_seq bigint;
-    v_now timestamptz := horsies_now();
+    v_now timestamptz := perennial_now();
 BEGIN
     SELECT * INTO v_limit
-    FROM horsies_run_limits
+    FROM perennial_run_limits
     WHERE run_limit_id = p_limit;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_run_limit_arrive_locked: run limit % is not registered', p_limit;
+        RAISE EXCEPTION 'perennial_run_limit_arrive_locked: run limit % is not registered', p_limit;
     END IF;
 
     SELECT * INTO v_key
-    FROM horsies_run_limit_keys
+    FROM perennial_run_limit_keys
     WHERE run_limit_id = p_limit
       AND key_digest = p_key
     FOR UPDATE;
 
     IF NOT FOUND THEN
-        INSERT INTO horsies_run_limit_keys (
+        INSERT INTO perennial_run_limit_keys (
             key_digest, idle_from, run_limit_id, places, holders, waiters
         )
         VALUES (p_key, NULL, p_limit, 1, 1, 0);
 
-        INSERT INTO horsies_run_limit_places (
+        INSERT INTO perennial_run_limit_places (
             key_digest, holder_id, taken_from, reuse_from, run_limit_id, place, holder_kind
         )
         VALUES (p_key, p_subject, v_now, NULL, p_limit, 1, p_kind);
@@ -576,18 +576,18 @@ BEGIN
         RETURN;
     END IF;
 
-    PERFORM horsies_run_limit_shrink_free(p_limit, p_key);
-    PERFORM horsies_run_limit_grow_key(p_limit, p_key);
+    PERFORM perennial_run_limit_shrink_free(p_limit, p_key);
+    PERFORM perennial_run_limit_grow_key(p_limit, p_key);
 
     SELECT * INTO v_key
-    FROM horsies_run_limit_keys
+    FROM perennial_run_limit_keys
     WHERE run_limit_id = p_limit
       AND key_digest = p_key;
 
     IF v_key.waiters = 0 AND v_key.holders < v_limit.max_open THEN
         -- First prefer a free place whose reuse delay has already passed.
         SELECT place INTO v_place
-        FROM horsies_run_limit_places
+        FROM perennial_run_limit_places
         WHERE run_limit_id = p_limit
           AND key_digest = p_key
           AND holder_id IS NULL
@@ -597,7 +597,7 @@ BEGIN
         FOR UPDATE;
 
         IF FOUND THEN
-            UPDATE horsies_run_limit_places
+            UPDATE perennial_run_limit_places
             SET holder_id = p_subject,
                 holder_kind = p_kind,
                 taken_from = v_now,
@@ -606,7 +606,7 @@ BEGIN
               AND key_digest = p_key
               AND place = v_place;
 
-            UPDATE horsies_run_limit_keys
+            UPDATE perennial_run_limit_keys
             SET holders = holders + 1,
                 idle_from = NULL
             WHERE run_limit_id = p_limit
@@ -615,14 +615,14 @@ BEGIN
             RETURN QUERY SELECT 'HELD'::text, v_now, NULL::bigint;
             RETURN;
         ELSIF v_key.places < v_limit.max_open THEN
-            v_place := horsies_run_limit_next_place(p_limit, p_key);
+            v_place := perennial_run_limit_next_place(p_limit, p_key);
 
-            INSERT INTO horsies_run_limit_places (
+            INSERT INTO perennial_run_limit_places (
                 key_digest, holder_id, taken_from, reuse_from, run_limit_id, place, holder_kind
             )
             VALUES (p_key, p_subject, v_now, NULL, p_limit, v_place, p_kind);
 
-            UPDATE horsies_run_limit_keys
+            UPDATE perennial_run_limit_keys
             SET places = places + 1,
                 holders = holders + 1,
                 idle_from = NULL
@@ -634,7 +634,7 @@ BEGIN
         ELSIF v_limit.when_full = 1 THEN
             -- For WAIT limits, a free place with a future reuse_from is taken and runs from reuse_from.
             SELECT place, reuse_from INTO v_place, v_from
-            FROM horsies_run_limit_places
+            FROM perennial_run_limit_places
             WHERE run_limit_id = p_limit
               AND key_digest = p_key
               AND holder_id IS NULL
@@ -643,7 +643,7 @@ BEGIN
             FOR UPDATE;
 
             IF FOUND THEN
-                UPDATE horsies_run_limit_places
+                UPDATE perennial_run_limit_places
                 SET holder_id = p_subject,
                     holder_kind = p_kind,
                     taken_from = v_from,
@@ -652,7 +652,7 @@ BEGIN
                   AND key_digest = p_key
                   AND place = v_place;
 
-                UPDATE horsies_run_limit_keys
+                UPDATE perennial_run_limit_keys
                 SET holders = holders + 1,
                     idle_from = NULL
                 WHERE run_limit_id = p_limit
@@ -669,50 +669,50 @@ BEGIN
         RETURN;
     END IF;
 
-    v_seq := nextval('horsies_run_limit_arrival_seq');
+    v_seq := nextval('perennial_run_limit_arrival_seq');
 
-    INSERT INTO horsies_run_limit_waiters (
+    INSERT INTO perennial_run_limit_waiters (
         subject_id, key_digest, arrival_seq, run_limit_id, subject_kind, retention_class_id
     )
     VALUES (p_subject, p_key, v_seq, p_limit, p_kind, p_class);
 
-    UPDATE horsies_run_limit_keys
+    UPDATE perennial_run_limit_keys
     SET waiters = waiters + 1
     WHERE run_limit_id = p_limit
       AND key_digest = p_key;
 
     RETURN QUERY SELECT 'WAITING'::text, NULL::timestamptz, v_seq;
 END;
-$horsies$;
+$perennial$;
 
 -- Release or transfer a holder's place under the limit key lock, applying shrink and grow rules.
-CREATE FUNCTION horsies_run_limit_move_place_locked(
+CREATE FUNCTION perennial_run_limit_move_place_locked(
     p_limit integer,
     p_key uuid,
     p_holder uuid
 ) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_limit horsies_run_limits%ROWTYPE;
-    v_key horsies_run_limit_keys%ROWTYPE;
+    v_limit perennial_run_limits%ROWTYPE;
+    v_key perennial_run_limit_keys%ROWTYPE;
     v_waiter record;
     v_place integer;
     v_taken timestamptz;
     v_next timestamptz;
     v_route_id integer;
-    v_now timestamptz := horsies_now();
+    v_now timestamptz := perennial_now();
 BEGIN
     SELECT * INTO v_limit
-    FROM horsies_run_limits
+    FROM perennial_run_limits
     WHERE run_limit_id = p_limit;
     IF NOT FOUND THEN
         RETURN;
     END IF;
 
     SELECT * INTO v_key
-    FROM horsies_run_limit_keys
+    FROM perennial_run_limit_keys
     WHERE run_limit_id = p_limit
       AND key_digest = p_key
     FOR UPDATE;
@@ -721,7 +721,7 @@ BEGIN
     END IF;
 
     SELECT place, taken_from INTO v_place, v_taken
-    FROM horsies_run_limit_places
+    FROM perennial_run_limit_places
     WHERE run_limit_id = p_limit
       AND key_digest = p_key
       AND holder_id = p_holder
@@ -740,12 +740,12 @@ BEGIN
 
     IF v_key.places > v_limit.max_open THEN
         -- Limit was reduced: delete this excess place instead of reassigning or freeing it.
-        DELETE FROM horsies_run_limit_places
+        DELETE FROM perennial_run_limit_places
         WHERE run_limit_id = p_limit
           AND key_digest = p_key
           AND place = v_place;
 
-        UPDATE horsies_run_limit_keys
+        UPDATE perennial_run_limit_keys
         SET places = places - 1,
             holders = holders - 1,
             idle_from = CASE
@@ -753,7 +753,7 @@ BEGIN
                     coalesce(
                         (
                             SELECT max(reuse_from)
-                            FROM horsies_run_limit_places
+                            FROM perennial_run_limit_places
                             WHERE run_limit_id = p_limit
                               AND key_digest = p_key
                         ),
@@ -765,7 +765,7 @@ BEGIN
           AND key_digest = p_key;
     ELSE
         SELECT * INTO v_waiter
-        FROM horsies_run_limit_waiters
+        FROM perennial_run_limit_waiters
         WHERE run_limit_id = p_limit
           AND key_digest = p_key
         ORDER BY arrival_seq
@@ -773,7 +773,7 @@ BEGIN
         FOR UPDATE;
 
         IF FOUND THEN
-            UPDATE horsies_run_limit_places
+            UPDATE perennial_run_limit_places
             SET holder_id = v_waiter.subject_id,
                 holder_kind = v_waiter.subject_kind,
                 taken_from = v_next,
@@ -782,19 +782,19 @@ BEGIN
               AND key_digest = p_key
               AND place = v_place;
 
-            DELETE FROM horsies_run_limit_waiters
+            DELETE FROM perennial_run_limit_waiters
             WHERE run_limit_id = p_limit
               AND key_digest = p_key
               AND arrival_seq = v_waiter.arrival_seq;
 
-            UPDATE horsies_run_limit_keys
+            UPDATE perennial_run_limit_keys
             SET waiters = waiters - 1
             WHERE run_limit_id = p_limit
               AND key_digest = p_key;
 
             v_route_id := NULL;
             IF v_waiter.subject_kind = 1 THEN
-                UPDATE horsies_attempt_queue
+                UPDATE perennial_attempt_queue
                 SET state = 1,
                     parked_at = NULL,
                     limit_wait_seq = NULL,
@@ -805,7 +805,7 @@ BEGIN
             ELSIF v_waiter.subject_kind = 2 THEN
                 -- the next timer of the waiting run (deadline) can come before the time from which
                 -- it may use the place: the wake-up at the timer ends the run
-                UPDATE horsies_wake_up_queue
+                UPDATE perennial_wake_up_queue
                 SET state = 1,
                     parked_at = NULL,
                     limit_wait_seq = NULL,
@@ -817,10 +817,10 @@ BEGIN
             END IF;
 
             IF v_route_id IS NOT NULL THEN
-                PERFORM horsies_owe_notice('horsies_route_' || v_route_id, v_waiter.subject_id::text);
+                PERFORM perennial_owe_notice('perennial_route_' || v_route_id, v_waiter.subject_id::text);
             END IF;
         ELSE
-            UPDATE horsies_run_limit_places
+            UPDATE perennial_run_limit_places
             SET holder_id = NULL,
                 holder_kind = NULL,
                 taken_from = NULL,
@@ -829,7 +829,7 @@ BEGIN
               AND key_digest = p_key
               AND place = v_place;
 
-            UPDATE horsies_run_limit_keys
+            UPDATE perennial_run_limit_keys
             SET holders = holders - 1,
                 idle_from = CASE
                     WHEN holders - 1 = 0 AND waiters = 0 THEN
@@ -838,7 +838,7 @@ BEGIN
                             coalesce(
                                 (
                                     SELECT max(reuse_from)
-                                    FROM horsies_run_limit_places
+                                    FROM perennial_run_limit_places
                                     WHERE run_limit_id = p_limit
                                       AND key_digest = p_key
                                 ),
@@ -852,40 +852,40 @@ BEGIN
         END IF;
     END IF;
 
-    PERFORM horsies_run_limit_shrink_free(p_limit, p_key);
-    PERFORM horsies_run_limit_grow_key(p_limit, p_key);
+    PERFORM perennial_run_limit_shrink_free(p_limit, p_key);
+    PERFORM perennial_run_limit_grow_key(p_limit, p_key);
 
     SELECT * INTO v_key
-    FROM horsies_run_limit_keys
+    FROM perennial_run_limit_keys
     WHERE run_limit_id = p_limit
       AND key_digest = p_key;
 
     IF FOUND AND v_key.holders = 0 AND v_key.waiters = 0 AND v_limit.place_reuse_after IS NULL THEN
-        DELETE FROM horsies_run_limit_places
+        DELETE FROM perennial_run_limit_places
         WHERE run_limit_id = p_limit
           AND key_digest = p_key;
-        DELETE FROM horsies_run_limit_keys
+        DELETE FROM perennial_run_limit_keys
         WHERE run_limit_id = p_limit
           AND key_digest = p_key;
     END IF;
 END;
-$horsies$;
+$perennial$;
 
 -- Remove a waiting subject from its run-limit wait line under the limit key lock.
-CREATE FUNCTION horsies_run_limit_remove_waiter_locked(
+CREATE FUNCTION perennial_run_limit_remove_waiter_locked(
     p_limit integer,
     p_key uuid,
     p_subject uuid
 ) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_removed integer;
-    v_now timestamptz := horsies_now();
+    v_now timestamptz := perennial_now();
 BEGIN
     PERFORM 1
-    FROM horsies_run_limit_keys
+    FROM perennial_run_limit_keys
     WHERE run_limit_id = p_limit
       AND key_digest = p_key
     FOR UPDATE;
@@ -893,21 +893,21 @@ BEGIN
         RETURN;
     END IF;
 
-    DELETE FROM horsies_run_limit_waiters
+    DELETE FROM perennial_run_limit_waiters
     WHERE run_limit_id = p_limit
       AND key_digest = p_key
       AND subject_id = p_subject;
     GET DIAGNOSTICS v_removed = ROW_COUNT;
 
     IF v_removed > 0 THEN
-        UPDATE horsies_run_limit_keys
+        UPDATE perennial_run_limit_keys
         SET waiters = waiters - v_removed,
             idle_from = CASE
                 WHEN holders = 0 AND waiters - v_removed = 0 THEN
                     coalesce(
                         (
                             SELECT max(reuse_from)
-                            FROM horsies_run_limit_places
+                            FROM perennial_run_limit_places
                             WHERE run_limit_id = p_limit
                               AND key_digest = p_key
                         ),
@@ -919,23 +919,23 @@ BEGIN
           AND key_digest = p_key;
     END IF;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Leaf-name resolution helper for partitioned task-family fact tables
 ------------------------------------------------------------------------------------------------------------------------
 
--- Computes the exact leaf table name for a task-family fact table (`horsies_task_runs`,
--- `horsies_task_run_ends`, `horsies_task_run_superseded_attempts`) so point lookups
+-- Computes the exact leaf table name for a task-family fact table (`perennial_task_runs`,
+-- `perennial_task_run_ends`, `perennial_task_run_superseded_attempts`) so point lookups
 -- target the single leaf (2 relation locks) rather than locking every partition of the parent.
-CREATE FUNCTION horsies_task_fact_leaf_name(
+CREATE FUNCTION perennial_task_fact_leaf_name(
     p_table text,
     p_retention_class_id smallint,
     p_id uuid
 ) RETURNS text
 LANGUAGE plpgsql
 STABLE
-AS $horsies$
+AS $perennial$
 DECLARE
     v_kind smallint;
     v_leaf_days smallint;
@@ -946,7 +946,7 @@ DECLARE
 BEGIN
     SELECT rc.kind, rc.leaf_days
     INTO v_kind, v_leaf_days
-    FROM horsies.horsies_retention_classes rc
+    FROM perennial.perennial_retention_classes rc
     WHERE rc.retention_class_id = p_retention_class_id;
 
     IF NOT FOUND THEN
@@ -958,7 +958,7 @@ BEGIN
     END IF;
 
     BEGIN
-        v_birth_date := (horsies.horsies_uuid_time(p_id) AT TIME ZONE 'UTC')::date;
+        v_birth_date := (perennial.perennial_uuid_time(p_id) AT TIME ZONE 'UTC')::date;
     EXCEPTION WHEN datetime_field_overflow THEN
         RETURN NULL;
     END;
@@ -968,7 +968,7 @@ BEGIN
     v_lower := DATE '1970-01-01' + ((floor(v_days::numeric / v_width)::integer) * v_width);
     RETURN p_table || '_c' || p_retention_class_id || '_' || to_char(v_lower, 'YYYYMMDD');
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Unified set-based task-run end and retry batch function
@@ -977,17 +977,17 @@ $horsies$;
 -- Waits for the advisory lock (p_namespace, p_key) of this transaction, which another transaction holds, up to
 -- p_wait_ends. true: the lock is held now. false: the time is over, and the caller holds what it held before.
 -- The block below is a subtransaction: a wait that times out gives its lock request and the setting back.
-CREATE FUNCTION horsies_wait_for_held_lock(
+CREATE FUNCTION perennial_wait_for_held_lock(
     p_namespace integer,
     p_key integer,
     p_is_shared boolean,
     p_wait_ends timestamptz
 ) RETURNS boolean
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_milliseconds integer := floor(extract(epoch FROM p_wait_ends - horsies_clock_timestamp()) * 1000);
+    v_milliseconds integer := floor(extract(epoch FROM p_wait_ends - perennial_clock_timestamp()) * 1000);
     v_lock_timeout_before text := current_setting('lock_timeout');
 BEGIN
     -- 0 would be no limit for lock_timeout.
@@ -1005,15 +1005,15 @@ BEGIN
 EXCEPTION WHEN lock_not_available THEN
     RETURN false;
 END;
-$horsies$;
+$perennial$;
 
--- The single SQL writer to `horsies_task_run_ends` and `horsies_task_run_superseded_attempts`.
+-- The single SQL writer to `perennial_task_run_ends` and `perennial_task_run_superseded_attempts`.
 -- Executes up to 64 ends/retries of any mix of outcomes in one set-based statement:
---   - one packed `horsies_feed_pending` group row per batch of terminal ends (and one per
---     batch of superseded retries) via `string_agg(horsies_feed_event(...))`;
+--   - one packed `perennial_feed_pending` group row per batch of terminal ends (and one per
+--     batch of superseded retries) via `string_agg(perennial_feed_event(...))`;
 --   - leaf-targeted point lookups for retry `max_attempts`, idempotency `key_digest` fallback,
 --     and refused-write classification (avoiding parent-table partition lock fan-out);
---   - one set-based `horsies_run_change_notices` probe after entry deletion;
+--   - one set-based `perennial_run_change_notices` probe after entry deletion;
 --   - one return of the permits of the deleted entries, in ascending `(pool_id, stripe)` order, as the last lock.
 -- The batch writes one time. The end of a workflow step is written under the lock of its run, so a batch with a step
 -- reads the wall clock after it holds the lock: the start of the transaction can be before a command that held the lock
@@ -1026,7 +1026,7 @@ $horsies$;
 -- p_held_lock_wait_ms: how long the batch waits, in all, for the locks of workflow runs and of limit keys that other
 -- transactions hold. An item whose lock is still held after it answers LOCK_HELD and nothing of it is written; the
 -- other items are written. NULL: the batch waits until each lock is free, and no item answers LOCK_HELD.
-CREATE FUNCTION horsies_end_task_run_batch(
+CREATE FUNCTION perennial_end_task_run_batch(
     p_task_run_ids uuid[],
     p_retention_class_ids smallint[],
     p_ended_bys smallint[],
@@ -1063,8 +1063,8 @@ CREATE FUNCTION horsies_end_task_run_batch(
     missing_leaf text
 )
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 #variable_conflict use_column
 DECLARE
     v_n integer := coalesce(cardinality(p_task_run_ids), 0);
@@ -1104,9 +1104,9 @@ DECLARE
     v_wid integer;
     v_gen bigint;
     v_att smallint;
-    v_live horsies_attempt_queue%ROWTYPE;
-    v_sup horsies_task_run_superseded_attempts%ROWTYPE;
-    v_end horsies_task_run_ends%ROWTYPE;
+    v_live perennial_attempt_queue%ROWTYPE;
+    v_sup perennial_task_run_superseded_attempts%ROWTYPE;
+    v_end perennial_task_run_ends%ROWTYPE;
     v_found boolean;
     v_rowcount integer;
     v_exists boolean;
@@ -1229,10 +1229,10 @@ BEGIN
        AND p_direct_invocations[1] IS NOT NULL
        AND (p_retries IS NULL OR p_retries[1] IS NOT TRUE) THEN
         IF p_ended_bys[1] IS NULL OR p_ended_bys[1] NOT BETWEEN 1 AND 10 THEN
-            RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_bys[1];
+            RAISE EXCEPTION 'perennial_end_task_run: invalid ended_by code %', p_ended_bys[1];
         END IF;
         IF p_direct_invocations[1] NOT IN (2, 3) THEN
-            RAISE EXCEPTION 'horsies_end_task_run: invalid direct invocation %', p_direct_invocations[1];
+            RAISE EXCEPTION 'perennial_end_task_run: invalid direct invocation %', p_direct_invocations[1];
         END IF;
         v_tid := p_task_run_ids[1];
         v_cls := p_retention_class_ids[1];
@@ -1241,34 +1241,34 @@ BEGIN
         -- The wake-up holds the lock of the run: the end time is read now, or it is the time that the caller read.
         v_now := CASE
             WHEN p_run_locked_at IS NOT NULL THEN p_run_locked_at
-            ELSE horsies.horsies_clock_timestamp()
+            ELSE perennial.perennial_clock_timestamp()
         END;
 
         v_direct_error_code_id := NULL;
         IF p_error_codes IS NOT NULL AND p_error_codes[1] IS NOT NULL THEN
             SELECT ec.error_code_id
             INTO v_direct_error_code_id
-            FROM horsies.horsies_error_codes ec
+            FROM perennial.perennial_error_codes ec
             WHERE ec.code = p_error_codes[1];
         END IF;
 
         -- The admission of a direct item, as below: it has no end, and no superseded attempt of its number. Each
         -- look names one leaf, so it locks one leaf and not every partition of the parent.
         v_exists := false;
-        v_leaf := horsies.horsies_task_fact_leaf_name('horsies_task_run_ends', v_cls, v_tid);
-        IF v_leaf IS NOT NULL AND to_regclass(format('horsies.%I', v_leaf)) IS NOT NULL THEN
+        v_leaf := perennial.perennial_task_fact_leaf_name('perennial_task_run_ends', v_cls, v_tid);
+        IF v_leaf IS NOT NULL AND to_regclass(format('perennial.%I', v_leaf)) IS NOT NULL THEN
             EXECUTE format(
-                'SELECT EXISTS (SELECT 1 FROM horsies.%I WHERE task_run_id = $1 AND retention_class_id = $2)',
+                'SELECT EXISTS (SELECT 1 FROM perennial.%I WHERE task_run_id = $1 AND retention_class_id = $2)',
                 v_leaf
             )
             INTO v_exists
             USING v_tid, v_cls;
         END IF;
         IF NOT v_exists AND v_att IS NOT NULL THEN
-            v_leaf := horsies.horsies_task_fact_leaf_name('horsies_task_run_superseded_attempts', v_cls, v_tid);
-            IF v_leaf IS NOT NULL AND to_regclass(format('horsies.%I', v_leaf)) IS NOT NULL THEN
+            v_leaf := perennial.perennial_task_fact_leaf_name('perennial_task_run_superseded_attempts', v_cls, v_tid);
+            IF v_leaf IS NOT NULL AND to_regclass(format('perennial.%I', v_leaf)) IS NOT NULL THEN
                 EXECUTE format(
-                    'SELECT EXISTS (SELECT 1 FROM horsies.%I '
+                    'SELECT EXISTS (SELECT 1 FROM perennial.%I '
                     'WHERE task_run_id = $1 AND retention_class_id = $2 AND attempt = $3)',
                     v_leaf
                 )
@@ -1280,7 +1280,7 @@ BEGIN
         IF NOT v_exists THEN
             -- SQLSTATE 22H02, as below: an end with an error needs a registered code.
             IF p_outcomes[1] <> 1 AND v_direct_error_code_id IS NULL THEN
-                RAISE EXCEPTION 'horsies_end_task_run: error code % is not registered in horsies_error_codes',
+                RAISE EXCEPTION 'perennial_end_task_run: error code % is not registered in perennial_error_codes',
                     coalesce(CASE WHEN p_error_codes IS NOT NULL THEN p_error_codes[1] END, '<NULL>')
                     USING ERRCODE = '22H02';
             END IF;
@@ -1297,7 +1297,7 @@ BEGIN
             -- names no attempt: then the row holds no fact of an attempt. A step end stores no message, no result
             -- and no data on its task run (origin 4).
             WITH ended AS (
-                INSERT INTO horsies.horsies_task_run_ends (
+                INSERT INTO perennial.perennial_task_run_ends (
                     task_run_id, xact_id, ended_at, claimed_at, began_at,
                     claim_generation, worker_id, error_code_id, exit_value,
                     task_name_id, final_attempt, claims, ended_how, exit_kind,
@@ -1328,12 +1328,12 @@ BEGIN
                     NULL
                 )
             )
-            INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events)
+            INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events)
             VALUES (
                 v_xact_id,
-                nextval('horsies.horsies_feed_pending_seq'),
+                nextval('perennial.perennial_feed_pending_seq'),
                 1::smallint,
-                horsies.horsies_feed_event(
+                perennial.perennial_feed_event(
                     2::smallint,
                     v_tid,
                     CASE WHEN p_direct_workflow_run_ids IS NOT NULL THEN p_direct_workflow_run_ids[1] END,
@@ -1348,14 +1348,14 @@ BEGIN
 
             -- The look for a waiter is a statement of its own after the end row, as below: it reads with a snapshot
             -- of its own, so it sees a waiter that committed while the insert of the end row waited.
-            INSERT INTO horsies.horsies_run_change_notices (
+            INSERT INTO perennial.perennial_run_change_notices (
                 target_id, noticed_at, value_name_id, target_kind, fact_kind
             )
             SELECT u.task_run_id, u.ended_at, 0, 1::smallint, 1::smallint
             FROM (SELECT v_tid AS task_run_id, v_direct_ended_at AS ended_at) AS u
             CROSS JOIN LATERAL (
                 SELECT 1
-                FROM horsies.horsies_run_change_waiters w
+                FROM perennial.perennial_run_change_waiters w
                 WHERE w.target_id = u.task_run_id
                   AND w.target_kind = 1
                   AND w.fact_kind = 1
@@ -1363,9 +1363,9 @@ BEGIN
             ) AS waited_for
             ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
             IF FOUND THEN
-                PERFORM horsies.horsies_owe_notice('horsies_waiting_runs', 'change');
+                PERFORM perennial.perennial_owe_notice('perennial_waiting_runs', 'change');
             END IF;
-            PERFORM horsies.horsies_owe_notice('task_done', v_tid::text);
+            PERFORM perennial.perennial_owe_notice('task_done', v_tid::text);
 
             task_run_id := v_tid;
             write_status := 'APPLIED';
@@ -1390,11 +1390,11 @@ BEGIN
 
     FOR v_i IN 1..v_n LOOP
         IF p_ended_bys[v_i] IS NULL OR p_ended_bys[v_i] NOT BETWEEN 1 AND 10 THEN
-            RAISE EXCEPTION 'horsies_end_task_run: invalid ended_by code %', p_ended_bys[v_i];
+            RAISE EXCEPTION 'perennial_end_task_run: invalid ended_by code %', p_ended_bys[v_i];
         END IF;
         IF p_direct_invocations IS NOT NULL AND p_direct_invocations[v_i] IS NOT NULL THEN
             IF p_direct_invocations[v_i] NOT IN (2, 3) THEN
-                RAISE EXCEPTION 'horsies_end_task_run: invalid direct invocation %', p_direct_invocations[v_i];
+                RAISE EXCEPTION 'perennial_end_task_run: invalid direct invocation %', p_direct_invocations[v_i];
             END IF;
             v_has_any_direct := true;
         END IF;
@@ -1411,14 +1411,14 @@ BEGIN
     END LOOP;
 
     IF p_held_lock_wait_ms IS NOT NULL THEN
-        v_lock_wait_ends := horsies_clock_timestamp() + p_held_lock_wait_ms * interval '1 millisecond';
+        v_lock_wait_ends := perennial_clock_timestamp() + p_held_lock_wait_ms * interval '1 millisecond';
     END IF;
 
     -- Acquire shared workflow run advisory locks S(R) (1213354823) in ascending order
     -- BEFORE limit key locks (1213354828) and before locking/mutating any queue row.
     FOR v_lock_key IN
-        SELECT DISTINCT horsies_workflow_run_lock_key(q.workflow_run_id)
-        FROM horsies_attempt_queue q
+        SELECT DISTINCT perennial_workflow_run_lock_key(q.workflow_run_id)
+        FROM perennial_attempt_queue q
         WHERE q.task_run_id = ANY(p_task_run_ids)
           AND q.origin = 4
           AND q.workflow_run_id IS NOT NULL
@@ -1427,7 +1427,7 @@ BEGIN
         IF p_held_lock_wait_ms IS NULL THEN
             PERFORM pg_advisory_xact_lock_shared(1213354823, v_lock_key);
         ELSIF NOT pg_try_advisory_xact_lock_shared(1213354823, v_lock_key)
-              AND NOT horsies_wait_for_held_lock(1213354823, v_lock_key, true, v_lock_wait_ends) THEN
+              AND NOT perennial_wait_for_held_lock(1213354823, v_lock_key, true, v_lock_wait_ends) THEN
             v_held_run_keys := array_append(v_held_run_keys, v_lock_key);
             CONTINUE;
         END IF;
@@ -1437,8 +1437,8 @@ BEGIN
     -- Acquire limit key advisory locks in ascending order before locking/mutating any queue row.
     -- Advisory locks are re-entrant within a transaction when the caller already holds them.
     FOR v_lock_key IN
-        SELECT DISTINCT horsies_run_limit_lock_key(q.run_limit_id, q.limit_key_digest)
-        FROM horsies_attempt_queue q
+        SELECT DISTINCT perennial_run_limit_lock_key(q.run_limit_id, q.limit_key_digest)
+        FROM perennial_attempt_queue q
         WHERE q.task_run_id = ANY(p_task_run_ids)
           AND q.run_limit_id IS NOT NULL
           -- An item of a held run is not written, so it needs no lock of its limit key.
@@ -1446,14 +1446,14 @@ BEGIN
               cardinality(v_held_run_keys) > 0
               AND q.origin = 4
               AND q.workflow_run_id IS NOT NULL
-              AND horsies_workflow_run_lock_key(q.workflow_run_id) = ANY(v_held_run_keys)
+              AND perennial_workflow_run_lock_key(q.workflow_run_id) = ANY(v_held_run_keys)
           )
         ORDER BY 1
     LOOP
         IF p_held_lock_wait_ms IS NULL THEN
             PERFORM pg_advisory_xact_lock(1213354828, v_lock_key);
         ELSIF NOT pg_try_advisory_xact_lock(1213354828, v_lock_key)
-              AND NOT horsies_wait_for_held_lock(1213354828, v_lock_key, false, v_lock_wait_ends) THEN
+              AND NOT perennial_wait_for_held_lock(1213354828, v_lock_key, false, v_lock_wait_ends) THEN
             v_held_limit_keys := array_append(v_held_limit_keys, v_lock_key);
         END IF;
     END LOOP;
@@ -1463,15 +1463,15 @@ BEGIN
         FOR v_i IN
             SELECT u.ord::integer
             FROM unnest(p_task_run_ids) WITH ORDINALITY AS u(task_run_id, ord)
-            JOIN horsies_attempt_queue q ON q.task_run_id = ANY(ARRAY[u.task_run_id])
+            JOIN perennial_attempt_queue q ON q.task_run_id = ANY(ARRAY[u.task_run_id])
             WHERE (
                 q.origin = 4
                 AND q.workflow_run_id IS NOT NULL
-                AND horsies_workflow_run_lock_key(q.workflow_run_id) = ANY(v_held_run_keys)
+                AND perennial_workflow_run_lock_key(q.workflow_run_id) = ANY(v_held_run_keys)
             )
             OR (
                 q.run_limit_id IS NOT NULL
-                AND horsies_run_limit_lock_key(q.run_limit_id, q.limit_key_digest) = ANY(v_held_limit_keys)
+                AND perennial_run_limit_lock_key(q.run_limit_id, q.limit_key_digest) = ANY(v_held_limit_keys)
             )
         LOOP
             v_out_statuses[v_i] := 'LOCK_HELD';
@@ -1486,44 +1486,44 @@ BEGIN
         SELECT DISTINCT ON (u.ord) u.ord::integer, leaf.leaf_name
         FROM unnest(p_task_run_ids, p_retention_class_ids)
              WITH ORDINALITY AS u(task_run_id, retention_class_id, ord)
-        JOIN horsies_attempt_queue q ON q.task_run_id = ANY(ARRAY[u.task_run_id])
+        JOIN perennial_attempt_queue q ON q.task_run_id = ANY(ARRAY[u.task_run_id])
         CROSS JOIN LATERAL (
             SELECT 1 AS place,
-                   horsies_task_fact_leaf_name(
-                       'horsies_task_run_ends', u.retention_class_id, u.task_run_id
+                   perennial_task_fact_leaf_name(
+                       'perennial_task_run_ends', u.retention_class_id, u.task_run_id
                    ) AS leaf_name
             UNION ALL
             SELECT 2,
-                   horsies_task_fact_leaf_name(
-                       'horsies_task_run_superseded_attempts', u.retention_class_id, u.task_run_id
+                   perennial_task_fact_leaf_name(
+                       'perennial_task_run_superseded_attempts', u.retention_class_id, u.task_run_id
                    )
             WHERE p_retries IS NOT NULL AND p_retries[u.ord] IS TRUE
         ) leaf
         WHERE v_out_statuses[u.ord] IS NULL
           AND leaf.leaf_name IS NOT NULL
-          AND to_regclass(format('horsies.%I', leaf.leaf_name)) IS NULL
+          AND to_regclass(format('perennial.%I', leaf.leaf_name)) IS NULL
         ORDER BY u.ord, leaf.place
     LOOP
         v_tid := p_task_run_ids[v_i];
         v_cls := p_retention_class_ids[v_i];
         SELECT rc.kind, rc.leaf_days
         INTO v_rc_kind, v_rc_leaf_days
-        FROM horsies_retention_classes rc
+        FROM perennial_retention_classes rc
         WHERE rc.retention_class_id = v_cls;
 
         IF v_rc_kind = 2 THEN
             v_out_statuses[v_i] := 'LEAF_NOT_MADE';
         ELSIF v_rc_kind = 1 THEN
-            v_birth_date := (horsies_uuid_time(v_tid) AT TIME ZONE 'UTC')::date;
+            v_birth_date := (perennial_uuid_time(v_tid) AT TIME ZONE 'UTC')::date;
             v_leaf_width := greatest(coalesce(v_rc_leaf_days, 1)::integer, 1);
             v_lower_date := DATE '1970-01-01'
                 + ((floor((v_birth_date - DATE '1970-01-01')::numeric / v_leaf_width)::integer) * v_leaf_width);
             v_upper_date := v_lower_date + v_leaf_width;
-            v_today := (horsies_now() AT TIME ZONE 'UTC')::date;
+            v_today := (perennial_now() AT TIME ZONE 'UTC')::date;
 
             SELECT r.state, r.purged_at
             INTO v_range_state, v_range_purged_at
-            FROM horsies_partition_ranges r
+            FROM perennial_partition_ranges r
             WHERE r.retention_class_id = v_cls
               AND r.lower_id <= v_tid
               AND r.upper_id > v_tid;
@@ -1547,11 +1547,11 @@ BEGIN
     -- The pairs of the retries come before the queue rows, in ascending order: two batches that retry into the same
     -- new pairs wait for each other here, and neither holds a queue row that the other one needs.
     IF v_has_any_retry THEN
-        INSERT INTO horsies_route_priorities (route_id, priority)
+        INSERT INTO perennial_route_priorities (route_id, priority)
         SELECT DISTINCT coalesce(CASE WHEN p_retry_route_ids IS NOT NULL THEN p_retry_route_ids[u.ord] END, q.route_id),
                q.priority
         FROM unnest(p_task_run_ids) WITH ORDINALITY AS u(task_run_id, ord)
-        JOIN horsies_attempt_queue q ON q.task_run_id = ANY(ARRAY[u.task_run_id])
+        JOIN perennial_attempt_queue q ON q.task_run_id = ANY(ARRAY[u.task_run_id])
         WHERE p_retries[u.ord] IS TRUE
         ORDER BY 1, 2
         ON CONFLICT (route_id, priority) DO NOTHING;
@@ -1560,8 +1560,8 @@ BEGIN
     -- A direct step attempt ends in the transaction of its wake-up, which holds the lock of the run.
     v_now := CASE
         WHEN p_run_locked_at IS NOT NULL THEN p_run_locked_at
-        WHEN v_is_run_locked OR v_has_any_direct THEN horsies_clock_timestamp()
-        ELSE horsies_now()
+        WHEN v_is_run_locked OR v_has_any_direct THEN perennial_clock_timestamp()
+        ELSE perennial_now()
     END;
 
     -- Resolve registered error codes once for the batch (skipped completely when all items succeed).
@@ -1569,7 +1569,7 @@ BEGIN
         SELECT array_agg(ec.error_code_id ORDER BY u.ord)
         INTO v_error_code_ids
         FROM unnest(p_error_codes) WITH ORDINALITY AS u(code, ord)
-        LEFT JOIN horsies_error_codes ec ON ec.code = u.code;
+        LEFT JOIN perennial_error_codes ec ON ec.code = u.code;
     END IF;
 
     -- Leaf-targeted idempotency admission check for direct (inline / database) step attempts.
@@ -1583,7 +1583,7 @@ BEGIN
             v_att := CASE WHEN p_attempts IS NOT NULL THEN p_attempts[v_i] END;
             v_exists := false;
 
-            v_leaf := horsies_task_fact_leaf_name('horsies_task_run_ends', v_cls, v_tid);
+            v_leaf := perennial_task_fact_leaf_name('perennial_task_run_ends', v_cls, v_tid);
             IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
                 EXECUTE format(
                     'SELECT EXISTS (SELECT 1 FROM %I WHERE task_run_id = $1 AND retention_class_id = $2)',
@@ -1594,7 +1594,7 @@ BEGIN
             END IF;
 
             IF NOT v_exists AND v_att IS NOT NULL THEN
-                v_leaf := horsies_task_fact_leaf_name('horsies_task_run_superseded_attempts', v_cls, v_tid);
+                v_leaf := perennial_task_fact_leaf_name('perennial_task_run_superseded_attempts', v_cls, v_tid);
                 IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
                     EXECUTE format(
                         'SELECT EXISTS (SELECT 1 FROM %I WHERE task_run_id = $1 AND retention_class_id = $2 AND attempt = $3)',
@@ -1622,11 +1622,11 @@ BEGIN
             IF (p_outcomes[v_i] <> 1 OR (p_retries IS NOT NULL AND p_retries[v_i] IS TRUE))
                AND v_error_code_ids[v_i] IS NULL THEN
                 IF v_direct_admitted[v_i] IS TRUE OR EXISTS (
-                    SELECT 1 FROM horsies_attempt_queue q
+                    SELECT 1 FROM perennial_attempt_queue q
                     WHERE q.task_run_id = p_task_run_ids[v_i]
                       AND q.state <> 5
                 ) THEN
-                    RAISE EXCEPTION 'horsies_end_task_run: error code % is not registered in horsies_error_codes',
+                    RAISE EXCEPTION 'perennial_end_task_run: error code % is not registered in perennial_error_codes',
                         coalesce(CASE WHEN p_error_codes IS NOT NULL THEN p_error_codes[v_i] END, '<NULL>')
                         USING ERRCODE = '22H02';
                 END IF;
@@ -1638,8 +1638,8 @@ BEGIN
                AND coalesce(CASE WHEN p_ended_hows IS NOT NULL THEN p_ended_hows[v_i] END, 0::smallint)
                    NOT IN (20::smallint, 23::smallint) THEN
                 v_ma := NULL;
-                v_leaf := horsies_task_fact_leaf_name(
-                    'horsies_task_runs',
+                v_leaf := perennial_task_fact_leaf_name(
+                    'perennial_task_runs',
                     p_retention_class_ids[v_i],
                     p_task_run_ids[v_i]
                 );
@@ -1659,13 +1659,13 @@ BEGIN
                     v_retry_wf_id := p_direct_workflow_run_ids[v_i];
                 ELSE
                     SELECT q.workflow_run_id INTO v_retry_wf_id
-                    FROM horsies_attempt_queue q
+                    FROM perennial_attempt_queue q
                     WHERE q.task_run_id = p_task_run_ids[v_i]
                       AND q.origin = 4;
                 END IF;
                 IF v_retry_wf_id IS NOT NULL THEN
-                    v_wf_leaf := horsies_workflow_fact_leaf_name(
-                        'horsies_workflow_runs', p_retention_class_ids[v_i], v_retry_wf_id
+                    v_wf_leaf := perennial_workflow_fact_leaf_name(
+                        'perennial_workflow_runs', p_retention_class_ids[v_i], v_retry_wf_id
                     );
                     IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
                         EXECUTE format(
@@ -1681,9 +1681,9 @@ BEGIN
         END LOOP;
     END IF;
 
-    -- Single set-based CTE: fenced DELETE from horsies_attempt_queue, INSERT into
-    -- horsies_task_run_superseded_attempts + packed feed group (kind 3), and INSERT into
-    -- horsies_task_run_ends + packed feed group (kind 2).
+    -- Single set-based CTE: fenced DELETE from perennial_attempt_queue, INSERT into
+    -- perennial_task_run_superseded_attempts + packed feed group (kind 3), and INSERT into
+    -- perennial_task_run_ends + packed feed group (kind 2).
     -- No step carries the result or the error data of an item: a step that keeps its rows would write each large value
     -- once more. `ord` is the place of the item in the parameters, and a value is read from there where it is stored.
     -- Each insert reads it above the sort of its rows: a sort keeps every column that is read below it.
@@ -1730,7 +1730,7 @@ BEGIN
         WHERE v_out_statuses[u.ord] IS NULL
     ),
     del AS (
-        DELETE FROM horsies_attempt_queue q
+        DELETE FROM perennial_attempt_queue q
         USING inp
         -- A lookup in the primary key for each item: an array of one element is an index condition and no join
         -- condition, so no plan compares every entry with every item.
@@ -1845,7 +1845,7 @@ BEGIN
             coalesce(d.item_retry_route_id, d.route_id) AS next_route_id,
             coalesce(d.item_next_suspect_count, d.suspect_count) AS next_suspect_count,
             d.item_key_digest AS req_key_digest,
-            -- the origins that may hold an idempotency key (horsies_task_runs_key_by_origin)
+            -- the origins that may hold an idempotency key (perennial_task_runs_key_by_origin)
             -- An end of a run that no claim could begin (9, 10) gives its key: the record is not read here.
             (d.item_lookup_key_digest AND d.origin IN (1, 3, 7, 8) AND d.item_ended_by NOT IN (9, 10)) AS lookup_key_digest,
             (d.state IN (3, 5)) AS has_attempt,
@@ -1863,7 +1863,7 @@ BEGIN
             CASE WHEN d.state = 5 THEN d.stop_cause ELSE d.item_ended_by END AS final_ended_by,
             false AS is_direct
         FROM del d
-        LEFT JOIN horsies_error_codes ec_cancel
+        LEFT JOIN perennial_error_codes ec_cancel
           ON d.state = 5
          AND ec_cancel.code = CASE WHEN d.stop_cause = 7 THEN 'CANCELLED_BY_RUN' ELSE 'TASK_CANCELLED' END
         UNION ALL
@@ -1923,7 +1923,7 @@ BEGIN
           AND inp.direct_admitted IS TRUE
     ),
     sup AS (
-        INSERT INTO horsies_task_run_superseded_attempts (
+        INSERT INTO perennial_task_run_superseded_attempts (
             task_run_id, claimed_at, began_at, ended_at, retry_due_at,
             claim_generation, worker_id, error_code_id, exit_value,
             attempt, claims, ended_how, exit_kind, ended_by,
@@ -1951,13 +1951,13 @@ BEGIN
         RETURNING task_run_id, attempt, ended_how, ended_by, ended_at, error_code_id
     ),
     sup_feed AS (
-        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
         SELECT
             v_xact_id,
-            nextval('horsies_feed_pending_seq'),
+            nextval('perennial_feed_pending_seq'),
             count(*)::smallint,
             string_agg(
-                horsies_feed_event(
+                perennial_feed_event(
                     3::smallint,
                     s.task_run_id,
                     NULL::uuid,
@@ -1974,7 +1974,7 @@ BEGIN
         HAVING count(*) > 0
     ),
     ended AS (
-        INSERT INTO horsies_task_run_ends (
+        INSERT INTO perennial_task_run_ends (
             task_run_id, xact_id, ended_at, claimed_at, began_at,
             claim_generation, worker_id, error_code_id, exit_value,
             task_name_id, final_attempt, claims, ended_how, exit_kind,
@@ -2008,13 +2008,13 @@ BEGIN
     -- The events come from the rows that `ended` inserts. A join of the two parts would compare every end with every
     -- item.
     end_feed AS (
-        INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events)
+        INSERT INTO perennial_feed_pending (xact_id, seq, event_count, events)
         SELECT
             v_xact_id,
-            nextval('horsies_feed_pending_seq'),
+            nextval('perennial_feed_pending_seq'),
             count(*)::smallint,
             string_agg(
-                horsies_feed_event(
+                perennial_feed_event(
                     2::smallint,
                     c.task_run_id,
                     c.workflow_run_id,
@@ -2141,7 +2141,7 @@ BEGIN
                 END LOOP;
             END IF;
 
-            INSERT INTO horsies_route_priorities (route_id, priority)
+            INSERT INTO perennial_route_priorities (route_id, priority)
             SELECT DISTINCT u.next_route, u.prio
             FROM unnest(v_del_will_retry, v_del_is_direct, v_del_next_routes, v_del_priorities)
                  AS u(will_retry, is_direct, next_route, prio)
@@ -2149,7 +2149,7 @@ BEGIN
             ORDER BY 1, 2
             ON CONFLICT (route_id, priority) DO NOTHING;
 
-            INSERT INTO horsies_attempt_queue (
+            INSERT INTO perennial_attempt_queue (
                 task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at,
                 lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq,
                 begun_at, stop_requested_at, deadline, route_id, worker_id,
@@ -2203,8 +2203,8 @@ BEGIN
 
             FOR v_i IN 1..v_del_count LOOP
                 IF v_del_will_retry[v_i] AND NOT v_del_is_direct[v_i] AND NOT v_retry_parked[v_i] THEN
-                    PERFORM horsies_owe_notice(
-                        'horsies_route_' || v_del_next_routes[v_i],
+                    PERFORM perennial_owe_notice(
+                        'perennial_route_' || v_del_next_routes[v_i],
                         v_del_ids[v_i]::text
                     );
                 END IF;
@@ -2225,8 +2225,8 @@ BEGIN
 
                 -- Cancelled step task ends (outcome = 3) write no step outcome row.
                 IF v_del_outcomes[v_i] IN (1, 2, 4) THEN
-                    v_outcome_leaf := horsies_workflow_fact_leaf_name(
-                        'horsies_workflow_run_step_outcomes',
+                    v_outcome_leaf := perennial_workflow_fact_leaf_name(
+                        'perennial_workflow_run_step_outcomes',
                         v_del_classes[v_i],
                         v_del_wf_ids[v_i]
                     );
@@ -2238,7 +2238,7 @@ BEGIN
                         v_step_outcome_kind := 2::smallint;
                         v_step_err_id := v_del_final_err_ids[v_i];
                         SELECT ec.code INTO v_err_code_text
-                        FROM horsies_error_codes ec
+                        FROM perennial_error_codes ec
                         WHERE ec.error_code_id = v_step_err_id;
                         v_code_bytes := convert_to(coalesce(v_err_code_text, 'UNKNOWN_ERROR'), 'UTF8');
                         IF v_del_final_err_msgs[v_i] IS NOT NULL THEN
@@ -2289,8 +2289,8 @@ BEGIN
                 v_fact := array_position(v_fact_run_ids, v_del_wf_ids[v_i]);
                 IF v_fact IS NULL THEN
                     v_wf_state := NULL;
-                    v_wf_leaf := horsies_workflow_fact_leaf_name(
-                        'horsies_workflow_runs', v_del_classes[v_i], v_del_wf_ids[v_i]
+                    v_wf_leaf := perennial_workflow_fact_leaf_name(
+                        'perennial_workflow_runs', v_del_classes[v_i], v_del_wf_ids[v_i]
                     );
                     IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
                         EXECUTE format(
@@ -2329,13 +2329,13 @@ BEGIN
 
                 -- No state: the row of the run is gone. A run that has ended takes no item.
                 IF v_fact_states[v_fact] IS NOT NULL AND v_fact_states[v_fact] NOT IN (7, 8, 9, 10) THEN
-                    INSERT INTO horsies_workflow_run_inbox (
+                    INSERT INTO perennial_workflow_run_inbox (
                         workflow_run_id, seq, other_run_id, signal_seq, step_seq,
                         kind, outcome_kind, command, fact_kind, ending_task_policy
                     )
                     VALUES (
                         v_del_wf_ids[v_i],
-                        nextval('horsies_workflow_run_inbox_seq'),
+                        nextval('perennial_workflow_run_inbox_seq'),
                         NULL,
                         NULL,
                         v_step_seq,
@@ -2378,8 +2378,8 @@ BEGIN
                     v_arm_priority := NULL;
                     SELECT r.route_id, coalesce(v_arm_rec.start_priority, v.wake_up_priority)
                     INTO v_arm_route_id, v_arm_priority
-                    FROM horsies_workflow_versions v
-                    JOIN horsies_claim_routes r
+                    FROM perennial_workflow_versions v
+                    JOIN perennial_claim_routes r
                       ON r.kind = 2
                      AND r.workflow_version_id = v.workflow_version_id
                      AND r.queue_id = v.wake_up_queue_id
@@ -2390,7 +2390,7 @@ BEGIN
                     WHERE v.workflow_version_id = v_arm_rec.eff_ver;
 
                     IF v_arm_route_id IS NOT NULL THEN
-                        PERFORM horsies_arm_wake_up(
+                        PERFORM perennial_arm_wake_up(
                             v_arm_rec.wf_id,
                             v_arm_rec.cls,
                             v_arm_route_id,
@@ -2412,8 +2412,8 @@ BEGIN
                 END IF;
                 v_kd := v_del_key_digests[v_i];
                 IF v_kd IS NULL AND v_del_lookup_keys[v_i] THEN
-                    v_leaf := horsies_task_fact_leaf_name(
-                        'horsies_task_runs',
+                    v_leaf := perennial_task_fact_leaf_name(
+                        'perennial_task_runs',
                         v_del_classes[v_i],
                         v_del_ids[v_i]
                     );
@@ -2435,7 +2435,7 @@ BEGIN
             END LOOP;
 
             IF cardinality(v_key_update_digests) > 0 THEN
-                UPDATE horsies_idempotency_keys k
+                UPDATE perennial_idempotency_keys k
                 SET state = 2,
                     end_kind = u.outcome,
                     expires_at = CASE
@@ -2467,7 +2467,7 @@ BEGIN
                 IF v_del_will_retry[v_i] OR v_del_limit_ids[v_i] IS NULL OR v_del_states[v_i] <> 6 THEN
                     CONTINUE;
                 END IF;
-                PERFORM horsies_run_limit_remove_waiter_locked(
+                PERFORM perennial_run_limit_remove_waiter_locked(
                     v_del_limit_ids[v_i],
                     v_del_limit_keys[v_i],
                     v_del_ids[v_i]
@@ -2477,7 +2477,7 @@ BEGIN
                 IF v_del_will_retry[v_i] OR v_del_limit_ids[v_i] IS NULL OR v_del_states[v_i] IN (6, 7) THEN
                     CONTINUE;
                 END IF;
-                PERFORM horsies_run_limit_move_place_locked(
+                PERFORM perennial_run_limit_move_place_locked(
                     v_del_limit_ids[v_i],
                     v_del_limit_keys[v_i],
                     v_del_ids[v_i]
@@ -2488,7 +2488,7 @@ BEGIN
         -- Separate statement after entry deletion/end insertion so READ COMMITTED sees newly
         -- committed end-change waiters, followed by owed `task_done` notices.
         IF cardinality(v_ended_ids) > 0 THEN
-            INSERT INTO horsies_run_change_notices (
+            INSERT INTO perennial_run_change_notices (
                 target_id, noticed_at, value_name_id, target_kind, fact_kind
             )
             SELECT u.task_run_id, u.ended_at, 0, 1::smallint, 1::smallint
@@ -2497,7 +2497,7 @@ BEGIN
             -- alone and compare every waiter with every ended task run.
             CROSS JOIN LATERAL (
                 SELECT 1
-                FROM horsies_run_change_waiters w
+                FROM perennial_run_change_waiters w
                 WHERE w.target_id = u.task_run_id
                   AND w.target_kind = 1
                   AND w.fact_kind = 1
@@ -2506,10 +2506,10 @@ BEGIN
             ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
             IF FOUND THEN
                 -- a worker delivers the ends to the runs that wait for them at once
-                PERFORM horsies_owe_notice('horsies_waiting_runs', 'change');
+                PERFORM perennial_owe_notice('perennial_waiting_runs', 'change');
             END IF;
 
-            PERFORM horsies_owe_notice('task_done', u.id::text)
+            PERFORM perennial_owe_notice('task_done', u.id::text)
             FROM unnest(v_ended_ids) AS u(id);
         END IF;
     END IF;
@@ -2529,7 +2529,7 @@ BEGIN
             v_att := CASE WHEN p_attempts IS NOT NULL THEN p_attempts[v_i] END;
 
             SELECT * INTO v_live
-            FROM horsies_attempt_queue q
+            FROM perennial_attempt_queue q
             WHERE q.task_run_id = v_tid;
 
             IF FOUND THEN
@@ -2541,8 +2541,8 @@ BEGIN
 
                     IF v_att IS NOT NULL AND v_live.attempt > v_att THEN
                         v_found := false;
-                        v_leaf := horsies_task_fact_leaf_name(
-                            'horsies_task_run_superseded_attempts', v_cls, v_tid
+                        v_leaf := perennial_task_fact_leaf_name(
+                            'perennial_task_run_superseded_attempts', v_cls, v_tid
                         );
                         IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
                             EXECUTE format(
@@ -2580,8 +2580,8 @@ BEGIN
 
             IF v_att IS NOT NULL AND v_eb IN (1, 2) THEN
                 v_found := false;
-                v_leaf := horsies_task_fact_leaf_name(
-                    'horsies_task_run_superseded_attempts', v_cls, v_tid
+                v_leaf := perennial_task_fact_leaf_name(
+                    'perennial_task_run_superseded_attempts', v_cls, v_tid
                 );
                 IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
                     EXECUTE format(
@@ -2609,7 +2609,7 @@ BEGIN
             END IF;
 
             v_found := false;
-            v_leaf := horsies_task_fact_leaf_name('horsies_task_run_ends', v_cls, v_tid);
+            v_leaf := perennial_task_fact_leaf_name('perennial_task_run_ends', v_cls, v_tid);
             IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
                 EXECUTE format(
                     'SELECT * FROM %I WHERE task_run_id = $1 AND retention_class_id = $2',
@@ -2656,7 +2656,7 @@ BEGIN
             END IF;
 
             v_exists := false;
-            v_leaf := horsies_task_fact_leaf_name('horsies_task_runs', v_cls, v_tid);
+            v_leaf := perennial_task_fact_leaf_name('perennial_task_runs', v_cls, v_tid);
             IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
                 EXECUTE format(
                     'SELECT EXISTS (SELECT 1 FROM %I WHERE id = $1 AND retention_class_id = $2)',
@@ -2682,12 +2682,12 @@ BEGIN
     -- wake-up entry of a run, for a new route priority, for a key and for a waiter of a run limit. A writer that holds
     -- one of them can wait for a permit stripe.
     IF v_del_count > 0 AND v_has_permits THEN
-        PERFORM horsies_return_permits_of_entries(v_del_routes, v_del_qstripes, v_del_cstripes);
+        PERFORM perennial_return_permits_of_entries(v_del_routes, v_del_qstripes, v_del_cstripes);
     END IF;
 
     -- The caller learns of an end that an earlier call wrote: this commit waits until the standbys have it.
     IF 'ALREADY_APPLIED' = ANY(v_out_statuses) THEN
-        PERFORM horsies_commit_waits_for_replication();
+        PERFORM perennial_commit_waits_for_replication();
     END IF;
 
     RETURN QUERY
@@ -2707,12 +2707,12 @@ BEGIN
         v_out_missing_leaves
     ) AS u(tid, st, eat, natt, rdat, leaf);
 END;
-$horsies$;
+$perennial$;
 
--- The end of one item over `horsies_end_task_run_batch`, for the SQL functions and the statements that end one run.
+-- The end of one item over `perennial_end_task_run_batch`, for the SQL functions and the statements that end one run.
 -- It raises where the batch answers LEAF_NOT_MADE, LEAF_GONE, or NEEDS_TRANSACTION: these callers have written rows of
 -- the same transaction or do not read the answer, and an end that was not written must undo them.
-CREATE FUNCTION horsies_end_task_run(
+CREATE FUNCTION perennial_end_task_run(
     p_task_run_id uuid,
     p_retention_class_id smallint,
     p_ended_by smallint,
@@ -2739,15 +2739,15 @@ CREATE FUNCTION horsies_end_task_run(
     retry_due_at timestamptz
 )
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 #variable_conflict use_column
 DECLARE
     v_end record;
 BEGIN
     SELECT b.write_status, b.ended_at, b.next_attempt, b.retry_due_at, b.missing_leaf
     INTO v_end
-    FROM horsies_end_task_run_batch(
+    FROM perennial_end_task_run_batch(
         p_task_run_ids => ARRAY[p_task_run_id],
         p_retention_class_ids => ARRAY[p_retention_class_id],
         p_ended_bys => ARRAY[p_ended_by],
@@ -2776,37 +2776,37 @@ BEGIN
     ) b;
 
     IF v_end.write_status IN ('LEAF_NOT_MADE', 'LEAF_GONE') THEN
-        RAISE EXCEPTION 'horsies_end_task_run: task run % is not ended, its leaf % is missing (%)',
+        RAISE EXCEPTION 'perennial_end_task_run: task run % is not ended, its leaf % is missing (%)',
             p_task_run_id, v_end.missing_leaf, v_end.write_status
             USING ERRCODE = 'check_violation';
     ELSIF v_end.write_status = 'NEEDS_TRANSACTION' THEN
-        RAISE EXCEPTION 'horsies_end_task_run: task run % is not ended, the transaction is not READ COMMITTED',
+        RAISE EXCEPTION 'perennial_end_task_run: task run % is not ended, the transaction is not READ COMMITTED',
             p_task_run_id
             USING ERRCODE = 'invalid_transaction_state';
     END IF;
 
     RETURN QUERY SELECT v_end.write_status, v_end.ended_at, v_end.next_attempt, v_end.retry_due_at;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- State-7 delayed/transactional run-limit arrival helper (caller holds limit key lock)
 ------------------------------------------------------------------------------------------------------------------------
 
-CREATE FUNCTION horsies_run_limit_arrive_attempt_locked(
+CREATE FUNCTION perennial_run_limit_arrive_attempt_locked(
     p_task_run_id uuid
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_entry horsies_attempt_queue%ROWTYPE;
+    v_entry perennial_attempt_queue%ROWTYPE;
     v_status text;
     v_due_at timestamptz;
     v_wait_seq bigint;
 BEGIN
     SELECT * INTO v_entry
-    FROM horsies_attempt_queue
+    FROM perennial_attempt_queue
     WHERE task_run_id = p_task_run_id
       AND state = 7
     FOR UPDATE;
@@ -2817,7 +2817,7 @@ BEGIN
 
     SELECT a.status, a.due_at, a.wait_seq
     INTO v_status, v_due_at, v_wait_seq
-    FROM horsies_run_limit_arrive_locked(
+    FROM perennial_run_limit_arrive_locked(
         v_entry.run_limit_id,
         v_entry.limit_key_digest,
         v_entry.task_run_id,
@@ -2826,7 +2826,7 @@ BEGIN
     ) a;
 
     IF v_status = 'REFUSED' THEN
-        PERFORM horsies_end_task_run(
+        PERFORM perennial_end_task_run(
             p_task_run_id => v_entry.task_run_id,
             p_retention_class_id => v_entry.retention_class_id,
             p_ended_by => 8::smallint,
@@ -2835,7 +2835,7 @@ BEGIN
         );
         RETURN 'REFUSED';
     ELSIF v_status = 'WAITING' THEN
-        UPDATE horsies_attempt_queue
+        UPDATE perennial_attempt_queue
         SET state = 6,
             arrives_at = NULL,
             limit_wait_seq = v_wait_seq
@@ -2844,7 +2844,7 @@ BEGIN
         RETURN 'WAITING';
     END IF;
 
-    UPDATE horsies_attempt_queue
+    UPDATE perennial_attempt_queue
     SET state = 1,
         parked_at = NULL,
         arrives_at = NULL,
@@ -2852,32 +2852,32 @@ BEGIN
     WHERE task_run_id = v_entry.task_run_id
       AND state = 7;
 
-    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_entry.task_run_id::text);
+    PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, v_entry.task_run_id::text);
     RETURN 'HELD';
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Attempt lease helpers (never end a task run; take no limit key lock)
 ------------------------------------------------------------------------------------------------------------------------
 
 -- Return a claimed-not-begun (state 2) attempt back to waiting (state 1) under fence.
-CREATE FUNCTION horsies_release_attempt(
+CREATE FUNCTION perennial_release_attempt(
     p_task_run_id uuid,
     p_worker_id integer,
     p_generation bigint,
     p_delay interval DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_now timestamptz := horsies_now();
-    v_entry horsies_attempt_queue%ROWTYPE;
-    v_live horsies_attempt_queue%ROWTYPE;
+    v_now timestamptz := perennial_now();
+    v_entry perennial_attempt_queue%ROWTYPE;
+    v_live perennial_attempt_queue%ROWTYPE;
 BEGIN
     SELECT * INTO v_entry
-    FROM horsies_attempt_queue
+    FROM perennial_attempt_queue
     WHERE task_run_id = p_task_run_id
       AND worker_id = p_worker_id
       AND claim_generation = p_generation
@@ -2886,7 +2886,7 @@ BEGIN
 
     IF NOT FOUND THEN
         SELECT * INTO v_live
-        FROM horsies_attempt_queue
+        FROM perennial_attempt_queue
         WHERE task_run_id = p_task_run_id;
 
         IF FOUND THEN
@@ -2898,7 +2898,7 @@ BEGIN
         RETURN 'TASK_ABSENT';
     END IF;
 
-    UPDATE horsies_attempt_queue
+    UPDATE perennial_attempt_queue
     SET state = 1,
         worker_id = NULL,
         claim_generation = NULL,
@@ -2914,34 +2914,34 @@ BEGIN
     WHERE task_run_id = v_entry.task_run_id
       AND state = 2;
 
-    PERFORM horsies_return_attempt_permits(
+    PERFORM perennial_return_attempt_permits(
         v_entry.route_id,
         v_entry.queue_stripe,
         v_entry.cluster_stripe
     );
 
-    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_entry.task_run_id::text);
+    PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, v_entry.task_run_id::text);
     RETURN 'RELEASED';
 END;
-$horsies$;
+$perennial$;
 
 -- Counts one begin that failed because of the claimed task run itself, under fence, and settles the claim (state 2). The
 -- cause is p_ended_by: 9, the stored record of the run could not be read; 10, the database refused the begin for a
 -- value of the run's own row.
---   - below the max_attempts of the run: the attempt goes back to waiting as horsies_release_attempt puts it, not
+--   - below the max_attempts of the run: the attempt goes back to waiting as perennial_release_attempt puts it, not
 --     due before p_delay. The answer is RELEASED;
 --   - at the max_attempts: the task run ends failed (p_ended_by) with p_error_code and p_error_message. The end names
 --     no attempt, because none began. The answer is ENDED;
 --   - on a database that holds a schema version above p_schema_version, the version of the caller's build: a newer
 --     build can have written the record in a form that the caller does not know. The attempt goes back to waiting and
 --     nothing is counted. The answer is NOT_COUNTED.
--- A claim that is not held answers as horsies_release_attempt does (LOST_CLAIM, TASK_ABSENT, SOURCE_STATE_CONFLICT)
+-- A claim that is not held answers as perennial_release_attempt does (LOST_CLAIM, TASK_ABSENT, SOURCE_STATE_CONFLICT)
 -- and changes nothing.
 -- Of the broken record it reads max_attempts and key_digest alone. When the server cannot give them, the run has one
 -- attempt, and the key comes from the row of the key.
 -- Lock order: only the holder of the claim changes the count of a claimed entry, so the count is read with no row lock.
 -- The end then takes its locks in its own order: the workflow run, the limit key, the entry.
-CREATE FUNCTION horsies_count_failed_begin(
+CREATE FUNCTION perennial_count_failed_begin(
     p_task_run_id uuid,
     p_worker_id integer,
     p_generation bigint,
@@ -2952,10 +2952,10 @@ CREATE FUNCTION horsies_count_failed_begin(
     p_delay interval
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_entry horsies_attempt_queue%ROWTYPE;
+    v_entry perennial_attempt_queue%ROWTYPE;
     v_leaf text;
     v_failed_begins integer;
     v_max_attempts smallint;
@@ -2964,22 +2964,22 @@ DECLARE
     v_status text;
 BEGIN
     SELECT * INTO v_entry
-    FROM horsies_attempt_queue
+    FROM perennial_attempt_queue
     WHERE task_run_id = p_task_run_id
       AND worker_id = p_worker_id
       AND claim_generation = p_generation
       AND state = 2;
 
     IF NOT FOUND THEN
-        RETURN horsies_release_attempt(p_task_run_id, p_worker_id, p_generation, p_delay);
+        RETURN perennial_release_attempt(p_task_run_id, p_worker_id, p_generation, p_delay);
     END IF;
 
-    IF EXISTS (SELECT 1 FROM horsies_migrations m WHERE m.version > p_schema_version) THEN
-        v_status := horsies_release_attempt(p_task_run_id, p_worker_id, p_generation, p_delay);
+    IF EXISTS (SELECT 1 FROM perennial_migrations m WHERE m.version > p_schema_version) THEN
+        v_status := perennial_release_attempt(p_task_run_id, p_worker_id, p_generation, p_delay);
         RETURN CASE WHEN v_status = 'RELEASED' THEN 'NOT_COUNTED' ELSE v_status END;
     END IF;
 
-    v_leaf := horsies_task_fact_leaf_name('horsies_task_runs', v_entry.retention_class_id, p_task_run_id);
+    v_leaf := perennial_task_fact_leaf_name('perennial_task_runs', v_entry.retention_class_id, p_task_run_id);
     IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
         BEGIN
             EXECUTE format(
@@ -2997,26 +2997,26 @@ BEGIN
 
     v_failed_begins := v_entry.failed_begins + 1;
     IF v_failed_begins < coalesce(v_max_attempts, 1) THEN
-        UPDATE horsies_attempt_queue
+        UPDATE perennial_attempt_queue
         SET failed_begins = v_failed_begins
         WHERE task_run_id = p_task_run_id
           AND worker_id = p_worker_id
           AND claim_generation = p_generation
           AND state = 2;
-        RETURN horsies_release_attempt(p_task_run_id, p_worker_id, p_generation, p_delay);
+        RETURN perennial_release_attempt(p_task_run_id, p_worker_id, p_generation, p_delay);
     END IF;
 
     -- The key of a run whose record gives none. No index serves this read: it runs one time for such a run.
     IF v_record_read IS NOT TRUE AND v_entry.origin IN (1, 3, 7, 8) THEN
         SELECT k.key_digest INTO v_key_digest
-        FROM horsies_idempotency_keys k
+        FROM perennial_idempotency_keys k
         WHERE k.subject_id = p_task_run_id
           AND k.subject_kind = 1
           AND k.state = 1;
     END IF;
 
     SELECT e.write_status INTO v_status
-    FROM horsies_end_task_run(
+    FROM perennial_end_task_run(
         p_task_run_id => p_task_run_id,
         p_retention_class_id => v_entry.retention_class_id,
         p_ended_by => p_ended_by,
@@ -3029,35 +3029,35 @@ BEGIN
     ) e;
     RETURN CASE WHEN v_status = 'APPLIED' THEN 'ENDED' ELSE v_status END;
 END;
-$horsies$;
+$perennial$;
 
 -- Return a claimed-not-begun (state 2) attempt back to waiting (state 1) under fence, on the ISOLATED route of its
 -- queue. The worker that claimed it registers a body that the seats of the entry's route do not run; an isolated seat
 -- runs every body. The attempt number, the due time and the priority stay, so the entry takes its turn on the new
 -- route. A retry stays on the route of the entry that it replaces.
--- Writes the pair (route, priority) when it does not exist: a claim reads the pairs of horsies_route_priorities.
+-- Writes the pair (route, priority) when it does not exist: a claim reads the pairs of perennial_route_priorities.
 -- Raises for a queue with no ISOLATED attempt route: a registration writes one beside each shared route.
 -- Lock order: the entry, then the new pair, then the permit stripes. The insert of the pair can wait for a writer of
--- the same pair, and that writer can wait for a stripe, so horsies_release_attempt returns the permits as the last lock.
+-- the same pair, and that writer can wait for a stripe, so perennial_release_attempt returns the permits as the last lock.
 -- The entry has its new route by then: both routes belong to one queue, so the permit goes to the same pool, and the
 -- notice names the new route.
-CREATE FUNCTION horsies_release_attempt_to_isolated_route(
+CREATE FUNCTION perennial_release_attempt_to_isolated_route(
     p_task_run_id uuid,
     p_worker_id integer,
     p_generation bigint
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
     v_outcome text;
     v_route_id integer;
     v_priority smallint;
 BEGIN
-    UPDATE horsies_attempt_queue q
+    UPDATE perennial_attempt_queue q
     SET route_id = alone.route_id
-    FROM horsies_claim_routes claimed
-    JOIN horsies_claim_routes alone
+    FROM perennial_claim_routes claimed
+    JOIN perennial_claim_routes alone
       ON alone.kind = 1
      AND alone.queue_id = claimed.queue_id
      AND alone.execution_mode = 1
@@ -3070,9 +3070,9 @@ BEGIN
     IF NOT FOUND THEN
         -- The claim is not held: the release changes nothing and names the reason. Or the claim is held and its queue
         -- has no ISOLATED route: the release succeeds, and the error takes it back.
-        v_outcome := horsies_release_attempt(p_task_run_id, p_worker_id, p_generation);
+        v_outcome := perennial_release_attempt(p_task_run_id, p_worker_id, p_generation);
         IF v_outcome = 'RELEASED' THEN
-            RAISE EXCEPTION 'horsies_release_attempt_to_isolated_route: the queue of task run % has no ISOLATED route',
+            RAISE EXCEPTION 'perennial_release_attempt_to_isolated_route: the queue of task run % has no ISOLATED route',
                 p_task_run_id;
         END IF;
         RETURN v_outcome;
@@ -3080,40 +3080,40 @@ BEGIN
 
     IF NOT EXISTS (
         SELECT 1
-        FROM horsies_route_priorities rp
+        FROM perennial_route_priorities rp
         WHERE rp.route_id = v_route_id
           AND rp.priority = v_priority
     ) THEN
-        INSERT INTO horsies_route_priorities (route_id, priority)
+        INSERT INTO perennial_route_priorities (route_id, priority)
         VALUES (v_route_id, v_priority)
         ON CONFLICT (route_id, priority) DO NOTHING;
     END IF;
 
-    RETURN horsies_release_attempt(p_task_run_id, p_worker_id, p_generation);
+    RETURN perennial_release_attempt(p_task_run_id, p_worker_id, p_generation);
 END;
-$horsies$;
+$perennial$;
 
 -- Return a begun (state 3) attempt back to waiting (state 1) under fence: the release of a body that returned at a
 -- worker drain. The attempt number, the retry count and the due time stay, so no retry is used; the begin facts
 -- (begun_at) are cleared, and the next claim begins the same attempt again. The run keeps its limit place and takes no
 -- limit key lock, as the release of a claimed attempt. A row in state 5 (stop requested) is not released: the answer
 -- STOP_REQUESTED tells the worker to write the end that the stop owes. Writes no end row. On RELEASED, before the
--- queue row returns to waiting, it writes one row of horsies_attempt_drain_releases: the attempt began, and this
+-- queue row returns to waiting, it writes one row of perennial_attempt_drain_releases: the attempt began, and this
 -- worker released it. A stop, a lost claim, a state conflict and an absent task write no such row.
-CREATE FUNCTION horsies_release_begun_attempt(
+CREATE FUNCTION perennial_release_begun_attempt(
     p_task_run_id uuid,
     p_worker_id integer,
     p_generation bigint
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_entry horsies_attempt_queue%ROWTYPE;
-    v_live horsies_attempt_queue%ROWTYPE;
+    v_entry perennial_attempt_queue%ROWTYPE;
+    v_live perennial_attempt_queue%ROWTYPE;
 BEGIN
     SELECT * INTO v_entry
-    FROM horsies_attempt_queue
+    FROM perennial_attempt_queue
     WHERE task_run_id = p_task_run_id
       AND worker_id = p_worker_id
       AND claim_generation = p_generation
@@ -3122,7 +3122,7 @@ BEGIN
 
     IF NOT FOUND THEN
         SELECT * INTO v_live
-        FROM horsies_attempt_queue
+        FROM perennial_attempt_queue
         WHERE task_run_id = p_task_run_id;
 
         IF FOUND THEN
@@ -3137,7 +3137,7 @@ BEGIN
         RETURN 'TASK_ABSENT';
     END IF;
 
-    INSERT INTO horsies_attempt_drain_releases (
+    INSERT INTO perennial_attempt_drain_releases (
         task_run_id, retention_class_id, attempt, claims, worker_id,
         claim_generation, claimed_at, began_at, released_at
     ) VALUES (
@@ -3149,10 +3149,10 @@ BEGIN
         v_entry.claim_generation,
         v_entry.claimed_at,
         v_entry.begun_at,
-        greatest(horsies_now(), v_entry.begun_at)
+        greatest(perennial_now(), v_entry.begun_at)
     );
 
-    UPDATE horsies_attempt_queue
+    UPDATE perennial_attempt_queue
     SET state = 1,
         worker_id = NULL,
         claim_generation = NULL,
@@ -3164,42 +3164,42 @@ BEGIN
     WHERE task_run_id = v_entry.task_run_id
       AND state = 3;
 
-    PERFORM horsies_return_attempt_permits(
+    PERFORM perennial_return_attempt_permits(
         v_entry.route_id,
         v_entry.queue_stripe,
         v_entry.cluster_stripe
     );
 
-    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_entry.task_run_id::text);
+    PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, v_entry.task_run_id::text);
     RETURN 'RELEASED';
 END;
-$horsies$;
+$perennial$;
 
 -- Return an attempt that no child process took back to waiting (state 1) under fence: a claimed one (state 2), or one
 -- that the worker began before it looked for a child (state 3). No body of the attempt ran, so nothing of the begin
--- stays: no end row, no row of horsies_attempt_drain_releases, the same attempt number, and the deadline before the
+-- stays: no end row, no row of perennial_attempt_drain_releases, the same attempt number, and the deadline before the
 -- first attempt (scope 1), which the begin of attempt 1 cleared, applies again. One function takes both states: after a
 -- begin whose reply was lost the worker does not know which one the row has. The run keeps its limit place and takes no
 -- limit key lock, as the release of a claimed attempt. A row in state 5 (stop requested) is not released: the answer
 -- STOP_REQUESTED tells the worker to write the end that the stop owes. Only a claimed, a begun and a stop-requested row
 -- hold a worker (the CHECK worker_by_state), so a row of this fence has one of these three states.
-CREATE FUNCTION horsies_release_unreached_attempt(
+CREATE FUNCTION perennial_release_unreached_attempt(
     p_task_run_id uuid,
     p_worker_id integer,
     p_generation bigint,
     p_delay interval DEFAULT NULL
 ) RETURNS text
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_now timestamptz := horsies_now();
-    v_entry horsies_attempt_queue%ROWTYPE;
+    v_now timestamptz := perennial_now();
+    v_entry perennial_attempt_queue%ROWTYPE;
     v_leaf text;
     v_deadline timestamptz;
 BEGIN
     SELECT * INTO v_entry
-    FROM horsies_attempt_queue
+    FROM perennial_attempt_queue
     WHERE task_run_id = p_task_run_id
     FOR UPDATE;
 
@@ -3219,13 +3219,13 @@ BEGIN
     v_deadline := v_entry.deadline;
     IF v_entry.state = 3 AND v_entry.attempt = 1 AND v_deadline IS NULL
        AND NOT EXISTS (
-           SELECT 1 FROM horsies_attempt_drain_releases d
+           SELECT 1 FROM perennial_attempt_drain_releases d
            WHERE d.task_run_id = v_entry.task_run_id
              AND d.retention_class_id = v_entry.retention_class_id
              AND d.attempt = v_entry.attempt
        ) THEN
-        v_leaf := horsies_task_fact_leaf_name(
-            'horsies_task_runs', v_entry.retention_class_id, v_entry.task_run_id
+        v_leaf := perennial_task_fact_leaf_name(
+            'perennial_task_runs', v_entry.retention_class_id, v_entry.task_run_id
         );
         IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
             EXECUTE format(
@@ -3237,7 +3237,7 @@ BEGIN
         END IF;
     END IF;
 
-    UPDATE horsies_attempt_queue
+    UPDATE perennial_attempt_queue
     SET state = 1,
         worker_id = NULL,
         claim_generation = NULL,
@@ -3255,33 +3255,33 @@ BEGIN
     WHERE task_run_id = v_entry.task_run_id
       AND state = v_entry.state;
 
-    PERFORM horsies_return_attempt_permits(
+    PERFORM perennial_return_attempt_permits(
         v_entry.route_id,
         v_entry.queue_stripe,
         v_entry.cluster_stripe
     );
 
-    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_entry.task_run_id::text);
+    PERFORM perennial_owe_notice('perennial_route_' || v_entry.route_id, v_entry.task_run_id::text);
     RETURN 'RELEASED';
 END;
-$horsies$;
+$perennial$;
 
 -- Fenced lease renewal for claimed-not-begun (state 2) attempts owned by p_worker_id.
-CREATE FUNCTION horsies_renew_attempt_leases(
+CREATE FUNCTION perennial_renew_attempt_leases(
     p_worker_id integer,
     p_task_run_ids uuid[],
     p_generations bigint[],
     p_lease interval
 ) RETURNS integer
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_now timestamptz := horsies_now();
+    v_now timestamptz := perennial_now();
     v_count integer;
 BEGIN
     IF p_lease IS NULL OR p_lease <= interval '0' THEN
-        RAISE EXCEPTION 'horsies_renew_attempt_leases: p_lease must be positive';
+        RAISE EXCEPTION 'perennial_renew_attempt_leases: p_lease must be positive';
     END IF;
 
     IF p_task_run_ids IS NULL OR cardinality(p_task_run_ids) = 0 THEN
@@ -3295,7 +3295,7 @@ BEGIN
     ),
     locked AS (
         SELECT q.task_run_id
-        FROM horsies_attempt_queue q
+        FROM perennial_attempt_queue q
         -- a lookup in the primary key for each target, in the order of the targets
         JOIN targets t
           ON q.task_run_id = ANY(ARRAY[t.task_run_id])
@@ -3306,7 +3306,7 @@ BEGIN
         FOR UPDATE OF q
     ),
     updated AS (
-        UPDATE horsies_attempt_queue q
+        UPDATE perennial_attempt_queue q
         SET lease_until = greatest(v_now + p_lease, q.claimed_at + interval '1 microsecond')
         FROM locked l
         WHERE q.task_run_id = ANY(ARRAY[l.task_run_id])
@@ -3316,18 +3316,18 @@ BEGIN
 
     RETURN v_count;
 END;
-$horsies$;
+$perennial$;
 
 -- Bounded pass returning expired claimed-not-begun (state 2) attempts back to waiting (state 1).
 -- Never ends a task run and acquires no limit key lock.
-CREATE FUNCTION horsies_lease_expiry_pass(
+CREATE FUNCTION perennial_lease_expiry_pass(
     p_batch integer
 ) RETURNS integer
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 DECLARE
-    v_now timestamptz := horsies_now();
+    v_now timestamptz := perennial_now();
     v_returned integer := 0;
     v_route_id integer;
     v_routes integer[] := '{}';
@@ -3342,12 +3342,12 @@ BEGIN
     END IF;
 
     SELECT p.pool_id INTO v_c_pool
-    FROM horsies_queue_permit_pools p
+    FROM perennial_queue_permit_pools p
     WHERE p.kind = 2;
 
     FOR v_rec IN
         SELECT q.task_run_id, q.route_id, q.queue_stripe, q.cluster_stripe
-        FROM horsies_attempt_queue q
+        FROM perennial_attempt_queue q
         WHERE q.claimed_at IS NOT NULL
           AND q.lease_until <= v_now
           AND q.state = 2
@@ -3355,7 +3355,7 @@ BEGIN
         LIMIT p_batch
         FOR UPDATE SKIP LOCKED
     LOOP
-        UPDATE horsies_attempt_queue
+        UPDATE perennial_attempt_queue
         SET state = 1,
             worker_id = NULL,
             claim_generation = NULL,
@@ -3370,8 +3370,8 @@ BEGIN
 
         IF v_rec.queue_stripe IS NOT NULL THEN
             SELECT p.pool_id INTO v_q_pool
-            FROM horsies_claim_routes r
-            JOIN horsies_queue_permit_pools p
+            FROM perennial_claim_routes r
+            JOIN perennial_queue_permit_pools p
               ON p.kind = 1 AND p.queue_id = r.queue_id
             WHERE r.route_id = v_rec.route_id;
 
@@ -3393,7 +3393,7 @@ BEGIN
         RETURN 0;
     END IF;
 
-    PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(h.held))
+    PERFORM perennial_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(h.held))
     FROM (
         SELECT u.pool_id, u.stripe, count(*)::integer AS held
         FROM unnest(v_pool_ids, v_stripes) AS u(pool_id, stripe)
@@ -3406,12 +3406,12 @@ BEGIN
         FROM unnest(v_routes) AS u(r_id)
         ORDER BY r_id
     LOOP
-        PERFORM horsies_owe_notice('horsies_route_' || v_route_id, v_route_id::text);
+        PERFORM perennial_owe_notice('perennial_route_' || v_route_id, v_route_id::text);
     END LOOP;
 
     RETURN v_returned;
 END;
-$horsies$;
+$perennial$;
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The claim of a call of an attempt
@@ -3426,7 +3426,7 @@ $horsies$;
 -- no lock and waits for the transaction that holds the entry.
 --
 -- Raises 22H03 when the claim is gone, and 22H04 when another transaction holds the entry (p_waits false only).
-CREATE FUNCTION horsies_hold_claim_of_attempt(
+CREATE FUNCTION perennial_hold_claim_of_attempt(
     p_task_run_id uuid,
     p_worker_id integer,
     p_claim_generation bigint,
@@ -3434,12 +3434,12 @@ CREATE FUNCTION horsies_hold_claim_of_attempt(
     p_waits boolean
 ) RETURNS void
 LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
+SET search_path = perennial, pg_temp
+AS $perennial$
 BEGIN
     IF p_waits THEN
         PERFORM 1
-        FROM horsies_attempt_queue
+        FROM perennial_attempt_queue
         WHERE task_run_id = p_task_run_id
           AND worker_id = p_worker_id
           AND claim_generation = p_claim_generation
@@ -3448,7 +3448,7 @@ BEGIN
         FOR KEY SHARE;
     ELSE
         PERFORM 1
-        FROM horsies_attempt_queue
+        FROM perennial_attempt_queue
         WHERE task_run_id = p_task_run_id
           AND worker_id = p_worker_id
           AND claim_generation = p_claim_generation
@@ -3462,7 +3462,7 @@ BEGIN
 
     IF NOT p_waits AND EXISTS (
         SELECT 1
-        FROM horsies_attempt_queue
+        FROM perennial_attempt_queue
         WHERE task_run_id = p_task_run_id
           AND worker_id = p_worker_id
           AND claim_generation = p_claim_generation
@@ -3475,4 +3475,4 @@ BEGIN
     RAISE EXCEPTION 'attempt % of task run % no longer holds its claim', p_attempt, p_task_run_id
         USING ERRCODE = '22H03';
 END;
-$horsies$;
+$perennial$;

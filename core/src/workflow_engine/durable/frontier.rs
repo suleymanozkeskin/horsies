@@ -4,7 +4,7 @@
 //!
 //! Locking & transaction invariants:
 //! - Every frontier mutation acquires locks in strict global order:
-//!   1. `horsies_workflow_runs_<leaf>` row `FOR UPDATE` (naming both PK columns
+//!   1. `perennial_workflow_runs_<leaf>` row `FOR UPDATE` (naming both PK columns
 //!      `(id, retention_class_id)`).
 //!   2. Workflow run advisory lock `X(R)` (`LOCK_NS_WORKFLOW_RUN = 1213354823`).
 //!   3. Run-limit key advisory locks (`LOCK_NS_LIMIT_KEY = 1213354828`) in
@@ -226,7 +226,7 @@ use task_stops::{BegunAttempts, StartedTaskStep, StopBound, StopRest, TaskStop, 
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_frontier_lock_workflow_run_excl",
-    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
@@ -236,26 +236,26 @@ static LOAD_VERSION_META: TypedStatement = TypedStatement::new(
          wv.workflow_version_id, \
          wf.workflow_id, \
          wf.name AS workflow_name \
-     FROM horsies.horsies_workflow_versions wv \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     FROM perennial.perennial_workflow_versions wv \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
      WHERE wv.workflow_version_id = $1",
     &[ParameterType::Int4],
 );
 
 /// The claim time of the wake-up entry of a run, when the entry is claimed by
 /// the worker and the generation of the begun wake-up (`claimed_at` is
-/// present in state 2: CHECK `horsies_wake_up_queue_claimed_at_by_state`),
+/// present in state 2: CHECK `perennial_wake_up_queue_claimed_at_by_state`),
 /// whether the inbox of the run holds more than `$4` change items (kind 5), and
 /// whether the time of its open wait for first or for all has passed.
 static READ_WAKE_UP_CLAIMED_AT: TypedStatement = TypedStatement::new(
     "durable_frontier_read_wake_up_claimed_at",
     "SELECT q.claimed_at, \
-            EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
+            EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_inbox i \
                     WHERE i.workflow_run_id = $1 AND i.kind = 5 OFFSET $4) AS many_changes, \
-            EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_open_waits w \
+            EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_open_waits w \
                     WHERE w.workflow_run_id = $1 AND w.kind IN (13, 14) \
-                      AND w.due_at <= horsies.horsies_now()) AS time_passed \
-     FROM horsies.horsies_wake_up_queue q \
+                      AND w.due_at <= perennial.perennial_now()) AS time_passed \
+     FROM perennial.perennial_wake_up_queue q \
      WHERE q.workflow_run_id = $1 AND q.state = 2 AND q.worker_id = $2 \
        AND q.claim_generation = $3",
     &[
@@ -294,10 +294,10 @@ impl std::fmt::Display for StopAcceptedSelect<'_> {
         write!(
             text,
             "SELECT (EXISTS ( \
-                         SELECT 1 FROM horsies.horsies_workflow_run_inbox \
+                         SELECT 1 FROM perennial.perennial_workflow_run_inbox \
                          WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) \
-                     OR coalesce((SELECT deadline <= horsies.horsies_now() \
-                                  FROM horsies.{run_leaf} \
+                     OR coalesce((SELECT deadline <= perennial.perennial_now() \
+                                  FROM perennial.{run_leaf} \
                                   WHERE id = $1 AND retention_class_id = $2), false)) AS stop_accepted"
         )
     }
@@ -315,7 +315,7 @@ fn read_stop_accepted_sql(run_leaf: &str) -> String {
 static READ_STOP_COMMAND_IN_THE_INBOX: TypedStatement = TypedStatement::new(
     "durable_frontier_read_stop_command_in_the_inbox",
     "SELECT EXISTS ( \
-         SELECT 1 FROM horsies.horsies_workflow_run_inbox \
+         SELECT 1 FROM perennial.perennial_workflow_run_inbox \
          WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)) AS stop_accepted",
     &[ParameterType::Uuid],
 );
@@ -354,7 +354,7 @@ pub(super) fn stop_accepted_expression(run_leaf: &str) -> StopAcceptedValue<'_> 
 /// run. Pure.
 fn record_clock_and_look_sql(run_leaf: &str) -> String {
     format!(
-        "SELECT horsies.horsies_clock_timestamp() AS db_now, {} AS stop_accepted",
+        "SELECT perennial.perennial_clock_timestamp() AS db_now, {} AS stop_accepted",
         stop_accepted_expression(run_leaf),
     )
 }
@@ -420,7 +420,7 @@ pub(super) async fn look_for_an_accepted_stop_in(
 static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
     "durable_frontier_load_inbox",
     "SELECT seq, kind, step_seq, outcome_kind, signal_seq, command, ending_task_policy, other_run_id \
-     FROM horsies.horsies_workflow_run_inbox \
+     FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
      ORDER BY seq ASC",
     &[ParameterType::Uuid],
@@ -428,7 +428,7 @@ static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
 
 static DELETE_INBOX_ITEMS: TypedStatement = TypedStatement::new(
     "durable_frontier_delete_inbox",
-    "DELETE FROM horsies.horsies_workflow_run_inbox \
+    "DELETE FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND seq = ANY($2::int8[])",
     &[ParameterType::Uuid, ParameterType::Int8Array],
@@ -436,7 +436,7 @@ static DELETE_INBOX_ITEMS: TypedStatement = TypedStatement::new(
 
 static DELETE_INBOX_BY_STEPS: TypedStatement = TypedStatement::new(
     "durable_frontier_delete_inbox_by_steps",
-    "DELETE FROM horsies.horsies_workflow_run_inbox \
+    "DELETE FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND kind = 1 \
        AND step_seq = ANY($2::int4[])",
@@ -445,14 +445,14 @@ static DELETE_INBOX_BY_STEPS: TypedStatement = TypedStatement::new(
 
 static DELETE_OWN_CHANGE_WAITERS: TypedStatement = TypedStatement::new(
     "durable_frontier_delete_own_change_waiters",
-    "DELETE FROM horsies.horsies_run_change_waiters WHERE waiter_run_id = $1",
+    "DELETE FROM perennial.perennial_run_change_waiters WHERE waiter_run_id = $1",
     &[ParameterType::Uuid],
 );
 
 static LOAD_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "durable_frontier_load_open_waits",
     "SELECT step_seq, kind, due_at \
-     FROM horsies.horsies_workflow_run_open_waits \
+     FROM perennial.perennial_workflow_run_open_waits \
      WHERE workflow_run_id = $1 \
      ORDER BY step_seq ASC",
     &[ParameterType::Uuid],
@@ -460,7 +460,7 @@ static LOAD_OPEN_WAITS: TypedStatement = TypedStatement::new(
 
 static INSERT_OPEN_WAIT: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_open_wait",
-    "INSERT INTO horsies.horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
+    "INSERT INTO perennial.perennial_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
      VALUES ($1, $2, $3, $4) \
      ON CONFLICT (workflow_run_id, step_seq) DO NOTHING",
     &[
@@ -473,7 +473,7 @@ static INSERT_OPEN_WAIT: TypedStatement = TypedStatement::new(
 
 static DELETE_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "durable_frontier_delete_open_waits",
-    "DELETE FROM horsies.horsies_workflow_run_open_waits \
+    "DELETE FROM perennial.perennial_workflow_run_open_waits \
      WHERE workflow_run_id = $1 \
        AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
@@ -496,14 +496,14 @@ static LOOKUP_CHILD_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
          r.route_id, \
          wv.run_deadline_kind, \
          (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
-     FROM horsies.horsies_workflows wf \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
-     JOIN horsies.horsies_claim_routes r \
+     FROM perennial.perennial_workflows wf \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
+     JOIN perennial.perennial_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = wv.workflow_version_id \
       AND r.queue_id = wv.wake_up_queue_id \
       AND r.execution_mode = wv.execution_mode \
-     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
+     LEFT JOIN perennial.perennial_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
      WHERE wf.name = $1 \
        AND ($2::smallint IS NULL OR wv.version = $2::smallint) \
      ORDER BY wv.version DESC \
@@ -513,7 +513,7 @@ static LOOKUP_CHILD_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
 
 static UPSERT_ROUTE_PRIORITY: TypedStatement = TypedStatement::new(
     "durable_frontier_upsert_route_priority",
-    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+    "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
      VALUES ($1, $2) \
      ON CONFLICT (route_id, priority) DO NOTHING",
     &[ParameterType::Int4, ParameterType::Int2],
@@ -522,7 +522,7 @@ static UPSERT_ROUTE_PRIORITY: TypedStatement = TypedStatement::new(
 static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
     "durable_frontier_call_run_limit_arrive",
     "SELECT status, due_at, wait_seq \
-     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
+     FROM perennial.perennial_run_limit_arrive_locked($1, $2, $3, $4, $5)",
     &[
         ParameterType::Int4,
         ParameterType::Uuid,
@@ -538,7 +538,7 @@ static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
 static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_step_task_run_with_feed",
     "WITH ins AS ( \
-         INSERT INTO horsies.horsies_task_runs ( \
+         INSERT INTO perennial.perennial_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -553,18 +553,18 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
              $8, $9, NULL, $10, NULL, \
              NULL, $11, $12, $13, 4::smallint, \
              NULL, NULL, $16, 1::smallint, $14, \
-             horsies.horsies_span_carrier($17, horsies.horsies_step_span_id($2, $9)), \
+             perennial.perennial_span_carrier($17, perennial.perennial_step_span_id($2, $9)), \
              NULL \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          1::smallint, \
-         horsies.horsies_feed_event( \
+         perennial.perennial_feed_event( \
              1::smallint, \
              ins.id, \
              ins.workflow_run_id, \
@@ -599,7 +599,7 @@ static INSERT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
 
 static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_step_attempt_queue",
-    "INSERT INTO horsies.horsies_attempt_queue ( \
+    "INSERT INTO perennial.perennial_attempt_queue ( \
          task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
          lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
          begun_at, stop_requested_at, deadline, route_id, worker_id, \
@@ -639,7 +639,7 @@ static INSERT_STEP_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
 static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_child_workflow_run_with_feed",
     "WITH ins AS ( \
-         INSERT INTO horsies.horsies_workflow_runs ( \
+         INSERT INTO perennial.perennial_workflow_runs ( \
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
@@ -659,7 +659,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
              NULL, NULL, NULL, $20, \
-             $20, horsies.horsies_mint_span_id(), \
+             $20, perennial.perennial_mint_span_id(), \
              $6, $7, NULL, NULL, $18, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, $8, NULL, \
@@ -669,17 +669,17 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              1::smallint, NULL, NULL, NULL, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              $15, 3::smallint, NULL, NULL, NULL, NULL, \
-             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier($20, horsies.horsies_step_span_id($3, $9)), 1, $19 \
+             $16, $17, NULL, NULL, NULL, perennial.perennial_span_carrier($20, perennial.perennial_step_span_id($3, $9)), 1, $19 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, parent_step_seq \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          1::smallint, \
-         horsies.horsies_feed_event( \
+         perennial.perennial_feed_event( \
              4::smallint, \
              ins.id, \
              ins.parent_workflow_run_id, \
@@ -717,7 +717,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
 
 static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
     "durable_frontier_insert_child_wake_up_queue",
-    "INSERT INTO horsies.horsies_wake_up_queue ( \
+    "INSERT INTO perennial.perennial_wake_up_queue ( \
          workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
          parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
          worker_id, run_limit_id, priority, state, retention_class_id, \
@@ -746,21 +746,21 @@ static INSERT_CHILD_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
 
 static OWE_NOTICE: TypedStatement = TypedStatement::new(
     "durable_frontier_owe_notice",
-    "SELECT horsies.horsies_owe_notice($1, $2)",
+    "SELECT perennial.perennial_owe_notice($1, $2)",
     &[ParameterType::Text, ParameterType::Text],
 );
 
 static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
     "durable_frontier_peek_open_task_attempts",
     "SELECT task_run_id, state, run_limit_id, limit_key_digest \
-     FROM horsies.horsies_attempt_queue \
+     FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = ANY($1::uuid[])",
     &[ParameterType::UuidArray],
 );
 
 static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "durable_frontier_park_waiting_step_tasks",
-    "UPDATE horsies.horsies_attempt_queue \
+    "UPDATE perennial.perennial_attempt_queue \
      SET state = 4::smallint, \
          parked_at = $2 \
      WHERE workflow_run_id = $1 \
@@ -771,7 +771,7 @@ static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
 
 static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "durable_frontier_unpark_waiting_step_tasks",
-    "UPDATE horsies.horsies_attempt_queue \
+    "UPDATE perennial.perennial_attempt_queue \
      SET state = 1::smallint, \
          parked_at = NULL \
      WHERE workflow_run_id = $1 \
@@ -783,7 +783,7 @@ static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
 
 static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
     "durable_frontier_call_enter_workflow_ending",
-    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8, $9) AS status",
+    "SELECT perennial.perennial_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8, $9) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -800,7 +800,7 @@ static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
 static CALL_END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "durable_frontier_call_end_workflow_run",
     "SELECT write_status, ended_at \
-     FROM horsies.horsies_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+     FROM perennial.perennial_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -1574,10 +1574,10 @@ impl DurableContext {
         }
     }
 
-    /// Puts the wake-up in the phase of a database call of horsies until the
+    /// Puts the wake-up in the phase of a database call of Perennial until the
     /// guard drops: a time limit that passes then is not blamed on the run.
     pub(crate) fn enter_database_call(&self) -> PhaseGuard {
-        self.phase.enter(WakeUpPhase::HorsiesDbCall)
+        self.phase.enter(WakeUpPhase::PerennialDbCall)
     }
 
     /// The statement log of the wake-up.
@@ -1783,7 +1783,7 @@ impl DurableContext {
         let meta = DurableStepMetadata::for_target(&req.task_name);
         let meta_bytes = meta.encode();
 
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -2056,13 +2056,13 @@ impl DurableContext {
 
             let hook_target_ids = end_hooks.stored_ids();
             let ins_step_sql = format!(
-                "INSERT INTO horsies.{} ( \
+                "INSERT INTO perennial.{} ( \
                      workflow_run_id, task_run_id, input_digest, \
                      started_at, recorded_at, step_seq, segment, span_id, wake_up_span_id, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     $4, $4, $5, $6, horsies.horsies_step_span_id($1, $5), $10, \
+                     $4, $4, $5, $6, perennial.perennial_step_span_id($1, $5), $10, \
                      1::smallint, 3::smallint, $7, $8, $9 \
                  )",
                 self.leaves.steps_leaf
@@ -2101,7 +2101,7 @@ impl DurableContext {
             .await?;
 
             let bump_sql = format!(
-                "UPDATE horsies.{} SET open_steps = open_steps + 1 \
+                "UPDATE perennial.{} SET open_steps = open_steps + 1 \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -2121,7 +2121,7 @@ impl DurableContext {
 
             let mut notice = false;
             if queue_state == 1 {
-                let ch = format!("horsies_route_{route_id}");
+                let ch = format!("perennial_route_{route_id}");
                 let _ = query_in(
                     &mut tx,
                     self.log,
@@ -2216,7 +2216,7 @@ impl DurableContext {
         if declared.is_empty() {
             return Ok(DeclaredEndHooks::NoHooks);
         }
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         resolve_step_end_hooks(
             self.database.pool_for(PoolUse::HookTargets),
@@ -2390,7 +2390,7 @@ impl DurableContext {
         let meta_bytes = meta.encode();
         let child_depth = self.depth.saturating_add(1);
 
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -2739,13 +2739,13 @@ impl DurableContext {
 
             let hook_target_ids = end_hooks.stored_ids();
             let ins_step_sql = format!(
-                "INSERT INTO horsies.{} ( \
+                "INSERT INTO perennial.{} ( \
                      workflow_run_id, child_workflow_run_id, input_digest, \
                      started_at, recorded_at, step_seq, segment, span_id, wake_up_span_id, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     $4, $4, $5, $6, horsies.horsies_step_span_id($1, $5), $10, \
+                     $4, $4, $5, $6, perennial.perennial_step_span_id($1, $5), $10, \
                      4::smallint, 3::smallint, $7, $8, $9 \
                  )",
                 self.leaves.steps_leaf
@@ -2784,7 +2784,7 @@ impl DurableContext {
             .await?;
 
             let bump_sql = format!(
-                "UPDATE horsies.{} SET open_steps = open_steps + 1 \
+                "UPDATE perennial.{} SET open_steps = open_steps + 1 \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -2813,7 +2813,7 @@ impl DurableContext {
 
             let mut notice = false;
             if queue_state == 1 {
-                let ch = format!("horsies_route_{route_id}");
+                let ch = format!("perennial_route_{route_id}");
                 let _ = query_in(
                     &mut tx,
                     self.log,
@@ -2962,8 +2962,8 @@ impl DurableContext {
     }
 
     /// Durable sleep (`kind = 5`): validates `duration > 0` (with NO 365-day
-    /// upper cap), persists the step and `horsies_workflow_run_open_waits` row,
-    /// and suspends until `due_at <= horsies_now()`.
+    /// upper cap), persists the step and `perennial_workflow_run_open_waits` row,
+    /// and suspends until `due_at <= perennial_now()`.
     pub async fn sleep(&mut self, req: DurableSleepRequest) -> Result<(), DurableBodyError> {
         if let GraphTimerTarget::AfterDuration { duration_micros } = req.target {
             if duration_micros <= 0 {
@@ -2991,7 +2991,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
 
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -3015,12 +3015,12 @@ impl DurableContext {
                 // Already due (e.g. `Until(past)`): immediately succeed!
                 let rank = run.next_ended_rank;
                 let ins_sql = format!(
-                    "INSERT INTO horsies.{} ( \
+                    "INSERT INTO perennial.{} ( \
                          workflow_run_id, input_digest, due_at, started_at, ended_at, recorded_at, \
                          step_seq, ended_rank, segment, span_id, kind, state, retention_class_id, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $3, $4, $4, $4, \
-                         $5, $6, $7, horsies.horsies_step_span_id($1, $5), 5::smallint, 4::smallint, $8, $9 \
+                         $5, $6, $7, perennial.perennial_step_span_id($1, $5), 5::smallint, 4::smallint, $8, $9 \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -3055,7 +3055,7 @@ impl DurableContext {
                 )
                 .await?;
                 let upd_sql = format!(
-                    "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1 \
+                    "UPDATE perennial.{} SET next_ended_rank = next_ended_rank + 1 \
                      WHERE id = $1 AND retention_class_id = $2",
                     self.leaves.run_leaf
                 );
@@ -3106,12 +3106,12 @@ impl DurableContext {
             }
 
             let ins_sql = format!(
-                "INSERT INTO horsies.{} ( \
+                "INSERT INTO perennial.{} ( \
                      workflow_run_id, input_digest, due_at, started_at, recorded_at, \
                      step_seq, segment, span_id, kind, state, retention_class_id, wake_up_span_id \
                  ) VALUES ( \
                      $1, $2, $3, $4, $4, \
-                     $5, $6, horsies.horsies_step_span_id($1, $5), 5::smallint, 3::smallint, $7, $8 \
+                     $5, $6, perennial.perennial_step_span_id($1, $5), 5::smallint, 3::smallint, $7, $8 \
                  )",
                 self.leaves.steps_leaf
             );
@@ -3159,7 +3159,7 @@ impl DurableContext {
             .await?;
 
             let bump_sql = format!(
-                "UPDATE horsies.{} SET open_steps = open_steps + 1 \
+                "UPDATE perennial.{} SET open_steps = open_steps + 1 \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -3240,7 +3240,7 @@ impl DurableContext {
 
     /// Explicitly stops a list of open durable step task runs or child workflow
     /// runs (`kind = 15`), cancelling waiting/claimed/parked/limit-waiting tasks
-    /// via `horsies_end_task_run_batch` (`ended_by = 6`, `STOPPED_BY_WORKFLOW_CODE`),
+    /// via `perennial_end_task_run_batch` (`ended_by = 6`, `STOPPED_BY_WORKFLOW_CODE`),
     /// requesting stop on begun tasks (`state = 5, stop_cause = 6`), and sending
     /// cancel commands to open child workflows.
     ///
@@ -3283,7 +3283,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
 
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -3487,12 +3487,12 @@ impl DurableContext {
                 let rank = run.next_ended_rank;
                 run.next_ended_rank += 1;
                 let ins_sql = format!(
-                    "INSERT INTO horsies.{} ( \
+                    "INSERT INTO perennial.{} ( \
                          workflow_run_id, started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
                          remaining_members, span_id, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $2, $2, $3, $4, $5, \
-                         0, horsies.horsies_step_span_id($1, $3), 15::smallint, 4::smallint, $6, $7, $8 \
+                         0, perennial.perennial_step_span_id($1, $3), 15::smallint, 4::smallint, $6, $7, $8 \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -3535,7 +3535,7 @@ impl DurableContext {
                 .await?;
 
                 let upd_run_sql = format!(
-                    "UPDATE horsies.{} SET open_steps = $3, next_ended_rank = $4 \
+                    "UPDATE perennial.{} SET open_steps = $3, next_ended_rank = $4 \
                      WHERE id = $1 AND retention_class_id = $2",
                     self.leaves.run_leaf
                 );
@@ -3588,12 +3588,12 @@ impl DurableContext {
                 // One or more stopped members are still winding down: open wait kind=15!
                 run.open_steps += 1;
                 let ins_sql = format!(
-                    "INSERT INTO horsies.{} ( \
+                    "INSERT INTO perennial.{} ( \
                          workflow_run_id, started_at, recorded_at, step_seq, segment, \
                          remaining_members, span_id, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
                      ) VALUES ( \
                          $1, $2, $2, $3, $4, \
-                         $5, horsies.horsies_step_span_id($1, $3), 15::smallint, 3::smallint, $6, $7, $8 \
+                         $5, perennial.perennial_step_span_id($1, $3), 15::smallint, 3::smallint, $6, $7, $8 \
                      )",
                     self.leaves.steps_leaf
                 );
@@ -3650,7 +3650,7 @@ impl DurableContext {
                 .await?;
 
                 let upd_run_sql = format!(
-                    "UPDATE horsies.{} SET open_steps = $3, next_ended_rank = $4 \
+                    "UPDATE perennial.{} SET open_steps = $3, next_ended_rank = $4 \
                      WHERE id = $1 AND retention_class_id = $2",
                     self.leaves.run_leaf
                 );
@@ -3940,7 +3940,7 @@ impl DurableContext {
         }
     }
 
-    /// Deterministically records database wall-clock `horsies_now()` once and
+    /// Deterministically records database wall-clock `perennial_now()` once and
     /// replays the exact stored timestamp on subsequent wake-ups.
     pub async fn now(&mut self) -> Result<DateTime<Utc>, DurableBodyError> {
         let op = DurableReplayOp::Now;
@@ -4036,7 +4036,7 @@ impl DurableContext {
     }
 
     /// Publishes a named value (`kind = 8`) into
-    /// `horsies_workflow_run_published_values` and emits change notices,
+    /// `perennial_workflow_run_published_values` and emits change notices,
     /// replaying cleanly on subsequent wake-ups.
     ///
     /// Errors: a value name that the workflow does not register; a value above
@@ -4068,7 +4068,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
 
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -4119,7 +4119,7 @@ impl DurableContext {
                 ));
             };
             let upd_sql = format!(
-                "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1 \
+                "UPDATE perennial.{} SET next_ended_rank = next_ended_rank + 1 \
                  WHERE id = $1 AND retention_class_id = $2",
                 self.leaves.run_leaf
             );
@@ -4525,7 +4525,7 @@ impl DurableContext {
     }
 
     /// Executes a transactional durable database step (`kind = 3`, `invocation = 3`)
-    /// on the horsies database, replaying the persisted outcome verbatim on
+    /// on the Perennial database, replaying the persisted outcome verbatim on
     /// subsequent wake-ups without re-running user SQL.
     /// `end_hooks` (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets) start in the
     /// transaction that writes the step's end.
@@ -5444,7 +5444,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), BrokerError> {
         let ins_step_sql = format!(
-            "INSERT INTO horsies.{} ( \
+            "INSERT INTO perennial.{} ( \
                  workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
                  started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
                  span_id, kind, state, retention_class_id, static_input, wake_up_span_id, \
@@ -5452,7 +5452,7 @@ impl DurableContext {
              ) VALUES ( \
                  $1, $2, $3, $4, \
                  $5, $5, $5, $6, $7, $8, \
-                 horsies.horsies_step_span_id($1, $6), $9, 5::smallint, $10, $11, \
+                 perennial.perennial_step_span_id($1, $6), $9, 5::smallint, $10, $11, \
                  $13, $12 \
              )",
             self.leaves.steps_leaf
@@ -5499,7 +5499,7 @@ impl DurableContext {
         .await?;
 
         let ins_out_sql = format!(
-            "INSERT INTO horsies.{} ( \
+            "INSERT INTO perennial.{} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, \
                  error_code_id, outcome_kind, retention_class_id, envelope \
              ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6)",
@@ -5531,7 +5531,7 @@ impl DurableContext {
         .await?;
 
         let upd_run_sql = format!(
-            "UPDATE horsies.{} SET failed_steps = failed_steps + 1, next_ended_rank = next_ended_rank + 1 \
+            "UPDATE perennial.{} SET failed_steps = failed_steps + 1, next_ended_rank = next_ended_rank + 1 \
              WHERE id = $1 AND retention_class_id = $2",
             self.leaves.run_leaf
         );
@@ -5782,7 +5782,7 @@ impl DurableContext {
     ) -> Result<DurableStepOutcome, DurableBodyError> {
         let meta_bytes = meta.encode();
 
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -5819,12 +5819,12 @@ impl DurableContext {
             match encoded {
                 Ok(stored_bytes) => {
                     let ins_step_sql = format!(
-                        "INSERT INTO horsies.{} ( \
+                        "INSERT INTO perennial.{} ( \
                              workflow_run_id, started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
                              span_id, kind, state, retention_class_id, static_input, wake_up_span_id \
                          ) VALUES ( \
                              $1, $2, $2, $2, $3, $4, $5, \
-                             horsies.horsies_step_span_id($1, $3), 9::smallint, 4::smallint, $6, $7, $8 \
+                             perennial.perennial_step_span_id($1, $3), 9::smallint, 4::smallint, $6, $7, $8 \
                          )",
                         self.leaves.steps_leaf
                     );
@@ -5858,7 +5858,7 @@ impl DurableContext {
                     .await?;
 
                     let ins_out_sql = format!(
-                        "INSERT INTO horsies.{} ( \
+                        "INSERT INTO perennial.{} ( \
                              workflow_run_id, recorded_at, signal_seq, step_seq, \
                              error_code_id, outcome_kind, retention_class_id, envelope \
                          ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5)",
@@ -5888,7 +5888,7 @@ impl DurableContext {
                     .await?;
 
                     let upd_run_sql = format!(
-                        "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1 \
+                        "UPDATE perennial.{} SET next_ended_rank = next_ended_rank + 1 \
                          WHERE id = $1 AND retention_class_id = $2",
                         self.leaves.run_leaf
                     );
@@ -6135,7 +6135,7 @@ async fn read_claim_of_turn_in(
 ///    (`ended_by = 2`).
 /// 2. If the run is `ENDING` (`state = 4`), drains open steps/children
 ///    (cancelling `Cancel` children and releasing `KeepRunning` children) and
-///    calls `horsies_end_workflow_run` once `open_steps == 0`.
+///    calls `perennial_end_workflow_run` once `open_steps == 0`.
 /// 3. Otherwise constructs [`DurableContext`] and invokes `body(&mut ctx)`,
 ///    enforcing `DURABLE_SUSPEND_SWALLOWED`, `JOURNAL_MISMATCH`,
 ///    `STEP_INPUT_CHANGED`, `SEGMENT_FULL`, `new_segment`, completion/failure,
@@ -6280,7 +6280,7 @@ async fn run_driven_wake_up(
         Err(error) => {
             work.rounds_over().await;
             let ended = {
-                let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
+                let _db_phase = options.phase.enter(WakeUpPhase::PerennialDbCall);
                 // Boxed: this read runs only after a failure, so its state is no part of
                 // the future of each wake-up.
                 Box::pin(end_of_failed_unit(&pool, log, error, begun)).await
@@ -6462,62 +6462,62 @@ async fn run_and_write_end(
 
     let leaves = LeafNames {
         run_leaf: retention_leaf_name(
-            "horsies_workflow_runs",
+            "perennial_workflow_runs",
             begun.workflow_run_id,
             begun.retention_class_id,
             class_meta,
         )?,
         steps_leaf: retention_leaf_name(
-            "horsies_workflow_run_steps",
+            "perennial_workflow_run_steps",
             begun.workflow_run_id,
             begun.retention_class_id,
             class_meta,
         )?,
         outcomes_leaf: retention_leaf_name(
-            "horsies_workflow_run_step_outcomes",
+            "perennial_workflow_run_step_outcomes",
             begun.workflow_run_id,
             begun.retention_class_id,
             class_meta,
         )?,
         published_leaf: retention_leaf_name(
-            "horsies_workflow_run_published_values",
+            "perennial_workflow_run_published_values",
             begun.workflow_run_id,
             begun.retention_class_id,
             class_meta,
         )?,
         events_leaf: retention_leaf_name(
-            "horsies_workflow_run_events",
+            "perennial_workflow_run_events",
             begun.workflow_run_id,
             begun.retention_class_id,
             class_meta,
         )?,
         wake_ups_leaf: retention_leaf_name(
-            "horsies_workflow_run_wake_ups",
+            "perennial_workflow_run_wake_ups",
             begun.workflow_run_id,
             begun.retention_class_id,
             class_meta,
         )?,
         signals_leaf: retention_leaf_name(
-            "horsies_workflow_run_signals",
+            "perennial_workflow_run_signals",
             begun.workflow_run_id,
             begun.retention_class_id,
             class_meta,
         )?,
         replies_leaf: retention_leaf_name(
-            "horsies_workflow_run_signal_replies",
+            "perennial_workflow_run_signal_replies",
             begun.workflow_run_id,
             begun.retention_class_id,
             class_meta,
         )?,
     };
     let task_runs_leaf = retention_leaf_name(
-        "horsies_task_runs",
+        "perennial_task_runs",
         begun.workflow_run_id,
         begun.retention_class_id,
         class_meta,
     )?;
     let sup_leaf = retention_leaf_name(
-        "horsies_task_run_superseded_attempts",
+        "perennial_task_run_superseded_attempts",
         begun.workflow_run_id,
         begun.retention_class_id,
         class_meta,
@@ -6527,7 +6527,7 @@ async fn run_and_write_end(
     // Its first statement reads the claim of the wake-up, before any lock.
     let mut early_look: Option<EarlyLook> = None;
     let (wake_up_claimed_at, phase1, pending_end) = loop {
-        let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _db_phase = options.phase.enter(WakeUpPhase::PerennialDbCall);
         let mut tx = conn
             .begin_owing_permit_returns(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -6655,7 +6655,7 @@ async fn run_and_write_end(
         .saturating_add(phase1_steps_recorded);
 
     if !child_cascades.is_empty() {
-        let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _db_phase = options.phase.enter(WakeUpPhase::PerennialDbCall);
         in_own_frame(|| {
             deliver_child_cascades(
                 &pool,
@@ -6856,7 +6856,7 @@ async fn run_and_write_end(
     // The engine writes the end of the turn: a time limit that passes from here
     // on did not pass in the code of the run, but for the wait for the work that
     // the body left.
-    let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
+    let _db_phase = options.phase.enter(WakeUpPhase::PerennialDbCall);
     let body_res = settle_ended_body(&handle, ended).await;
     let mut ctx = handle.context().lock().await;
     // A refusal of `new_segment` that no call wrote yet is written now.
@@ -7810,7 +7810,7 @@ async fn finish_end_durable_run(
 }
 
 /// The end that the wake-up `begun` writes for its run with
-/// `horsies_end_workflow_run`, under the wake-up's claim. Pure.
+/// `perennial_end_workflow_run`, under the wake-up's claim. Pure.
 ///
 /// Panics (a defect of the caller): `end_state` is no end state (7 to 10).
 fn durable_run_end(
@@ -8044,9 +8044,9 @@ pub(super) async fn load_durable_run_row_in(
              wake_up_placement, run_limit_id, limit_key_digest, \
              input, result_or_error, end_window_ends_at, trace_id, trace_carrier, \
              {LINEAGE_COLUMNS}, \
-             (SELECT sn.name FROM horsies.horsies_schedule_names sn \
+             (SELECT sn.name FROM perennial.perennial_schedule_names sn \
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
-         FROM horsies.{run_leaf} r \
+         FROM perennial.{run_leaf} r \
          WHERE id = $1 AND retention_class_id = $2{suffix}"
     );
     let rows = match query_leaf_in(
@@ -8088,7 +8088,7 @@ pub(super) async fn load_durable_run_fence_in(
         "SELECT \
              state, open_steps, next_ended_rank, \
              wake_up_state, wake_up_worker_id, wake_up_generation \
-         FROM horsies.{run_leaf} \
+         FROM perennial.{run_leaf} \
          WHERE id = $1 AND retention_class_id = $2 FOR UPDATE"
     );
     let rows = match query_leaf_in(
@@ -8149,7 +8149,7 @@ fn durable_run_row_of(
 ) -> Result<DurableRunRow, BrokerError> {
     let (origin, state) = origin_and_state_of(row, workflow_run_id)?;
     // A durable run (form 2) holds both (CHECK
-    // `horsies_workflow_runs_graph_facts_by_form`); a graph run holds
+    // `perennial_workflow_runs_graph_facts_by_form`); a graph run holds
     // neither, and its parent reads it with `load_child_run_row_in`.
     let segment: Option<i32> = get_col(row, LOAD_DURABLE_RUN_ROW, "segment")?;
     let segment_first_seq: Option<i32> = get_col(row, LOAD_DURABLE_RUN_ROW, "segment_first_seq")?;
@@ -8159,7 +8159,7 @@ fn durable_run_row_of(
             reason: format!(
                 "durable run {workflow_run_id} has segment {segment:?} and first step \
                  {segment_first_seq:?}: a durable run holds both (CHECK \
-                 horsies_workflow_runs_graph_facts_by_form)"
+                 perennial_workflow_runs_graph_facts_by_form)"
             ),
         }
         .into());
@@ -8252,7 +8252,7 @@ pub(super) async fn load_child_run_row_in(
 ) -> Result<Option<ChildRunRow>, BrokerError> {
     let sql = format!(
         "SELECT id, state, result_or_error \
-         FROM horsies.{run_leaf} \
+         FROM perennial.{run_leaf} \
          WHERE id = $1 AND retention_class_id = $2"
     );
     let rows = match query_unnamed_in(
@@ -8363,7 +8363,7 @@ async fn load_active_segment_steps_in(
              wait_member_step_seqs, remaining_members, \
              inline_attempt_claimed_at, inline_attempt_began_at, \
              inline_attempt_claim_generation, static_input \
-         FROM horsies.{steps_leaf} \
+         FROM perennial.{steps_leaf} \
          WHERE workflow_run_id = $1 \
            AND retention_class_id = $2 \
            AND step_seq > $3 \
@@ -8529,12 +8529,12 @@ async fn load_active_segment_outcomes_in(
              o.step_seq, o.outcome_kind, o.error_code_id, ec.code AS error_code, \
              o.envelope, o.signal_seq, n.name AS signal_name, s.payload, s.match_key_text, \
              s.match_key_digest, s.arrived_at, s.dedup_digest \
-         FROM horsies.{outcomes_leaf} o \
-         LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
-         LEFT JOIN horsies.{signals_leaf} s \
+         FROM perennial.{outcomes_leaf} o \
+         LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = o.error_code_id \
+         LEFT JOIN perennial.{signals_leaf} s \
            ON s.workflow_run_id = o.workflow_run_id AND s.signal_seq = o.signal_seq \
           AND s.retention_class_id = o.retention_class_id \
-         LEFT JOIN horsies.horsies_signal_names n ON n.signal_name_id = s.signal_name_id \
+         LEFT JOIN perennial.perennial_signal_names n ON n.signal_name_id = s.signal_name_id \
          WHERE o.workflow_run_id = $1 \
            AND o.retention_class_id = $2 \
            AND o.step_seq > $3 \
@@ -8626,7 +8626,7 @@ where
 
 /// Whether the end window of a run in `state` is due at `db_now`. An active
 /// run and a paused run apply it here; the run deadline and a window that was
-/// due at the begin of the wake-up are applied by `horsies_begin_wake_up`.
+/// due at the begin of the wake-up are applied by `perennial_begin_wake_up`.
 /// Pure.
 ///
 /// Panics (a defect): a code that is no run state. The load of the run row
@@ -8961,10 +8961,10 @@ mod stop_look_text_tests {
     /// parentheses, and the statement of a record holds that value.
     #[test]
     fn the_look_as_a_value_is_the_statement_of_the_look_in_parentheses() {
-        let leaf = "horsies_workflow_runs_c1_p7";
+        let leaf = "perennial_workflow_runs_c1_p7";
         let statement = read_stop_accepted_sql(leaf);
         assert!(
-            statement.contains("FROM horsies.horsies_workflow_runs_c1_p7 WHERE id = $1"),
+            statement.contains("FROM perennial.perennial_workflow_runs_c1_p7 WHERE id = $1"),
             "{statement}"
         );
         assert_eq!(
@@ -8974,7 +8974,7 @@ mod stop_look_text_tests {
         assert_eq!(
             record_clock_and_look_sql(leaf),
             format!(
-                "SELECT horsies.horsies_clock_timestamp() AS db_now, ({statement}) AS stop_accepted"
+                "SELECT perennial.perennial_clock_timestamp() AS db_now, ({statement}) AS stop_accepted"
             )
         );
     }

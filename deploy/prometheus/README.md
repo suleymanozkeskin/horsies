@@ -1,6 +1,6 @@
 # Prometheus alert rules
 
-`horsies-alerts.yaml` holds the alert rules of horsies. `horsies-alerts.test.yaml` holds their unit tests.
+`perennial-alerts.yaml` holds the alert rules of Perennial. `perennial-alerts.test.yaml` holds their unit tests.
 
 ## Scrape
 
@@ -10,13 +10,13 @@ A worker serves its metrics endpoint on the port and the host of the `MetricsEnd
 
 ```yaml
 rule_files:
-  - horsies-alerts.yaml
+  - perennial-alerts.yaml
 
 scrape_configs:
-  - job_name: horsies-worker # the metrics port of the Worker, on the host of the worker
+  - job_name: perennial-worker # the metrics port of the Worker, on the host of the worker
     static_configs:
       - targets: ['localhost:9464']
-  - job_name: horsies-fleet # the /metrics route of the web handler
+  - job_name: perennial-fleet # the /metrics route of the web handler
     static_configs:
       - targets: ['metrics.internal:9465']
 ```
@@ -25,26 +25,26 @@ scrape_configs:
 
 | Alert | Fires when | For | Severity |
 |---|---|---|---|
-| `HorsiesOldestWaitingTaskTooOld` | the oldest due WAITING task of a queue and execution class waits more than 300 s | 5m | warning |
-| `HorsiesTaskFailureRatioHigh` | more than 10% of the attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes, with at least 10 attempts | 5m | warning |
-| `HorsiesNoLiveWorker` | the fleet collector counts no live worker: every state of `horsies_fleet_workers` is 0 | 5m | critical |
-| `HorsiesUnservedClass` | a queue and execution class has a due WAITING task or a due wake-up, and no live worker can claim it | 5m | critical |
-| `HorsiesEventsDropped` | a worker dropped notices in the last 10 minutes | none | warning |
-| `HorsiesTelemetryDown` | live workers have their metrics endpoint down | 5m | warning |
-| `HorsiesFleetQueryFailed` | the last run of a query of the fleet collector failed or passed its time limit | 5m | warning |
-| `HorsiesWorkflowRunQuarantined` | a workflow run was quarantined in the last 10 minutes (the feed counter by reason) | none | warning |
-| `HorsiesScheduleFireRefused` | the scheduler refused a fire time in the last 10 minutes | none | warning |
-| `HorsiesHeldEndsRefused` | the held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
-| `HorsiesReaperPassFailing` | a reaper pass stopped at a failure in the last 10 minutes | none | warning |
-| `HorsiesSeriesDropped` | a metric of a worker holds its greatest number of series | none | warning |
-| `HorsiesFeedSequencerStalled` | the oldest pending feed group waits more than 60 s | 1m | critical |
-| `HorsiesWorkerBeatsFailing` | a beat of a worker failed in the last 5 minutes | none | warning |
-| `HorsiesListenerStopped` | the notice listener of a worker stopped | none | critical |
+| `PerennialOldestWaitingTaskTooOld` | the oldest due WAITING task of a queue and execution class waits more than 300 s | 5m | warning |
+| `PerennialTaskFailureRatioHigh` | more than 10% of the attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes, with at least 10 attempts | 5m | warning |
+| `PerennialNoLiveWorker` | the fleet collector counts no live worker: every state of `perennial_fleet_workers` is 0 | 5m | critical |
+| `PerennialUnservedClass` | a queue and execution class has a due WAITING task or a due wake-up, and no live worker can claim it | 5m | critical |
+| `PerennialEventsDropped` | a worker dropped notices in the last 10 minutes | none | warning |
+| `PerennialTelemetryDown` | live workers have their metrics endpoint down | 5m | warning |
+| `PerennialFleetQueryFailed` | the last run of a query of the fleet collector failed or passed its time limit | 5m | warning |
+| `PerennialWorkflowRunQuarantined` | a workflow run was quarantined in the last 10 minutes (the feed counter by reason) | none | warning |
+| `PerennialScheduleFireRefused` | the scheduler refused a fire time in the last 10 minutes | none | warning |
+| `PerennialHeldEndsRefused` | the held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
+| `PerennialReaperPassFailing` | a reaper pass stopped at a failure in the last 10 minutes | none | warning |
+| `PerennialSeriesDropped` | a metric of a worker holds its greatest number of series | none | warning |
+| `PerennialFeedSequencerStalled` | the oldest pending feed group waits more than 60 s | 1m | critical |
+| `PerennialWorkerBeatsFailing` | a beat of a worker failed in the last 5 minutes | none | warning |
+| `PerennialListenerStopped` | the notice listener of a worker stopped | none | critical |
 
-- The backlog alert uses the age of the oldest waiting task. The queue depth (`horsies_queue_tasks{status="WAITING"}`) stops at 100,000 per queue and class. Past that, `horsies_queue_waiting_more_than` holds the lower bound.
+- The backlog alert uses the age of the oldest waiting task. The queue depth (`perennial_queue_tasks{status="WAITING"}`) stops at 100,000 per queue and class. Past that, `perennial_queue_waiting_more_than` holds the lower bound.
 - The fleet series are aggregated with `max`, so two web processes give one alert.
-- A failed fleet query leaves its gauges without series. The alerts on these gauges then stay quiet, and `HorsiesFleetQueryFailed` fires.
-- An answered `workers` query writes every state of `horsies_fleet_workers`, 0 for a state with no live worker.
+- A failed fleet query leaves its gauges without series. The alerts on these gauges then stay quiet, and `PerennialFleetQueryFailed` fires.
+- An answered `workers` query writes every state of `perennial_fleet_workers`, 0 for a state with no live worker.
 - A worker writes each counter series whose labels all take values fixed in the core at 0 from its start, so `increase()` counts the first event of that series. A counter series with a `task`, `queue`, `workflow` or `schedule` label starts at its first sample, with no 0 before it, and `increase()` does not count a first sample.
 - A scrape target that does not answer has `up == 0`. That rule names your job names, so add it yourself.
 
@@ -53,20 +53,20 @@ scrape_configs:
 Give a queue its own threshold with a second rule, and remove that queue from the first rule:
 
 ```yaml
-- alert: HorsiesOldestWaitingTaskTooOld
-  expr: max by (queue, execution) (horsies_queue_oldest_waiting_age_seconds{queue!="reports"}) > 300
-  # for, labels and annotations as in horsies-alerts.yaml
-- alert: HorsiesOldestWaitingTaskTooOld
-  expr: max by (queue, execution) (horsies_queue_oldest_waiting_age_seconds{queue="reports"}) > 3600
-  # for, labels and annotations as in horsies-alerts.yaml
+- alert: PerennialOldestWaitingTaskTooOld
+  expr: max by (queue, execution) (perennial_queue_oldest_waiting_age_seconds{queue!="reports"}) > 300
+  # for, labels and annotations as in perennial-alerts.yaml
+- alert: PerennialOldestWaitingTaskTooOld
+  expr: max by (queue, execution) (perennial_queue_oldest_waiting_age_seconds{queue="reports"}) > 3600
+  # for, labels and annotations as in perennial-alerts.yaml
 ```
 
 ## Checks
 
 ```sh
-promtool check rules deploy/prometheus/horsies-alerts.yaml
-promtool test rules deploy/prometheus/horsies-alerts.test.yaml
+promtool check rules deploy/prometheus/perennial-alerts.yaml
+promtool test rules deploy/prometheus/perennial-alerts.test.yaml
 ```
 
 - The `deploy-files` job of `.github/workflows/tests-full.yml` runs both commands with the pinned Prometheus image (v3.16.0).
-- `core/src/telemetry/deploy_names_tests.rs` checks each metric name and each label of the files in `deploy/` against the catalog (`core/src/telemetry/catalog_snapshot.txt`). The Python test `clients/python/tests/unit/test_deploy_files_against_catalog.py` checks each label value of the queries, of the promtool input series and of the expected alert labels, and checks that each alert has a firing case and a quiet case in `horsies-alerts.test.yaml`.
+- `core/src/telemetry/deploy_names_tests.rs` checks each metric name and each label of the files in `deploy/` against the catalog (`core/src/telemetry/catalog_snapshot.txt`). The Python test `clients/python/tests/unit/test_deploy_files_against_catalog.py` checks each label value of the queries, of the promtool input series and of the expected alert labels, and checks that each alert has a firing case and a quiet case in `perennial-alerts.test.yaml`.

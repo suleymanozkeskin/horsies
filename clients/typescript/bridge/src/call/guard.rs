@@ -16,8 +16,8 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt;
-use horsies_core::operations::wire::WireCallKind;
-use horsies_core::refusal::HorsiesDefect;
+use perennial_core::operations::wire::WireCallKind;
+use perennial_core::refusal::PerennialDefect;
 use tracing::instrument::WithSubscriber;
 
 use crate::call::thrown::{Envelope, NativeThrown, StateAfter};
@@ -26,12 +26,12 @@ use crate::process_core::panic_rule::{take_panic_cause, PanicReport};
 use crate::process_core::runtime::Core;
 
 /// Extract `(subject, cause)` from a panic payload, preserving a core
-/// [`HorsiesDefect`]'s own subject and cause when present.
+/// [`PerennialDefect`]'s own subject and cause when present.
 pub fn panic_subject_and_cause(
     default_subject: &'static str,
     payload: &(dyn std::any::Any + Send),
 ) -> (String, String) {
-    if let Some(defect) = payload.downcast_ref::<HorsiesDefect>() {
+    if let Some(defect) = payload.downcast_ref::<PerennialDefect>() {
         return (defect.subject.text(), defect.cause.text());
     }
     (default_subject.to_owned(), take_panic_cause(payload))
@@ -228,7 +228,7 @@ mod tests {
     fn a_stop_of_the_core_ends_a_write_with_an_unknown_outcome() {
         let core = standalone_core_for_tests();
         core.stop(PanicReport {
-            subject: "thread horsies-log-forwarder".to_owned(),
+            subject: "thread perennial-log-forwarder".to_owned(),
             cause: "planned background panic".to_owned(),
         });
         let guarded: Guarded<u32> = core.runtime_handle().block_on(guard(
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(
             guarded.envelope("install_schema", CallKind::Write),
             Envelope::Thrown(NativeThrown::CoreStopped {
-                subject: "thread horsies-log-forwarder".to_owned(),
+                subject: "thread perennial-log-forwarder".to_owned(),
                 cause: "planned background panic".to_owned(),
                 state_after: StateAfter::OutcomeUnknown,
             })

@@ -8,7 +8,7 @@
 //! answers the report. The builder, the function and the step each put the origin and the root origin that they read
 //! into it.
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, DurableRunRef,
     Execution, Graph, GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, NodeValue, Origin,
     RunStop, StartOutcome, Task, TaskCall, TaskSpec, Worker, WorkflowContext, WorkflowRunId,
@@ -149,7 +149,7 @@ async fn read_sites(region: &str) -> Vec<String> {
 }
 
 pub struct ListSites;
-#[horsies::task]
+#[perennial::task]
 impl Task for ListSites {
     const NAME: &'static str = "cmp02_list_sites";
     type Input = Region;
@@ -171,7 +171,7 @@ impl Task for ListSites {
 }
 
 pub struct VisitSite;
-#[horsies::task]
+#[perennial::task]
 impl Task for VisitSite {
     const NAME: &'static str = "cmp02_visit_site";
     type Input = SiteRef;
@@ -191,7 +191,7 @@ impl Task for VisitSite {
 }
 
 pub struct FileReport;
-#[horsies::task]
+#[perennial::task]
 impl Task for FileReport {
     const NAME: &'static str = "cmp02_file_report";
     type Input = ReportIn;
@@ -214,7 +214,7 @@ impl Task for FileReport {
 }
 
 pub struct ReportSites;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ReportSites {
     const NAME: &'static str = "cmp02_report_sites";
     const VERSION: u16 = 1;
@@ -254,7 +254,7 @@ fn visits_check_input() -> VisitsIn {
 }
 
 pub struct VisitSites;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for VisitSites {
     const NAME: &'static str = "cmp02_visit_sites";
     const VERSION: u16 = 1;
@@ -297,7 +297,7 @@ impl Graph for VisitSites {
 }
 
 pub struct Survey;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for Survey {
     const NAME: &'static str = "cmp02_survey";
     const VERSION: u16 = 1;
@@ -335,7 +335,7 @@ impl Graph for Survey {
 }
 
 pub struct OpenSurvey;
-#[horsies::task]
+#[perennial::task]
 impl Task for OpenSurvey {
     const NAME: &'static str = "cmp02_open_survey";
     type Input = SurveyIn;

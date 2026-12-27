@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, Duration, Queue, Retention, Retry, TestRuntime, defineTask, h, ignore, implement, ok } from "../../horsies/src/index.ts";
+import { Definitions, Duration, Queue, Retention, Retry, TestRuntime, defineTask, h, ignore, implement, ok } from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

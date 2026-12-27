@@ -4,13 +4,13 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { addonSettlement, callAddon, settlingCallback, takeThrown } from "../../horsies/src/native/call/callback.ts";
-import { envelopeValue } from "../../horsies/src/native/call/envelope.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { addonSettlement, callAddon, settlingCallback, takeThrown } from "../../perennial/src/native/call/callback.ts";
+import { envelopeValue } from "../../perennial/src/native/call/envelope.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { probeAddon } from "../support/callback_probe.ts";
 import type { CallbackProbe, ProbeWait } from "../support/callback_probe.ts";
 
-// The addon of these tests is the dev build that HORSIES_NATIVE_ADDON_PATH names.
+// The addon of these tests is the dev build that PERENNIAL_NATIVE_ADDON_PATH names.
 void requireDevAddon();
 
 /** Call `callback` once from a core thread through the probe of the addon. */

@@ -33,7 +33,7 @@ describe('the tile of the refused held calls', () => {
     expect(colorOf(tile, 'INVALID_CALL')).toBe('var(--error-dark)');
     expect(colorOf(tile, 'DEPLOY')).toBe('var(--error-dark)');
     expect(codeWords(WRONG)).toBe(
-      '4 calls had this code. The transaction committed, and horsies did not carry out the call. The call itself is wrong: correct the code that makes it.'
+      '4 calls had this code. The transaction committed, and Perennial did not carry out the call. The call itself is wrong: correct the code that makes it.'
     );
   });
 

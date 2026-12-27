@@ -4,9 +4,9 @@
 //!
 //! | Point | Metrics |
 //! |---|---|
-//! | [`WorkerTelemetry::feed_moved`] | `horsies.feed.events{kind}`, `horsies.feed.sequencer.groups`, `horsies.runs.ended{family, end}`, `horsies.workflow.quarantines{reason}`, `horsies.workflow.hooks.started{family}`, `horsies.workflow.hooks.not_started{cause}`, `horsies.workflow.signals{outcome}` |
-//! | [`WorkerTelemetry::feed_pending_read`] | `horsies.feed.pending.groups`, `horsies.feed.sequencer.stalled_for` |
-//! | [`WorkerTelemetry::pinned_ranges_read`] | `horsies.retention.pinned.ranges`, `horsies.retention.pinned.oldest_open_age` |
+//! | [`WorkerTelemetry::feed_moved`] | `perennial.feed.events{kind}`, `perennial.feed.sequencer.groups`, `perennial.runs.ended{family, end}`, `perennial.workflow.quarantines{reason}`, `perennial.workflow.hooks.started{family}`, `perennial.workflow.hooks.not_started{cause}`, `perennial.workflow.signals{outcome}` |
+//! | [`WorkerTelemetry::feed_pending_read`] | `perennial.feed.pending.groups`, `perennial.feed.sequencer.stalled_for` |
+//! | [`WorkerTelemetry::pinned_ranges_read`] | `perennial.retention.pinned.ranges`, `perennial.retention.pinned.oldest_open_age` |
 //!
 //! No point reads the payload of an event. The counts come from the fixed
 //! head of a packed event (kind, code, detail) and, for a workflow state

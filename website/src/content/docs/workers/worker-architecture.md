@@ -8,7 +8,7 @@ tags: [workers, architecture, children, seats, claim, health]
 
 # Worker Architecture
 
-A worker is one operating system process, `horsies worker <app>`, and the child processes that it starts. The `Worker` value of the app describes the child processes. The worker process claims runs from the database and writes their ends. The child processes run user code.
+A worker is one operating system process, `perennial worker <app>`, and the child processes that it starts. The `Worker` value of the app describes the child processes. The worker process claims runs from the database and writes their ends. The child processes run user code.
 
 ## Client Forms
 
@@ -16,8 +16,8 @@ The worker has the same parts in each client. Only the way to write them differs
 
 | Item | Python | TypeScript | Rust |
 |------|--------|------------|------|
-| Run a worker | `horsies worker <module:app>` | `horsies worker ./setup.ts` | the binary of the app, which calls `horsies::cli::run(client)`: `<binary> worker` |
-| Describe the worker | `Worker("name", ...)` | `worker: { name: "name", ... }` in the options of `Horsies.create` | `Worker::new("name")`, set with `Config::worker` |
+| Run a worker | `perennial worker <module:app>` | `perennial worker ./setup.ts` | the binary of the app, which calls `perennial::cli::run(client)`: `<binary> worker` |
+| Describe the worker | `Worker("name", ...)` | `worker: { name: "name", ... }` in the options of `Perennial.create` | `Worker::new("name")`, set with `Config::worker` |
 | Shared async group | `shared_async=SharedAsyncProcesses(count=, seats_per_process=, max_drain_time=)` | `sharedAsync: { count, seatsPerProcess, maxDrainTime }` | `.shared_async(SharedAsyncProcesses::new(SharedProcessSpec { count, seats_per_process, max_drain_time }))` |
 | Shared thread group | `shared_thread=SharedThreadProcesses(...)` | `sharedThread: { ... }` | `.shared_thread(SharedThreadProcesses::new(...))` |
 | Isolated group | `isolated=IsolatedProcesses(count=)` | `isolated: { count }` | `.isolated(IsolatedProcesses::new(count))` |
@@ -26,7 +26,7 @@ The worker has the same parts in each client. Only the way to write them differs
 
 The name of a worker is a free text of 1 to 255 bytes with no control character, such as a line feed. The app refuses another length (`NAME_INVALID`) or a control character (`NAME_TEXT_INVALID`) when it is created.
 
-A process runs one worker at a time. A second `serve` while the first one runs is a defect (`HorsiesDefect`), because each child process runs the program of the worker again. After the first one ended, for example with a refusal, the program can call `serve` again.
+A process runs one worker at a time. A second `serve` while the first one runs is a defect (`PerennialDefect`), because each child process runs the program of the worker again. After the first one ended, for example with a refusal, the program can call `serve` again.
 
 The code examples on this page are Python.
 
@@ -48,35 +48,35 @@ At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
 
 ### The Preload Process on Linux
 
-A Python worker on Linux starts one more process, the preload process. It imports the horsies library once and forks each child process. The children share the memory of the library, and they start faster. It runs no task and opens no database connection.
+A Python worker on Linux starts one more process, the preload process. It imports the Perennial library once and forks each child process. The children share the memory of the library, and they start faster. It runs no task and opens no database connection.
 
 - Each child imports your app itself, so the state of your modules is never shared between children. `Worker(child_preload=)` changes this: see the table below.
 - The worker is the parent of each child. The end of the preload process touches no running child.
 - When the preload process ends, new children start as new processes until it runs again. The worker starts it again after 5 s, at most five times.
 - When it cannot start, the worker writes one WARNING record with the cause, and each child starts as a new process.
-- Its process name is `horsies-preload` (`ps -o comm`). Each forked child shows the same command line in `ps`, with the name of the Python program.
+- Its process name is `perennial-preload` (`ps -o comm`). Each forked child shows the same command line in `ps`, with the name of the Python program.
 - The memory that the kernel reports for a child includes the shared pages. To see what one more child costs, read `Private_Clean` and `Private_Dirty` in `/proc/<pid>/smaps_rollup`.
 
 `Worker(child_preload=)` says what the children share:
 
 | `ChildPreload` | The preload process imports | Use it when |
 |----------------|-----------------------------|-------------|
-| `LIBRARY` (default) | horsies and its dependencies | Always, if you have no reason for another one |
+| `LIBRARY` (default) | Perennial and its dependencies | Always, if you have no reason for another one |
 | `APP` | Your app too | The imports of your app are large, and memory is the limit |
-| `NO_PRELOAD` | There is no preload process: each child starts as a new process | Code must run before horsies and its dependencies are imported, for example a patch of a module |
+| `NO_PRELOAD` | There is no preload process: each child starts as a new process | Code must run before Perennial and its dependencies are imported, for example a patch of a module |
 
 With `ChildPreload.APP`:
 
 - The code of your modules runs once, in the preload process. All children get a copy of its result. A `child_process_start` hook still runs in each child.
 - Make a client, a connection or a thread in the `child_process_start` hook and not at import. When the import fails, or leaves a thread or a socket open, `serve` refuses with `DeployError` `APP_PRELOAD_REFUSED`, and the detail names the cause.
 - The check sees threads and sockets. It does not prove that each library works after a fork. Run your tasks on a test system first.
-- Start the worker with `horsies worker <app>`. A worker that your own program starts is refused with the same code.
+- Start the worker with `perennial worker <app>`. A worker that your own program starts is refused with the same code.
 
 On other platforms `child_preload` has no effect. There, and for the Rust and TypeScript clients, each child starts as a new process: a Rust child is the program itself, and a TypeScript child loads its own copy of the library.
 
 ### The Files of a Running Worker
 
-A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code. A child that the preload process forked has the horsies library of the start of the worker, and the new code of your app. With `ChildPreload.APP` it has the app code of the start of the worker too.
+A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code. A child that the preload process forked has the Perennial library of the start of the worker, and the new code of your app. With `ChildPreload.APP` it has the app code of the start of the worker too.
 
 The worker gives each child a list of its definitions. The child compares it with the definitions that its own program serves:
 
@@ -94,7 +94,7 @@ Nothing else is compared. The name of the worker, the database settings, the cou
 
 A program gets the same refusal when it serves one app and then another one: each child runs the program from its start and reaches the first `serve`. Serve one app in one program. The definitions must be the same each time that the program starts. Do not make a value of a definition from the time, a random value or the process id: the refusal names the definition and the field.
 
-Do not change the files under a running worker. A deployment starts new workers with the new files and drains the old ones. See [Deploying Code Changes](/horsies/operations/deploying-code-changes/).
+Do not change the files under a running worker. A deployment starts new workers with the new files and drains the old ones. See [Deploying Code Changes](/perennial/operations/deploying-code-changes/).
 
 ## What Runs Where
 
@@ -121,7 +121,7 @@ After a child exits, the worker reads the result frames that the child already w
 
 ## Connections of a Worker
 
-One worker opens at most these connections to the horsies database:
+One worker opens at most these connections to the Perennial database:
 
 | Part | Connections |
 |------|-------------|
@@ -137,7 +137,7 @@ Example: the `Definitions` hold a workflow, and the worker has 2 shared async ch
 
 - An isolated child process opens one more connection while a database step runs in it for longer than a second, or sooner when a command comes for the run. It reads there whether the run is told to stop. The connection closes when the step ends.
 - `Database(pool_size=)` is the most connections of the pool for the calls of your own code (15 by default). It does not change the pools of the worker.
-- `horsies check --live` compares the number of one worker of the checked build with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`). It adds the `database_step_connections` of a group to each shared child process of the group. It does not add the other workers. Multiply the number by your count of workers, and add the pools of the producers.
+- `perennial check --live` compares the number of one worker of the checked build with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`). It adds the `database_step_connections` of a group to each shared child process of the group. It does not add the other workers. Multiply the number by your count of workers, and add the pools of the producers.
 - With `pooler_session_url`, the worker opens a second pool of the same size as its own pool on that URL. The live check does not compare the connections of such a worker, because a pooled connection is not a connection of the server.
 
 ## Where the Time Limits Live
@@ -158,7 +158,7 @@ Example: the `Definitions` hold a workflow, and the worker has 2 shared async ch
 | `liveness_margin` | `livenessMargin` | `liveness_margin` |
 | `shutdown_wait_limit` | `shutdownWaitLimit` | `shutdown_wait_limit` |
 
-See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what these times do.
+See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/) for what these times do.
 
 ## Other Settings of the Worker
 
@@ -181,15 +181,15 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 | `WorkflowPolicy(wake_up_crash_limit=, wake_up_time_limit=, wake_up_time_slice=, linger=)` | `worker: { workflows: { wakeUpCrashLimit, wakeUpTimeLimit, wakeUpTimeSlice, linger } }` | `WorkflowPolicy::new(wake_up_crash_limit).wake_up_time_limit(..).wake_up_time_slice(..).linger(..)` |
 | `Cluster(stored_value_limit_bytes=, batches_at_once=, lock_entries_for_other_apps=)` | `Definitions({ cluster: { storedValueLimitBytes, batchesAtOnce, lockEntriesForOtherApps } })` | `Cluster::new().stored_value_limit_bytes(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
 
-Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a horsies database call is not charged.
+Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a Perennial database call is not charged.
 
-A wake-up holds its seat until its code has ended: the body of a durable function or the builder of a graph, and the work that this code started. A suspend of a durable function is recorded after that, so its body never runs beside the code of an earlier wake-up. The steps of a graph start when its builder has returned, and do not wait for work that the builder left. When a body returns and no step of the run is open, the end of the run is recorded at once, and does not wait for work that the body left. With open steps, the run stops them first and ends in a later wake-up. The worker that still holds the seat starts that wake-up when the seat is free. A run that a cancel or a fail command stops ends only when its code has ended, or when its child process is gone. Code that does not end holds the seat up to the time limit of the wake-up. Then the worker ends the child process. A run that has ended keeps its result. For every other run, the wake-up ends with `STUCK_CHILD_KILLED`, which counts toward `wake_up_crash_limit`. See [When a Seat Is Free Again](/horsies/workers/execution-modes/#when-a-seat-is-free-again).
+A wake-up holds its seat until its code has ended: the body of a durable function or the builder of a graph, and the work that this code started. A suspend of a durable function is recorded after that, so its body never runs beside the code of an earlier wake-up. The steps of a graph start when its builder has returned, and do not wait for work that the builder left. When a body returns and no step of the run is open, the end of the run is recorded at once, and does not wait for work that the body left. With open steps, the run stops them first and ends in a later wake-up. The worker that still holds the seat starts that wake-up when the seat is free. A run that a cancel or a fail command stops ends only when its code has ended, or when its child process is gone. Code that does not end holds the seat up to the time limit of the wake-up. Then the worker ends the child process. A run that has ended keeps its result. For every other run, the wake-up ends with `STUCK_CHILD_KILLED`, which counts toward `wake_up_crash_limit`. See [When a Seat Is Free Again](/perennial/workers/execution-modes/#when-a-seat-is-free-again).
 
 A database call that fails is no time limit. When a database call of a wake-up fails for a cause that can clear (a lost connection, a deadlock, a lock timeout, a server shutdown), the wake-up ends with `DATABASE_CALL_FAILED`. Nobody is blamed, and `wake_up_crash_limit` does not count it. The run is due again at once. After more such ends in a row it is due after 1 s, then after twice the time before, up to 30 s. It is retried for as long as the database fails, and a wake-up that ends in another way starts this again.
 
-The database can also refuse a statement of horsies for a cause that stays, for example a broken constraint. The wake-up then ends with `DATABASE_STATEMENT_REFUSED`. When a row that horsies keeps for the run, or an answer of the database, breaks its contract, the wake-up ends with `RECORD_UNREADABLE`. The run is due again after the same delays as after `DATABASE_CALL_FAILED`, and all three ends make one row for the delay. Both ends count toward `wake_up_crash_limit`. The wake-up that reaches the limit quarantines the run with the reason of the same name. The detail names the cause: for a refused statement, the statement, the SQLSTATE and the text of the server. The child process and its other runs go on.
+The database can also refuse a statement of Perennial for a cause that stays, for example a broken constraint. The wake-up then ends with `DATABASE_STATEMENT_REFUSED`. When a row that Perennial keeps for the run, or an answer of the database, breaks its contract, the wake-up ends with `RECORD_UNREADABLE`. The run is due again after the same delays as after `DATABASE_CALL_FAILED`, and all three ends make one row for the delay. Both ends count toward `wake_up_crash_limit`. The wake-up that reaches the limit quarantines the run with the reason of the same name. The detail names the cause: for a refused statement, the statement, the SQLSTATE and the text of the server. The child process and its other runs go on.
 
-The database can also refuse the begin of a claimed wake-up for a cause that stays. Nothing of the wake-up is written then, so it has no wake-up record, and the worker begins the other wake-ups that it claimed. The refused one is due again after 1 s, then after twice the time before, up to 30 s. The refusal counts only when the same claim pass also began another wake-up, because that begin shows that the cause belongs to the refused run. A refused run that is alone in each of its passes is not counted, and comes back until another wake-up begins beside it. A cause that refuses every run of one workflow quarantines them while wake-ups of other workflows begin. When the database refuses every write of the row of the run, nothing can be counted, and the run keeps coming back. The metric `horsies.workflow.wake_up.begins.refused` shows each refusal by SQLSTATE.
+The database can also refuse the begin of a claimed wake-up for a cause that stays. Nothing of the wake-up is written then, so it has no wake-up record, and the worker begins the other wake-ups that it claimed. The refused one is due again after 1 s, then after twice the time before, up to 30 s. The refusal counts only when the same claim pass also began another wake-up, because that begin shows that the cause belongs to the refused run. A refused run that is alone in each of its passes is not counted, and comes back until another wake-up begins beside it. A cause that refuses every run of one workflow quarantines them while wake-ups of other workflows begin. When the database refuses every write of the row of the run, nothing can be counted, and the run keeps coming back. The metric `perennial.workflow.wake_up.begins.refused` shows each refusal by SQLSTATE.
 
 A value codec can fail on the value that ends a run: its output, or the data of its error. The wake-up then ends with `RESULT_REFUSED_BY_VALUE_CODEC`. The error of a codec does not say whether its cause clears, so this end counts toward `wake_up_crash_limit` too. Its key service can be away for some time, so the run is due again after 30 s each time, from the first failure on. With a limit of `n`, the run is quarantined `(n - 1) x 30 s` after the first failure: 60 s for a limit of 3. Set a higher limit when an outage of your key service can last longer. The recorded steps stay.
 
@@ -206,7 +206,7 @@ Each run has one count of failed wake-ups. The run is quarantined when the count
 | `DATABASE_STATEMENT_REFUSED`: the database refused a statement for a cause that stays | Yes | `DATABASE_STATEMENT_REFUSED` |
 | No end, because the wake-up did not begin: the database refused the begin for a cause that stays, and the same claim pass began another wake-up | Yes | `DATABASE_STATEMENT_REFUSED` |
 | No end, because the wake-up did not begin: the database refused the begin, and the claim pass began no other wake-up | No | |
-| `RECORD_UNREADABLE`: a row that horsies keeps for the run, or an answer of the database, broke its contract | Yes | `RECORD_UNREADABLE` |
+| `RECORD_UNREADABLE`: a row that Perennial keeps for the run, or an answer of the database, broke its contract | Yes | `RECORD_UNREADABLE` |
 | `RESULT_REFUSED_BY_VALUE_CODEC`: the value codec of the app failed on the output or the error data of the run | Yes | `RESULT_REFUSED_BY_VALUE_CODEC` |
 | `DATABASE_CALL_FAILED`: a database failure that can clear, such as a lost connection, a deadlock (40P01) or a serialization failure (40001) | No | |
 | A stop or a loss of the worker, a neighbour that was stuck or blocked the event loop, a time limit on a shared seat or inside a database call, and every other end that names no culprit | No | |
@@ -232,7 +232,7 @@ When the end of an inline step of a wake-up that ended with `DATABASE_CALL_FAILE
 
 ## Run the Worker under a Supervisor
 
-- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`), 5 (`SELF_STOPPED_BY_LIVENESS`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See [CLI Reference](/horsies/cli/).
+- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`), 5 (`SELF_STOPPED_BY_LIVENESS`) and 70 (`WORKER_DEFECT`), and after a crash. After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See [CLI Reference](/perennial/cli/).
 - Give the worker more time to stop than `shutdown_wait_limit` (300 s by default): `TimeoutStopSec=` of systemd (90 s by default), `terminationGracePeriodSeconds` of Kubernetes (30 s by default), or `stop_grace_period` of Docker Compose (10 s by default). When the time is shorter, the supervisor kills the worker in its drain, and the running attempts are lost with it (`ATTEMPT_LOST_WITH_WORKER`).
 
 ### Out-of-Memory Kills on Linux
@@ -272,8 +272,8 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Attempt, Definitions, Execution, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Attempt, Definitions, Execution, Ok, TaskResult
 
 
 @dataclass(frozen=True)
@@ -281,25 +281,25 @@ class Pause:
     seconds: float
 
 
-@horsies.task("fetch", execution=Execution.SHARED, timeout=timedelta(seconds=10))
+@perennial.task("fetch", execution=Execution.SHARED, timeout=timedelta(seconds=10))
 async def fetch(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
     await asyncio.sleep(input.seconds)
     return Ok("fetched")
 
 
-@horsies.task("fetch_then_die", execution=Execution.SHARED, timeout=timedelta(seconds=10))
+@perennial.task("fetch_then_die", execution=Execution.SHARED, timeout=timedelta(seconds=10))
 async def fetch_then_die(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
     await asyncio.sleep(input.seconds)
     os._exit(9)
 
 
-@horsies.task("hash_blocking", execution=Execution.SHARED, timeout=timedelta(seconds=2))
+@perennial.task("hash_blocking", execution=Execution.SHARED, timeout=timedelta(seconds=2))
 def hash_blocking(attempt: Attempt, input: Pause) -> TaskResult[str]:
     time.sleep(input.seconds)
     return Ok("hashed")
 
 
-@horsies.task("render", execution=Execution.ISOLATED, timeout=timedelta(seconds=10))
+@perennial.task("render", execution=Execution.ISOLATED, timeout=timedelta(seconds=10))
 async def render(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
     os._exit(9)
 
@@ -311,8 +311,8 @@ DEFINITIONS = Definitions(tasks=(fetch, fetch_then_die, hash_blocking, render))
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Err,
     IsolatedProcesses,
@@ -332,8 +332,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -341,7 +341,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -353,17 +353,17 @@ app = build_app()
 import asyncio
 import os
 
-from horsies import AsyncHorsies, Database, Err, Found, NotRead, Ok, WorkerFacts
+from perennial import AsyncPerennial, Database, Err, Found, NotRead, Ok, WorkerFacts
 
 from tasks import DEFINITIONS
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.ops.health():
@@ -409,7 +409,7 @@ A `WorkerFacts` also holds the memory and CPU of the worker and its children, th
 
 ## Next Steps
 
-- [Choosing an Execution Mode](/horsies/workers/execution-modes/)
-- [Concurrency](/horsies/workers/concurrency/)
-- [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/)
-- [Child-Process Hooks](/horsies/workers/child-process-hooks/)
+- [Choosing an Execution Mode](/perennial/workers/execution-modes/)
+- [Concurrency](/perennial/workers/concurrency/)
+- [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/)
+- [Child-Process Hooks](/perennial/workers/child-process-hooks/)

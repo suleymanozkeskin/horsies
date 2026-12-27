@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{Attempt, AttemptStop, Execution, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{AcmeCode, Invoice, OrderValidation, PickPack, WarehouseAllocation};
@@ -20,7 +20,7 @@ pub struct ValidateOrderInput {
 /// Check that the order exists and has lines, and mark it validated.
 pub struct ValidateOrder;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ValidateOrder {
     const NAME: &'static str = "validate_order";
     type Input = ValidateOrderInput;
@@ -50,7 +50,7 @@ pub struct PickPackInput {
 /// Consume the reserved units of the order and mark it packed.
 pub struct PickPackTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for PickPackTask {
     const NAME: &'static str = "pick_pack";
     type Input = PickPackInput;
@@ -81,7 +81,7 @@ pub struct AllocateWarehouseInput {
 /// Pick the warehouse that a stock transfer draws from.
 pub struct AllocateWarehouse;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for AllocateWarehouse {
     const NAME: &'static str = "allocate_warehouse";
     type Input = AllocateWarehouseInput;
@@ -117,7 +117,7 @@ pub struct GenerateInvoiceInput {
 /// `tuning::INVOICE_TIMEOUT_MS`.
 pub struct GenerateInvoice;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for GenerateInvoice {
     const NAME: &'static str = "generate_invoice";
     type Input = GenerateInvoiceInput;

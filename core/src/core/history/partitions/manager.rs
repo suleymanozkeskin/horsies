@@ -10,8 +10,8 @@
 //!   attached via `ATTACH PARTITION` (`SHARE UPDATE EXCLUSIVE` — never blocks
 //!   concurrent writers holding `ROW EXCLUSIVE`).
 //! - A closed range whose end is still ahead is opened again ([`super::reopen`]).
-//! - Feed leaves: invokes `horsies_feed_make_leaf` (one transaction per leaf)
-//!   until `NULL` when `horsies_feed_counter` is initialized.
+//! - Feed leaves: invokes `perennial_feed_make_leaf` (one transaction per leaf)
+//!   until `NULL` when `perennial_feed_counter` is initialized.
 //! - Open-leaf `ANALYZE`: never analyzes an empty leaf; analyzes each attached
 //!   open or forever leaf once when `pg_relation_size(oid) >= 32 * 8192` and
 //!   both `last_analyze` and `last_autoanalyze` are `NULL`.
@@ -66,14 +66,14 @@ use crate::core::history::periods::{
 use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, StatementFailure, Transaction,
-    TypedStatement, WorkDeadline, HORSIES_SCHEMA,
+    TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
 };
 
 static RECORD_LOST_LEAF: TypedStatement = TypedStatement::new(
     "partition_record_lost_leaf",
-    "UPDATE horsies.horsies_partition_ranges \
+    "UPDATE perennial.perennial_partition_ranges \
      SET run_rows_lost_at = CASE WHEN $3 \
-                                 THEN horsies.horsies_clock_timestamp() \
+                                 THEN perennial.perennial_clock_timestamp() \
                                  ELSE run_rows_lost_at END \
      WHERE retention_class_id = $1 AND lower_id = $2 AND state IN (1, 5) \
      RETURNING range_id",
@@ -141,15 +141,15 @@ const FEED_MAKE_LEAF_EXTRA_CAP: usize = 16;
 
 static FEED_MAKE_LEAF: TypedStatement = TypedStatement::new(
     "partition_feed_make_leaf",
-    "SELECT horsies.horsies_feed_make_leaf($1::bigint, $2::integer) AS lower_position",
+    "SELECT perennial.perennial_feed_make_leaf($1::bigint, $2::integer) AS lower_position",
     &[ParameterType::Int8, ParameterType::Int4],
 );
 
 static LIST_OPEN_RANGES: TypedStatement = TypedStatement::new(
     "partition_list_open_ranges",
     "SELECT r.retention_class_id, r.lower_id, c.family \
-     FROM horsies.horsies_partition_ranges r \
-     JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id \
+     FROM perennial.perennial_partition_ranges r \
+     JOIN perennial.perennial_retention_classes c ON c.retention_class_id = r.retention_class_id \
      WHERE r.state IN (1, 5) \
      ORDER BY r.range_id",
     &[],
@@ -589,7 +589,7 @@ const EXPLICIT_COVERAGE_RETRY_WAIT: std::time::Duration = std::time::Duration::f
 
 #[cfg(test)]
 /// Ensures the single aligned period range covering `target_date` exists across
-/// all fact tables of `family` and is recorded in `horsies_partition_ranges`.
+/// all fact tables of `family` and is recorded in `perennial_partition_ranges`.
 ///
 /// A DDL that another worker is running is tried again up to
 /// [`EXPLICIT_COVERAGE_ATTEMPTS`] times, [`EXPLICIT_COVERAGE_RETRY_WAIT`]
@@ -739,7 +739,7 @@ fn log_a_lost_leaf(range_id: i32, leaf: &str, table: &'static str) {
         leaf,
         table,
         "the partition {leaf} of {table} was missing and is made again, empty: something other \
-         than the retention of horsies dropped it, and its rows are gone"
+         than the retention of Perennial dropped it, and its rows are gone"
     );
 }
 
@@ -1024,7 +1024,7 @@ fn is_concurrent_create_race(failure: &StatementFailure) -> bool {
     }
 }
 
-/// Calls `horsies_feed_make_leaf(leaf_positions, leaves_ahead)` in one
+/// Calls `perennial_feed_make_leaf(leaf_positions, leaves_ahead)` in one
 /// transaction per leaf until it returns `NULL`. Each transaction first tries
 /// the DDL lock of the feed events table; when another worker holds it, the
 /// call stops there ([`FeedLeavesEnsured::stopped_by_another_worker`]).
@@ -1181,7 +1181,7 @@ pub async fn analyze_grown_open_leaves(
     let min_bytes = options.min_bytes();
     let mut conn =
         checkout_maintenance(pool, FIND_UNANALYZED_GROWN_LEAVES.name(), deadline).await?;
-    let schema = HORSIES_SCHEMA;
+    let schema = PERENNIAL_SCHEMA;
     let bound = FIND_UNANALYZED_GROWN_LEAVES
         .bind()
         .value(&candidate_names)

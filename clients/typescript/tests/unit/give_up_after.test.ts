@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { serializeAppConfigForBridge } from "../../horsies/src/engine/app.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { serializeAppConfigForBridge } from "../../perennial/src/engine/app.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 
 const DATABASE = { url: "postgresql://postgres@127.0.0.1:55433/postgres" };
 

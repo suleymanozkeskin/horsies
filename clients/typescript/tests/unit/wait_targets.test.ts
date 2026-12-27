@@ -1,4 +1,4 @@
-// The wait targets of a durable function (`horsies/src/engine/wait_targets.ts`) and the `WAIT_TARGETS_NOT_DECLARED` rule:
+// The wait targets of a durable function (`perennial/src/engine/wait_targets.ts`) and the `WAIT_TARGETS_NOT_DECLARED` rule:
 // named sites plus `otherTargets` only, never expanding unnameable calls to every definition in the build.
 
 import assert from "node:assert/strict";
@@ -17,12 +17,12 @@ import {
   Queue,
   Retention,
   Retry,
-} from "../../horsies/src/index.ts";
-import type { NodeMethod, TargetMethod } from "../../horsies/src/check/body_rules.ts";
-import type { CallTarget, CallAmong, ContextTargetCall } from "../../horsies/src/check/body_scan.ts";
-import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
-import { makeTaskRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
-import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
+} from "../../perennial/src/index.ts";
+import type { NodeMethod, TargetMethod } from "../../perennial/src/check/body_rules.ts";
+import type { CallTarget, CallAmong, ContextTargetCall } from "../../perennial/src/check/body_scan.ts";
+import { parseWithAcorn } from "../../perennial/src/check/acorn_parser.ts";
+import { makeTaskRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
+import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
 import {
   durableStepTargets,
   identifierForm,
@@ -33,7 +33,7 @@ import {
   type TargetCandidate,
   type TargetCandidates,
   type WaitTargetDto,
-} from "../../horsies/src/engine/wait_targets.ts";
+} from "../../perennial/src/engine/wait_targets.ts";
 
 const candidate = (name: string): TargetCandidate => ({ name, identifierForm: identifierForm(name), declaration: { kind: "NOT_KNOWN" } });
 

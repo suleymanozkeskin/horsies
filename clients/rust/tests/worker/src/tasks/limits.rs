@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, Execution, NoError, Retention,
     RunLimit, RunStop, StepError, StopRequestAnswer, Task, TaskSpec, WhenFull, WorkflowContext,
 };
@@ -25,7 +25,7 @@ pub struct KeyedInput {
 
 /// A task under [`TENANT_LIMIT`]; it answers its reference.
 pub struct KeyedWork;
-#[horsies::task]
+#[perennial::task]
 impl Task for KeyedWork {
     const NAME: &'static str = "e2e_one_key_work";
     type Input = KeyedInput;
@@ -54,7 +54,7 @@ impl Task for KeyedWork {
 
 /// A durable function that runs [`KeyedWork`] as a step with its own input; it answers the step's reference.
 pub struct KeyedStepFlow;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for KeyedStepFlow {
     const NAME: &'static str = "e2e_one_key_flow";
     const VERSION: u16 = 1;

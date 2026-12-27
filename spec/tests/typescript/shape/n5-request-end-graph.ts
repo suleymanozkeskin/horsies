@@ -6,7 +6,7 @@
 //   'exactOptionalPropertyTypes: true'" (TS2345 with that option off), elaborated as "Types of property 'form' are
 //   incompatible: '"GRAPH"' is not assignable to '"DURABLE_FUNCTION"'".
 
-import { Duration, WorkflowRunId } from "horsies";
+import { Duration, WorkflowRunId } from "perennial-engine";
 
 import { app, restockAll } from "./fixture";
 

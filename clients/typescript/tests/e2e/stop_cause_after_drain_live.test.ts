@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -18,7 +18,7 @@ const SHORT = defineTask({ name: "reads_each_cause_until_its_timeout", ...BASE, 
 
 const SCRIPT = [
   `import { appendFileSync } from "node:fs";`,
-  `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+  `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
   `const base = { input: h.string(), output: h.string(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), retry: Retry.none(), retention: Retention.days(1) };`,
   `const long = defineTask({ name: "reads_each_cause", ...base, timeout: Duration.seconds(60) });`,
   `const short = defineTask({ name: "reads_each_cause_until_its_timeout", ...base, timeout: Duration.seconds(6) });`,
@@ -37,8 +37,8 @@ const SCRIPT = [
   `  return ok("no second cause");`,
   `};`,
   `const definitions = Definitions({ tasks: [implement(long, readsCauses), implement(short, readsCauses)] });`,
-  `const created = Horsies.create(definitions, {`,
-  `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+  `const created = Perennial.create(definitions, {`,
+  `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
   `  worker: { name: "draining-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(30) }, shutdownWaitLimit: Duration.seconds(40) },`,
   `});`,
   `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
@@ -68,7 +68,7 @@ const LATER_STOPS = {
 describe("the stop request of a body on a draining worker", () => {
   for (const [stop, { task, cause }] of Object.entries(LATER_STOPS)) {
     test(`names ${stop} that comes after the drain`, async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-drain-cause-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-drain-cause-"));
 
       try {
         await withTempDatabase("drain_cause", async (databaseUrl) => {
@@ -79,7 +79,7 @@ describe("the stop request of a body on a draining worker", () => {
 
           const worker = spawnWorker([scriptPath], databaseUrl);
 
-          const created = Horsies.create(
+          const created = Perennial.create(
             Definitions({ tasks: [implement(LONG, async () => ok("")), implement(SHORT, async () => ok(""))] }),
             { database: { url: databaseUrl } },
           );

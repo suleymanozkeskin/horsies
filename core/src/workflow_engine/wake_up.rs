@@ -6,7 +6,7 @@
 //! Design invariants:
 //! - Claimed wake-ups carry no wall-clock database lease; liveness is enforced
 //!   by worker beats, dead-worker reaping, reconnect reconciliation via
-//!   `horsies_wake_up_queue_claimed_by_worker`, and child-process seat-occupant
+//!   `perennial_wake_up_queue_claimed_by_worker`, and child-process seat-occupant
 //!   leases.
 //! - Every workflow-run leaf read names BOTH primary-key columns (`id` and
 //!   `retention_class_id`) and handles missing leaves (`42P01`) explicitly.
@@ -82,7 +82,7 @@ static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
          run_trace_id, \
          run_span_id, \
          wake_up_span_id \
-     FROM horsies.horsies_begin_wake_up($1, $2, $3, $4, $5, $6)",
+     FROM perennial.perennial_begin_wake_up($1, $2, $3, $4, $5, $6)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -95,7 +95,7 @@ static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
 
 static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_release_wake_up",
-    "SELECT horsies.horsies_release_wake_up( \
+    "SELECT perennial.perennial_release_wake_up( \
          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13 \
      ) AS status",
     &[
@@ -117,7 +117,7 @@ static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
 
 static CALL_RELEASE_UNREACHED_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_release_unreached_wake_up",
-    "SELECT horsies.horsies_release_unreached_wake_up($1, $2, $3, $4, $5) AS status",
+    "SELECT perennial.perennial_release_unreached_wake_up($1, $2, $3, $4, $5) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -129,7 +129,7 @@ static CALL_RELEASE_UNREACHED_WAKE_UP: TypedStatement = TypedStatement::new(
 
 static CALL_GIVE_BACK_UNBEGUN_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_give_back_unbegun_wake_up",
-    "SELECT horsies.horsies_give_back_unbegun_wake_up( \
+    "SELECT perennial.perennial_give_back_unbegun_wake_up( \
          $1, $2, $3, $4::bigint * interval '1 microsecond' \
      ) AS status",
     &[
@@ -142,7 +142,7 @@ static CALL_GIVE_BACK_UNBEGUN_WAKE_UP: TypedStatement = TypedStatement::new(
 
 static READ_RECORDED_STEPS: TypedStatement = TypedStatement::new(
     "wake_up_read_recorded_steps",
-    "SELECT steps_recorded AS steps_of_record FROM horsies.horsies_workflow_run_wake_ups \
+    "SELECT steps_recorded AS steps_of_record FROM perennial.perennial_workflow_run_wake_ups \
      WHERE workflow_run_id = $1 AND wake_up_generation = $2 AND retention_class_id = $3",
     &[
         ParameterType::Uuid,
@@ -154,7 +154,7 @@ static READ_RECORDED_STEPS: TypedStatement = TypedStatement::new(
 static CALL_KEEP_FOR_FRESH_CONFIRMATION: TypedStatement = TypedStatement::new(
     "wake_up_call_keep_for_fresh_confirmation",
     "SELECT keep_status, new_claim_generation \
-     FROM horsies.horsies_keep_wake_up_for_fresh_confirmation($1, $2, $3, $4, $5, $6, $7)",
+     FROM perennial.perennial_keep_wake_up_for_fresh_confirmation($1, $2, $3, $4, $5, $6, $7)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -168,14 +168,14 @@ static CALL_KEEP_FOR_FRESH_CONFIRMATION: TypedStatement = TypedStatement::new(
 
 static CALL_COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "wake_up_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication() AS waited",
+    "SELECT perennial.perennial_commit_waits_for_replication() AS waited",
     &[],
 );
 
 static PROBE_WAKE_UP_QUEUE_ROW: TypedStatement = TypedStatement::new(
     "wake_up_probe_queue_row",
     "SELECT state, worker_id, claim_generation \
-     FROM horsies.horsies_wake_up_queue \
+     FROM perennial.perennial_wake_up_queue \
      WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
 );
@@ -183,7 +183,7 @@ static PROBE_WAKE_UP_QUEUE_ROW: TypedStatement = TypedStatement::new(
 static LIST_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
     "wake_up_list_worker_claimed",
     "SELECT workflow_run_id, retention_class_id, claim_generation \
-     FROM horsies.horsies_wake_up_queue \
+     FROM perennial.perennial_wake_up_queue \
      WHERE worker_id = $1 \
      ORDER BY workflow_run_id",
     &[ParameterType::Int4],
@@ -369,7 +369,7 @@ pub struct WakeUpExitFacts {
 }
 
 impl WakeUpExitFacts {
-    /// Builds validated exit facts matching `horsies_workflow_run_wake_ups_exit_by_seat_end`.
+    /// Builds validated exit facts matching `perennial_workflow_run_wake_ups_exit_by_seat_end`.
     pub fn new(
         exit_kind: ChildProcessExitKind,
         exit_value: Option<i32>,
@@ -397,7 +397,7 @@ pub enum StepsRecorded {
     Known(i32),
     /// The wake-up ended before its engine reported a count: the server counts
     /// the steps that started or ended since the begin of the wake-up
-    /// (`horsies_steps_recorded_since`).
+    /// (`perennial_steps_recorded_since`).
     CountFromJournal,
 }
 
@@ -467,10 +467,10 @@ pub(crate) enum RecordedSteps {
     NoRecord,
 }
 
-/// Outcome returned by `horsies_release_wake_up` wrappers.
+/// Outcome returned by `perennial_release_wake_up` wrappers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeUpReleaseOutcome {
-    /// Entry deleted from `horsies_wake_up_queue` and permits returned (clean suspend with no pending work).
+    /// Entry deleted from `perennial_wake_up_queue` and permits returned (clean suspend with no pending work).
     Suspended,
     /// Entry moved back to waiting (`state = 1`) and permits returned.
     Released,
@@ -480,7 +480,7 @@ pub enum WakeUpReleaseOutcome {
     AlreadyEnded,
     /// Claim fence did not match `(worker_id, claim_generation)`.
     LostClaim,
-    /// Entry was already absent from `horsies_wake_up_queue`.
+    /// Entry was already absent from `perennial_wake_up_queue`.
     WakeUpAbsent,
     /// Workflow run row or leaf was absent.
     RunAbsent,
@@ -512,7 +512,7 @@ impl CleanReleaseOutcome {
     /// generation `claim_generation` of run `workflow_run_id`. Pure.
     ///
     /// Errors: [`BrokerError::ClaimContract`] naming the run and the
-    /// generation for `QUARANTINED`, which `horsies_release_wake_up` answers
+    /// generation for `QUARANTINED`, which `perennial_release_wake_up` answers
     /// only for a crash end under a crash limit, and for `DEFECT`: a newer
     /// generation of the run began or another worker holds this generation
     /// while this wake-up held its claim, so two wake-ups ran the run. The
@@ -679,7 +679,7 @@ pub enum WakeUpFailureKind {
     },
     /// The engine stopped with an error, and the run is due again: recorded with
     /// the seat end of `cause` (`26`, `28`, `29` or `30`). The next wake-up is due after
-    /// the delay of `horsies_database_failure_delay`. It moves no run to another
+    /// the delay of `perennial_database_failure_delay`. It moves no run to another
     /// route and quarantines none. A time limit that fires inside a database call
     /// is an unblamed seat end of its own (`18`).
     EngineStopped {
@@ -770,7 +770,7 @@ fn decode_workflow_form(statement: &'static str, code: i16) -> Result<WorkflowFo
     })
 }
 
-/// The answer `raw` of `horsies_release_wake_up`, as `statement` read it. Pure.
+/// The answer `raw` of `perennial_release_wake_up`, as `statement` read it. Pure.
 ///
 /// Errors: [`RowDecodeError::Shape`] naming `statement` for a status that the
 /// function does not answer.
@@ -789,7 +789,7 @@ pub(crate) fn decode_release_outcome(
         "DEFECT" => Ok(WakeUpReleaseOutcome::Defect),
         other => Err(RowDecodeError::Shape {
             statement,
-            reason: format!("unknown horsies_release_wake_up status {other:?}"),
+            reason: format!("unknown perennial_release_wake_up status {other:?}"),
         }
         .into()),
     }
@@ -916,7 +916,7 @@ async fn invoke_release_wake_up(
 /// `READ COMMITTED`.
 const NEEDS_TRANSACTION: &str = "NEEDS_TRANSACTION";
 
-/// Begins a claimed wake-up via `horsies_begin_wake_up`: one statement in
+/// Begins a claimed wake-up via `perennial_begin_wake_up`: one statement in
 /// autocommit, so one round trip. The function does all its writes in that
 /// statement, which is one transaction.
 ///
@@ -959,7 +959,7 @@ pub async fn begin_wake_up(
     Ok(outcome)
 }
 
-/// The outcome that the row `row` of `horsies_begin_wake_up` names for
+/// The outcome that the row `row` of `perennial_begin_wake_up` names for
 /// `request`. Pure.
 ///
 /// Errors: a status or a column that breaks the contract of the function, also
@@ -1005,7 +1005,7 @@ fn begin_outcome_of(
             statement: CALL_BEGIN_WAKE_UP.name(),
             reason: "BEGUN/ALREADY_BEGUN row missing form".to_owned(),
         })?;
-        // NOT NULL columns of the run row (`horsies_workflow_runs`).
+        // NOT NULL columns of the run row (`perennial_workflow_runs`).
         let placement = wake_up_placement.ok_or_else(|| RowDecodeError::Shape {
             statement: CALL_BEGIN_WAKE_UP.name(),
             reason: "BEGUN/ALREADY_BEGUN row missing wake_up_placement".to_owned(),
@@ -1099,7 +1099,7 @@ fn begin_outcome_of(
         "DEFECT" => Ok(BeginWakeUpOutcome::Defect),
         other => Err(RowDecodeError::Shape {
             statement: CALL_BEGIN_WAKE_UP.name(),
-            reason: format!("unknown horsies_begin_wake_up status {other:?}"),
+            reason: format!("unknown perennial_begin_wake_up status {other:?}"),
         }
         .into()),
     }
@@ -1120,7 +1120,7 @@ pub(crate) const fn end_of_waiting_wake_up(next_due_at: Option<DateTime<Utc>>) -
 /// Resets `wake_up_crash_count = 0` while preserving `wake_up_suspect_count`
 /// and `wake_up_placement`. If an inbox item or ready step (in active state)
 /// arrived while this wake-up ran, or a version move was recorded that it did
-/// not run, `horsies_release_wake_up` immediately re-arms the queue entry
+/// not run, `perennial_release_wake_up` immediately re-arms the queue entry
 /// instead of deleting it and returns [`WakeUpReleaseOutcome::Released`].
 pub async fn suspend_wake_up(
     pool: &CorePool,
@@ -1258,7 +1258,7 @@ pub async fn release_wake_up_unhosted(
 
 /// Releases the fresh-process confirmation `claim_generation` of
 /// `workflow_run_id`, claimed or begun, which never reached its fresh child,
-/// with no wake-up record (`horsies_release_unreached_wake_up`): the
+/// with no wake-up record (`perennial_release_unreached_wake_up`): the
 /// begun generation of the run goes back to the generation of its last record
 /// (the code-16 record of the loss), so the next begin of the run is again a
 /// fresh-process confirmation; the entry waits on the `ISOLATED` route of the
@@ -1289,7 +1289,7 @@ pub async fn release_unreached_confirmation(
 
 /// Releases the begun wake-up `claim_generation` of `workflow_run_id`, which
 /// no child process took, with no wake-up record
-/// (`horsies_release_unreached_wake_up`): none of its code ran. The begun
+/// (`perennial_release_unreached_wake_up`): none of its code ran. The begun
 /// generation of the run goes back to the generation of its last record, or
 /// to none, so no read shows that it began; the entry waits again, due at
 /// once, with its permits returned, on the route of the seat that it had, of
@@ -1314,7 +1314,7 @@ pub async fn release_unreached_wake_up(
 }
 
 /// Gives the claim `claim_generation` of `workflow_run_id` back, whose begin did
-/// not get the lock of its run (`horsies_give_back_unbegun_wake_up`): the entry
+/// not get the lock of its run (`perennial_give_back_unbegun_wake_up`): the entry
 /// waits on its route, due `due_after` from now, with its permits returned. One
 /// statement in autocommit; it takes no lock of the run.
 ///
@@ -1488,7 +1488,9 @@ pub async fn keep_wake_up_for_fresh_confirmation(
         "RUN_ABSENT" => Ok(FreshConfirmationOutcome::RunAbsent),
         other => Err(RowDecodeError::Shape {
             statement: CALL_KEEP_FOR_FRESH_CONFIRMATION.name(),
-            reason: format!("unknown horsies_keep_wake_up_for_fresh_confirmation status {other:?}"),
+            reason: format!(
+                "unknown perennial_keep_wake_up_for_fresh_confirmation status {other:?}"
+            ),
         }
         .into()),
     }
@@ -1604,9 +1606,9 @@ pub async fn record_wake_up_crash_or_quarantine(
 /// Reconciles an ambiguous / lost commit reply (`OutcomeUnknown`) for one
 /// `(workflow_run_id, worker_id, claim_generation)`.
 ///
-/// Calls `horsies_commit_waits_for_replication()` before reading so primary
+/// Calls `perennial_commit_waits_for_replication()` before reading so primary
 /// failover visibility is established, then probes the workflow run leaf, the
-/// wake-up fact leaf, and `horsies_wake_up_queue` to determine whether the lost
+/// wake-up fact leaf, and `perennial_wake_up_queue` to determine whether the lost
 /// transaction committed or rolled back.
 pub async fn reconcile_lost_wake_up_reply(
     pool: &CorePool,
@@ -1625,13 +1627,13 @@ pub async fn reconcile_lost_wake_up_reply(
     };
 
     let run_leaf = retention_leaf_name(
-        "horsies_workflow_runs",
+        "perennial_workflow_runs",
         workflow_run_id,
         retention_class_id,
         meta,
     )?;
     let wake_leaf = retention_leaf_name(
-        "horsies_workflow_run_wake_ups",
+        "perennial_workflow_run_wake_ups",
         workflow_run_id,
         retention_class_id,
         meta,
@@ -1649,7 +1651,7 @@ pub async fn reconcile_lost_wake_up_reply(
     let run_sql = format!(
         "SELECT state, wake_up_state, wake_up_generation, wake_up_began_at, \
                 wake_up_worker_id, ended_at \
-         FROM horsies.{run_leaf} \
+         FROM perennial.{run_leaf} \
          WHERE id = $1 AND retention_class_id = $2"
     );
     let run_rows = match query_unnamed_in(
@@ -1712,7 +1714,7 @@ pub async fn reconcile_lost_wake_up_reply(
     // Probe the wake-up fact leaf for this exact `(workflow_run_id, claim_generation, retention_class_id)`.
     let wake_sql = format!(
         "SELECT ended_how \
-         FROM horsies.{wake_leaf} \
+         FROM perennial.{wake_leaf} \
          WHERE workflow_run_id = $1 \
            AND wake_up_generation = $2 \
            AND retention_class_id = $3"
@@ -1846,7 +1848,7 @@ pub(crate) async fn read_recorded_steps(
     Ok(RecordedSteps::Counted(steps))
 }
 
-/// Scans `horsies_wake_up_queue` via `horsies_wake_up_queue_claimed_by_worker`
+/// Scans `perennial_wake_up_queue` via `perennial_wake_up_queue_claimed_by_worker`
 /// after a worker reconnects or a wake-up claim, begin or end write errors,
 /// and releases any entries claimed by `worker_id` whose runs `locally_held`
 /// does not name (the runs whose wake-ups the worker holds, at any of its
@@ -1994,7 +1996,7 @@ mod tests {
     ) -> i32 {
         let row = client
             .query_one(
-                "SELECT route_id FROM horsies.horsies_claim_routes \
+                "SELECT route_id FROM perennial.perennial_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = $2",
                 &[&vid, &mode.to_db_code()],
             )
@@ -2378,8 +2380,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
-                 VALUES ($1, horsies.horsies_now(), $2)",
+                "INSERT INTO perennial.perennial_queue_pauses (command_id, paused_at, queue_id) \
+                 VALUES ($1, perennial.perennial_now(), $2)",
                 &[&mint_task_id().unwrap(), &fx.fast_queue_id],
             )
             .await
@@ -2445,8 +2447,8 @@ mod tests {
             .client()
             .query_one(
                 "SELECT coalesce(sum(s.free), 0) \
-                 FROM horsies.horsies_queue_permit_stripes s \
-                 JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+                 FROM perennial.perennial_queue_permit_stripes s \
+                 JOIN perennial.perennial_queue_permit_pools p ON p.pool_id = s.pool_id \
                  WHERE p.kind = 1 AND p.queue_id = $1",
                 &[&fx.capped_queue_id],
             )
@@ -2476,7 +2478,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "DELETE FROM horsies.horsies_queue_pauses WHERE queue_id = $1",
+                "DELETE FROM perennial.perennial_queue_pauses WHERE queue_id = $1",
                 &[&fx.fast_queue_id],
             )
             .await
@@ -2498,7 +2500,7 @@ mod tests {
         assert_eq!(out2.claimed[1].workflow_run_id, unlim_2);
 
         // Verify the generic plan of the per-route read uses an Index Scan on
-        // `horsies_wake_up_queue_claim`.
+        // `perennial_wake_up_queue_claim`.
         let explain_client = fx.db.connect().await;
         explain_client
             .batch_execute(
@@ -2506,12 +2508,12 @@ mod tests {
                  SET plan_cache_mode = force_generic_plan; \
                  PREPARE wake_up_claim_plan(int4, int2, int4) AS \
                  SELECT e.workflow_run_id, e.due_at \
-                 FROM horsies.horsies_wake_up_queue e \
+                 FROM perennial.perennial_wake_up_queue e \
                  WHERE e.route_id = $1 \
                    AND e.priority = $2 \
                    AND e.claimed_at IS NULL \
                    AND e.parked_at IS NULL \
-                   AND e.due_at <= horsies.horsies_now() \
+                   AND e.due_at <= perennial.perennial_now() \
                  ORDER BY e.due_at, e.workflow_run_id \
                  LIMIT $3 \
                  FOR UPDATE OF e SKIP LOCKED;",
@@ -2533,8 +2535,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            plan_text.contains("horsies_wake_up_queue_claim"),
-            "generic plan must scan horsies_wake_up_queue_claim, got:\n{plan_text}"
+            plan_text.contains("perennial_wake_up_queue_claim"),
+            "generic plan must scan perennial_wake_up_queue_claim, got:\n{plan_text}"
         );
         assert!(
             plan_text.contains("Index Scan"),
@@ -2642,7 +2644,7 @@ mod tests {
                 .db
                 .client()
                 .query_one(
-                    "SELECT claimed_at IS NULL FROM horsies.horsies_wake_up_queue \
+                    "SELECT claimed_at IS NULL FROM perennial.perennial_wake_up_queue \
                      WHERE workflow_run_id = $1",
                     &[&held],
                 )
@@ -2750,7 +2752,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM perennial.perennial_workflow_run_wake_ups WHERE workflow_run_id = $1",
                 &[&run_id],
             )
             .await
@@ -2793,9 +2795,9 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "INSERT INTO horsies.horsies_workflow_run_inbox \
+                "INSERT INTO perennial.perennial_workflow_run_inbox \
                  (workflow_run_id, seq, other_run_id, signal_seq, step_seq, kind, outcome_kind, command, fact_kind, ending_task_policy) \
-                 VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, 4, NULL, 1, NULL, NULL)",
+                 VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, NULL, NULL, 4, NULL, 1, NULL, NULL)",
                 &[&run_id],
             )
             .await
@@ -2831,7 +2833,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "DELETE FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+                "DELETE FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1",
                 &[&run_id],
             )
             .await
@@ -2980,7 +2982,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run_id],
             )
             .await
@@ -2993,8 +2995,8 @@ mod tests {
             .client()
             .query_one(
                 "SELECT sum(s.free) \
-                 FROM horsies.horsies_queue_permit_stripes s \
-                 JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+                 FROM perennial.perennial_queue_permit_stripes s \
+                 JOIN perennial.perennial_queue_permit_pools p ON p.pool_id = s.pool_id \
                  WHERE p.kind = 1 AND p.queue_id = $1",
                 &[&fx.capped_queue_id],
             )
@@ -3013,7 +3015,7 @@ mod tests {
         let client = fx.db.client();
         let ended: String = client
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
                 &[&run, &fx.period_class_id],
             )
             .await
@@ -3022,7 +3024,7 @@ mod tests {
         assert_eq!(ended, "ENDED");
         client
             .query_one(
-                "SELECT limit_place_taken_at FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT limit_place_taken_at FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -3047,7 +3049,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT taken_from FROM horsies.horsies_run_limit_places WHERE holder_id = $1",
+                "SELECT taken_from FROM perennial.perennial_run_limit_places WHERE holder_id = $1",
                 &[&holder],
             )
             .await
@@ -3163,7 +3165,7 @@ mod tests {
                 .db
                 .client()
                 .execute(
-                    "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() \
+                    "UPDATE perennial.perennial_wake_up_queue SET due_at = perennial.perennial_now() \
                      WHERE workflow_run_id = $1 AND state = 1",
                     &[&run_id],
                 )
@@ -3177,7 +3179,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT state, wake_up_crash_count, wake_up_placement \
-                 FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+                 FROM perennial.perennial_workflow_runs WHERE id = $1 AND retention_class_id = $2",
                 &[&run_id, &fx.period_class_id],
             )
             .await
@@ -3244,7 +3246,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT route_id FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT route_id FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run_id],
             )
             .await
@@ -3307,7 +3309,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT state, quarantine_reason, wake_up_crash_count, wake_up_placement, deadline \
-                 FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+                 FROM perennial.perennial_workflow_runs WHERE id = $1 AND retention_class_id = $2",
                 &[&run_id, &fx.period_class_id],
             )
             .await
@@ -3324,13 +3326,13 @@ mod tests {
         assert_eq!(q_row.get::<_, i16>(3), 2);
         let run_deadline: DateTime<Utc> = q_row.get(4);
 
-        // Quarantine in state 3 MUST preserve the deadline timer in horsies_wake_up_queue!
+        // Quarantine in state 3 MUST preserve the deadline timer in perennial_wake_up_queue!
         let timer_row = fx
             .db
             .client()
             .query_one(
                 "SELECT state, route_id, due_at \
-                 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run_id],
             )
             .await
@@ -3500,7 +3502,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run_orphan],
             )
             .await
@@ -3511,7 +3513,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run_rolled_back],
             )
             .await
@@ -3546,7 +3548,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state, route_id, claim_generation FROM horsies.horsies_wake_up_queue \
+                "SELECT state, route_id, claim_generation FROM perennial.perennial_wake_up_queue \
                  WHERE workflow_run_id = $1",
                 &[&run_rolled_back],
             )
@@ -3568,7 +3570,7 @@ mod tests {
         fx.db
             .client()
             .query(
-                "SELECT wake_up_generation, ended_how FROM horsies.horsies_workflow_run_wake_ups \
+                "SELECT wake_up_generation, ended_how FROM perennial.perennial_workflow_run_wake_ups \
                  WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
                 &[&run],
             )
@@ -3624,7 +3626,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT r.wake_up_state, r.wake_up_generation, q.state \
-                 FROM horsies.horsies_workflow_runs r JOIN horsies.horsies_wake_up_queue q \
+                 FROM perennial.perennial_workflow_runs r JOIN perennial.perennial_wake_up_queue q \
                    ON q.workflow_run_id = r.id WHERE r.id = $1",
                 &[&run],
             )
@@ -3668,9 +3670,9 @@ mod tests {
         // An ending with the cause of a fail cannot end as expired.
         let ending = client
             .execute(
-                "UPDATE horsies.horsies_workflow_runs \
+                "UPDATE perennial.perennial_workflow_runs \
                  SET state = 4, intended_end = 8, ending_task_policy = 2, ending_cause = 9, \
-                     ending_started_at = horsies.horsies_now() \
+                     ending_started_at = perennial.perennial_now() \
                  WHERE id = $1",
                 &[&refused],
             )
@@ -3678,8 +3680,8 @@ mod tests {
             .expect("store an ending of the first waiter");
         let expired = client
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
-                 SET deadline = horsies.horsies_now() \
+                "UPDATE perennial.perennial_wake_up_queue \
+                 SET deadline = perennial.perennial_now() \
                      - CASE WHEN workflow_run_id = $1 THEN interval '2 s' ELSE interval '1 s' END \
                  WHERE state = 6",
                 &[&refused],
@@ -3692,8 +3694,8 @@ mod tests {
         assert!(pass.is_err(), "the pass reports the refused end: {pass:?}");
         let states = client
             .query_one(
-                "SELECT (SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1), \
-                        (SELECT state FROM horsies.horsies_workflow_runs WHERE id = $2)",
+                "SELECT (SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1), \
+                        (SELECT state FROM perennial.perennial_workflow_runs WHERE id = $2)",
                 &[&refused, &after],
             )
             .await
@@ -3709,7 +3711,7 @@ mod tests {
         fx.db
             .client()
             .query_one(
-                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -3723,8 +3725,8 @@ mod tests {
         let client = fx.db.client();
         let aged = client
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
-                 SET claimed_at = horsies.horsies_now() - $2::integer * interval '1 second' \
+                "UPDATE perennial.perennial_wake_up_queue \
+                 SET claimed_at = perennial.perennial_now() - $2::integer * interval '1 second' \
                  WHERE workflow_run_id = $1 AND state = 2",
                 &[&run, &claimed_ago],
             )
@@ -3733,9 +3735,9 @@ mod tests {
         assert_eq!(aged, 1);
         let _workers = client
             .execute(
-                "UPDATE horsies.horsies_workers SET \
-                     booted_at = horsies.horsies_now() - interval '1 day', \
-                     alive_at = horsies.horsies_now() - $1::integer * interval '1 second'",
+                "UPDATE perennial.perennial_workers SET \
+                     booted_at = perennial.perennial_now() - interval '1 day', \
+                     alive_at = perennial.perennial_now() - $1::integer * interval '1 second'",
                 &[&beat_ago],
             )
             .await
@@ -3827,8 +3829,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_workers \
-                 SET dead_at = greatest(horsies.horsies_now(), alive_at) WHERE worker_id = $1",
+                "UPDATE perennial.perennial_workers \
+                 SET dead_at = greatest(perennial.perennial_now(), alive_at) WHERE worker_id = $1",
                 &[&fx.worker_a],
             )
             .await
@@ -3913,7 +3915,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&waiter],
             )
             .await
@@ -3925,8 +3927,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
-                 SET deadline = horsies.horsies_now() - interval '1 second' \
+                "UPDATE perennial.perennial_wake_up_queue \
+                 SET deadline = perennial.perennial_now() - interval '1 second' \
                  WHERE workflow_run_id = $1",
                 &[&waiter],
             )
@@ -3944,7 +3946,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+                "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1 AND retention_class_id = $2",
                 &[&waiter, &fx.period_class_id],
             )
             .await
@@ -3955,7 +3957,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_run_limit_waiters WHERE subject_id = $1",
+                "SELECT count(*) FROM perennial.perennial_run_limit_waiters WHERE subject_id = $1",
                 &[&waiter],
             )
             .await
@@ -3966,7 +3968,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_run_limit_places WHERE holder_id = $1",
+                "SELECT count(*) FROM perennial.perennial_run_limit_places WHERE holder_id = $1",
                 &[&holder],
             )
             .await
@@ -3978,9 +3980,9 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
-                 SET due_at = horsies.horsies_now() - interval '1 second', \
-                     arrives_at = horsies.horsies_now() - interval '1 second' \
+                "UPDATE perennial.perennial_wake_up_queue \
+                 SET due_at = perennial.perennial_now() - interval '1 second', \
+                     arrives_at = perennial.perennial_now() - interval '1 second' \
                  WHERE workflow_run_id = $1",
                 &[&delayed],
             )
@@ -3995,7 +3997,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&delayed],
             )
             .await

@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use billing::app::create_worker_app;
-use horsies::{
+use perennial::{
     Client, DeployError, ReplayAnswer,
     sets::{ServeDeploy, ServeReason},
 };
@@ -26,7 +26,7 @@ async fn main() -> ExitCode {
     let app = match create_worker_app(&database_url) {
         Ok(app) => app,
         Err(invalid) => {
-            eprintln!("invalid horsies config of the worker app: {invalid}");
+            eprintln!("invalid Perennial config of the worker app: {invalid}");
             return ExitCode::from(EXIT_FAILED);
         }
     };

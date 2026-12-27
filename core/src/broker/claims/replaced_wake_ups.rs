@@ -272,8 +272,8 @@ fn keys_by_leaf(
         let meta = registered_class(class_meta, class, format_args!("workflow run {run}"))?;
         let leaf = ProbeLeaf {
             retention_class_id: class,
-            runs: retention_leaf_name("horsies_workflow_runs", run, class, meta)?,
-            wake_ups: retention_leaf_name("horsies_workflow_run_wake_ups", run, class, meta)?,
+            runs: retention_leaf_name("perennial_workflow_runs", run, class, meta)?,
+            wake_ups: retention_leaf_name("perennial_workflow_run_wake_ups", run, class, meta)?,
         };
         by_leaf.entry(leaf).or_default().push(run);
     }
@@ -291,12 +291,12 @@ async fn probe_leaf(
 ) -> Result<(), BrokerError> {
     let sql = format!(
         "SELECT r.id, r.wake_up_generation, p.generations, p.seat_ends \
-         FROM horsies.{runs_leaf} r \
+         FROM perennial.{runs_leaf} r \
          LEFT JOIN LATERAL ( \
              SELECT array_agg(w.wake_up_generation ORDER BY w.wake_up_generation DESC) \
                         AS generations, \
                     array_agg(w.ended_how ORDER BY w.wake_up_generation DESC) AS seat_ends \
-             FROM (SELECT w.wake_up_generation, w.ended_how FROM horsies.{wake_ups_leaf} w \
+             FROM (SELECT w.wake_up_generation, w.ended_how FROM perennial.{wake_ups_leaf} w \
                    WHERE w.workflow_run_id = r.id AND w.retention_class_id = $2 \
                      AND w.wake_up_generation <= r.wake_up_generation \
                    ORDER BY w.wake_up_generation DESC LIMIT $3) w \
@@ -364,10 +364,10 @@ async fn note_wake_ups_without_code(
         return Ok(());
     }
     let sql = format!(
-        "SELECT r.id FROM horsies.{runs_leaf} r \
+        "SELECT r.id FROM perennial.{runs_leaf} r \
          WHERE r.id = ANY($1::uuid[]) \
            AND r.retention_class_id = $2 \
-           AND horsies.horsies_next_wake_up_runs_no_code(r.id, r.state)",
+           AND perennial.perennial_next_wake_up_runs_no_code(r.id, r.state)",
         runs_leaf = leaf.runs,
     );
     let result = query_unnamed_on(
@@ -505,22 +505,23 @@ pub(crate) mod tests {
         let begun = h.begin_next_wake_up_of("wf.main").await;
         assert_eq!(begun.workflow_run_id, run);
         let lost_in_a_reused_child = SeatEndCode::LostInReusedChildProcess.to_db_code();
-        let released: String =
-            h.db.client()
-                .query_one(
-                    "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, p_ended_how => $5, \
+        let released: String = h
+            .db
+            .client()
+            .query_one(
+                "SELECT perennial.perennial_release_wake_up($1, $2, $3, $4, p_ended_how => $5, \
                          p_exit_kind => 1::smallint, p_exit_value => 9)",
-                    &[
-                        &run,
-                        &h.workflow_class_id,
-                        &begun.worker_id,
-                        &begun.claim_generation,
-                        &lost_in_a_reused_child,
-                    ],
-                )
-                .await
-                .expect("the release of the lost wake-up")
-                .get(0);
+                &[
+                    &run,
+                    &h.workflow_class_id,
+                    &begun.worker_id,
+                    &begun.claim_generation,
+                    &lost_in_a_reused_child,
+                ],
+            )
+            .await
+            .expect("the release of the lost wake-up")
+            .get(0);
         assert_eq!(released, "RELEASED");
         run
     }
@@ -530,16 +531,16 @@ pub(crate) mod tests {
         let client = h.db.client();
         lift_checks(
             client,
-            "horsies_workflow_run_wake_ups",
+            "perennial_workflow_run_wake_ups",
             &[
-                "horsies_workflow_run_wake_ups_how_known",
-                "horsies_workflow_run_wake_ups_exit_by_seat_end",
+                "perennial_workflow_run_wake_ups_how_known",
+                "perennial_workflow_run_wake_ups_exit_by_seat_end",
             ],
         )
         .await;
         change_one_row(
             client,
-            "UPDATE horsies.horsies_workflow_run_wake_ups SET ended_how = 99 \
+            "UPDATE perennial.perennial_workflow_run_wake_ups SET ended_how = 99 \
              WHERE workflow_run_id = $1",
             &[&run],
         )
@@ -578,11 +579,11 @@ pub(crate) mod tests {
         let inserted =
             h.db.client()
                 .execute(
-                    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+                    "INSERT INTO perennial.perennial_workflow_run_inbox ( \
                      workflow_run_id, seq, other_run_id, signal_seq, step_seq, kind, \
                      outcome_kind, command, fact_kind, ending_task_policy \
                  ) VALUES ( \
-                     $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, 4, \
+                     $1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, NULL, NULL, 4, \
                      NULL, $2, NULL, $3 \
                  )",
                     &[&run, &command, &policy],

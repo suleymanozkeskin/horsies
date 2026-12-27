@@ -1,5 +1,5 @@
-// The ESLint plugin of the horsies TypeScript client. In a flat config: `plugins: { horsies }` and the rule
-// `"horsies/no-dropped-result": "error"` (README.md).
+// The ESLint plugin of the Perennial TypeScript client. In a flat config: `plugins: { perennial }` and the rule
+// `"perennial/no-dropped-result": "error"` (README.md).
 
 import manifest from "../package.json" with { type: "json" };
 import { implementReturnType } from "./implement-return-type.ts";
@@ -12,16 +12,16 @@ import { onlyDefectsThrown } from "./only-defects-thrown.ts";
  * The published type of the plugin object: its `meta` only, as typescript-eslint types its own plugin
  * (`CompatiblePlugin`). The `Plugin` type of ESLint 10 and the `FlatConfig.Plugin` type of typescript-eslint both
  * accept it. The object also holds `rules`; the rule module type of typescript-eslint is not assignable to the rule
- * type of ESLint 10, so a type with `rules` would refuse `plugins: { horsies }` in `defineConfig`.
+ * type of ESLint 10, so a type with `rules` would refuse `plugins: { perennial }` in `defineConfig`.
  *
  * `meta` names the package and its version, so a cached lint run sees a new version.
  */
-export interface HorsiesPlugin {
+export interface PerennialPlugin {
   readonly meta: { readonly name: string; readonly version: string; readonly namespace: string };
 }
 
 const pluginObject = {
-  meta: { name: manifest.name, version: manifest.version, namespace: "horsies" },
+  meta: { name: manifest.name, version: manifest.version, namespace: "perennial" },
   rules: {
     "no-dropped-result": noDroppedResult,
     "no-made-up-fact": noMadeUpFact,
@@ -31,6 +31,6 @@ const pluginObject = {
   },
 };
 
-const plugin: HorsiesPlugin = pluginObject;
+const plugin: PerennialPlugin = pluginObject;
 
 export default plugin;

@@ -2,7 +2,7 @@
 
 `x or ''`, `d.get(key, 0)`, `getattr(o, name, [])`, `'' if x is None else x`, a constructor keyword `limit=''` and the nil
 UUID are refused in the decoder modules. A fact that the core always gives is a defect when it is missing
-(`HorsiesDefect`); a fact that may be absent has its own variant.
+(`PerennialDefect`); a fact that may be absent has its own variant.
 
 A site that stays is in `ALLOWED` with its reason. A reason that starts with `OPEN:` is a site that is not settled: the
 spec has no form for the absent fact, or the fix is not in this package. Each of them needs a decision. A stale entry

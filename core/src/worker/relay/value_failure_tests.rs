@@ -172,13 +172,13 @@ impl ValueCodec for StoppingCodec {
 /// Where a relay pass reads its commands.
 #[derive(Debug, Clone, Copy)]
 enum Source {
-    /// The held commands of the horsies database.
+    /// The held commands of the Perennial database.
     HeldCommands,
     /// The outbox of the app database.
     Outbox,
 }
 
-/// A horsies database, and a separate app database with an outbox. The test
+/// A Perennial database, and a separate app database with an outbox. The test
 /// runs each relay pass.
 struct World {
     h: GraphTestHarness,
@@ -226,8 +226,8 @@ impl World {
 
     /// One relay pass over the outbox, on a worker with `codec`.
     async fn outbox_pass(&self, codec: Option<&dyn ValueCodec>) -> RelayPassReport {
-        let (horsies, app, log) = (&self.h.pool, &self.app_pool, StatementLog::Off);
-        relay_app_outbox(horsies, app, &self.outbox, log, None, codec, RELAY_BATCH)
+        let (perennial, app, log) = (&self.h.pool, &self.app_pool, StatementLog::Off);
+        relay_app_outbox(perennial, app, &self.outbox, log, None, codec, RELAY_BATCH)
             .await
             .expect("a relay pass over the outbox")
     }
@@ -265,12 +265,12 @@ impl World {
             stop,
             most_tries: RELAY_BATCH,
         };
-        let horsies = &self.h.pool;
+        let perennial = &self.h.pool;
         let relayed = match source {
-            Source::HeldCommands => relay_held_commands(horsies, inputs, limits, walk).await,
+            Source::HeldCommands => relay_held_commands(perennial, inputs, limits, walk).await,
             Source::Outbox => {
                 let outbox = (&self.app_pool, &self.outbox);
-                relay_outbox(horsies, outbox, inputs, limits, walk).await
+                relay_outbox(perennial, outbox, inputs, limits, walk).await
             }
         };
         relayed.expect("a relay pass")
@@ -301,8 +301,8 @@ impl World {
     }
 
     async fn answer(&self, call: &DeferredCallRecord) -> CallAnswerOutcome {
-        let (horsies, app, log) = (&self.h.pool, &self.app_pool, StatementLog::Off);
-        call_answer_outbox(horsies, app, log, &self.outbox, call)
+        let (perennial, app, log) = (&self.h.pool, &self.app_pool, StatementLog::Off);
+        call_answer_outbox(perennial, app, log, &self.outbox, call)
             .await
             .expect("the answer of an outbox call")
     }
@@ -454,7 +454,7 @@ async fn commit_encoded_calls(
     written
 }
 
-/// Holds `signals` in one caller's transaction on the horsies database, each
+/// Holds `signals` in one caller's transaction on the Perennial database, each
 /// payload encoded by `codec`.
 async fn hold_signals(h: &GraphTestHarness, codec: &dyn ValueCodec, signals: &[&PreparedSignal]) {
     let mut conn = connection(&h.pool).await;
@@ -472,7 +472,7 @@ async fn hold_signals(h: &GraphTestHarness, codec: &dyn ValueCodec, signals: &[&
     tx.commit(deadline).await.expect("commit the caller");
 }
 
-/// The app database on the horsies database, for held calls.
+/// The app database on the Perennial database, for held calls.
 fn main_database() -> AppDatabaseName {
     AppDatabaseName::parse("main").expect("a database name")
 }
@@ -713,7 +713,7 @@ fn only_a_property_of_the_value_ends_the_command() {
 async fn arrived_signals(h: &GraphTestHarness, run: Uuid) -> Vec<Uuid> {
     h.db.client()
         .query(
-            "SELECT request_id FROM horsies.horsies_workflow_run_signals \
+            "SELECT request_id FROM perennial.perennial_workflow_run_signals \
              WHERE workflow_run_id = $1 ORDER BY signal_seq",
             &[&run],
         )
@@ -946,7 +946,7 @@ async fn limit_of(h: &GraphTestHarness, run: Uuid) -> (Option<i32>, Option<Uuid>
     let row =
         h.db.client()
             .query_one(
-                "SELECT run_limit_id, limit_key_digest FROM horsies.horsies_task_runs \
+                "SELECT run_limit_id, limit_key_digest FROM perennial.perennial_task_runs \
                  WHERE id = $1",
                 &[&run],
             )

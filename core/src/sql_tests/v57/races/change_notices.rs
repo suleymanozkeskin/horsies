@@ -109,8 +109,8 @@ async fn end_code(h: &GraphTestHarness, task_run: Uuid) -> Option<String> {
     let observer = h.db.connect().await;
     observer
         .query_one(
-            "SELECT c.code FROM horsies.horsies_task_run_ends e \
-             LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+            "SELECT c.code FROM perennial.perennial_task_run_ends e \
+             LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1",
             &[&task_run],
         )
@@ -126,7 +126,7 @@ async fn until_deadline_passed(h: &GraphTestHarness, task_run: Uuid) {
     loop {
         let passed: bool = observer
             .query_one(
-                "SELECT deadline <= now() FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                "SELECT deadline <= now() FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
                 &[&task_run],
             )
             .await
@@ -235,7 +235,7 @@ async fn gate_on_wake_up_entry(h: &GraphTestHarness, run: Uuid) -> Holder {
     gate.begin().await;
     let held = gate
         .query(
-            "SELECT 1 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1 FOR SHARE",
+            "SELECT 1 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1 FOR SHARE",
             &[&run],
         )
         .await;
@@ -247,7 +247,7 @@ async fn waiter_rows_of(h: &GraphTestHarness, waiter: Uuid) -> i64 {
     let observer = h.db.connect().await;
     count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_run_change_waiters WHERE waiter_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_run_change_waiters WHERE waiter_run_id = $1",
         &[&waiter],
     )
     .await
@@ -301,7 +301,7 @@ async fn a_change_waiter_pass_that_waits_for_the_waiters_end_writes_no_item_and_
     );
     let items = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 5",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 5",
         &[&waiter],
     )
     .await;
@@ -387,7 +387,7 @@ async fn gate_on_notice_delete(h: &GraphTestHarness) -> Holder {
             "CREATE FUNCTION races_wait_at_notice_delete() RETURNS trigger LANGUAGE plpgsql AS $$ \
              BEGIN PERFORM pg_advisory_xact_lock({NOTICE_DELETE_GATE}); RETURN OLD; END $$; \
              CREATE TRIGGER races_wait_at_notice_delete \
-             BEFORE DELETE ON horsies.horsies_run_change_notices \
+             BEFORE DELETE ON perennial.perennial_run_change_notices \
              FOR EACH ROW EXECUTE FUNCTION races_wait_at_notice_delete()"
         ))
         .await
@@ -441,7 +441,7 @@ async fn owed_waiters_without_runs(h: &GraphTestHarness, count: usize) -> Uuid {
     let writer = Holder::connect(h.db.url()).await;
     let registered = writer
         .execute(
-            "INSERT INTO horsies.horsies_run_change_waiters ( \
+            "INSERT INTO perennial.perennial_run_change_waiters ( \
                  target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq, \
                  seen_publish_count, waiter_retention_class_id, target_kind, fact_kind \
              ) \
@@ -452,7 +452,7 @@ async fn owed_waiters_without_runs(h: &GraphTestHarness, count: usize) -> Uuid {
     assert_eq!(usize::try_from(registered), Ok(count));
     let notices = writer
         .execute(
-            "INSERT INTO horsies.horsies_run_change_notices ( \
+            "INSERT INTO perennial.perennial_run_change_notices ( \
                  target_id, noticed_at, value_name_id, target_kind, fact_kind \
              ) VALUES ($1, now(), 0, 2, 1)",
             &[&target],
@@ -498,7 +498,7 @@ async fn a_pass_leaves_the_notice_that_another_pass_holds_and_delivers_the_next_
     other_pass.begin().await;
     let locked = other_pass
         .query(
-            "SELECT 1 FROM horsies.horsies_run_change_notices WHERE target_id = $1 FOR UPDATE",
+            "SELECT 1 FROM perennial.perennial_run_change_notices WHERE target_id = $1 FOR UPDATE",
             &[&held],
         )
         .await;
@@ -519,7 +519,7 @@ async fn take_owed_wakes(h: &GraphTestHarness) -> i64 {
     let reader = Holder::connect(h.db.url()).await;
     let taken = reader
         .execute(
-            "DELETE FROM horsies.horsies_notice_outbox WHERE channel = $1 AND payload = $2",
+            "DELETE FROM perennial.perennial_notice_outbox WHERE channel = $1 AND payload = $2",
             &[&WAITING_RUNS_NOTICE_CHANNEL, &RUN_CHANGED_NOTICE_PAYLOAD],
         )
         .await;

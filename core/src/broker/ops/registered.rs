@@ -1,6 +1,6 @@
 //! The registered versions of one workflow (`registered_workflow`).
 //!
-//! Reads `horsies_workflows`, `horsies_workflow_versions` and `horsies_queues`.
+//! Reads `perennial_workflows`, `perennial_workflow_versions` and `perennial_queues`.
 //! A workflow with no registered version cannot exist (a workflow row is
 //! written with its first version), so "no such workflow" and "no such
 //! version" are distinct answers of a read of a name that is not stored.
@@ -25,9 +25,9 @@ use crate::db::{CorePool, ParameterType, TypedStatement};
 static READ_REGISTERED_WORKFLOW: TypedStatement = TypedStatement::new(
     "ops_read_registered_workflow",
     "SELECT wf.form, v.version, q.name AS queue_name, v.execution_mode, v.registered_at \
-     FROM horsies.horsies_workflows wf \
-     JOIN horsies.horsies_workflow_versions v ON v.workflow_id = wf.workflow_id \
-     JOIN horsies.horsies_queues q ON q.queue_id = v.wake_up_queue_id \
+     FROM perennial.perennial_workflows wf \
+     JOIN perennial.perennial_workflow_versions v ON v.workflow_id = wf.workflow_id \
+     JOIN perennial.perennial_queues q ON q.queue_id = v.wake_up_queue_id \
      WHERE wf.name = $1 AND ($2::smallint IS NULL OR v.version = $2) \
      ORDER BY v.version",
     &[ParameterType::Text, ParameterType::Int2],
@@ -35,7 +35,7 @@ static READ_REGISTERED_WORKFLOW: TypedStatement = TypedStatement::new(
 
 static WORKFLOW_EXISTS: TypedStatement = TypedStatement::new(
     "ops_registered_workflow_exists",
-    "SELECT 1 AS present FROM horsies.horsies_workflows WHERE name = $1",
+    "SELECT 1 AS present FROM perennial.perennial_workflows WHERE name = $1",
     &[ParameterType::Text],
 );
 

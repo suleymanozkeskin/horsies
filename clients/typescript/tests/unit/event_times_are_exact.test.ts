@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { WireEncodeError, WireEncoder, parseExactJson, parseWireJson } from "../../horsies/src/_catalog/wire_common.ts";
-import { decodeFeedEventJson, decodeWorkflowRunEventRaw } from "../../horsies/src/engine/subsurfaces.ts";
-import { decodeFeedEventFromJson } from "../../horsies/src/engine/wire_convert.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { WireEncodeError, WireEncoder, parseExactJson, parseWireJson } from "../../perennial/src/_catalog/wire_common.ts";
+import { decodeFeedEventJson, decodeWorkflowRunEventRaw } from "../../perennial/src/engine/subsurfaces.ts";
+import { decodeFeedEventFromJson } from "../../perennial/src/engine/wire_convert.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 const FIRST = BigInt(Date.parse("2026-12-24T19:59:36.433Z")) * 1_000n;
 

@@ -87,13 +87,13 @@ def parse_prometheus_counter_sum(
 
 
 def parse_claim_passes(text: str) -> dict[str, int]:
-    """Parse ``horsies_worker_claim_passes_total`` counts by result label. Pure."""
+    """Parse ``perennial_worker_claim_passes_total`` counts by result label. Pure."""
     return {
         result: int(
             round(
                 parse_prometheus_counter_sum(
                     text,
-                    'horsies_worker_claim_passes_total',
+                    'perennial_worker_claim_passes_total',
                     labels={'result': result},
                 ),
             ),
@@ -103,13 +103,13 @@ def parse_claim_passes(text: str) -> dict[str, int]:
 
 
 def parse_unstarted_released(text: str) -> dict[str, int]:
-    """Parse ``horsies_finalize_unstarted_released_total`` counts by ``from`` label. Pure."""
+    """Parse ``perennial_finalize_unstarted_released_total`` counts by ``from`` label. Pure."""
     return {
         src: int(
             round(
                 parse_prometheus_counter_sum(
                     text,
-                    'horsies_finalize_unstarted_released_total',
+                    'perennial_finalize_unstarted_released_total',
                     labels={'from': src},
                 ),
             ),
@@ -141,7 +141,7 @@ class FleetMetricsSnapshot:
 
 
 def parse_fleet_metrics(text: str) -> FleetMetricsSnapshot:
-    """Parse fleet collector failure gauges, error counters, and ``horsies_schema_version``. Pure."""
+    """Parse fleet collector failure gauges, error counters, and ``perennial_schema_version``. Pure."""
     failed: dict[str, int] = {}
     errors: dict[str, int] = {}
     schema_present = False
@@ -157,15 +157,15 @@ def parse_fleet_metrics(text: str) -> FleetMetricsSnapshot:
         name = match.group(1)
         sample_labels = _parse_labels(match.group(2))
         val = float(match.group(3))
-        if name in ('horsies_exporter_collect_failed', 'horsies_fleet_query_failed'):
+        if name in ('perennial_exporter_collect_failed', 'perennial_fleet_query_failed'):
             query = sample_labels.get('query')
             if query:
                 failed[query] = int(round(val))
-        elif name in ('horsies_exporter_collect_errors_total', 'horsies_fleet_query_errors_total'):
+        elif name in ('perennial_exporter_collect_errors_total', 'perennial_fleet_query_errors_total'):
             query = sample_labels.get('query')
             if query:
                 errors[query] = int(round(val))
-        elif name == 'horsies_schema_version' and not sample_labels:
+        elif name == 'perennial_schema_version' and not sample_labels:
             schema_present = True
             schema_val = int(round(val))
 
@@ -178,12 +178,12 @@ def parse_fleet_metrics(text: str) -> FleetMetricsSnapshot:
 
 
 def parse_recovery_pass_failures(text: str, *, step: str) -> int:
-    """Parse ``horsies_recovery_pass_failures_total`` for one recovery ``step``. Pure."""
+    """Parse ``perennial_recovery_pass_failures_total`` for one recovery ``step``. Pure."""
     return int(
         round(
             parse_prometheus_counter_sum(
                 text,
-                'horsies_recovery_pass_failures_total',
+                'perennial_recovery_pass_failures_total',
                 labels={'step': step},
             ),
         ),
@@ -191,12 +191,12 @@ def parse_recovery_pass_failures(text: str, *, step: str) -> int:
 
 
 def parse_recovery_tasks(text: str, *, action: str) -> int:
-    """Parse ``horsies_recovery_rows_total`` for one recovery ``action``. Pure."""
+    """Parse ``perennial_recovery_rows_total`` for one recovery ``action``. Pure."""
     return int(
         round(
             parse_prometheus_counter_sum(
                 text,
-                'horsies_recovery_rows_total',
+                'perennial_recovery_rows_total',
                 labels={'action': action},
             ),
         ),
@@ -204,22 +204,22 @@ def parse_recovery_tasks(text: str, *, action: str) -> int:
 
 
 def parse_held_ends(text: str) -> int:
-    """Parse ``horsies_end_path_held_ends`` gauge value from worker ``/metrics``. Pure."""
-    return int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_held_ends')))
+    """Parse ``perennial_end_path_held_ends`` gauge value from worker ``/metrics``. Pure."""
+    return int(round(parse_prometheus_counter_sum(text, 'perennial_end_path_held_ends')))
 
 
 def parse_finalize_span_ended_total(text: str) -> int:
-    """Parse ``horsies_end_path_span_ended_total`` counter value from worker ``/metrics``. Pure."""
-    return int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_span_ended_total')))
+    """Parse ``perennial_end_path_span_ended_total`` counter value from worker ``/metrics``. Pure."""
+    return int(round(parse_prometheus_counter_sum(text, 'perennial_end_path_span_ended_total')))
 
 
 def parse_task_run_duration_count(text: str, *, task_name: str) -> int:
-    """Parse ``horsies_task_run_duration_seconds_count`` for one ``task`` label from worker ``/metrics``. Pure."""
+    """Parse ``perennial_task_run_duration_seconds_count`` for one ``task`` label from worker ``/metrics``. Pure."""
     return int(
         round(
             parse_prometheus_counter_sum(
                 text,
-                'horsies_task_run_duration_seconds_count',
+                'perennial_task_run_duration_seconds_count',
                 labels={'task': task_name},
             ),
         ),
@@ -227,12 +227,12 @@ def parse_task_run_duration_count(text: str, *, task_name: str) -> int:
 
 
 def parse_children_replaced(text: str, *, execution: str) -> int:
-    """Parse ``horsies_worker_children_replaced_total`` sum for one ``execution`` class. Pure."""
+    """Parse ``perennial_worker_children_replaced_total`` sum for one ``execution`` class. Pure."""
     return int(
         round(
             parse_prometheus_counter_sum(
                 text,
-                'horsies_worker_children_replaced_total',
+                'perennial_worker_children_replaced_total',
                 labels={'execution': execution},
             ),
         ),

@@ -6,17 +6,17 @@
 
 use std::collections::BTreeMap;
 
-use horsies::{AttemptEnd, AttemptFacts, BuiltInCode, RunEndKind, StartOutcome, WorkerId};
-use horsies_e2e::exit_watch::{ExitTimes, ExitWatch};
-use horsies_e2e::flt_helpers::wait_body_starts;
-use horsies_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer, when_range_open};
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
-use horsies_e2e::invariants::{self, EffectSet, StepAddress, body_key, completed_text, task_id};
-use horsies_e2e::liveness::RECOVERY_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::programs::worker_lifecycle::{self as program, Done, RunIn, hold_gate};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial::{AttemptEnd, AttemptFacts, BuiltInCode, RunEndKind, StartOutcome, WorkerId};
+use perennial_e2e::exit_watch::{ExitTimes, ExitWatch};
+use perennial_e2e::flt_helpers::wait_body_starts;
+use perennial_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer, when_range_open};
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
+use perennial_e2e::invariants::{self, EffectSet, StepAddress, body_key, completed_text, task_id};
+use perennial_e2e::liveness::RECOVERY_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::programs::worker_lifecycle::{self as program, Done, RunIn, hold_gate};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const ENTRY: &str = "serve";
@@ -40,7 +40,7 @@ fn check_first_attempt_lost(
         ended.worker
     );
     match &ended.end {
-        AttemptEnd::EndedByHorsies {
+        AttemptEnd::EndedByEngine {
             code: found,
             ended_by: _,
             ..
@@ -48,7 +48,7 @@ fn check_first_attempt_lost(
             // guarantee: L11
             assert_eq!(
                 *found,
-                horsies::AttemptEndCode::BuiltIn(code),
+                perennial::AttemptEndCode::BuiltIn(code),
                 "{subject}: {ended:?}"
             )
         }
@@ -161,7 +161,7 @@ async fn scenario(mode: Mode) {
             let new_id = live_worker_id(&app, scenario.workers.pid(second)).await;
             (second, new_id, BuiltInCode::AttemptLostAtWorkerShutdown)
         };
-        horsies_e2e::ledger::open_gate(&url, &hold_gate(&key))
+        perennial_e2e::ledger::open_gate(&url, &hold_gate(&key))
             .await
             .expect("the hold gate opens");
         let end = match wait_for_end(&app, &root, RECOVERY_BOUND).await {

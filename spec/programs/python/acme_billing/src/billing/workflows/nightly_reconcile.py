@@ -2,8 +2,8 @@
 
 from datetime import timedelta
 
-import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd, QuorumOf, Retention, outcomes_of
+import perennial
+from perennial import AllOf, Execution, GraphBuilder, GraphEnd, QuorumOf, Retention, outcomes_of
 
 from billing.shared import (
     PER_TENANT_RECONCILE,
@@ -18,7 +18,7 @@ from billing.tasks.reconcile import finalize_reconciliation, verify_ledger_row
 QUORUM_PERCENT = 80
 
 
-@horsies.graph(
+@perennial.graph(
     "nightly_reconcile",
     version=1,
     execution=Execution.SHARED,

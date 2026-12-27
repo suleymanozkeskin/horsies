@@ -4,12 +4,12 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask, BlockingTask,
     BlockingTaskSpec, CallerConnection, CallerStatementError, CallerTransaction, Cap,
     DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DurableFunction, DurableFunctionSpec,
-    EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput, GraphSpec,
-    HorsiesError, NoError, OnStopRequest, OutputLimit, PROCESS_LOSS_CODES, Patch, PlaceReuseDelay,
+    EndHook, Execution, Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput, GraphSpec, NoError,
+    OnStopRequest, OutputLimit, PROCESS_LOSS_CODES, Patch, PerennialError, PlaceReuseDelay,
     PublishedValue, Queue, Retention, Retry, RunEndHookInput, RunLimit, RunStop, SendOutcome,
     Signal, StepEndHookInput, Task, TaskSpec, WhenFull, WorkflowContext, blocking,
 };
@@ -53,23 +53,23 @@ pub const APPROVAL: Signal<Approval, Ack> = Signal::new("approval", 10);
 /// A signal with no reply.
 pub const NUDGE: Signal<Nudge, Infallible> = Signal::new("nudge", 10);
 /// A signal with a reply whose sends and waits each give a match key.
-pub const APPROVAL_OF_ORDER: Signal<Approval, Ack, horsies::MatchKeyRequired> =
+pub const APPROVAL_OF_ORDER: Signal<Approval, Ack, perennial::MatchKeyRequired> =
     Signal::new("approval_of_order", 10).match_key_required();
 /// A signal with no reply whose sends and waits each give a match key.
-pub const NUDGE_OF_BATCH: Signal<Nudge, Infallible, horsies::MatchKeyRequired> =
+pub const NUDGE_OF_BATCH: Signal<Nudge, Infallible, perennial::MatchKeyRequired> =
     Signal::new("nudge_of_batch", 10).match_key_required();
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum ChargeError {
-    #[horsies(code = "CARD_DECLINED")]
+    #[perennial(code = "CARD_DECLINED")]
     CardDeclined { code: String },
-    #[horsies(code = "GATEWAY_TIMEOUT")]
+    #[perennial(code = "GATEWAY_TIMEOUT")]
     GatewayTimeout,
 }
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum OrderError {
-    #[horsies(code = "ORDER_REJECTED")]
+    #[perennial(code = "ORDER_REJECTED")]
     Rejected(String),
 }
 
@@ -99,7 +99,7 @@ impl CallerConnection for TestConnection {
 /// An async task with declared errors and a keyed run limit.
 pub struct Charge;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Charge {
     const NAME: &'static str = "charge";
     type Input = Order;
@@ -125,7 +125,7 @@ impl Task for Charge {
 /// A task whose declared error is the error of [`Fulfill`].
 pub struct Approve;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Approve {
     const NAME: &'static str = "approve";
     type Input = Order;
@@ -154,7 +154,7 @@ pub async fn failures_passed_up(
 /// An async task with no declared error, on an isolated child process.
 pub struct Notify;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Notify {
     const NAME: &'static str = "notify";
     type Input = Nudge;
@@ -187,7 +187,7 @@ impl Task for Notify {
 /// A blocking task on a thread seat.
 pub struct Resize;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for Resize {
     const NAME: &'static str = "resize";
     type Input = Order;
@@ -253,7 +253,7 @@ impl BlockingDatabaseStepTask for BlockingLedger {
 /// A run end hook of `Fulfill`.
 pub struct FulfillEnded;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FulfillEnded {
     const NAME: &'static str = "fulfill_ended";
     type Input = RunEndHookInput<Order, Receipt, OrderError>;
@@ -270,7 +270,7 @@ impl Task for FulfillEnded {
 /// A step end hook of a `Charge` step.
 pub struct ChargeStepEnded;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ChargeStepEnded {
     const NAME: &'static str = "charge_step_ended";
     type Input = StepEndHookInput<Order, Receipt, ChargeError>;
@@ -287,7 +287,7 @@ impl Task for ChargeStepEnded {
 /// A run end hook of `Batch` (a graph).
 pub struct BatchEnded;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for BatchEnded {
     const NAME: &'static str = "batch_ended";
     type Input = GraphRunEndHookInput<Vec<Order>, Receipt>;
@@ -304,7 +304,7 @@ impl Task for BatchEnded {
 /// An async durable function.
 pub struct Fulfill;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Fulfill {
     const NAME: &'static str = "fulfill";
     const VERSION: u16 = 1;
@@ -331,13 +331,13 @@ impl DurableFunction for Fulfill {
     async fn run(ctx: WorkflowContext, input: Order) -> Result<Receipt, RunStop<OrderError>> {
         match ctx.run_step(Charge::step_call(input)).await {
             Ok(receipt) => Ok(receipt),
-            Err(horsies::StepError::Failed(ChargeError::CardDeclined { code })) => {
+            Err(perennial::StepError::Failed(ChargeError::CardDeclined { code })) => {
                 Err(OrderError::Rejected(code).into())
             }
-            Err(horsies::StepError::Failed(ChargeError::GatewayTimeout)) => {
+            Err(perennial::StepError::Failed(ChargeError::GatewayTimeout)) => {
                 Err(OrderError::Rejected("gateway".to_string()).into())
             }
-            Err(horsies::StepError::NotCompleted(failure)) => Err(failure.into()),
+            Err(perennial::StepError::NotCompleted(failure)) => Err(failure.into()),
         }
     }
 }
@@ -345,7 +345,7 @@ impl DurableFunction for Fulfill {
 /// A graph.
 pub struct Batch;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for Batch {
     const NAME: &'static str = "batch";
     const VERSION: u16 = 1;
@@ -356,7 +356,7 @@ impl Graph for Batch {
             account: "a".to_string(),
             cents: 1,
         }];
-        GraphSpec::new(Execution::Shared, horsies::RunDeadline::NoDeadline, check)
+        GraphSpec::new(Execution::Shared, perennial::RunDeadline::NoDeadline, check)
             .signal(NUDGE)
             .signal(NUDGE_OF_BATCH)
             .publish(STAGE)
@@ -373,14 +373,14 @@ impl Graph for Batch {
             cents: 0,
         };
         let node = g.task("charge", Charge::node_call(first));
-        g.end(&node, horsies::AllOf::new().completed(&node))
+        g.end(&node, perennial::AllOf::new().completed(&node))
     }
 }
 
 /// Controls of the negative cases, compiled with no feature.
 pub mod controls {
     use super::*;
-    use horsies::{
+    use perennial::{
         AttemptEnd, AttemptFacts, KeyedSendOutcome, Once, OpenStepRun, RunId, StepFacts, StepRun,
         StepStateCode,
     };

@@ -1,6 +1,6 @@
 //! The names form of a separate app database outbox row (payload version 4):
 //! names, the encoded input and the pre-assigned run id. The relay resolves the
-//! names on the horsies database when it applies the row.
+//! names on the Perennial database when it applies the row.
 //!
 //! Same-database held rows keep the prepared form (`COMMAND_PAYLOAD_VERSION`,
 //! version 2). The relay tells the two forms apart by the first byte alone.

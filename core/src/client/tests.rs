@@ -255,7 +255,7 @@ fn a_wake_up_child_scope_has_no_listener_and_its_pools_open() {
     let connected = Connected::new(
         ConnectedScope::WakeUpChild {
             pools: open_pools_for_test_url(
-                "postgresql://postgres@127.0.0.1:1/horsies_p4_c0_unused",
+                "postgresql://postgres@127.0.0.1:1/perennial_p4_c0_unused",
             ),
             log: StatementLog::Off,
         },
@@ -432,7 +432,7 @@ async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before
     use crate::operations::wire::families::caller::InCaller;
     let client = unconnected_client();
     let request = InCaller {
-        database: CallerDatabaseWire::Horsies,
+        database: CallerDatabaseWire::Engine,
         call: echo_send(500),
     };
     let refused = client
@@ -476,7 +476,7 @@ async fn a_typed_build_refusal_names_its_subject_target() {
     let caller_refused = client
         .build_caller::<SendTaskInCaller>(
             InCaller {
-                database: CallerDatabaseWire::Horsies,
+                database: CallerDatabaseWire::Engine,
                 call: echo_send(500),
             },
             CallForm::Async,
@@ -501,7 +501,7 @@ async fn a_typed_caller_request_that_fails_to_build_runs_the_abort_statement_onc
     use crate::operations::wire::families::caller::InCaller;
     let client = unconnected_client();
     let request = InCaller {
-        database: CallerDatabaseWire::Horsies,
+        database: CallerDatabaseWire::Engine,
         call: echo_send(500),
     };
     let mut caller = RecordsStatements::default();

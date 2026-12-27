@@ -37,16 +37,16 @@ static REGISTERED_SET: TypedStatement = TypedStatement::new(
     "SELECT c.registered_by, d.name AS schedule, d.request_digest, d.workflow_version, \
             d.catch_up, d.pattern, d.time_zone, d.retention_class_id, d.retention_family, \
             d.retention_kind, d.period_days \
-     FROM horsies.horsies_schedule_sets c \
-     JOIN horsies.horsies_workers w \
+     FROM perennial.perennial_schedule_sets c \
+     JOIN perennial.perennial_workers w \
        ON w.worker_id = c.registered_by AND w.dead_at IS NULL AND w.stopped_at IS NULL \
      LEFT JOIN ( \
          SELECT s.schedule_set, n.name, s.request_digest, s.workflow_version, s.catch_up, \
                 s.pattern, s.time_zone, s.retention_class_id, r.family AS retention_family, \
                 r.kind AS retention_kind, r.period_days \
-         FROM horsies.horsies_schedule_definitions s \
-         JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = s.schedule_name_id \
-         JOIN horsies.horsies_retention_classes r ON r.retention_class_id = s.retention_class_id \
+         FROM perennial.perennial_schedule_definitions s \
+         JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = s.schedule_name_id \
+         JOIN perennial.perennial_retention_classes r ON r.retention_class_id = s.retention_class_id \
      ) d ON d.schedule_set = c.name \
      WHERE c.name = $1 ORDER BY d.name",
     &[ParameterType::Text],

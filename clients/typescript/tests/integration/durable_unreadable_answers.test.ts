@@ -2,7 +2,7 @@
 // function that recorded the value is held in quarantine as an unreadable record, also when its body catches the error of
 // the call, and it goes on when a build that reads the value unblocks it. A read of the app answers `NOT_READ` with a deploy
 // error, and so it does for an error whose data was too large to store. On the test runtime. Needs the addon
-// (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -22,8 +22,8 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import type { DurableRunRef, Quarantine, WaitMember } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { DurableRunRef, Quarantine, WaitMember } from "../../perennial/src/index.ts";
 import { assertCame, assertDone, assertKind, assertOk, requireQuarantine } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

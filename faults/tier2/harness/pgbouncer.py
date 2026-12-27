@@ -93,8 +93,8 @@ def fetch_pgbouncer_admin_snapshot(
     host: str,
     port: int = 6432,
     *,
-    user: str = 'horsies',
-    password: str = 'horsies',
+    user: str = 'perennial',
+    password: str = 'perennial',
     timeout_s: float = 5.0,
 ) -> PgBouncerAdminSnapshot:
     """Query PgBouncer's public admin console (``SHOW CONFIG`` + ``SHOW PEERS``)."""

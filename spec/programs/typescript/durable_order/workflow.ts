@@ -10,8 +10,8 @@ import {
   type Err,
   type WorkflowContext,
   type WorkflowResult,
-} from "horsies";
-import type { StepEndReason } from "horsies/sets";
+} from "perennial-engine";
+import type { StepEndReason } from "perennial-engine/sets";
 
 import type { OrderInput, ShipmentRecord } from "./domain";
 import {

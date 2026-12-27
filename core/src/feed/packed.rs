@@ -1,4 +1,4 @@
-//! The packed feed event: the bytes of `horsies_feed_event(...)`, and the
+//! The packed feed event: the bytes of `perennial_feed_event(...)`, and the
 //! decoder of a group row's `events` column.
 //!
 //! Layout of one event (big endian, the PostgreSQL binary forms):
@@ -332,7 +332,7 @@ pub(crate) enum PackedEncodeError {
 }
 
 #[cfg(test)]
-/// Packs one event as `horsies_feed_event(...)` does. Pure.
+/// Packs one event as `perennial_feed_event(...)` does. Pure.
 ///
 /// Errors: [`PackedEncodeError`] for a data element or a reason over its
 /// maximum.

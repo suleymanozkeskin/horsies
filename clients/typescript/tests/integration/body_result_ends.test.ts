@@ -2,7 +2,7 @@
 // The ends have three codes: a return value that does not fit the output type and a return value that cannot be
 // encoded end `RETURN_TYPE_MISMATCH`, a body that returns no `ok(...)` or `err(...)` ends `RETURN_NOT_A_TASK_RESULT`,
 // a stored input that does not decode ends `STORED_INPUT_UNREADABLE` and the body does not run. Nothing is stored for
-// a failed end. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL). The addon
+// a failed end. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL). The addon
 // must accept these three built-in codes from a body (`bridge/src/app_code.rs`, `body_built_in_end`).
 
 import assert from "node:assert/strict";
@@ -10,13 +10,13 @@ import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineTask, implement, Retention, Retry } from "../../horsies/src/engine/definitions.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
-import type { TaskResult } from "../../horsies/src/engine/types.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { Definitions, defineTask, implement, Retention, Retry } from "../../perennial/src/engine/definitions.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { TestRuntime } from "../../perennial/src/engine/test_runtime.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
+import type { TaskResult } from "../../perennial/src/engine/types.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();
@@ -170,7 +170,7 @@ describe("how a task body ends when a value does not fit", () => {
       Definitions({ tasks: [POINT_BODY] }),
       (rt) => rt.app.send(Point, { x: 1, y: 2 }),
       async (pg) => {
-        await pg.query("UPDATE horsies.horsies_task_runs SET input = '\\x00'::bytea || convert_to($1, 'UTF8')", [
+        await pg.query("UPDATE perennial.perennial_task_runs SET input = '\\x00'::bytea || convert_to($1, 'UTF8')", [
           '{"x": "left", "y": 2}',
         ]);
       },

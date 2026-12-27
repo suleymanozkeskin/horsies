@@ -5,10 +5,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { h } from "../../horsies/src/engine/schema.ts";
-import { decodeSchemaBytes as decodeResult } from "../../horsies/src/engine/schema.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
-import type { JsonValue, Schema } from "../../horsies/src/engine/types.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { decodeSchemaBytes as decodeResult } from "../../perennial/src/engine/schema.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
+import type { JsonValue, Schema } from "../../perennial/src/engine/types.ts";
 import { decodeSchemaBytes, encodeSchemaBytes, SchemaValidationError } from "../support/schema_throwing.ts";
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -391,8 +391,8 @@ describe("h.intEnumOf()", () => {
   });
 
   it("is a defect to declare a member that is no safe integer", () => {
-    assert.throws(() => h.intEnumOf([1, 1.5] as never), { name: "HorsiesDefect" });
-    assert.throws(() => h.intEnumOf([2 ** 53] as never), { name: "HorsiesDefect" });
+    assert.throws(() => h.intEnumOf([1, 1.5] as never), { name: "PerennialDefect" });
+    assert.throws(() => h.intEnumOf([2 ** 53] as never), { name: "PerennialDefect" });
   });
 });
 

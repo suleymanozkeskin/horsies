@@ -137,7 +137,7 @@ pub(crate) enum PermitReturns {
 /// command of another one returns no permit.
 macro_rules! owe_permit_returns {
     () => {
-        "SET LOCAL horsies.permit_returns = 'owed'"
+        "SET LOCAL perennial.permit_returns = 'owed'"
     };
 }
 pub(crate) use owe_permit_returns;
@@ -149,7 +149,7 @@ pub(crate) use owe_permit_returns;
 /// can clear the list (`RESET ALL`), and a return in the list would be lost.
 macro_rules! return_owed_permits {
     () => {
-        "SELECT horsies.horsies_return_owed_permits()"
+        "SELECT perennial.perennial_return_owed_permits()"
     };
 }
 pub(crate) use return_owed_permits;
@@ -161,10 +161,10 @@ pub(crate) use return_owed_permits;
 macro_rules! reset_all_but_owed_returns {
     () => {
         "DO $reset$ DECLARE v_owed text := \
-             coalesce(pg_catalog.current_setting('horsies.permit_returns_owed', true), ''); \
+             coalesce(pg_catalog.current_setting('perennial.permit_returns_owed', true), ''); \
          BEGIN \
              RESET ALL; \
-             PERFORM pg_catalog.set_config('horsies.permit_returns_owed', v_owed, true); \
+             PERFORM pg_catalog.set_config('perennial.permit_returns_owed', v_owed, true); \
          END $reset$"
     };
 }
@@ -270,30 +270,30 @@ const fn begin_owing_sql(isolation: IsolationLevel) -> &'static str {
 /// the baseline.
 #[cfg(test)]
 const PERMIT_RETURNING_FUNCTIONS: [&str; 24] = [
-    "horsies_begin_wake_up",
-    "horsies_count_failed_begin",
-    "horsies_end_task_run",
-    "horsies_end_task_run_batch",
-    "horsies_end_workflow_run",
-    "horsies_give_back_unbegun_wake_up",
-    "horsies_keep_wake_up_for_fresh_confirmation",
-    "horsies_lease_expiry_pass",
-    "horsies_quarantine_workflow_run",
-    "horsies_release_attempt",
-    "horsies_release_attempt_to_isolated_route",
-    "horsies_release_begun_attempt",
-    "horsies_release_unreached_attempt",
-    "horsies_release_unreached_wake_up",
-    "horsies_release_wake_up",
-    "horsies_return_attempt_permits",
-    "horsies_return_owed_permits",
-    "horsies_return_permits",
-    "horsies_return_permits_now",
-    "horsies_return_permits_of_entries",
-    "horsies_return_wake_up_permits",
-    "horsies_run_limit_arrive_attempt_locked",
-    "horsies_run_limit_arrive_wake_up_locked",
-    "horsies_wake_up_claim_expiry_pass",
+    "perennial_begin_wake_up",
+    "perennial_count_failed_begin",
+    "perennial_end_task_run",
+    "perennial_end_task_run_batch",
+    "perennial_end_workflow_run",
+    "perennial_give_back_unbegun_wake_up",
+    "perennial_keep_wake_up_for_fresh_confirmation",
+    "perennial_lease_expiry_pass",
+    "perennial_quarantine_workflow_run",
+    "perennial_release_attempt",
+    "perennial_release_attempt_to_isolated_route",
+    "perennial_release_begun_attempt",
+    "perennial_release_unreached_attempt",
+    "perennial_release_unreached_wake_up",
+    "perennial_release_wake_up",
+    "perennial_return_attempt_permits",
+    "perennial_return_owed_permits",
+    "perennial_return_permits",
+    "perennial_return_permits_now",
+    "perennial_return_permits_of_entries",
+    "perennial_return_wake_up_permits",
+    "perennial_run_limit_arrive_attempt_locked",
+    "perennial_run_limit_arrive_wake_up_locked",
+    "perennial_wake_up_claim_expiry_pass",
 ];
 
 /// The function of [`PERMIT_RETURNING_FUNCTIONS`] that the text `sql` calls.
@@ -312,7 +312,7 @@ enum TransactionState {
     /// Statements may run.
     Open,
     /// Only a rollback is possible: the server refused a statement of the
-    /// transaction, or a call of horsies in it was refused.
+    /// transaction, or a call of Perennial in it was refused.
     Aborted { by: AbortedBy },
     /// The connection was discarded; the server ends the transaction when
     /// the socket closes.
@@ -744,7 +744,7 @@ impl Transaction<'_> {
     }
 
     /// Makes the transaction able only to roll back, because a call of
-    /// horsies in it was refused: no later statement is sent, and a commit
+    /// Perennial in it was refused: no later statement is sent, and a commit
     /// rolls back. It sends nothing itself. A transaction that is not open
     /// stays as it is.
     pub(crate) fn abort_for_refused_call(&mut self) {
@@ -1202,7 +1202,7 @@ mod tests {
             let owing = TransactionCommand::Begin(isolation, PermitReturns::OwedUntilCommit);
             assert_eq!(
                 owing.sql(),
-                format!("{begin}; SET LOCAL horsies.permit_returns = 'owed'")
+                format!("{begin}; SET LOCAL perennial.permit_returns = 'owed'")
             );
         }
         assert_eq!(
@@ -1211,7 +1211,7 @@ mod tests {
         );
         assert_eq!(
             TransactionCommand::Commit(PermitReturns::OwedUntilCommit).sql(),
-            "SELECT horsies.horsies_return_owed_permits(); COMMIT"
+            "SELECT perennial.perennial_return_owed_permits(); COMMIT"
         );
         assert_eq!(
             TransactionCommand::Rollback(SessionLocks::Kept).sql(),
@@ -1236,19 +1236,19 @@ mod tests {
     fn a_text_that_calls_a_permit_returning_function_is_found_by_the_whole_name() {
         for (sql, found) in [
             (
-                "SELECT write_status FROM horsies.horsies_end_task_run( $1)",
-                Some("horsies_end_task_run"),
+                "SELECT write_status FROM perennial.perennial_end_task_run( $1)",
+                Some("perennial_end_task_run"),
             ),
             (
-                "SELECT write_status FROM horsies.horsies_end_task_run_batch( $1)",
-                Some("horsies_end_task_run_batch"),
+                "SELECT write_status FROM perennial.perennial_end_task_run_batch( $1)",
+                Some("perennial_end_task_run_batch"),
             ),
             (
-                "SELECT horsies.horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
+                "SELECT perennial.perennial_run_limit_arrive_locked($1, $2, $3, $4, $5)",
                 None,
             ),
             (
-                "SELECT 1 FROM pg_proc WHERE proname = 'horsies_end_task_run'",
+                "SELECT 1 FROM pg_proc WHERE proname = 'perennial_end_task_run'",
                 None,
             ),
         ] {

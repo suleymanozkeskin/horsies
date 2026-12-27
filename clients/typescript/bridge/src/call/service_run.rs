@@ -165,7 +165,7 @@ mod tests {
     fn a_stop_of_the_core_ends_a_run_with_an_unknown_outcome() {
         let core = standalone_core_for_tests();
         core.stop(PanicReport {
-            subject: "thread horsies-log-forwarder".to_owned(),
+            subject: "thread perennial-log-forwarder".to_owned(),
             cause: "planned background panic".to_owned(),
         });
         let ended: Envelope<u32> = core.runtime_handle().block_on(run_to_envelope(
@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(
             ended,
             Envelope::Thrown(NativeThrown::CoreStopped {
-                subject: "thread horsies-log-forwarder".to_owned(),
+                subject: "thread perennial-log-forwarder".to_owned(),
                 cause: "planned background panic".to_owned(),
                 state_after: StateAfter::OutcomeUnknown,
             })

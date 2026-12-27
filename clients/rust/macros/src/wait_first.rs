@@ -9,13 +9,13 @@
 //!
 //! A name is the name of the member, and in its arm it is the answer of the member. The macro writes a `match` over the
 //! answer of the wait, so each arm is code of the body around it: `return`, `?` and `.await` work in it. The body scan of
-//! `#[horsies::workflow]` reads the call with the same parser.
+//! `#[perennial::workflow]` reads the call with the same parser.
 
 use std::collections::HashSet;
 
 use proc_macro2::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
 
-/// The fewest and the most members of a wait: the answer types of the crate `horsies` are `FirstOf2` to `FirstOf8`.
+/// The fewest and the most members of a wait: the answer types of the crate `perennial` are `FirstOf2` to `FirstOf8`.
 const MEMBERS_MINIMUM: usize = 2;
 const MEMBERS_MAXIMUM: usize = 8;
 
@@ -411,14 +411,14 @@ fn comma() -> TokenTree {
     TokenTree::Punct(Punct::new(',', Spacing::Alone))
 }
 
-/// `::horsies::FirstOfN::<variant>(<pattern>) => <body>,`
+/// `::perennial::FirstOfN::<variant>(<pattern>) => <body>,`
 fn answer_arm(
     count: usize,
     variant: &str,
     pattern: Vec<TokenTree>,
     body: Vec<TokenTree>,
 ) -> Vec<TokenTree> {
-    let mut arm: Vec<TokenTree> = code(&format!("::horsies::FirstOf{count}::{variant}"))
+    let mut arm: Vec<TokenTree> = code(&format!("::perennial::FirstOf{count}::{variant}"))
         .into_iter()
         .collect();
     arm.push(group(Delimiter::Parenthesis, pattern));
@@ -460,7 +460,7 @@ fn written_wait(call: WaitFirstCall, form: WaitForm) -> TokenStream {
     arguments.push(comma());
     match call.unfinished {
         UnfinishedOption::Given(value) => arguments.extend(value),
-        UnfinishedOption::LeftOut => arguments.extend(code("::horsies::Unfinished::LetRun")),
+        UnfinishedOption::LeftOut => arguments.extend(code("::perennial::Unfinished::LetRun")),
     }
     let mut written = code("match");
     written.extend([group(Delimiter::Parenthesis, call.context)]);
@@ -522,10 +522,10 @@ mod tests {
                 "ctx, until = Duration::from_secs(60), { paid = payment => { use_it(paid) }, stop = EndRequest::arrival() => return Err(stop.end_run_cancelled()), timeout(reached) => reached.reached_at, }",
                 WaitForm::Awaited,
             ),
-            "{ match (ctx).first_of_named_members((payment, EndRequest::arrival(),), Duration::from_secs(60), ::horsies::Unfinished::LetRun).await { \
-             ::horsies::FirstOf2::First(paid) => { use_it(paid) }, \
-             ::horsies::FirstOf2::Second(stop) => return Err(stop.end_run_cancelled()), \
-             ::horsies::FirstOf2::TimeReached(reached) => reached.reached_at, } }",
+            "{ match (ctx).first_of_named_members((payment, EndRequest::arrival(),), Duration::from_secs(60), ::perennial::Unfinished::LetRun).await { \
+             ::perennial::FirstOf2::First(paid) => { use_it(paid) }, \
+             ::perennial::FirstOf2::Second(stop) => return Err(stop.end_run_cancelled()), \
+             ::perennial::FirstOf2::TimeReached(reached) => reached.reached_at, } }",
         );
     }
 
@@ -537,8 +537,8 @@ mod tests {
                 WaitForm::Blocking,
             ),
             "{ match (&ctx).first_of_named_members((one, two, three,), day, Unfinished::Stop) { \
-             ::horsies::FirstOf3::First(a) => {}, ::horsies::FirstOf3::Second(b) => {}, \
-             ::horsies::FirstOf3::Third(c) => {}, ::horsies::FirstOf3::TimeReached(_) => {}, } }",
+             ::perennial::FirstOf3::First(a) => {}, ::perennial::FirstOf3::Second(b) => {}, \
+             ::perennial::FirstOf3::Third(c) => {}, ::perennial::FirstOf3::TimeReached(_) => {}, } }",
         );
     }
 

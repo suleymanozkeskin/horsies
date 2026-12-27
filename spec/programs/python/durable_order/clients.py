@@ -1,4 +1,4 @@
-"""Outside inventory, shipping and payment clients for durable_order. Declared, not implemented. No horsies name."""
+"""Outside inventory, shipping and payment clients for durable_order. Declared, not implemented. No Perennial name."""
 
 from dataclasses import dataclass
 from typing import Protocol

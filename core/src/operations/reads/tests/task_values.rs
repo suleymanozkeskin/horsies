@@ -23,7 +23,7 @@ use super::support::begin_attempt;
 pub(super) async fn register_progress(fx: &TaskSendFixture) -> i32 {
     let task_name_id = fx.ids.task_names["plain_task"];
     sql::query_scalar(
-        "INSERT INTO horsies.horsies_value_names (value_name_id, owner_kind, task_name_id, name)          VALUES ((SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies.horsies_value_names), 1, $1, 'progress')          RETURNING value_name_id",
+        "INSERT INTO perennial.perennial_value_names (value_name_id, owner_kind, task_name_id, name)          VALUES ((SELECT coalesce(max(value_name_id), 0) + 1 FROM perennial.perennial_value_names), 1, $1, 'progress')          RETURNING value_name_id",
     )
     .bind(task_name_id)
     .fetch_one(&fx.pool)
@@ -45,7 +45,7 @@ pub(super) async fn publish_again(
     value: &[u8],
 ) {
     let value_name_id: i32 = sql::query_scalar(
-        "SELECT value_name_id FROM horsies.horsies_value_names WHERE owner_kind = 1 AND name = 'progress'",
+        "SELECT value_name_id FROM perennial.perennial_value_names WHERE owner_kind = 1 AND name = 'progress'",
     )
     .fetch_one(&fx.pool)
     .await

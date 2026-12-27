@@ -51,16 +51,16 @@ const LIMITED: &str = "dur.limited";
 const ONE_PLACE: &str = "calls.one_place";
 
 const RUNS_OF_THE_CALLER: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE started_by_workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE started_by_workflow_run_id = $1";
 const KEY_ROWS: &str =
-    "SELECT count(*) FROM horsies.horsies_idempotency_keys WHERE key_digest = $1";
+    "SELECT count(*) FROM perennial.perennial_idempotency_keys WHERE key_digest = $1";
 const STEP_ROWS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1";
 const FAILED_SIGNAL_OR_START_STEPS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+    "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
      WHERE workflow_run_id = $1 AND kind = 12 AND state = 5";
 const SIGNALS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1";
 
 async fn fixture() -> GraphTestHarness {
     let one_place = RunLimitBinding {
@@ -120,15 +120,16 @@ async fn holder_of_the_place(h: &GraphTestHarness) -> Uuid {
 
 /// Ends a run as completed, as the last write of its wake-up does.
 async fn end_run(h: &GraphTestHarness, run: Uuid) {
-    let status: String =
-        h.db.client()
-            .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
-                &[&run, &h.workflow_class_id],
-            )
-            .await
-            .expect("end the run")
-            .get(0);
+    let status: String = h
+        .db
+        .client()
+        .query_one(
+            "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
+            &[&run, &h.workflow_class_id],
+        )
+        .await
+        .expect("end the run")
+        .get(0);
     assert_eq!(status, "ENDED", "the end of {run}");
 }
 

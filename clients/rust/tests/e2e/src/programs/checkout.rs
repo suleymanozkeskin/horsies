@@ -5,7 +5,7 @@
 //! start and applies one effect keyed `<ref>:<task run id>`, so every run that is made applies one effect of its own.
 //! A body with `hold` set waits at the gate `lim03_hold:<ref>` before its effect.
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
     GraphRunRef, GraphSpec, NoError, RunStop, Task, TaskCall, TaskRunRef, TaskSpec, Worker,
@@ -37,7 +37,7 @@ pub struct Charged {
     pub r#ref: String,
 }
 
-pub fn effect_key(reference: &str, task_run: &horsies::TaskRunId) -> String {
+pub fn effect_key(reference: &str, task_run: &perennial::TaskRunId) -> String {
     format!("{reference}:{task_run}")
 }
 
@@ -53,7 +53,7 @@ async fn hold_at_gate(input: &OrderIn) {
 }
 
 pub struct Charge;
-#[horsies::task]
+#[perennial::task]
 impl Task for Charge {
     const NAME: &'static str = "lim03_charge";
     type Input = OrderIn;
@@ -74,7 +74,7 @@ impl Task for Charge {
 }
 
 pub struct FulfilNode;
-#[horsies::task]
+#[perennial::task]
 impl Task for FulfilNode {
     const NAME: &'static str = "lim03_fulfil_node";
     type Input = OrderIn;
@@ -95,7 +95,7 @@ impl Task for FulfilNode {
 }
 
 pub struct CheckoutStep;
-#[horsies::task]
+#[perennial::task]
 impl Task for CheckoutStep {
     const NAME: &'static str = "lim03_checkout_step";
     type Input = OrderIn;
@@ -116,7 +116,7 @@ impl Task for CheckoutStep {
 }
 
 pub struct Fulfil;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for Fulfil {
     const NAME: &'static str = "lim03_fulfil";
     const VERSION: u16 = 1;
@@ -141,7 +141,7 @@ impl Graph for Fulfil {
 }
 
 pub struct Checkout;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Checkout {
     const NAME: &'static str = "lim03_checkout";
     const VERSION: u16 = 1;
@@ -202,42 +202,42 @@ pub type CheckoutStepRef = TaskRunRef<OrderIn, Charged, NoError>;
 pub type FulfilRef = GraphRunRef<OrderIn, Charged>;
 pub type CheckoutRef = DurableRunRef<OrderIn, Charged, NoError>;
 
-pub fn charge_ref(id: horsies::TaskRunId) -> ChargeRef {
+pub fn charge_ref(id: perennial::TaskRunId) -> ChargeRef {
     Charge::ref_of(id)
 }
 
-pub fn fulfil_node_ref(id: horsies::TaskRunId) -> FulfilNodeRef {
+pub fn fulfil_node_ref(id: perennial::TaskRunId) -> FulfilNodeRef {
     FulfilNode::ref_of(id)
 }
 
-pub fn checkout_step_ref(id: horsies::TaskRunId) -> CheckoutStepRef {
+pub fn checkout_step_ref(id: perennial::TaskRunId) -> CheckoutStepRef {
     CheckoutStep::ref_of(id)
 }
 
-pub fn fulfil_ref(id: horsies::WorkflowRunId) -> FulfilRef {
+pub fn fulfil_ref(id: perennial::WorkflowRunId) -> FulfilRef {
     Fulfil::ref_of(id)
 }
 
-pub fn checkout_ref(id: horsies::WorkflowRunId) -> CheckoutRef {
+pub fn checkout_ref(id: perennial::WorkflowRunId) -> CheckoutRef {
     Checkout::ref_of(id)
 }
 
-pub fn charge_definition() -> horsies::DefinitionRef<ChargeRef> {
+pub fn charge_definition() -> perennial::DefinitionRef<ChargeRef> {
     Charge::definition()
 }
 
-pub fn fulfil_node_definition() -> horsies::DefinitionRef<FulfilNodeRef> {
+pub fn fulfil_node_definition() -> perennial::DefinitionRef<FulfilNodeRef> {
     FulfilNode::definition()
 }
 
-pub fn checkout_step_definition() -> horsies::DefinitionRef<CheckoutStepRef> {
+pub fn checkout_step_definition() -> perennial::DefinitionRef<CheckoutStepRef> {
     CheckoutStep::definition()
 }
 
-pub fn fulfil_definition() -> horsies::DefinitionRef<FulfilRef> {
+pub fn fulfil_definition() -> perennial::DefinitionRef<FulfilRef> {
     Fulfil::definition()
 }
 
-pub fn checkout_definition() -> horsies::DefinitionRef<CheckoutRef> {
+pub fn checkout_definition() -> perennial::DefinitionRef<CheckoutRef> {
     Checkout::definition()
 }

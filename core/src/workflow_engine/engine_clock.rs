@@ -5,10 +5,10 @@
 //! the run's lock (`LOCK_NS_WORKFLOW_RUN`) reads the wall clock once, after it
 //! holds the lock, and writes that one time in every row of the operation. The
 //! history of a run is ordered by time, so two operations that wait for the
-//! lock together get times in the order in which they held it. `horsies_now()`
+//! lock together get times in the order in which they held it. `perennial_now()`
 //! is the start of the transaction, before the wait for the lock: no
 //! run-locked write takes it. The functions of the schema that take the lock
-//! themselves follow the same rule with `horsies_clock_timestamp()`; a caller
+//! themselves follow the same rule with `perennial_clock_timestamp()`; a caller
 //! that holds the lock already passes its time to them.
 
 use chrono::{DateTime, Utc};
@@ -25,22 +25,22 @@ use crate::db::{CorePool, Transaction, TypedStatement, WorkDeadline};
 static READ_CLOCK_AND_STORED_VALUE_LIMIT: TypedStatement = TypedStatement::new(
     "engine_read_clock_and_stored_value_limit",
     "SELECT \
-         horsies.horsies_clock_timestamp() AS db_now, \
-         (SELECT stored_value_limit FROM horsies.horsies_cluster_settings) AS stored_value_limit",
+         perennial.perennial_clock_timestamp() AS db_now, \
+         (SELECT stored_value_limit FROM perennial.perennial_cluster_settings) AS stored_value_limit",
     &[],
 );
 
 /// The clock alone, for an operation under the run lock that needs no limit.
 static READ_RUN_LOCKED_CLOCK: TypedStatement = TypedStatement::new(
     "engine_read_run_locked_clock",
-    "SELECT horsies.horsies_clock_timestamp() AS db_now",
+    "SELECT perennial.perennial_clock_timestamp() AS db_now",
     &[],
 );
 
 /// The start of the transaction, for a read that holds no run lock.
 pub(crate) static READ_ENGINE_CLOCK: TypedStatement = TypedStatement::new(
     "engine_read_clock",
-    "SELECT horsies.horsies_now() AS db_now",
+    "SELECT perennial.perennial_now() AS db_now",
     &[],
 );
 
@@ -144,7 +144,7 @@ pub(crate) async fn read_clock_and_stored_value_limit_in(
 ///
 /// Errors: [`RowDecodeError::Shape`] naming the statement and the value for a
 /// limit outside `STORED_VALUE_MIN_BYTES..=STORED_VALUE_MAXIMUM` (CHECK
-/// `horsies_cluster_settings_stored_value_limit_range`).
+/// `perennial_cluster_settings_stored_value_limit_range`).
 pub(crate) fn stored_value_limit_bytes(
     statement: &'static str,
     stored: i64,
@@ -158,7 +158,7 @@ pub(crate) fn stored_value_limit_bytes(
             reason: format!(
                 "the stored value limit of the cluster is {stored} bytes, outside \
                  {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM} (CHECK \
-                 horsies_cluster_settings_stored_value_limit_range)"
+                 perennial_cluster_settings_stored_value_limit_range)"
             ),
         }),
     }

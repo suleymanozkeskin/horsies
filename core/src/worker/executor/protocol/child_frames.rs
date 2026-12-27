@@ -506,8 +506,8 @@ pub enum WakeUpPhase {
     InlineStep,
     /// Database step user SQL executing inside the wake-up seat.
     DatabaseStepUserSql,
-    /// Horsies-owned database wait/query (pool checkout, lock wait, SQL call).
-    HorsiesDbCall,
+    /// Perennial-owned database wait/query (pool checkout, lock wait, SQL call).
+    PerennialDbCall,
     /// Final wake-up suspend/re-arm/yield/end commit after body drop.
     FinalCommit,
 }
@@ -518,7 +518,7 @@ impl WakeUpPhase {
             Self::ReplayOrUserCode => "replay_or_user_code",
             Self::InlineStep => "inline_step",
             Self::DatabaseStepUserSql => "database_step_user_sql",
-            Self::HorsiesDbCall => "horsies_db_call",
+            Self::PerennialDbCall => "perennial_db_call",
             Self::FinalCommit => "final_commit",
         }
     }
@@ -528,17 +528,17 @@ impl WakeUpPhase {
             "replay_or_user_code" => Some(Self::ReplayOrUserCode),
             "inline_step" => Some(Self::InlineStep),
             "database_step_user_sql" => Some(Self::DatabaseStepUserSql),
-            "horsies_db_call" => Some(Self::HorsiesDbCall),
+            "perennial_db_call" => Some(Self::PerennialDbCall),
             "final_commit" => Some(Self::FinalCommit),
             _ => None,
         }
     }
 
-    /// Whether a time limit firing in this phase happened inside a horsies
+    /// Whether a time limit firing in this phase happened inside a Perennial
     /// database call (maps to unblamed code `18`, `TimeLimitInDatabaseCall`).
     pub const fn is_database_call_phase(self) -> bool {
         match self {
-            Self::HorsiesDbCall | Self::FinalCommit => true,
+            Self::PerennialDbCall | Self::FinalCommit => true,
             Self::ReplayOrUserCode | Self::InlineStep | Self::DatabaseStepUserSql => false,
         }
     }

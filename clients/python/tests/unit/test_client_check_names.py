@@ -7,7 +7,7 @@ import types
 from collections.abc import Callable, Iterator
 
 import pytest
-from horsies.core.client_checks.names import resolve_name
+from perennial.core.client_checks.names import resolve_name
 
 MODULE_VALUE = object()
 

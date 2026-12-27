@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, CallName, CrashPoint, NextItem, TestRuntime, TestSettings, blocking,
     sets::{
         ClockAdvanceReason, ClockNowReason, RunUntilIdleReason, TestRuntimeReason,

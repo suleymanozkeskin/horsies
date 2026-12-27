@@ -412,7 +412,7 @@ def ready_lines(cell_dir: Path) -> list[dict[str, Any]]:
 
 TEXT_FORM_VERSION: Final = 1
 TEXT_FORM_KIND_TASK_RUN: Final = 1
-TEXT_FORM_CHECKSUM_DOMAIN: Final = b'horsies.text_form.v1\0'
+TEXT_FORM_CHECKSUM_DOMAIN: Final = b'perennial.text_form.v1\0'
 
 
 def _b64url_nopad_encode(raw: bytes) -> str:
@@ -460,10 +460,10 @@ def terminal_rows(task_ids: list[str]) -> dict[str, dict[str, Any]]:
             "SELECT e.task_run_id::text, CASE e.outcome WHEN 1 THEN 'COMPLETED' WHEN 2 THEN 'FAILED' "
             "WHEN 3 THEN 'CANCELLED' WHEN 4 THEN 'DEADLINE_PASSED' END, coalesce(c.code, ''), "
             'coalesce(octet_length(e.result), -1), extract(epoch from e.ended_at) '
-            'FROM horsies.horsies_task_runs r '
-            'JOIN horsies.horsies_task_run_ends e '
+            'FROM perennial.perennial_task_runs r '
+            'JOIN perennial.perennial_task_run_ends e '
             'ON e.task_run_id = r.id AND e.retention_class_id = r.retention_class_id '
-            'LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id '
+            'LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id '
             f'WHERE r.id IN ({quoted})',
             CELL_DB,
         )
@@ -658,7 +658,7 @@ BEGIN
         SELECT c.oid::regclass AS relation, a.attname AS column_name
         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname IN ('public', 'horsies') AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+        WHERE n.nspname IN ('public', 'perennial') AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
           AND a.attname IN ('result', 'result_payload')
     LOOP
         EXECUTE format('ALTER TABLE %s ALTER COLUMN %I SET STORAGE EXTERNAL', target.relation, target.column_name);
@@ -669,7 +669,7 @@ END $$;
 STORAGE_CHECK_SQL: Final = """
 SELECT c.oid::regclass::text, a.attname, a.attstorage
 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname IN ('public', 'horsies') AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+WHERE n.nspname IN ('public', 'perennial') AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
   AND a.attname IN ('result', 'result_payload') ORDER BY 1, 2
 """
 

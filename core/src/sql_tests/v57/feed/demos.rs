@@ -177,7 +177,7 @@ async fn demo_d2_commits_out_of_order_get_positions_in_commit_order_and_no_event
     let observer = crate::test_support::connect(fx.pool.url()).await;
     let owners: Vec<(i64, Vec<u8>)> = observer
         .query(
-            "SELECT position, events FROM horsies.horsies_feed_events ORDER BY position",
+            "SELECT position, events FROM perennial.perennial_feed_events ORDER BY position",
             &[],
         )
         .await
@@ -213,7 +213,7 @@ async fn demo_d3_a_failed_sequencer_and_a_missing_leaf_leave_every_group_pending
     let failing = crate::test_support::connect(fx.pool.url()).await;
     let error = failing
         .batch_execute(
-            "BEGIN; SET LOCAL synchronous_commit = on; SELECT horsies.horsies_feed_sequence(1000); SELECT 1 / 0; COMMIT",
+            "BEGIN; SET LOCAL synchronous_commit = on; SELECT perennial.perennial_feed_sequence(1000); SELECT 1 / 0; COMMIT",
         )
         .await;
     assert!(error.is_err(), "an error inside the sequencer transaction");
@@ -275,7 +275,7 @@ async fn demo_d4_a_second_sequencer_finds_the_lock_held_and_no_writer_waits_for_
     let held = tokio::spawn(async move {
         first
             .batch_execute(&format!(
-                "BEGIN; SET LOCAL synchronous_commit = on; SELECT horsies.horsies_feed_sequence(1000); \
+                "BEGIN; SET LOCAL synchronous_commit = on; SELECT perennial.perennial_feed_sequence(1000); \
                  SELECT pg_sleep({}); COMMIT",
                 D4_HOLD.as_secs_f64()
             ))

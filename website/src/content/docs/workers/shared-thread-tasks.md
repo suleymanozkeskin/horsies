@@ -14,11 +14,11 @@ A task declared with `execution=Execution.SHARED` and a `def` body runs on a thr
 import time
 from datetime import timedelta
 
-import horsies
-from horsies import Attempt, Execution, Ok, TaskResult
+import perennial
+from perennial import Attempt, Execution, Ok, TaskResult
 
 
-@horsies.task("resize_image", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("resize_image", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 def resize_image(attempt: Attempt, input: str) -> TaskResult[str]:
     time.sleep(0.1)
     return Ok(f"resized {input}")
@@ -28,7 +28,7 @@ The worker needs the group `shared_thread=SharedThreadProcesses(count=..., seats
 
 ## The Group
 
-`SharedThreadProcesses` takes the parameters of [`SharedAsyncProcesses`](/horsies/workers/shared-async-tasks/#the-group). The bound of `seats_per_process` is 1 to 256. `count` is 1 to 1,024.
+`SharedThreadProcesses` takes the parameters of [`SharedAsyncProcesses`](/perennial/workers/shared-async-tasks/#the-group). The bound of `seats_per_process` is 1 to 256. `count` is 1 to 1,024.
 
 ## What the Runs of a Child Share
 
@@ -42,11 +42,11 @@ The threads of one child share one process: the variables of the modules, the ca
 
 A thread cannot be cancelled.
 
-- A shared `def` task takes no `cancel_grace`: `horsies check` refuses it with `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`.
+- A shared `def` task takes no `cancel_grace`: `perennial check` refuses it with `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`.
 - A body that runs past its `timeout` is stuck. The child stops taking new runs, and the worker kills it when only stuck runs remain or at `max_drain_time`. The stuck run ends `TASK_STUCK`. A body that returns late, before the kill, ends `TASK_TIMEOUT`.
 - A blocking client must have its own time limit below the `timeout` of the task, so that the body ends before the kill.
 
 ## Next Steps
 
-- [Choosing an Execution Mode](/horsies/workers/execution-modes/)
-- [Concurrency](/horsies/workers/concurrency/)
+- [Choosing an Execution Mode](/perennial/workers/execution-modes/)
+- [Concurrency](/perennial/workers/concurrency/)

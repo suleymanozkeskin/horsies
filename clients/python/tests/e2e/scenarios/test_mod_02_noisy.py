@@ -7,7 +7,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -34,36 +34,36 @@ SHARED_MODES: Final = [pytest.param(Mode.SHARED_ASYNC, id='shared_async'), pytes
 HELD_STEP_NUMBER: Final = 1
 """The step number of the queued step of `watch` (the first call of its body)."""
 ENDINGS_THAT_ARE_NOT_LOSSES: Final = frozenset({
-    horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.RE_ARMED, horsies.WakeUpEndCode.YIELDED,
-    horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED,
+    perennial.WakeUpEndCode.SUSPENDED, perennial.WakeUpEndCode.RE_ARMED, perennial.WakeUpEndCode.YIELDED,
+    perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED,
 })
 """The wake-up ends of a run that nothing hurt."""
 
 
-def expected_codes(mode: Mode) -> tuple[horsies.BuiltInCode, horsies.BuiltInCode, horsies.WakeUpEndCode]:
+def expected_codes(mode: Mode) -> tuple[perennial.BuiltInCode, perennial.BuiltInCode, perennial.WakeUpEndCode]:
     """The specification (README rule 4, spec 4.10): the culprit's first attempt, the neighbour's first attempt, and the
     end of the neighbour wake-up."""
     match mode:
         case Mode.SHARED_ASYNC:
             return (
-                horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
-                horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP,
+                perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
+                perennial.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP,
             )
         case Mode.SHARED_THREAD:
             return (
-                horsies.BuiltInCode.TASK_STUCK, horsies.BuiltInCode.NEIGHBOUR_STUCK,
-                horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT,
+                perennial.BuiltInCode.TASK_STUCK, perennial.BuiltInCode.NEIGHBOUR_STUCK,
+                perennial.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT,
             )
         case Mode.ISOLATED:
             raise ValueError('MOD-02 has no isolated case')
 
 
-def end_code(attempt: horsies.AttemptEnded) -> horsies.BuiltInCode:
+def end_code(attempt: perennial.AttemptEnded) -> perennial.BuiltInCode:
     # guarantee: X5
-    assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), attempt
+    assert isinstance(attempt.end, perennial.AttemptEndedByEngine), attempt
     code = attempt.end.code
     # guarantee: X6
-    assert isinstance(code, horsies.BuiltInCode), attempt
+    assert isinstance(code, perennial.BuiltInCode), attempt
     return code
 
 
@@ -97,7 +97,7 @@ async def test_mod_02_a_spoiled_shared_child_kills_its_neighbours_and_the_durabl
         assert second['culprit'] != first['culprit'], 'the culprit retried in the child that was killed'
         if mode is Mode.SHARED_ASYNC:
             await wait_child_modes(
-                app, worker.pid, {second['culprit']}, horsies.ExecutionKind.ISOLATED,
+                app, worker.pid, {second['culprit']}, perennial.ExecutionKind.ISOLATED,
                 what='shared_async: the async culprit retries on an isolated seat',
             )
 
@@ -105,13 +105,13 @@ async def test_mod_02_a_spoiled_shared_child_kills_its_neighbours_and_the_durabl
         end = await app.wait(root, max_wait=LOOP_BLOCK_BOUND)
         culprit_end = await app.wait(culprit, max_wait=LOOP_BLOCK_BOUND)
         expected = Watched(key=KEY, step=Held(key=KEY), inline=InlineLost(code=neighbour_code.value))
-        assert end == horsies.Completed(expected), end
-        assert culprit_end == horsies.Completed(Spoiled(key=KEY)), culprit_end
+        assert end == perennial.Completed(expected), end
+        assert culprit_end == perennial.Completed(Spoiled(key=KEY)), culprit_end
 
         # outcome_everywhere
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         task_end = await app.state(culprit)
-        assert isinstance(task_end, horsies.Found) and task_end.value.state == horsies.RunEnded(end=horsies.RunEndKind.COMPLETED)
+        assert isinstance(task_end, perennial.Found) and task_end.value.state == perennial.RunEnded(end=perennial.RunEndKind.COMPLETED)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end), (culprit, culprit_end)])
         # effects_once, bodies_bounded
         inv.check_effects_once(scenario.url, {'step': {KEY}, 'culprit': {KEY}})
@@ -124,19 +124,19 @@ async def test_mod_02_a_spoiled_shared_child_kills_its_neighbours_and_the_durabl
             attempts = await attempts_of_run(app, run)
             assert len(attempts) == 2, f'{name}: {attempts}'
             assert attempts[0].worker == worker_id, f'{name}: ended on {attempts[0].worker}'
-            assert isinstance(attempts[1].end, horsies.AttemptCompleted), f'{name}: {attempts[1]}'
+            assert isinstance(attempts[1].end, perennial.AttemptCompleted), f'{name}: {attempts[1]}'
             # guarantee: R16
             assert end_code(attempts[0]) is code, f'{name}: first attempt ended {end_code(attempts[0])}, expected {code}'
         events = await inv.history(app, root)
-        ends = [e.ended_how for e in inv.events_of(events, horsies.WakeUpEndedEvent)]
+        ends = [e.ended_how for e in inv.events_of(events, perennial.WakeUpEndedEvent)]
         hurt = [code for code in ends if code not in ENDINGS_THAT_ARE_NOT_LOSSES]
         assert hurt == [wake_up_code], f'the wake-up ends that a spoiled child caused: {hurt}, expected one {wake_up_code}'
         # The kill was not counted: the worker's crash limit is 1, so a counted crash would quarantine the run; the
         # root ended COMPLETED with no quarantine event, and no_stuck_run (below) reads no quarantined run.
-        assert inv.events_of(events, horsies.WorkflowRunQuarantinedEvent) == [], events
+        assert inv.events_of(events, perennial.WorkflowRunQuarantinedEvent) == [], events
         root_state = await app.state(root)
-        assert isinstance(root_state, horsies.Found) and root_state.value.state == horsies.RunEnded(
-            end=horsies.RunEndKind.COMPLETED
+        assert isinstance(root_state, perennial.Found) and root_state.value.state == perennial.RunEnded(
+            end=perennial.RunEndKind.COMPLETED
         ), root_state
         await inv.check_no_stuck_run(app)
 
@@ -159,31 +159,31 @@ async def test_mod_02_a_draining_thread_child_takes_no_new_task_and_its_neighbou
         await wait_body_starts(scenario.url, 'culprit', KEY, 1)
         stuck_pid = starts_of(scenario.url, 'culprit', KEY)[0].pid
 
-        async def draining() -> horsies.DrainClockRunning | None:
+        async def draining() -> perennial.DrainClockRunning | None:
             for child in await inv.draining_children(app):
-                if child.pid == stuck_pid and isinstance(child.drain, horsies.DrainClockRunning):
+                if child.pid == stuck_pid and isinstance(child.drain, perennial.DrainClockRunning):
                     return child.drain
             return None
 
         clock = await wait_until(draining, bound=LOOP_BLOCK_BOUND, what='the child of the stuck thread reads DRAINING')
         quick = await send_task(app, prog.quick, Hold(key=KEY))
         quick_end = await app.wait(quick, max_wait=LOOP_BLOCK_BOUND)
-        assert quick_end == horsies.Completed(Held(key=KEY)), quick_end
+        assert quick_end == perennial.Completed(Held(key=KEY)), quick_end
         quick_starts = starts_of(scenario.url, 'quick', KEY)
         # guarantee: X6
         assert len(quick_starts) == 1 and quick_starts[0].pid != stuck_pid, f'new task on the draining child: {(stuck_pid, quick_starts)}'
         (quick_attempt,) = await attempts_of_run(app, quick)
-        assert isinstance(quick_attempt.end, horsies.AttemptCompleted), quick_attempt
+        assert isinstance(quick_attempt.end, perennial.AttemptCompleted), quick_attempt
 
         # The neighbour stands at its gate, so only the kill at the drain bound can end its first attempt.
-        async def neighbour_ended() -> horsies.AttemptEnded | None:
+        async def neighbour_ended() -> perennial.AttemptEnded | None:
             attempts = await inv.attempts(app, step_run)
-            return attempts[0] if attempts and isinstance(attempts[0], horsies.AttemptEnded) else None
+            return attempts[0] if attempts and isinstance(attempts[0], perennial.AttemptEnded) else None
 
         # Five drain bounds: a worker that keeps the child too long fails at the drain assertion, not at this wait.
         step_first = await wait_until(neighbour_ended, bound=5 * drain.max_drain_time, what='the neighbour ended')
         culprit_first = (await inv.attempts(app, culprit))[0]
-        assert isinstance(culprit_first, horsies.AttemptEnded) and culprit_first.began_at is not None, culprit_first
+        assert isinstance(culprit_first, perennial.AttemptEnded) and culprit_first.began_at is not None, culprit_first
         # A thread is stuck when it did not stop after its timeout and its cancel grace: the clock starts then.
         assert clock.started_at >= culprit_first.began_at + THREAD_CULPRIT_TIMEOUT, (clock, culprit_first)
         drained_for = step_first.end.ended_at - clock.started_at
@@ -195,7 +195,7 @@ async def test_mod_02_a_draining_thread_child_takes_no_new_task_and_its_neighbou
         )
         await wait_body_starts(scenario.url, 'step', KEY, 2)
         ledger.open_gate(scenario.url, HOLD_GATE)
-        assert await app.wait(culprit, max_wait=LOOP_BLOCK_BOUND) == horsies.Completed(Spoiled(key=KEY))
+        assert await app.wait(culprit, max_wait=LOOP_BLOCK_BOUND) == perennial.Completed(Spoiled(key=KEY))
         end = await app.wait(root, max_wait=LOOP_BLOCK_BOUND)
-        assert isinstance(end, horsies.Completed), end
+        assert isinstance(end, perennial.Completed), end
         await inv.check_no_stuck_run(app)

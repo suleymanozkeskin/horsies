@@ -308,25 +308,25 @@ impl ViewedRun<'_> {
                     child.state AS child_state, child.open_steps AS child_open_steps, \
                     child.next_ended_rank - 1 AS child_ended_steps, \
                     child.failed_steps AS child_failed_steps \
-             FROM horsies.{steps} s \
-             LEFT JOIN horsies.{outcomes} o \
+             FROM perennial.{steps} s \
+             LEFT JOIN perennial.{outcomes} o \
                ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
               AND o.retention_class_id = s.retention_class_id \
-             LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
+             LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = o.error_code_id \
              LEFT JOIN LATERAL ( \
-                 SELECT tn.name FROM horsies.horsies_task_runs t \
-                   JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+                 SELECT tn.name FROM perennial.perennial_task_runs t \
+                   JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
                   WHERE t.id = s.task_run_id LIMIT 1) task ON true \
              LEFT JOIN LATERAL ( \
-                 SELECT wf.name FROM horsies.horsies_workflow_runs r \
-                   JOIN horsies.horsies_workflow_versions wv \
+                 SELECT wf.name FROM perennial.perennial_workflow_runs r \
+                   JOIN perennial.perennial_workflow_versions wv \
                      ON wv.workflow_version_id = r.workflow_version_id \
-                   JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+                   JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
                   WHERE r.id = coalesce(s.child_workflow_run_id, s.target_workflow_run_id) \
                   LIMIT 1) other ON true \
              LEFT JOIN LATERAL ( \
                  SELECT r.state, r.open_steps, r.next_ended_rank, r.failed_steps \
-                   FROM horsies.horsies_workflow_runs r \
+                   FROM perennial.perennial_workflow_runs r \
                   WHERE r.id = s.child_workflow_run_id LIMIT 1) child ON true \
              WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 AND s.step_seq > $3 \
              ORDER BY s.step_seq",
@@ -364,7 +364,7 @@ impl ViewedRun<'_> {
         let sql = format!(
             "SELECT w.wake_up_generation, w.span_id, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
                     w.ended_how, w.exit_kind, w.exit_value \
-             FROM horsies.{} w \
+             FROM perennial.{} w \
              WHERE w.workflow_run_id = $1 AND w.retention_class_id = $2 \
              ORDER BY w.wake_up_generation DESC LIMIT $3",
             self.leaves.wake_ups
@@ -382,8 +382,8 @@ impl ViewedRun<'_> {
     ) -> Result<NewestRows<SignalFacts>, WorkflowReadError> {
         let sql = format!(
             "SELECT n.name, s.arrived_at, s.accept_answer, s.consumed_by_step_seq \
-             FROM horsies.{} s \
-             JOIN horsies.horsies_signal_names n ON n.signal_name_id = s.signal_name_id \
+             FROM perennial.{} s \
+             JOIN perennial.perennial_signal_names n ON n.signal_name_id = s.signal_name_id \
              WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
              ORDER BY s.signal_seq DESC LIMIT $3",
             self.leaves.signals
@@ -400,10 +400,10 @@ impl ViewedRun<'_> {
             "SELECT ow.step_seq, ow.kind, ow.due_at, \
                     ARRAY(SELECT n.name \
                           FROM unnest(s.signal_name_ids) WITH ORDINALITY AS member(name_id, place) \
-                          JOIN horsies.horsies_signal_names n ON n.signal_name_id = member.name_id \
+                          JOIN perennial.perennial_signal_names n ON n.signal_name_id = member.name_id \
                           ORDER BY member.place) AS signal_names \
-             FROM horsies.horsies_workflow_run_open_waits ow \
-             JOIN horsies.{} s \
+             FROM perennial.perennial_workflow_run_open_waits ow \
+             JOIN perennial.{} s \
                ON s.workflow_run_id = ow.workflow_run_id AND s.step_seq = ow.step_seq \
               AND s.retention_class_id = $2 \
              WHERE ow.workflow_run_id = $1 \

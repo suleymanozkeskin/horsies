@@ -246,7 +246,7 @@ async fn a_write_after_a_newer_claim_is_recorded_and_answers_success_and_stores_
     let recorded: Vec<_> = capture
         .events()
         .into_iter()
-        .filter(|event| event.target == "horsies_core::operations::dispatch")
+        .filter(|event| event.target == "perennial_core::operations::dispatch")
         .collect();
     assert_eq!(recorded.len(), 1, "one record of the failed write");
     assert_eq!(recorded[0].field("cause"), Some("ATTEMPT_LOST_CLAIM"));
@@ -344,7 +344,7 @@ async fn a_write_on_an_unreachable_database_is_recorded_and_the_next_write_is_st
     let unreachable = Arc::new(Connected::new(
         ConnectedScope::WakeUpChild {
             pools: open_pools_for_test_url(
-                "postgresql://postgres@127.0.0.1:1/horsies_p4_c2d_unused",
+                "postgresql://postgres@127.0.0.1:1/perennial_p4_c2d_unused",
             ),
             log: StatementLog::Off,
         },
@@ -406,7 +406,7 @@ async fn a_write_after_a_known_cut_asks_no_database_and_records_nothing() {
     let events = capture.events();
     let recorded = events
         .iter()
-        .filter(|event| event.target == "horsies_core::operations::dispatch");
+        .filter(|event| event.target == "perennial_core::operations::dispatch");
     assert_eq!(recorded.count(), 1, "one record for the cut");
     assert_eq!(stored_chunks(&attempt).await.len(), 1, "the marker alone");
 }
@@ -422,7 +422,7 @@ async fn a_write_to_a_full_table_ends_the_output_of_the_attempt_and_the_body_goe
         .batch_execute(
             "CREATE FUNCTION public.table_is_full() RETURNS trigger LANGUAGE plpgsql AS $f$ \
              BEGIN RAISE EXCEPTION 'cannot extend the file' USING ERRCODE = '54000'; END $f$; \
-             CREATE TRIGGER table_is_full BEFORE INSERT ON horsies.horsies_task_run_output \
+             CREATE TRIGGER table_is_full BEFORE INSERT ON perennial.perennial_task_run_output \
              FOR EACH ROW EXECUTE FUNCTION public.table_is_full()",
         )
         .await

@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AsyncAttempt,
     Completed,
     DurableRunRef,

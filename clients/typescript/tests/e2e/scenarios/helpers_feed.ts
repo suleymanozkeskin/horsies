@@ -2,8 +2,8 @@
 
 import assert from "node:assert/strict";
 
-import * as H from "../../../horsies/src/index.ts";
-import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { isInstant } from "../../../perennial/src/engine/value_kinds.ts";
 
 /** How long one read waits for an event; the sequencer moves events every 100 ms. */
 const FEED_WAIT = H.Duration.milliseconds(500);
@@ -12,7 +12,7 @@ const FEED_WAIT = H.Duration.milliseconds(500);
 const FEED_READER_LAG = H.Duration.minutes(10);
 
 /** Register the reader `name` at the end of the feed; gives its position. */
-export async function watchFeed(app: H.Horsies, name: string): Promise<H.FeedPosition> {
+export async function watchFeed(app: H.Perennial, name: string): Promise<H.FeedPosition> {
   const registered = await app.feed.register(name, { start: "NOW", maxLag: FEED_READER_LAG });
 
   assert.equal(registered.kind, "READER_REGISTERED", JSON.stringify(registered));
@@ -25,7 +25,7 @@ export async function watchFeed(app: H.Horsies, name: string): Promise<H.FeedPos
 }
 
 /** Every event after `after`, window by window, until one read answers empty. */
-export async function feedSince(app: H.Horsies, name: string, after: H.FeedPosition): Promise<H.FeedEvent[]> {
+export async function feedSince(app: H.Perennial, name: string, after: H.FeedPosition): Promise<H.FeedEvent[]> {
   const events: H.FeedEvent[] = [];
   let position = after;
 

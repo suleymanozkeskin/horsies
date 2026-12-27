@@ -1,11 +1,11 @@
-"""Fault Row L17: ``LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE`` — CALIBRATED.
+"""Fault Row L17: ``LOCK TABLE perennial.perennial_workers IN ACCESS EXCLUSIVE MODE`` — CALIBRATED.
 
-Holds an ``ACCESS EXCLUSIVE`` lock on ``horsies_tasks`` past the worker's
+Holds an ``ACCESS EXCLUSIVE`` lock on ``perennial_tasks`` past the worker's
 fail-closed window (``running_stale_threshold_ms / 2``) while a task is running
 and ticking every 200 ms.
 
 Proof comes strictly from external observables (zero log inspection):
-- ``pg_locks`` (``granted = FALSE`` on ``horsies_tasks`` from ``fault_worker``)
+- ``pg_locks`` (``granted = FALSE`` on ``perennial_tasks`` from ``fault_worker``)
   proving the worker backend blocked on our table lock,
 - Child OS process termination (``/proc/<child_pid>/status`` absent/zombie or
   worker container exited) and absence of ``attempt_1_done.json`` while the
@@ -74,7 +74,7 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     )
     child_pid = int(initial_ticks[0]['pid'])
 
-    # Acquire ACCESS EXCLUSIVE lock on horsies_tasks and hold past fail_closed_window.
+    # Acquire ACCESS EXCLUSIVE lock on perennial_tasks and hold past fail_closed_window.
     lock_hold_s = fault_env.timing.fail_closed_window_s + LOCK_HOLD_MARGIN_S
     lock_conn = psycopg.connect(
         fault_env.direct_db_url,
@@ -90,16 +90,16 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
         with lock_conn.cursor() as cur:
             # The lock stands in an idle transaction for longer than the idle timeout of the fault database.
             cur.execute('SET LOCAL idle_in_transaction_session_timeout = 0')
-            cur.execute('LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE')
+            cur.execute('LOCK TABLE perennial.perennial_workers IN ACCESS EXCLUSIVE MODE')
         t_lock_wall = time.time()
         t_lock = time.monotonic()
-        fault_env.mark_fault_injected('L17 LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE')
+        fault_env.mark_fault_injected('L17 LOCK TABLE perennial.perennial_workers IN ACCESS EXCLUSIVE MODE')
 
         hold_deadline = t_lock + lock_hold_s
         while time.monotonic() < hold_deadline:
             if not worker_blocked_on_lock and has_waiting_lock_on_table(
                 fault_env.direct_db_url,
-                table_name='horsies.horsies_workers',
+                table_name='perennial.perennial_workers',
                 application_name='fault_worker',
             ):
                 worker_blocked_on_lock = True
@@ -201,9 +201,9 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     )
     record = RowRecord(
         row='L17',
-        fault='LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE held past fail-closed window',
+        fault='LOCK TABLE perennial.perennial_workers IN ACCESS EXCLUSIVE MODE held past fail-closed window',
         invariant=(
-            'Runner beats block on horsies_tasks lock; watchdog kills held children at '
+            'Runner beats block on perennial_tasks lock; watchdog kills held children at '
             'fail_closed_window and worker stops (exit 1 within 120s grace or 77 after grace); '
             'task recovers cleanly'
         ),

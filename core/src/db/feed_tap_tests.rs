@@ -91,8 +91,8 @@ async fn a_second_tap_on_one_pool_is_refused_and_the_first_keeps_the_events() {
     assert!(second.take().is_empty());
 }
 
-const INSERT_GROUP: &str = "INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-     VALUES (pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), 1, $1)";
+const INSERT_GROUP: &str = "INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+     VALUES (pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), 1, $1)";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rolled_back_transaction_gives_the_tap_nothing_and_the_next_commit_gives_its_own() {
@@ -142,7 +142,9 @@ async fn a_refused_read_of_the_tap_fails_the_commit_with_its_own_cause() {
     let deadline = WorkDeadline::caller_work(std::time::Duration::from_secs(30));
     let holder = crate::test_support::connect(fx.pool.url()).await;
     holder
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_feed_pending IN ACCESS EXCLUSIVE MODE")
+        .batch_execute(
+            "BEGIN; LOCK TABLE perennial.perennial_feed_pending IN ACCESS EXCLUSIVE MODE",
+        )
         .await
         .expect("lock the feed groups");
     let mut connection = fx.core.checkout(CheckoutClass::Batch).await.unwrap();

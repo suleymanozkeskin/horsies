@@ -18,7 +18,7 @@ use super::scripted::{
     task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
-const CHILD_PROCESS_NAME: &str = "horsies-child";
+const CHILD_PROCESS_NAME: &str = "perennial-child";
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::{
     InitFrame, IsolatedWork, ReportedBootCause, ShortageErrno,
@@ -420,7 +420,7 @@ async fn a_replacement_short_of_resources_on_the_only_slot_fails_the_pool() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_program_that_does_not_exist_fails_the_pool_after_three_attempts() {
     let command = ChildCommand {
-        program: "/nonexistent/horsies-child".into(),
+        program: "/nonexistent/perennial-child".into(),
         args: Vec::new(),
     };
     let spawner = Spawner::start().unwrap();
@@ -916,8 +916,8 @@ fn named_worker_child(template: InitFrame) -> InitFrame {
 
 /// Python `_Slot.init_for` and `_SharedSlot.init_for`: a slot sends the init
 /// frame of its pool with the name of the slot, so a Python child's
-/// `multiprocessing.current_process().name` is `horsies-child-<slot>`, and
-/// `horsies-child-shared-<slot>` or `horsies-child-thread-<slot>` for a
+/// `multiprocessing.current_process().name` is `perennial-child-<slot>`, and
+/// `perennial-child-shared-<slot>` or `perennial-child-thread-<slot>` for a
 /// shared child. The slot is the board index. Only the name changes.
 #[test]
 fn each_slot_names_its_child_in_the_init_frame() {
@@ -926,7 +926,7 @@ fn each_slot_names_its_child_in_the_init_frame() {
     let shared_thread = named_worker_child(shared_thread_init(2));
 
     let first = init_for_slot(&isolated, 0);
-    assert_eq!(first.process_name, "horsies-child-0");
+    assert_eq!(first.process_name, "perennial-child-0");
     assert_eq!(
         InitFrame {
             process_name: CHILD_PROCESS_NAME.to_owned(),
@@ -934,13 +934,16 @@ fn each_slot_names_its_child_in_the_init_frame() {
         },
         isolated
     );
-    assert_eq!(init_for_slot(&isolated, 1).process_name, "horsies-child-1");
+    assert_eq!(
+        init_for_slot(&isolated, 1).process_name,
+        "perennial-child-1"
+    );
     assert_eq!(
         init_for_slot(&shared_async, 2).process_name,
-        "horsies-child-shared-2"
+        "perennial-child-shared-2"
     );
     assert_eq!(
         init_for_slot(&shared_thread, 3).process_name,
-        "horsies-child-thread-3"
+        "perennial-child-thread-3"
     );
 }

@@ -1,4 +1,4 @@
-//! Plain domain records of operator repair. No horsies name.
+//! Plain domain records of operator repair. No Perennial name.
 
 #[derive(Debug, Clone)]
 pub enum RepairAction {

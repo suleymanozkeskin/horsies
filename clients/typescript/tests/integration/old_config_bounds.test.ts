@@ -1,14 +1,14 @@
-// The bounds that the stub of the configuration names, checked through `Horsies.create`: a value on a bound is
-// accepted, and a value outside it is a config problem. Needs the addon (HORSIES_NATIVE_ADDON_PATH); no database is opened.
+// The bounds that the stub of the configuration names, checked through `Perennial.create`: a value on a bound is
+// accepted, and a value outside it is a config problem. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH); no database is opened.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { check, Definitions, defineTask, Horsies, implement, Retention, type Cluster } from "../../horsies/src/index.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { check, Definitions, defineTask, Perennial, implement, Retention, type Cluster } from "../../perennial/src/index.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 
 requireDevAddon();
 
@@ -23,13 +23,13 @@ const Work = defineTask({
 
 const WORK_BODY = implement(Work, async (_attempt, input) => ok(input));
 const DEFINITIONS = Definitions({ tasks: [WORK_BODY] });
-const URL = "postgresql://postgres@127.0.0.1:55433/horsies_bounds_never_opened";
+const URL = "postgresql://postgres@127.0.0.1:55433/perennial_bounds_never_opened";
 const SHARED_ASYNC = { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) };
 
-type Config = Parameters<typeof Horsies.create>[1];
+type Config = Parameters<typeof Perennial.create>[1];
 
 function create(config: Config): "OK" | "ERR" {
-  return Horsies.create(DEFINITIONS, config).kind;
+  return Perennial.create(DEFINITIONS, config).kind;
 }
 
 function worker(extra: Record<string, unknown>): Config {

@@ -10,35 +10,35 @@ from typing import Any
 
 import pytest
 
-import horsies
+import perennial
 
 
-@horsies.task(
+@perennial.task(
     'pt_url_echo',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=5),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(1),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
 )
-async def _echo(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
+async def _echo(attempt: perennial.AsyncAttempt, value: str) -> perennial.TaskResult[str]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-DEFINITIONS = horsies.Definitions(tasks=(_echo,))
+DEFINITIONS = perennial.Definitions(tasks=(_echo,))
 
 
 async def _detail_of_a_send_to(url: str) -> str:
     """Nothing listens on port 1 of the machine itself: the send is refused and its detail names the url."""
-    created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=url), give_up_after=timedelta(seconds=1)
+    created = perennial.AsyncPerennial.create(
+        DEFINITIONS, database=perennial.Database(url=url), give_up_after=timedelta(seconds=1)
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     sent = await created.value.send(_echo, 'x')
-    assert isinstance(sent, horsies.NotSent), sent
-    assert isinstance(sent.reason, horsies.TransientError), sent
-    assert sent.reason.code is horsies.TransientCode.DATABASE_UNREACHABLE
+    assert isinstance(sent, perennial.NotSent), sent
+    assert isinstance(sent.reason, perennial.TransientError), sent
+    assert sent.reason.code is perennial.TransientCode.DATABASE_UNREACHABLE
     return sent.reason.detail
 
 
@@ -65,9 +65,9 @@ def test_a_password_of_the_url_is_masked_and_the_rest_of_the_url_is_kept() -> No
 # --- a url that is not a url of PostgreSQL ------------------------------------------------------------------------
 
 
-def _only_problem(url: str) -> tuple[horsies.CheckProblemCode, str, str]:
-    created: Any = horsies.AsyncHorsies.create(DEFINITIONS, database=horsies.Database(url=url))
-    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+def _only_problem(url: str) -> tuple[perennial.CheckProblemCode, str, str]:
+    created: Any = perennial.AsyncPerennial.create(DEFINITIONS, database=perennial.Database(url=url))
+    assert isinstance(created, perennial.Err) and isinstance(created.error, perennial.InvalidConfig), created
     (problem,) = created.error.problems
     return problem.code, problem.subject.text, problem.detail
 
@@ -79,7 +79,7 @@ def _only_problem(url: str) -> tuple[horsies.CheckProblemCode, str, str]:
 )
 def test_a_url_of_another_database_is_refused_naming_its_scheme_and_never_the_password(url: str) -> None:
     code, subject, detail = _only_problem(url)
-    assert code is horsies.CheckProblemCode.DATABASE_URL_MALFORMED and subject == 'database'
+    assert code is perennial.CheckProblemCode.DATABASE_URL_MALFORMED and subject == 'database'
     scheme = url.split('://', 1)[0]
     assert f'scheme "{scheme}"' in detail, detail
     assert 'secretpw' not in detail
@@ -98,6 +98,6 @@ def test_a_url_without_a_scheme_is_refused_as_a_url_of_no_scheme_and_never_shows
     url: str, scheme: str
 ) -> None:
     code, subject, detail = _only_problem(url)
-    assert code is horsies.CheckProblemCode.DATABASE_URL_MALFORMED and subject == 'database'
+    assert code is perennial.CheckProblemCode.DATABASE_URL_MALFORMED and subject == 'database'
     assert f'scheme "{scheme}"' in detail, detail
     assert 'secretpw' not in detail

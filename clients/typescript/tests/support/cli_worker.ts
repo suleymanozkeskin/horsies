@@ -1,21 +1,21 @@
-// Helpers of the tests that run `horsies worker <module>` in a real process.
+// Helpers of the tests that run `perennial worker <module>` in a real process.
 
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import type { Horsies } from "../../horsies/src/index.ts";
+import type { Perennial } from "../../perennial/src/index.ts";
 
 export const TS_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-export const BIN_PATH = path.join(TS_ROOT, "horsies/src/tools/bin.ts");
+export const BIN_PATH = path.join(TS_ROOT, "perennial/src/tools/bin.ts");
 
 /** The longest wait for a worker to become live, and for a process to end. */
 export const WAIT_BOUND_MS = 30_000;
 
 const POLL_MS = 150;
 
-export const HORSIES_INDEX_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/index.ts")).href;
+export const PERENNIAL_INDEX_URL = pathToFileURL(path.join(TS_ROOT, "perennial/src/index.ts")).href;
 
 /** The task of the default module of a worker: it does nothing. */
 export const DEFAULT_TASKS_SOURCE = [
@@ -24,17 +24,17 @@ export const DEFAULT_TASKS_SOURCE = [
 ].join("\n");
 
 /**
- * The source of a module for `horsies worker`: `tasksSource` defines `implementations`; the module exports `definitions`
- * and `app` (a worker of one shared async process, its database from HORSIES_CLI_DB_URL). `workerOptions`: more options
+ * The source of a module for `perennial worker`: `tasksSource` defines `implementations`; the module exports `definitions`
+ * and `app` (a worker of one shared async process, its database from PERENNIAL_CLI_DB_URL). `workerOptions`: more options
  * of the worker, as source text.
  */
 export function workerModuleSource(tasksSource: string, workerOptions: string = ""): string {
   return [
-    `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     tasksSource,
     `export const definitions = Definitions({ tasks: implementations });`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: { name: "cli-signal-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10), ${workerOptions} },`,
     `});`,
     `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
@@ -46,7 +46,7 @@ export function workerModuleSource(tasksSource: string, workerOptions: string = 
 export function spawnWorker(commandArguments: readonly string[], databaseUrl: string, extraEnvironment: Record<string, string> = {}, runtimePath: string = process.execPath): { readonly child: ChildProcess; readonly stdout: () => string; readonly stderr: () => string; readonly ended: Promise<{ code: number | null; signal: string | null }> } {
   const child = spawn(runtimePath, [...commandArguments], {
     cwd: TS_ROOT,
-    env: { ...process.env, HORSIES_CLI_DB_URL: databaseUrl, ...extraEnvironment },
+    env: { ...process.env, PERENNIAL_CLI_DB_URL: databaseUrl, ...extraEnvironment },
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -69,7 +69,7 @@ export function spawnWorker(commandArguments: readonly string[], databaseUrl: st
   return { child, stdout: () => stdout, stderr: () => stderr, ended };
 }
 
-export async function untilLive(client: Horsies, stderr: () => string): Promise<void> {
+export async function untilLive(client: Perennial, stderr: () => string): Promise<void> {
   const deadline = Date.now() + WAIT_BOUND_MS;
 
   while (Date.now() < deadline) {
@@ -108,11 +108,11 @@ export async function endedWithin(
 export function workerScriptSource(tasksSource: string, otherSeats = ""): string {
 
   return [
-    `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     tasksSource,
     `const definitions = Definitions({ tasks: implementations });`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: { name: "script-worker", ${otherSeats}sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,
     `});`,
     `if (created.kind !== "OK") { process.stderr.write(JSON.stringify(created.error.problems)); process.exit(2); }`,

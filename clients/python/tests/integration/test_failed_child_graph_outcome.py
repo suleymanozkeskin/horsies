@@ -7,55 +7,55 @@ from datetime import timedelta
 
 import pytest
 
-import horsies
+import perennial
 from tests.flow_support import FLOW_TASKS, ErrorText, Num, end_of, fail_task, open_runtime, run_idle, start_graph
 
 
-@horsies.task(
+@perennial.task(
     'fc_outcome_text',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=10),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def _outcome_text(attempt: horsies.AsyncAttempt, value: ErrorText) -> horsies.TaskResult[str]:
+async def _outcome_text(attempt: perennial.AsyncAttempt, value: ErrorText) -> perennial.TaskResult[str]:
     _ = attempt
     match value.outcome:
-        case horsies.NotCompleted(reason=horsies.EndJoinNotMet(not_completed=unmet, total=total)):
-            return horsies.Ok(f'unmet={list(unmet)} total={total}')
+        case perennial.NotCompleted(reason=perennial.EndJoinNotMet(not_completed=unmet, total=total)):
+            return perennial.Ok(f'unmet={list(unmet)} total={total}')
         case _:
-            return horsies.Ok(f'other:{type(value.outcome).__name__}')
+            return perennial.Ok(f'other:{type(value.outcome).__name__}')
 
 
-@horsies.graph(
+@perennial.graph(
     'fc_child',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=30),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
-def _child(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
+def _child(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]:
     only = g.task('only', fail_task, data)
-    return g.end(output=only, completes_when=horsies.AllOf(only))
+    return g.end(output=only, completes_when=perennial.AllOf(only))
 
 
-@horsies.graph(
+@perennial.graph(
     'fc_parent',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=30),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
-def _parent(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[str]:
+def _parent(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[str]:
     bad = g.child('bad', _child, data)
-    reader = g.task('reader', _outcome_text, ErrorText(outcome=bad.outcome()), waits_for=horsies.AllOf(bad.ended()))
-    return g.end(output=reader, completes_when=horsies.AllOf(reader, bad.ended()))
+    reader = g.task('reader', _outcome_text, ErrorText(outcome=bad.outcome()), waits_for=perennial.AllOf(bad.ended()))
+    return g.end(output=reader, completes_when=perennial.AllOf(reader, bad.ended()))
 
 
-DEFINITIONS = horsies.Definitions(tasks=(*FLOW_TASKS, _outcome_text), workflows=(_child, _parent))
+DEFINITIONS = perennial.Definitions(tasks=(*FLOW_TASKS, _outcome_text), workflows=(_child, _parent))
 
 
 @pytest.mark.integration
@@ -68,5 +68,5 @@ async def test_a_later_task_reads_which_node_of_a_failed_child_graph_did_not_com
         end = await end_of(runtime, run)
     finally:
         await runtime.close()
-    assert isinstance(end, horsies.Completed), end
+    assert isinstance(end, perennial.Completed), end
     assert end.value == "unmet=['only'] total=1", end.value

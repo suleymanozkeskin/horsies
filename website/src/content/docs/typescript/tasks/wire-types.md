@@ -9,14 +9,14 @@ tags: [typescript, schemas, h, wire types, validation, serialization]
 
 A task input, a task output and a declared error carry a schema from the `h` namespace. A schema does three jobs. It gives the TypeScript type of the value. It checks the value at run time, because types vanish at run time. It says how the value is stored in the database as JSON.
 
-horsies checks a value at each point where it crosses the wire: at `send` (the input), when a body returns (the output), and when a stored value is read back. A value that does not fit its schema is refused. A refused input gives `NOT_SENT` with an `INVALID_CALL` reason.
+Perennial checks a value at each point where it crosses the wire: at `send` (the input), when a body returns (the output), and when a stored value is read back. A value that does not fit its schema is refused. A refused input gives `NOT_SENT` with an `INVALID_CALL` reason.
 
 ## A Complete Example
 
 `tasks.ts` defines one task whose input and output are the same schema. The task returns its input. `Profile` is the type of the schema, written once with `h.infer`.
 
 ```ts title="tasks.ts"
-import { defineTask, Definitions, Duration, h, implement, ok, Retention, type TaskResult } from "horsies";
+import { defineTask, Definitions, Duration, h, implement, ok, Retention, type TaskResult } from "perennial-engine";
 
 const profileSchema = h.object({
   userName: h.string(),
@@ -46,16 +46,16 @@ export const echoProfileBody = implement(echoProfile, async (_attempt, input): P
 export const definitions = Definitions({ tasks: [echoProfileBody] });
 ```
 
-`app.ts` is the app of the worker, as in [Defining Tasks](/horsies/typescript/tasks/defining-tasks/):
+`app.ts` is the app of the worker, as in [Defining Tasks](/perennial/typescript/tasks/defining-tasks/):
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
 export { definitions };
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "docs-worker",
@@ -64,7 +64,7 @@ const created = Horsies.create(definitions, {
 });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 export const app = created.value;
@@ -73,14 +73,14 @@ export const app = created.value;
 `producer.ts` sends a valid profile and reads it back. Then it sends values that the input schema refuses.
 
 ```ts title="producer.ts"
-import { Duration, Horsies, Instant } from "horsies";
+import { Duration, Perennial, Instant } from "perennial-engine";
 
 import { definitions, echoProfile, type Profile } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 const app = created.value;
@@ -135,9 +135,9 @@ try {
 ```
 
 ```bash
-export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/horsies
-horsies check app.ts
-horsies worker app.ts
+export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/perennial
+perennial check app.ts
+perennial worker app.ts
 bun producer.ts
 ```
 
@@ -174,7 +174,7 @@ joinedAt a text: INVALID_CALL INPUT_REFUSED
 | `h.bytes()` | `Uint8Array` | Bytes. They are stored as padded base64 text. |
 | `h.uuid()` | a hyphenated text | A uuid. It is stored in lower case. |
 | `h.decimal()` | `string` | The exact text of a finite decimal number (`1.10`, `1E+3`). The text is stored unchanged. |
-| `h.json()` | `JsonValue` | Any JSON value of at most 200 levels. A whole number above 2^53 is a `bigint`. No key starts with `__h_` or `__horsies_`: horsies owns these keys and refuses an input that has one (`INPUT_REFUSED`). |
+| `h.json()` | `JsonValue` | Any JSON value of at most 200 levels. A whole number above 2^53 is a `bigint`. No key starts with `__h_` or `__perennial_`: Perennial owns these keys and refuses an input that has one (`INPUT_REFUSED`). |
 | `h.map(value)` | `ReadonlyMap<string, T>` | A map with text keys. The order of the entries is kept. |
 | `h.intEnumOf([...])` | a union of the listed numbers | One of a closed list of whole numbers. |
 | `h.none()` | `null` | No value. Use it for a task with no input or no output. |
@@ -190,7 +190,7 @@ joinedAt a text: INVALID_CALL INPUT_REFUSED
 `h.union` takes two or more records. A member is `h.object`, or `h.recursive` whose body is `h.object`.
 
 ```ts
-import { h } from "horsies";
+import { h } from "perennial-engine";
 
 export const Payment = h.union([
   h.object({ kind: h.enumOf(["card"]), last4: h.string() }),
@@ -198,14 +198,14 @@ export const Payment = h.union([
 ]);
 ```
 
-The stored form is the fields of the member. horsies adds no tag.
+The stored form is the fields of the member. Perennial adds no tag.
 
 The members must be told apart by one of these rules:
 
 - A required literal field (`h.enumOf`) whose values are different.
 - A required field name that the other member does not take.
 
-`horsies check` refuses members that overlap with `RECORD_UNION_MEMBERS_OVERLAP`. horsies chooses the one member that fits the literal values, the required names and the known names. A refusal names a field of that member.
+`perennial check` refuses members that overlap with `RECORD_UNION_MEMBERS_OVERLAP`. Perennial chooses the one member that fits the literal values, the required names and the known names. A refusal names a field of that member.
 
 For a value that may be absent, use `h.optional`. There is no union of other value types.
 
@@ -214,7 +214,7 @@ For a value that may be absent, use `h.optional`. There is no union of other val
 `h.recursive` builds a schema that holds itself. The function runs one time, at the call. `self` stands for the schema that it builds. TypeScript cannot infer a recursive type, so write it.
 
 ```ts
-import { h } from "horsies";
+import { h } from "perennial-engine";
 
 export interface Section {
   readonly title: string;
@@ -228,7 +228,7 @@ export const Section = h.recursive<Section>("Section", (section) =>
 
 A value with a cycle does not fit: it ends at the [depth bound](#depth). A recursive schema reads a stored value of up to 300 levels.
 
-The call throws `HorsiesDefect` when the body is the schema itself, with no object, list or map between.
+The call throws `PerennialDefect` when the body is the schema itself, with no object, list or map between.
 
 ### Depth
 
@@ -258,14 +258,14 @@ The compiler refuses `a - b`. In a program without a type check, `a - b` is a `b
 
 ## Schemas of Other Runs
 
-Two schemas read values that horsies makes. A graph builder uses them in the input of a node.
+Two schemas read values that Perennial makes. A graph builder uses them in the input of a node.
 
 | Schema | Meaning |
 |--------|---------|
 | `h.nodeOutcome(definition)` | The outcome of a graph node of that task or child workflow. |
 | `h.runEndHookInput(definition)` and `h.stepEndHookInput(definition)` | The input of an end hook: the end of a workflow run or of a step. |
 
-See [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/).
+See [Workflow API](/perennial/typescript/concepts/workflows/workflow-api/).
 
 ## Where a Value Is Checked
 
@@ -279,6 +279,6 @@ Each schema of `h` has a JSON form, so each type that a definition declares cros
 
 ## Next Steps
 
-- [Defining Tasks](/horsies/typescript/tasks/defining-tasks/)
-- [Sending Tasks](/horsies/typescript/tasks/sending-tasks/)
-- [Errors Reference](/horsies/typescript/tasks/errors/)
+- [Defining Tasks](/perennial/typescript/tasks/defining-tasks/)
+- [Sending Tasks](/perennial/typescript/tasks/sending-tasks/)
+- [Errors Reference](/perennial/typescript/tasks/errors/)

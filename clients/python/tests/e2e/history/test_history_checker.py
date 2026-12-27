@@ -70,7 +70,7 @@ def _clean_records() -> list[Record]:
         Effect(scenario, Source.LEDGER_FENCES, 0, EffectFence('op-1', 2)),
         Attempt(
             scenario, Source.ENGINE_ATTEMPTS, 1,
-            AttemptFact(TASK, 1, 'w1', 'ended', 'ended_by_horsies', 'ATTEMPT_LOST_WITH_WORKER', 'RECOVERY'),
+            AttemptFact(TASK, 1, 'w1', 'ended', 'ended_by_engine', 'ATTEMPT_LOST_WITH_WORKER', 'RECOVERY'),
         ),
         Attempt(scenario, Source.ENGINE_ATTEMPTS, 2, AttemptFact(TASK, 2, 'w2', 'ended', 'completed', None, None)),
         Call(scenario, Source.ENGINE_WORKFLOW_RUN, 0, RunForm(RUN, 'graph')),
@@ -330,7 +330,7 @@ def _typescript_capture() -> RawRecord:
         'task_runs': {
             TASK: {
                 'attempts': [
-                    {'kind': 'ENDED', 'number': 1, 'worker': 'w1', 'end': {'kind': 'ATTEMPT_ENDED_BY_HORSIES', 'code': 'ATTEMPT_LOST_WITH_WORKER', 'endedBy': 'RECOVERY'}},
+                    {'kind': 'ENDED', 'number': 1, 'worker': 'w1', 'end': {'kind': 'ATTEMPT_ENDED_BY_ENGINE', 'code': 'ATTEMPT_LOST_WITH_WORKER', 'endedBy': 'RECOVERY'}},
                     {'kind': 'ENDED', 'number': 2, 'worker': 'w2', 'end': {'kind': 'ATTEMPT_COMPLETED'}},
                 ],
                 'wait': {'ended': True, 'end': 'COMPLETED', 'outcome_class': 'Completed', 'reason_code': None},
@@ -391,7 +391,7 @@ def _rust_capture() -> RawRecord:
         'task_runs': {
             TASK: {
                 'attempts': [
-                    {'number': 1, 'worker': 'w1', 'state': 'ended', 'end_kind': 'ended_by_horsies', 'end_code': 'ATTEMPT_LOST_WITH_WORKER', 'ended_by': 'RECOVERY'},
+                    {'number': 1, 'worker': 'w1', 'state': 'ended', 'end_kind': 'ended_by_engine', 'end_code': 'ATTEMPT_LOST_WITH_WORKER', 'ended_by': 'RECOVERY'},
                     {'number': 2, 'worker': 'w2', 'state': 'ended', 'end_kind': 'completed', 'end_code': None, 'ended_by': None},
                 ],
                 'wait': {'ended': True, 'end': 'COMPLETED', 'outcome_class': 'Completed', 'reason_code': None},

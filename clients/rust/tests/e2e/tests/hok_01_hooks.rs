@@ -4,25 +4,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     BuiltInCode, Client, CommandOutcome, EndHookNotStartedCause, EndHooksReadAnswer, FeedEvent,
     Origin, Reason, ReasonCode, RunDeadline, RunEndKind, RunId, RunningSteps, SignalOutcome,
     StepKind, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent, sets::TaskRunEndReason,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::invariants::{self, BodyKey, StepAddress, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::mix_helpers::{wait_open_step, wait_step_run_id};
-use horsies_e2e::mod_helpers::{end_code, ended_attempt};
-use horsies_e2e::obs_ver_helpers::{feed_since, watch_feed};
-use horsies_e2e::programs::notifications::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::invariants::{self, BodyKey, StepAddress, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::mix_helpers::{wait_open_step, wait_step_run_id};
+use perennial_e2e::mod_helpers::{end_code, ended_attempt};
+use perennial_e2e::obs_ver_helpers::{feed_since, watch_feed};
+use perennial_e2e::programs::notifications::{
     self as program, Audited, Dispatched, HOOK_GATE, HookDone, OrderIn, RELEASE, Receipt, Release,
     ShipIn, hook_key,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::sch_helpers::database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::sch_helpers::database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const EXPECTED_HOOK_RUNS: usize = 9;
@@ -66,17 +66,17 @@ async fn step_hook_runs<W: WorkflowRef>(
     .await
 }
 
-fn task_hook_id(run: &RunId, subject: &str) -> horsies::TaskRunId {
+fn task_hook_id(run: &RunId, subject: &str) -> perennial::TaskRunId {
     invariants::task_id(run.clone(), subject)
 }
 
-fn workflow_hook_id(run: &RunId, subject: &str) -> horsies::WorkflowRunId {
+fn workflow_hook_id(run: &RunId, subject: &str) -> perennial::WorkflowRunId {
     invariants::workflow_id(run.clone(), subject)
 }
 
 async fn check_hook_done<R>(app: &Client, run: &R, hook: &str)
 where
-    R: horsies::RunRef<Output = HookDone>,
+    R: perennial::RunRef<Output = HookDone>,
 {
     match app.wait(run, STEP_BOUND).await {
         Ok(WaitAnswer::Completed(value)) => assert_eq!(value.hook, hook),
@@ -112,7 +112,7 @@ async fn scenario(mode: Mode) {
     })
     .await;
     let g1 = match started_g1 {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("g1 start: {other:?}"),
     };
     let started_g2 = app
@@ -125,7 +125,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let g2 = match started_g2 {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("g2 start: {other:?}"),
     };
     let end_g1 = app.wait(&g1, STEP_BOUND).await;
@@ -148,7 +148,7 @@ async fn scenario(mode: Mode) {
             assert!(
                 matches!(
                     failure.reason,
-                    horsies::sets::GraphRunEndReason::EndJoinNotMet(_)
+                    perennial::sets::GraphRunEndReason::EndJoinNotMet(_)
                 ),
                 "g2 end: {:?}",
                 failure.reason
@@ -194,7 +194,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let o1 = match started_o1 {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("o1 start: {other:?}"),
     };
     wait_open_step(
@@ -279,7 +279,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let o2 = match started_o2 {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("o2 start: {other:?}"),
     };
     wait_open_step(
@@ -320,7 +320,7 @@ async fn scenario(mode: Mode) {
             assert!(
                 matches!(
                     failure.reason,
-                    horsies::sets::DurableRunEndReason::Cancelled(_)
+                    perennial::sets::DurableRunEndReason::Cancelled(_)
                 ),
                 "o2 end: {:?}",
                 failure.reason
@@ -611,14 +611,14 @@ async fn scenario(mode: Mode) {
         )
         .await
     {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("o3 start: {other:?}"),
     };
     match app.wait(&o3, STEP_BOUND).await {
         Err(WaitError::NotCompleted(failure)) => assert!(
             matches!(
                 failure.reason,
-                horsies::sets::DurableRunEndReason::DeadlinePassed(_)
+                perennial::sets::DurableRunEndReason::DeadlinePassed(_)
             ),
             "o3 end: {:?}",
             failure.reason
@@ -670,11 +670,11 @@ async fn scenario(mode: Mode) {
         label_fails: false,
     };
     let g3 = match app.start(program::late_graph_call(mode, ship())).await {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("g3 start: {other:?}"),
     };
     let g4 = match app.start(program::boom_graph_call(mode, ship())).await {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("g4 start: {other:?}"),
     };
     let boom_hooks;

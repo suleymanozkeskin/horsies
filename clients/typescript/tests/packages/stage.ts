@@ -1,4 +1,4 @@
-// The package folders that `npm pack` packs: `horsies` (built with the TypeScript 7 compiler) and one platform
+// The package folders that `npm pack` packs: `perennial-engine` (built with the TypeScript 7 compiler) and one platform
 // package per row of the platform list (written by `napi create-npm-dirs`, with the row's built addon file).
 
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -12,7 +12,7 @@ import { commandFailedText, runCommand } from "./command.ts";
 import { binaryFileOf, SKILL_FOLDER } from "./content.ts";
 import type { SkillFolder } from "./content.ts";
 import { lintManifestOf, packedManifestOf, withoutPrivate } from "./manifest.ts";
-import type { HorsiesManifest, JsonObject } from "./manifest.ts";
+import type { PerennialManifest, JsonObject } from "./manifest.ts";
 import type { ReleasePlatform } from "./platforms.ts";
 
 /** The license of the repository: each package holds a copy. */
@@ -30,7 +30,7 @@ const LINT_DIR = `${WORKSPACE_DIR}eslint-plugin/`;
 /** The files that the lint package holds besides `dist/`, when they exist. */
 const LINT_OPTIONAL_FILES: readonly string[] = ["README.md"];
 
-/** The package files of `horsies/` that the package holds when they exist (the release adds them). */
+/** The package files of `perennial/` that the package holds when they exist (the release adds them). */
 const OPTIONAL_PACKAGE_FILES: readonly string[] = ["README.md", "CHANGELOG.md"];
 
 /** A step of the staging that did not complete, and why. */
@@ -69,12 +69,12 @@ function writeJson(file: string, value: JsonObject): void {
 }
 
 /**
- * Stage `horsies` in `stageDir/horsies`: `dist/` from `tsconfig.build.json`, the packed manifest, the license, the
+ * Stage `perennial-engine` in `stageDir/perennial`: `dist/` from `tsconfig.build.json`, the packed manifest, the license, the
  * README and changelog when they exist, and the skill folder when it exists (the check of the tarball fails when it does not). Effects: writes the folder; runs the
  * compiler. Gives the folder.
  */
-export function stageHorsies(stageDir: string, manifest: HorsiesManifest, rows: readonly ReleasePlatform[]): Result<string, StageFailed> {
-  const folder = join(stageDir, "horsies");
+export function stagePerennial(stageDir: string, manifest: PerennialManifest, rows: readonly ReleasePlatform[]): Result<string, StageFailed> {
+  const folder = join(stageDir, "perennial");
 
   mkdirSync(folder, { recursive: true });
 
@@ -82,7 +82,7 @@ export function stageHorsies(stageDir: string, manifest: HorsiesManifest, rows: 
   const build = runCommand(CURRENT_COMPILER, args, WORKSPACE_DIR);
 
   if (!build.ok || build.value.code !== 0) {
-    return { ok: false, error: { kind: "BuildFailed", packageName: "horsies", text: commandFailedText("tsc --project horsies/tsconfig.build.json", build) } };
+    return { ok: false, error: { kind: "BuildFailed", packageName: "perennial-engine", text: commandFailedText("tsc --project perennial/tsconfig.build.json", build) } };
   }
 
   writeJson(join(folder, "package.json"), packedManifestOf(manifest, rows));
@@ -101,19 +101,19 @@ export function stageHorsies(stageDir: string, manifest: HorsiesManifest, rows: 
 
 /**
  * The manifest that `napi create-npm-dirs` reads: the napi config of the bridge, with the version and the package
- * fields of `horsies` (the platform packages copy license, homepage, repository, bugs, engines and publishConfig).
+ * fields of `perennial-engine` (the platform packages copy license, homepage, repository, bugs, engines and publishConfig).
  * Effects: reads `bridge/package.json`.
  */
-function napiManifest(manifest: HorsiesManifest): JsonObject {
+function napiManifest(manifest: PerennialManifest): JsonObject {
   // SAFETY: JSON.parse gives a parsed JSON document.
   const bridge = JSON.parse(readFileSync(`${BRIDGE_DIR}package.json`, "utf8")) as ParsedJson;
   const napi = isPlainObject(bridge) ? bridge["napi"] : undefined;
   const repository = manifest.document["repository"];
 
   return {
-    name: "horsies-native",
+    name: "perennial-native",
     version: manifest.version,
-    description: "The native addon of the horsies TypeScript client for one platform",
+    description: "The native addon of the perennial-engine TypeScript client for one platform",
     // SAFETY: a member of a parsed JSON object is parsed JSON.
     napi: (napi ?? null) as ParsedJson,
     ...Object.fromEntries(
@@ -134,7 +134,7 @@ function napiManifest(manifest: HorsiesManifest): JsonObject {
  */
 export function stagePlatforms(
   stageDir: string,
-  manifest: HorsiesManifest,
+  manifest: PerennialManifest,
   rows: readonly ReleasePlatform[],
   addonsDir: string,
 ): Result<readonly (readonly [ReleasePlatform, string])[], StageFailed> {
@@ -206,7 +206,7 @@ export function stageLint(stageDir: string, lintDir: string = LINT_DIR): Result<
   if (!build.ok || build.value.code !== 0) {
     const text = commandFailedText("tsc --project eslint-plugin/tsconfig.build.json", build);
 
-    return { ok: false, error: { kind: "BuildFailed", packageName: "@horsies/eslint-plugin", text } };
+    return { ok: false, error: { kind: "BuildFailed", packageName: "eslint-plugin-perennial", text } };
   }
 
   writeJson(join(folder, "package.json"), withoutPrivate(manifest));

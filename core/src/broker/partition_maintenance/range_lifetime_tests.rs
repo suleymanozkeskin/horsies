@@ -85,7 +85,7 @@ async fn coverage_pass(fx: &TaskSendFixture) -> CoveragePassReport {
 async fn set_the_clock_back(fx: &TaskSendFixture, by: Duration) {
     let micros = i64::try_from(by.as_micros()).expect("a short time");
     let _now: DateTime<Utc> = sql::query_scalar(
-        "SELECT horsies.horsies_test_clock_advance(-($1::bigint) * interval '1 microsecond')",
+        "SELECT perennial.perennial_test_clock_advance(-($1::bigint) * interval '1 microsecond')",
     )
     .bind(micros)
     .fetch_one(&fx.pool)
@@ -97,7 +97,7 @@ async fn set_the_clock_back(fx: &TaskSendFixture, by: Duration) {
 /// of three days.
 async fn register_period_class(fx: &TaskSendFixture, class: i16, family: i16) {
     sql::query(
-        "INSERT INTO horsies.horsies_retention_classes \
+        "INSERT INTO perennial.perennial_retention_classes \
              (retention_class_id, family, kind, period_days, leaf_days) \
          VALUES ($1, $2, 1, 3, 1)",
     )
@@ -112,10 +112,10 @@ async fn register_period_class(fx: &TaskSendFixture, class: i16, family: i16) {
 /// its state.
 async fn current_range(fx: &TaskSendFixture, class: i16) -> (i32, i16) {
     let row = sql::query(
-        "SELECT range_id, state FROM horsies.horsies_partition_ranges \
+        "SELECT range_id, state FROM perennial.perennial_partition_ranges \
          WHERE retention_class_id = $1 \
-           AND horsies.horsies_uuid_time(lower_id) <= horsies.horsies_now() \
-           AND horsies.horsies_uuid_time(upper_id) > horsies.horsies_now()",
+           AND perennial.perennial_uuid_time(lower_id) <= perennial.perennial_now() \
+           AND perennial.perennial_uuid_time(upper_id) > perennial.perennial_now()",
     )
     .bind(class)
     .fetch_one(&fx.pool)
@@ -125,7 +125,7 @@ async fn current_range(fx: &TaskSendFixture, class: i16) -> (i32, i16) {
 }
 
 async fn state_of(fx: &TaskSendFixture, range_id: i32) -> i16 {
-    sql::query_scalar("SELECT state FROM horsies.horsies_partition_ranges WHERE range_id = $1")
+    sql::query_scalar("SELECT state FROM perennial.perennial_partition_ranges WHERE range_id = $1")
         .bind(range_id)
         .fetch_one(&fx.pool)
         .await
@@ -188,7 +188,7 @@ async fn a_range_that_a_clock_jump_closed_is_open_again_after_the_next_coverage_
     let (purged_range, state) = current_range(&fx, purged_class).await;
     assert_eq!(state, 2, "the jump closed the current range");
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges SET purged_at = horsies.horsies_now() \
+        "UPDATE perennial.perennial_partition_ranges SET purged_at = perennial.perennial_now() \
          WHERE range_id = $1",
     )
     .bind(purged_range)
@@ -285,8 +285,8 @@ async fn future_id_ranges(fx: &TaskSendFixture) -> HealthCheck {
 async fn a_class_kept_for_ever_is_not_open_before_its_partitions_exist() {
     let fx = TaskSendFixture::new().await;
     let class = fx.forever_class;
-    for table in ["horsies_task_runs", "horsies_task_run_ends"] {
-        sql::query(&format!("DROP TABLE horsies.{table}_c{class}"))
+    for table in ["perennial_task_runs", "perennial_task_run_ends"] {
+        sql::query(&format!("DROP TABLE perennial.{table}_c{class}"))
             .execute(&fx.pool)
             .await
             .expect("drop a partition of the class");
@@ -361,7 +361,7 @@ const A_BACKEND_WAITS: &str = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
 /// The indexes of `table`.
 async fn index_count(fx: &TaskSendFixture, table: &str) -> i64 {
     sql::query_scalar(
-        "SELECT count(*) FROM pg_index WHERE indrelid = to_regclass('horsies.' || $1)",
+        "SELECT count(*) FROM pg_index WHERE indrelid = to_regclass('perennial.' || $1)",
     )
     .bind(table)
     .fetch_one(&fx.pool)
@@ -381,7 +381,7 @@ async fn the_partitions_of_a_new_class_make_no_send_of_another_class_wait() {
     let writer = crate::test_support::connect(fx.pool.url()).await;
     // The lock that an insert of a task run holds until the end of its transaction.
     writer
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_task_runs IN ROW EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE perennial.perennial_task_runs IN ROW EXCLUSIVE MODE")
         .await
         .expect("open a transaction that wrote a task run");
     let observer = crate::test_support::connect(fx.pool.url()).await;
@@ -410,10 +410,10 @@ async fn the_partitions_of_a_new_class_make_no_send_of_another_class_wait() {
         "a send of another class does not wait behind the new partitions: {sent:?}"
     );
     assert!(report.failures.is_empty(), "{:?}", report.failures);
-    let own_partition = format!("horsies_task_runs_c{NEW_CLASS}");
+    let own_partition = format!("perennial_task_runs_c{NEW_CLASS}");
     assert_eq!(
         index_count(&fx, &own_partition).await,
-        index_count(&fx, "horsies_task_runs").await,
+        index_count(&fx, "perennial_task_runs").await,
         "the attached partition has the indexes of its table"
     );
     let sent = send_now(&fx, NEW_CLASS).await;
@@ -424,8 +424,8 @@ async fn the_partitions_of_a_new_class_make_no_send_of_another_class_wait() {
 async fn next_short_day_in_new_york(fx: &TaskSendFixture) -> DateTime<Utc> {
     sql::query_scalar(
         "SELECT day::timestamp AT TIME ZONE 'America/New_York' \
-         FROM generate_series((horsies.horsies_now() + interval '30 days')::date, \
-                              (horsies.horsies_now() + interval '430 days')::date, \
+         FROM generate_series((perennial.perennial_now() + interval '30 days')::date, \
+                              (perennial.perennial_now() + interval '430 days')::date, \
                               interval '1 day') AS day \
          WHERE ((day + interval '1 day')::timestamp AT TIME ZONE 'America/New_York') \
                - (day::timestamp AT TIME ZONE 'America/New_York') = interval '23 hours' \
@@ -445,7 +445,7 @@ async fn a_range_keeps_its_whole_period_in_a_session_whose_clock_changes_inside_
     let (range_id, _open) = current_range(&fx, class).await;
     let closed_at = next_short_day_in_new_york(&fx).await - chrono::Duration::days(5);
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = $2 \
+        "UPDATE perennial.perennial_partition_ranges SET state = 2, closed_at = $2 \
          WHERE range_id = $1",
     )
     .bind(range_id)
@@ -496,7 +496,7 @@ async fn a_short_default_statement_timeout_does_not_cancel_a_detach() {
     fx.advance_clock(15 * DAY).await;
     let reader = crate::test_support::connect(fx.pool.url()).await;
     reader
-        .batch_execute("BEGIN; SELECT count(*) FROM horsies.horsies_task_runs")
+        .batch_execute("BEGIN; SELECT count(*) FROM perennial.perennial_task_runs")
         .await
         .expect("open a reader of the table");
     let observer = crate::test_support::connect(fx.pool.url()).await;

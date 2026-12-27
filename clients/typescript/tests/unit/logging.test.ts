@@ -4,31 +4,31 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { NativeLogRecord } from "../../horsies/src/engine/bridge.ts";
-import { guardedSink, levelsArgument, publicRecord } from "../../horsies/src/engine/logging.ts";
-import type { LogRecord } from "../../horsies/src/index.ts";
+import type { NativeLogRecord } from "../../perennial/src/engine/bridge.ts";
+import { guardedSink, levelsArgument, publicRecord } from "../../perennial/src/engine/logging.ts";
+import type { LogRecord } from "../../perennial/src/index.ts";
 
 const RECORD: NativeLogRecord = {
-  logger: "horsies.worker",
+  logger: "perennial.worker",
   level: "INFO",
   message: "the worker started",
   fields: [{ name: "seats", value: { kind: "integer", value: 4n } }],
   epochMicros: 1_000_000n,
-  thread: "horsies-worker",
+  thread: "perennial-worker",
   source: { kind: "unknown" },
 };
 
 test("a threshold of a dotted parent applies to the loggers below it, and the longest key wins", () => {
   const { defaultLevel, loggers } = levelsArgument({
     default: "ERROR",
-    loggers: { "horsies.workflow": "DEBUG", "horsies.workflow.handle": "CRITICAL" },
+    loggers: { "perennial.workflow": "DEBUG", "perennial.workflow.handle": "CRITICAL" },
   });
 
   assert.equal(defaultLevel, "ERROR");
   assert.deepEqual(loggers, [
-    { logger: "horsies.workflow.engine", level: "DEBUG" },
-    { logger: "horsies.workflow.handle", level: "CRITICAL" },
-    { logger: "horsies.workflow.recovery", level: "DEBUG" },
+    { logger: "perennial.workflow.engine", level: "DEBUG" },
+    { logger: "perennial.workflow.handle", level: "CRITICAL" },
+    { logger: "perennial.workflow.recovery", level: "DEBUG" },
   ]);
 });
 
@@ -64,7 +64,7 @@ test("a batch that the sink throws on is not taken, and one line names the cause
   );
 
   assert.equal(guarded([RECORD]), false);
-  assert.deepEqual(lines, ["horsies: the log sink threw: Error: sink down\n"]);
+  assert.deepEqual(lines, ["perennial: the log sink threw: Error: sink down\n"]);
 });
 
 test("a sink that gives a rejecting Promise is reported with the count, and the wrapper takes the batch", async () => {

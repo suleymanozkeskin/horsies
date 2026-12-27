@@ -1,5 +1,5 @@
 //! The config digest of a schedule: the SHA-256 of its pattern and timezone
-//! in the digest text, which `horsies_schedule_state.config_hash` stores.
+//! in the digest text, which `perennial_schedule_state.config_hash` stores.
 //!
 //! The start write compares the stored digest with this one; a different
 //! digest moves `next_run_at` to the next slot after the database time. So

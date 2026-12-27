@@ -1,4 +1,4 @@
-//! Stand-in for `chrono` (no crates.io on this machine): `DateTime<Utc>` (the instants of horsies), `NaiveDate`
+//! Stand-in for `chrono` (no crates.io on this machine): `DateTime<Utc>` (the instants of Perennial), `NaiveDate`
 //! and `Datelike`, for the programs that use them. Only `cargo check` runs.
 
 use std::marker::PhantomData;

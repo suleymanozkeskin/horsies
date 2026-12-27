@@ -19,7 +19,7 @@ from datetime import timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
-import horsies
+import perennial
 from tests.e2e.scenarios.helpers_g import worker_app_with_scheduler
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, mixed_worker, worker_app
 
@@ -37,28 +37,28 @@ class Tick:
     label: str
 
 
-@horsies.task('sch03_tick', execution=horsies.Execution.SHARED, timeout=BODY_TIMEOUT)
-async def tick(attempt: horsies.AsyncAttempt, value: Tick) -> horsies.TaskResult[str]:
+@perennial.task('sch03_tick', execution=perennial.Execution.SHARED, timeout=BODY_TIMEOUT)
+async def tick(attempt: perennial.AsyncAttempt, value: Tick) -> perennial.TaskResult[str]:
     _ = attempt
-    return horsies.Ok(value.label)
+    return perennial.Ok(value.label)
 
 
-def _schedule(name: str) -> horsies.Schedule:
-    return horsies.Schedule(
-        name, tick, Tick(label=name), pattern=horsies.SchedulePattern.interval(EVERY), timezone=ZoneInfo('UTC'), catch_up=1
+def _schedule(name: str) -> perennial.Schedule:
+    return perennial.Schedule(
+        name, tick, Tick(label=name), pattern=perennial.SchedulePattern.interval(EVERY), timezone=ZoneInfo('UTC'), catch_up=1
     )
 
 
-def _of_set(name: str, *schedules: str) -> horsies.Definitions:
+def _of_set(name: str, *schedules: str) -> perennial.Definitions:
     listed = tuple(_schedule(schedule) for schedule in schedules)
-    return horsies.Definitions(tasks=(tick,), schedules=horsies.ScheduleSet(name, listed))
+    return perennial.Definitions(tasks=(tick,), schedules=perennial.ScheduleSet(name, listed))
 
 
-def no_set() -> horsies.Definitions:
-    return horsies.Definitions(tasks=(tick,))
+def no_set() -> perennial.Definitions:
+    return perennial.Definitions(tasks=(tick,))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     worker = mixed_worker('sch03-worker', isolated=1, shared_seats=2)
     match name:
         case 'app_billing_no_scheduler':

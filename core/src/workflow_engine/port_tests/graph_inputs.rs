@@ -69,7 +69,7 @@ async fn a_child_node_takes_its_input_from_an_upstream_node_value() {
         .db
         .client()
         .query(
-            "SELECT id, state, quarantine_reason FROM horsies.horsies_workflow_runs ORDER BY depth",
+            "SELECT id, state, quarantine_reason FROM perennial.perennial_workflow_runs ORDER BY depth",
             &[],
         )
         .await
@@ -167,7 +167,7 @@ async fn a_step_task_run_of_a_graph_carries_no_caller_key() {
     let keys: Vec<(bool, bool)> =
         h.db.client()
             .query(
-                "SELECT key_digest IS NULL, key_text IS NULL FROM horsies.horsies_task_runs \
+                "SELECT key_digest IS NULL, key_text IS NULL FROM perennial.perennial_task_runs \
              WHERE workflow_run_id = $1",
                 &[&run],
             )
@@ -184,9 +184,9 @@ async fn a_step_task_run_of_a_graph_carries_no_caller_key() {
 async fn child_versions_of(h: &GraphTestHarness, run: uuid::Uuid) -> Vec<i16> {
     h.db.client()
         .query(
-            "SELECT v.version FROM horsies.horsies_workflow_run_steps s \
-             JOIN horsies.horsies_workflow_runs r ON r.id = s.child_workflow_run_id \
-             JOIN horsies.horsies_workflow_versions v \
+            "SELECT v.version FROM perennial.perennial_workflow_run_steps s \
+             JOIN perennial.perennial_workflow_runs r ON r.id = s.child_workflow_run_id \
+             JOIN perennial.perennial_workflow_versions v \
                ON v.workflow_version_id = r.workflow_version_id \
              WHERE s.workflow_run_id = $1 AND s.child_workflow_run_id IS NOT NULL \
              ORDER BY s.step_seq",
@@ -203,8 +203,8 @@ async fn child_versions_of(h: &GraphTestHarness, run: uuid::Uuid) -> Vec<i16> {
 async fn version_of_run(h: &GraphTestHarness, run: uuid::Uuid) -> i16 {
     h.db.client()
         .query_one(
-            "SELECT v.version FROM horsies.horsies_workflow_runs r \
-             JOIN horsies.horsies_workflow_versions v \
+            "SELECT v.version FROM perennial.perennial_workflow_runs r \
+             JOIN perennial.perennial_workflow_versions v \
                ON v.workflow_version_id = r.workflow_version_id WHERE r.id = $1",
             &[&run],
         )
@@ -469,7 +469,10 @@ async fn two_concurrent_starts_with_no_id_and_no_key_make_two_runs() {
 async fn count_of_runs(h: &GraphTestHarness) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
-        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_workflow_runs",
+            &[],
+        )
         .await
         .expect("count the runs")
         .get(0)

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, Cap, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, IsolatedProcesses,
     MatchKeyRequired, NoError, Queue, Retry, RunStop, SharedAsyncProcesses, SharedProcessSpec,
@@ -33,10 +33,10 @@ pub const SHARED_SEATS: u32 = 4;
 pub const MIXED_ISOLATED: u32 = 3;
 pub const ISOLATED_ONLY_CHILDREN: u32 = 3;
 
-pub const STEP_LIMIT: horsies::RunLimit = horsies::RunLimit::new(
+pub const STEP_LIMIT: perennial::RunLimit = perennial::RunLimit::new(
     STEP_LIMIT_NAME,
     STEP_LIMIT_MAX_OPEN,
-    horsies::WhenFull::Wait,
+    perennial::WhenFull::Wait,
 );
 pub const STEP_QUEUE: Queue = Queue::new("flt10_churn_steps", 5).cap(Cap::AtMost(STEP_QUEUE_CAP));
 pub const FLEET_SIGNAL: Signal<FleetSignal, std::convert::Infallible, MatchKeyRequired> =
@@ -81,7 +81,7 @@ pub fn expected_steps_sum() -> u32 {
 
 pub struct FleetStep;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FleetStep {
     const NAME: &'static str = "flt10_step";
     type Input = StepIn;
@@ -109,7 +109,7 @@ impl Task for FleetStep {
 
 pub struct FleetChurn;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for FleetChurn {
     const NAME: &'static str = "flt10_churn";
     const VERSION: u16 = 1;
@@ -215,10 +215,10 @@ pub fn churn_call(value: ChurnIn) -> DurableFunctionCall<ChurnIn, ChurnOut, NoEr
 
 pub type ChurnRef = DurableRunRef<ChurnIn, ChurnOut, NoError>;
 
-pub fn churn_ref(id: horsies::WorkflowRunId) -> ChurnRef {
+pub fn churn_ref(id: perennial::WorkflowRunId) -> ChurnRef {
     FleetChurn::ref_of(id)
 }
 
-pub fn step_ref(id: horsies::TaskRunId) -> TaskRunRef<StepIn, StepDone, NoError> {
+pub fn step_ref(id: perennial::TaskRunId) -> TaskRunRef<StepIn, StepDone, NoError> {
     FleetStep::ref_of(id)
 }

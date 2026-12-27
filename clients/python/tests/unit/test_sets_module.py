@@ -1,15 +1,15 @@
-"""`horsies.sets` holds the exact sets of the calls, and the root of the package does not."""
+"""`perennial.sets` holds the exact sets of the calls, and the root of the package does not."""
 
 from __future__ import annotations
 
 import ast
 from typing import TypeAliasType, get_args, get_origin
 
-import horsies
-from horsies import sets
+import perennial
+from perennial import sets
 from tests.spec_paths import SPEC_ROOT
 
-_STUBS = SPEC_ROOT / 'python' / 'horsies'
+_STUBS = SPEC_ROOT / 'python' / 'perennial'
 
 
 def _names_that_the_stub_exports(stub: str) -> set[str]:
@@ -22,7 +22,7 @@ def test_the_module_exports_the_names_of_the_spec_and_no_other() -> None:
 
 
 def test_the_root_exports_no_name_of_the_module() -> None:
-    assert set(sets.__all__) & set(horsies.__all__) == set()
+    assert set(sets.__all__) & set(perennial.__all__) == set()
 
 
 def test_each_set_expands_at_run_time() -> None:
@@ -36,4 +36,4 @@ def test_each_set_expands_at_run_time() -> None:
 
 def test_a_set_names_the_outcomes_of_the_root() -> None:
     members = {get_origin(member) or member for member in get_args(sets.TxSendOutcome.__value__)}
-    assert members == {horsies.SentOnCommit, horsies.NotSent}
+    assert members == {perennial.SentOnCommit, perennial.NotSent}

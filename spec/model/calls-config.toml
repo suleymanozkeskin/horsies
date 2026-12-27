@@ -1,4 +1,4 @@
-# horsies API v10: configuration, serve, checks, text forms and the test runtime (capability rows CFG-*, CHK-*,
+# Perennial API v10: configuration, serve, checks, text forms and the test runtime (capability rows CFG-*, CHK-*,
 # DEF-38, FED-6). These calls can only work or fail: they give Ok(value) or Err(reason).
 
 [[call]]
@@ -51,7 +51,7 @@ family = "value"
 languages = ["rust"]
 inputs = [{ name = "client", type = "Client" }]
 returns = "std::process::ExitCode: runs worker, check [--live], --help, --version on client and closes the client before returning; in a child process of a worker it serves the child, and the child host ends the process"
-note = "Rust host entry: a Rust app compiles to its own binary and calls horsies::cli::run(client) from main; Python and TypeScript expose the same commands as package executables."
+note = "Rust host entry: a Rust app compiles to its own binary and calls perennial::cli::run(client) from main; Python and TypeScript expose the same commands as package executables."
 
 [[call]]
 id = "cli.create_and_run"

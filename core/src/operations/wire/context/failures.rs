@@ -36,7 +36,7 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Decimal, Text, UserJson};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{CallField, DefectCauseCode, HorsiesDefect};
+use crate::refusal::{CallField, DefectCauseCode, PerennialDefect};
 use crate::workflow_engine::durable::version_move::MoveDifference;
 use crate::workflow_engine::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, NewSegmentError,
@@ -434,7 +434,7 @@ context_union! {
         /// The call failed.
         Failed = "failed" { error: BodyErrorWire },
         /// A defect of the client library or of the core: the host raises
-        /// `HorsiesDefect` in the body.
+        /// `PerennialDefect` in the body.
         Defect = "defect" {
             subject: HostText,
             cause_code: DefectCauseWire,
@@ -445,7 +445,7 @@ context_union! {
 
 impl UnansweredReply {
     /// The record of the defect `defect`. Pure.
-    pub fn of_defect(defect: &HorsiesDefect) -> Self {
+    pub fn of_defect(defect: &PerennialDefect) -> Self {
         Self::Defect {
             subject: HostText::of(&defect.subject.text()),
             cause_code: DefectCauseWire(defect.cause.code()),

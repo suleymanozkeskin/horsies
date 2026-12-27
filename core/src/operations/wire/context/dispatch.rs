@@ -47,7 +47,7 @@ use crate::operations::wire::shape::WireShape;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, WirePath,
 };
 use crate::workflow_engine::durable::recorded_calls::RecordedSignalOrStart;
 use crate::workflow_engine::durable::{InvalidDurableCall, RecordBegun};
@@ -261,8 +261,8 @@ fn meta_path(text: &str) -> String {
 }
 
 /// The defect of a metadata that does not have the shape of its call.
-fn shape_defect(path_and_cause: &str) -> HorsiesDefect {
-    HorsiesDefect {
+fn shape_defect(path_and_cause: &str) -> PerennialDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::DurableContext),
         cause: DefectCause::CallShapeRefused {
             path: WirePath::new(path_and_cause),
@@ -274,7 +274,7 @@ fn shape_defect(path_and_cause: &str) -> HorsiesDefect {
 #[derive(Debug)]
 enum UnreadCall {
     /// A defect of the client library.
-    Defect(HorsiesDefect),
+    Defect(PerennialDefect),
     /// The refusal of an argument of `call`.
     Refused {
         call: ContextCallName,
@@ -299,7 +299,7 @@ fn unread_call_of(unread: CallUnread) -> UnreadCall {
                     detail: meta_path(&refused.detail),
                 },
             },
-            None => UnreadCall::Defect(HorsiesDefect {
+            None => UnreadCall::Defect(PerennialDefect {
                 subject: DefectSubject::Component(CoreComponent::DurableContext),
                 cause: DefectCause::ContractBroken {
                     what: ContractDefect::WireValueRefusedWithoutField,
@@ -318,7 +318,7 @@ fn reply_of_call_error(error: CallError) -> ContextReply {
         CallError::AnotherCallRuns => {
             ContextReply::Defect(crate::host::CallWhileAnotherRuns.defect())
         }
-        CallError::ClientClosed => ContextReply::Defect(HorsiesDefect {
+        CallError::ClientClosed => ContextReply::Defect(PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::DurableContext),
             cause: DefectCause::ClientClosedDuringCall,
         }),
@@ -375,7 +375,7 @@ fn json_bytes(value: &Value) -> Vec<u8> {
 /// Raises the defect of a reply that does not write as JSON. A JSON value of
 /// the core always writes; this is a broken invariant.
 fn raise_unwritable() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::DurableContext),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::WireAnswerNotWritable,

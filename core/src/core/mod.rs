@@ -27,7 +27,7 @@ pub use config::{
     RetentionConfig, RetentionConfigError, ScheduleConfig, SchedulePattern, SessionDatabase,
     TaskSchedule, Weekday, WeeklySchedule,
 };
-pub use error::{HorsiesError, HorsiesErrorCategory, HorsiesErrorCode, ValidationReport};
+pub use error::{EngineErrorCategory, EngineErrorCode, PerennialError, ValidationReport};
 pub use registry::TaskRegistry;
 pub use task::{
     check_cancel_grace_micros, check_max_attempts, error_code_label, AsyncTaskFn, BackoffStrategy,

@@ -197,22 +197,22 @@ async fn rows_of(fx: &DurableFixture, run: Uuid) -> String {
                             'has_run', s.task_run_id IS NOT NULL, \
                             'recorded_at_start', s.recorded_at = s.started_at, \
                             'ended_at_start', s.ended_at = s.started_at, \
-                            'own_span', s.span_id = horsies.horsies_step_span_id(s.workflow_run_id, s.step_seq), \
+                            'own_span', s.span_id = perennial.perennial_step_span_id(s.workflow_run_id, s.step_seq), \
                             'in_wake_up', s.wake_up_span_id IS NOT NULL) \
                         ORDER BY s.step_seq) \
-                    FROM horsies.horsies_workflow_run_steps s WHERE s.workflow_run_id = w.id), \
+                    FROM perennial.perennial_workflow_run_steps s WHERE s.workflow_run_id = w.id), \
                 'task_runs', (SELECT jsonb_agg( \
                         to_jsonb(t) - '{id,workflow_run_id,trace_id,trace_carrier,sent_at,due_at,deadline}'::text[] \
                         || jsonb_build_object( \
                             'input', CASE WHEN t.hook_index IS NULL THEN t.input::text \
                                           ELSE octet_length(t.input)::text END, \
                             'trace_of_run', t.trace_id = w.run_trace_id, \
-                            'carrier', t.trace_carrier = horsies.horsies_span_carrier( \
-                                w.run_trace_id, horsies.horsies_step_span_id(w.id, t.step_seq)), \
+                            'carrier', t.trace_carrier = perennial.perennial_span_carrier( \
+                                w.run_trace_id, perennial.perennial_step_span_id(w.id, t.step_seq)), \
                             'due_after', t.due_at - t.sent_at, \
                             'deadline_after', t.deadline - t.sent_at) \
                         ORDER BY t.step_seq) \
-                    FROM horsies.horsies_task_runs t WHERE t.workflow_run_id = w.id), \
+                    FROM perennial.perennial_task_runs t WHERE t.workflow_run_id = w.id), \
                 'entries', (SELECT jsonb_agg( \
                         to_jsonb(q) - '{task_run_id,workflow_run_id,due_at,deadline}'::text[] \
                         || jsonb_build_object( \
@@ -221,14 +221,14 @@ async fn rows_of(fx: &DurableFixture, run: Uuid) -> String {
                                 CASE WHEN t.origin = 4 THEN t.step_seq END, \
                             'deadline_as_run', q.deadline IS NOT DISTINCT FROM t.deadline) \
                         ORDER BY t.step_seq) \
-                    FROM horsies.horsies_attempt_queue q \
-                    JOIN horsies.horsies_task_runs t ON t.id = q.task_run_id \
+                    FROM perennial.perennial_attempt_queue q \
+                    JOIN perennial.perennial_task_runs t ON t.id = q.task_run_id \
                     WHERE t.workflow_run_id = w.id), \
                 'outcomes', (SELECT jsonb_agg( \
                         to_jsonb(o) - '{workflow_run_id,recorded_at}'::text[] ORDER BY o.step_seq) \
-                    FROM horsies.horsies_workflow_run_step_outcomes o WHERE o.workflow_run_id = w.id), \
+                    FROM perennial.perennial_workflow_run_step_outcomes o WHERE o.workflow_run_id = w.id), \
                 'counters', jsonb_build_array(w.open_steps, w.failed_steps, w.next_ended_rank))) \
-             FROM horsies.horsies_workflow_runs w WHERE w.id = $1",
+             FROM perennial.perennial_workflow_runs w WHERE w.id = $1",
             &[&run],
         )
         .await
@@ -242,8 +242,8 @@ async fn events_and_hook_runs(fx: &DurableFixture) -> (i64, i64) {
         .db
         .client()
         .query_one(
-            "SELECT (SELECT coalesce(sum(event_count), 0)::int8 FROM horsies.horsies_feed_pending), \
-                    (SELECT count(*) FROM horsies.horsies_task_runs WHERE hook_index IS NOT NULL)",
+            "SELECT (SELECT coalesce(sum(event_count), 0)::int8 FROM perennial.perennial_feed_pending), \
+                    (SELECT count(*) FROM perennial.perennial_task_runs WHERE hook_index IS NOT NULL)",
             &[],
         )
         .await

@@ -66,7 +66,7 @@ starting the long-lived units.
 
 Install the binary at `/opt/acme-rust/bin/acme`. Set `User=acme-rust` and
 `WorkingDirectory=/opt/acme-rust` to the deployment paths. The worker
-installs the horsies schema and runs the schedules, so there is no unit for
+installs the Perennial schema and runs the schedules, so there is no unit for
 them. `acme` has no command that serves the web UI.
 
 ### `acme-rust-worker.service`

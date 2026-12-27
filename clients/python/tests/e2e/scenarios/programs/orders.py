@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -101,11 +101,11 @@ class PaymentAck:
     recorded_at: datetime
 
 
-class InventoryBusy(horsies.Error, code='INVENTORY_BUSY'):
+class InventoryBusy(perennial.Error, code='INVENTORY_BUSY'):
     order_id: str
 
 
-class CarrierRejected(horsies.Error, code='CARRIER_REJECTED'):
+class CarrierRejected(perennial.Error, code='CARRIER_REJECTED'):
     order_id: str
 
 
@@ -113,55 +113,55 @@ PAYMENT_EXPIRED: Final = 'PAYMENT_EXPIRED'
 SHIPPING_FAILED: Final = 'SHIPPING_FAILED'
 
 
-class PaymentExpired(horsies.Error, code=PAYMENT_EXPIRED):
+class PaymentExpired(perennial.Error, code=PAYMENT_EXPIRED):
     order_id: str
 
 
-class ShippingFailed(horsies.Error, code=SHIPPING_FAILED):
+class ShippingFailed(perennial.Error, code=SHIPPING_FAILED):
     order_id: str
 
 
 type OrderError = PaymentExpired | ShippingFailed
 
 
-@horsies.signal('dur01_payment_confirmed', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('dur01_payment_confirmed', buffer_limit=4, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class PaymentConfirmed(horsies.Signal[PaymentAck]):
+class PaymentConfirmed(perennial.Signal[PaymentAck]):
     payment_id: str
 
 
 # --- The bodies: one sync core each.
 
 
-def _reserve(facts: ledger.AttemptFacts, value: ReserveIn) -> horsies.TaskResult[Reservation, InventoryBusy]:
+def _reserve(facts: ledger.AttemptFacts, value: ReserveIn) -> perennial.TaskResult[Reservation, InventoryBusy]:
     ledger.record_start('reserve', value.order_id, facts)
     if value.busy_once and facts.attempt == 1:
-        return horsies.Err(InventoryBusy(order_id=value.order_id))
+        return perennial.Err(InventoryBusy(order_id=value.order_id))
     ledger.apply_effect('reserve', value.order_id, facts)
-    return horsies.Ok(Reservation(order_id=value.order_id))
+    return perennial.Ok(Reservation(order_id=value.order_id))
 
 
-def _release(facts: ledger.AttemptFacts, value: OrderRef) -> horsies.TaskResult[Released]:
+def _release(facts: ledger.AttemptFacts, value: OrderRef) -> perennial.TaskResult[Released]:
     ledger.record_start('release', value.order_id, facts)
     ledger.apply_effect('release', value.order_id, facts)
-    return horsies.Ok(Released(order_id=value.order_id))
+    return perennial.Ok(Released(order_id=value.order_id))
 
 
-def _refund(facts: ledger.AttemptFacts, value: OrderRef) -> horsies.TaskResult[Refunded]:
+def _refund(facts: ledger.AttemptFacts, value: OrderRef) -> perennial.TaskResult[Refunded]:
     ledger.record_start('refund', value.order_id, facts)
     ledger.apply_effect('refund', value.order_id, facts)
-    return horsies.Ok(Refunded(order_id=value.order_id))
+    return perennial.Ok(Refunded(order_id=value.order_id))
 
 
-def _ship(facts: ledger.AttemptFacts, value: ShipIn) -> horsies.TaskResult[Shipment, CarrierRejected]:
+def _ship(facts: ledger.AttemptFacts, value: ShipIn) -> perennial.TaskResult[Shipment, CarrierRejected]:
     ledger.record_start('ship', value.order_id, facts)
     closed = ledger.wait_gate(ship_gate(value.order_id))
     if closed is not None:
         raise RuntimeError(f'ship {value.order_id}: the gate {closed.gate} was never opened')
     if value.carrier_rejects:
-        return horsies.Err(CarrierRejected(order_id=value.order_id))
+        return perennial.Err(CarrierRejected(order_id=value.order_id))
     ledger.apply_effect('ship', value.order_id, facts)
-    return horsies.Ok(Shipment(order_id=value.order_id))
+    return perennial.Ok(Shipment(order_id=value.order_id))
 
 
 @dataclass(frozen=True)
@@ -169,57 +169,57 @@ class Program:
     """The definitions of one mode and the handles that the scenario test reads."""
 
     mode: Mode
-    definitions: horsies.Definitions
-    process_order: horsies.DurableFunction[OrderInput, Shipment, OrderError]
-    reserve_stock: horsies.Task[ReserveIn, Reservation, InventoryBusy]
-    release_stock: horsies.Task[OrderRef, Released, Any]
-    refund_payment: horsies.Task[OrderRef, Refunded, Any]
-    ship_order: horsies.Task[ShipIn, Shipment, CarrierRejected]
-    open_step: horsies.Task[OrderRef, Released, Any]
-    err_after_start: horsies.DurableFunction[OrderRef, Shipment, ShippingFailed]
+    definitions: perennial.Definitions
+    process_order: perennial.DurableFunction[OrderInput, Shipment, OrderError]
+    reserve_stock: perennial.Task[ReserveIn, Reservation, InventoryBusy]
+    release_stock: perennial.Task[OrderRef, Released, Any]
+    refund_payment: perennial.Task[OrderRef, Refunded, Any]
+    ship_order: perennial.Task[ShipIn, Shipment, CarrierRejected]
+    open_step: perennial.Task[OrderRef, Released, Any]
+    err_after_start: perennial.DurableFunction[OrderRef, Shipment, ShippingFailed]
 
 
 def _tasks(mode: Mode) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     execution = mode.execution
-    reserve_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(InventoryBusy,))
+    reserve_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(InventoryBusy,))
     if mode.blocking:
 
-        @horsies.task('dur01_reserve_stock', execution=execution, timeout=BODY_TIMEOUT, retry=reserve_retry)
-        def reserve_stock(attempt: horsies.Attempt, value: ReserveIn) -> horsies.TaskResult[Reservation, InventoryBusy]:
+        @perennial.task('dur01_reserve_stock', execution=execution, timeout=BODY_TIMEOUT, retry=reserve_retry)
+        def reserve_stock(attempt: perennial.Attempt, value: ReserveIn) -> perennial.TaskResult[Reservation, InventoryBusy]:
             return _reserve(facts_of(attempt), value)
 
-        @horsies.task('dur01_release_stock', execution=execution, timeout=BODY_TIMEOUT)
-        def release_stock(attempt: horsies.Attempt, value: OrderRef) -> horsies.TaskResult[Released]:
+        @perennial.task('dur01_release_stock', execution=execution, timeout=BODY_TIMEOUT)
+        def release_stock(attempt: perennial.Attempt, value: OrderRef) -> perennial.TaskResult[Released]:
             return _release(facts_of(attempt), value)
 
-        @horsies.task('dur01_refund_payment', execution=execution, timeout=BODY_TIMEOUT)
-        def refund_payment(attempt: horsies.Attempt, value: OrderRef) -> horsies.TaskResult[Refunded]:
+        @perennial.task('dur01_refund_payment', execution=execution, timeout=BODY_TIMEOUT)
+        def refund_payment(attempt: perennial.Attempt, value: OrderRef) -> perennial.TaskResult[Refunded]:
             return _refund(facts_of(attempt), value)
 
-        @horsies.task('dur01_ship_order', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        def ship_order(attempt: horsies.Attempt, value: ShipIn) -> horsies.TaskResult[Shipment, CarrierRejected]:
+        @perennial.task('dur01_ship_order', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        def ship_order(attempt: perennial.Attempt, value: ShipIn) -> perennial.TaskResult[Shipment, CarrierRejected]:
             return _ship(facts_of(attempt), value)
 
     else:
 
-        @horsies.task('dur01_reserve_stock', execution=execution, timeout=BODY_TIMEOUT, retry=reserve_retry)
+        @perennial.task('dur01_reserve_stock', execution=execution, timeout=BODY_TIMEOUT, retry=reserve_retry)
         async def reserve_stock(
-            attempt: horsies.AsyncAttempt, value: ReserveIn
-        ) -> horsies.TaskResult[Reservation, InventoryBusy]:
+            attempt: perennial.AsyncAttempt, value: ReserveIn
+        ) -> perennial.TaskResult[Reservation, InventoryBusy]:
             return await asyncio.to_thread(_reserve, facts_of(attempt), value)
 
-        @horsies.task('dur01_release_stock', execution=execution, timeout=BODY_TIMEOUT)
-        async def release_stock(attempt: horsies.AsyncAttempt, value: OrderRef) -> horsies.TaskResult[Released]:
+        @perennial.task('dur01_release_stock', execution=execution, timeout=BODY_TIMEOUT)
+        async def release_stock(attempt: perennial.AsyncAttempt, value: OrderRef) -> perennial.TaskResult[Released]:
             return await asyncio.to_thread(_release, facts_of(attempt), value)
 
-        @horsies.task('dur01_refund_payment', execution=execution, timeout=BODY_TIMEOUT)
-        async def refund_payment(attempt: horsies.AsyncAttempt, value: OrderRef) -> horsies.TaskResult[Refunded]:
+        @perennial.task('dur01_refund_payment', execution=execution, timeout=BODY_TIMEOUT)
+        async def refund_payment(attempt: perennial.AsyncAttempt, value: OrderRef) -> perennial.TaskResult[Refunded]:
             return await asyncio.to_thread(_refund, facts_of(attempt), value)
 
-        @horsies.task('dur01_ship_order', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        @perennial.task('dur01_ship_order', execution=execution, timeout=GATED_BODY_TIMEOUT)
         async def ship_order(
-            attempt: horsies.AsyncAttempt, value: ShipIn
-        ) -> horsies.TaskResult[Shipment, CarrierRejected]:
+            attempt: perennial.AsyncAttempt, value: ShipIn
+        ) -> perennial.TaskResult[Shipment, CarrierRejected]:
             return await asyncio.to_thread(_ship, facts_of(attempt), value)
 
     return {
@@ -238,51 +238,51 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur01_process_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE,
             signals=(PaymentConfirmed,),
         )
-        def process_order(ctx: horsies.WorkflowContext, value: OrderInput) -> horsies.WorkflowResult[Shipment, OrderError]:
+        def process_order(ctx: perennial.WorkflowContext, value: OrderInput) -> perennial.WorkflowResult[Shipment, OrderError]:
             order = OrderRef(order_id=value.order_id)
             match ctx.run_step(reserve_stock, ReserveIn(order_id=value.order_id, busy_once=value.inventory_busy_once)):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
             match ctx.wait(PaymentConfirmed.arrival(match_key=value.order_id), until=value.payment_window):
-                case horsies.SignalReceived() as received:
+                case perennial.SignalReceived() as received:
                     ctx.reply(received, PaymentAck(recorded_at=ctx.now()))
-                case horsies.TimeReached():
+                case perennial.TimeReached():
                     match ctx.run_step(release_stock, order):
-                        case horsies.Completed():
-                            return horsies.Err(PaymentExpired(order_id=value.order_id))
-                        case horsies.NotCompleted() as failure:
+                        case perennial.Completed():
+                            return perennial.Err(PaymentExpired(order_id=value.order_id))
+                        case perennial.NotCompleted() as failure:
                             return failure
                         case other:
                             raise AssertionError(f'unexpected match value: {other!r}')
             ctx.sleep(COOL_OFF)
             match ctx.run_step(ship_order, ShipIn(order_id=value.order_id, carrier_rejects=value.carrier_rejects)):
-                case horsies.Completed(shipment):
-                    return horsies.Ok(shipment)
+                case perennial.Completed(shipment):
+                    return perennial.Ok(shipment)
                 case CarrierRejected():
-                    outcome: horsies.WorkflowResult[Shipment, OrderError] = horsies.Err(ShippingFailed(order_id=value.order_id))
-                case horsies.NotCompleted() as lost:
+                    outcome: perennial.WorkflowResult[Shipment, OrderError] = perennial.Err(ShippingFailed(order_id=value.order_id))
+                case perennial.NotCompleted() as lost:
                     outcome = lost
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
             match ctx.run_step(release_stock, order):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
             match ctx.run_step(refund_payment, order):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
@@ -290,53 +290,53 @@ def program(mode: Mode) -> Program:
 
     else:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur01_process_order', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE,
             signals=(PaymentConfirmed,),
         )
         async def process_order(
-            ctx: horsies.AsyncWorkflowContext, value: OrderInput
-        ) -> horsies.WorkflowResult[Shipment, OrderError]:
+            ctx: perennial.AsyncWorkflowContext, value: OrderInput
+        ) -> perennial.WorkflowResult[Shipment, OrderError]:
             order = OrderRef(order_id=value.order_id)
             match await ctx.run_step(reserve_stock, ReserveIn(order_id=value.order_id, busy_once=value.inventory_busy_once)):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
             match await ctx.wait(PaymentConfirmed.arrival(match_key=value.order_id), until=value.payment_window):
-                case horsies.SignalReceived() as received:
+                case perennial.SignalReceived() as received:
                     await ctx.reply(received, PaymentAck(recorded_at=await ctx.now()))
-                case horsies.TimeReached():
+                case perennial.TimeReached():
                     match await ctx.run_step(release_stock, order):
-                        case horsies.Completed():
-                            return horsies.Err(PaymentExpired(order_id=value.order_id))
-                        case horsies.NotCompleted() as failure:
+                        case perennial.Completed():
+                            return perennial.Err(PaymentExpired(order_id=value.order_id))
+                        case perennial.NotCompleted() as failure:
                             return failure
                         case other:
                             raise AssertionError(f'unexpected match value: {other!r}')
             await ctx.sleep(COOL_OFF)
             match await ctx.run_step(ship_order, ShipIn(order_id=value.order_id, carrier_rejects=value.carrier_rejects)):
-                case horsies.Completed(shipment):
-                    return horsies.Ok(shipment)
+                case perennial.Completed(shipment):
+                    return perennial.Ok(shipment)
                 case CarrierRejected():
-                    outcome: horsies.WorkflowResult[Shipment, OrderError] = horsies.Err(ShippingFailed(order_id=value.order_id))
-                case horsies.NotCompleted() as lost:
+                    outcome: perennial.WorkflowResult[Shipment, OrderError] = perennial.Err(ShippingFailed(order_id=value.order_id))
+                case perennial.NotCompleted() as lost:
                     outcome = lost
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
             match await ctx.run_step(release_stock, order):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
             match await ctx.run_step(refund_payment, order):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
                 case other:
                     raise AssertionError(f'unexpected match value: {other!r}')
@@ -344,27 +344,27 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.task('dur01_open_step', execution=mode.execution, timeout=GATED_BODY_TIMEOUT)
-        def open_step(attempt: horsies.Attempt, value: OrderRef) -> horsies.TaskResult[Released]:
+        @perennial.task('dur01_open_step', execution=mode.execution, timeout=GATED_BODY_TIMEOUT)
+        def open_step(attempt: perennial.Attempt, value: OrderRef) -> perennial.TaskResult[Released]:
             facts = facts_of(attempt)
             ledger.record_start('open_step', value.order_id, facts)
             closed = ledger.wait_gate_or_stop(
                 f'open_step:{value.order_id}',
-                lambda: isinstance(attempt.stop_request(), horsies.StopRequested),
+                lambda: isinstance(attempt.stop_request(), perennial.StopRequested),
             )
             match closed:
                 case ledger.GateStopped():
                     req = attempt.stop_request()
-                    cause = req.cause.value if isinstance(req, horsies.StopRequested) else 'NONE'
+                    cause = req.cause.value if isinstance(req, perennial.StopRequested) else 'NONE'
                     ledger.apply_effect('open_step_stop', f'{value.order_id}:{cause}', facts)
-                    return horsies.Ok(Released(order_id=value.order_id))
+                    return perennial.Ok(Released(order_id=value.order_id))
                 case ledger.GateTimedOut():
                     raise RuntimeError(f'open_step {value.order_id}: the gate {closed.gate} was never opened')
                 case None:
                     ledger.apply_effect('open_step', value.order_id, facts)
-                    return horsies.Ok(Released(order_id=value.order_id))
+                    return perennial.Ok(Released(order_id=value.order_id))
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur01_err_after_start',
             version=1,
             execution=mode.execution,
@@ -373,38 +373,38 @@ def program(mode: Mode) -> Program:
             other_targets=(open_step,),
         )
         def err_after_start(
-            ctx: horsies.WorkflowContext, value: OrderRef
-        ) -> horsies.WorkflowResult[Shipment, ShippingFailed]:
+            ctx: perennial.WorkflowContext, value: OrderRef
+        ) -> perennial.WorkflowResult[Shipment, ShippingFailed]:
             ctx.start_step(open_step, value)
             match ctx.wait(PaymentConfirmed.arrival(match_key=value.order_id), until=PAID_ORDER_WINDOW):
-                case horsies.SignalReceived():
-                    return horsies.Err(ShippingFailed(order_id=value.order_id))
-                case horsies.TimeReached():
+                case perennial.SignalReceived():
+                    return perennial.Err(ShippingFailed(order_id=value.order_id))
+                case perennial.TimeReached():
                     raise RuntimeError(f'err_after_start {value.order_id}: signal never arrived')
 
     else:
 
-        @horsies.task('dur01_open_step', execution=mode.execution, timeout=GATED_BODY_TIMEOUT)
-        async def open_step(attempt: horsies.AsyncAttempt, value: OrderRef) -> horsies.TaskResult[Released]:
+        @perennial.task('dur01_open_step', execution=mode.execution, timeout=GATED_BODY_TIMEOUT)
+        async def open_step(attempt: perennial.AsyncAttempt, value: OrderRef) -> perennial.TaskResult[Released]:
             facts = facts_of(attempt)
             await ledger.record_start_async('open_step', value.order_id, facts)
             closed = await ledger.wait_gate_or_stop_async(
                 f'open_step:{value.order_id}',
-                lambda: isinstance(attempt.stop_request(), horsies.StopRequested),
+                lambda: isinstance(attempt.stop_request(), perennial.StopRequested),
             )
             match closed:
                 case ledger.GateStopped():
                     req = attempt.stop_request()
-                    cause = req.cause.value if isinstance(req, horsies.StopRequested) else 'NONE'
+                    cause = req.cause.value if isinstance(req, perennial.StopRequested) else 'NONE'
                     await ledger.apply_effect_async('open_step_stop', f'{value.order_id}:{cause}', facts)
-                    return horsies.Ok(Released(order_id=value.order_id))
+                    return perennial.Ok(Released(order_id=value.order_id))
                 case ledger.GateTimedOut():
                     raise RuntimeError(f'open_step {value.order_id}: the gate {closed.gate} was never opened')
                 case None:
                     await ledger.apply_effect_async('open_step', value.order_id, facts)
-                    return horsies.Ok(Released(order_id=value.order_id))
+                    return perennial.Ok(Released(order_id=value.order_id))
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur01_err_after_start',
             version=1,
             execution=mode.execution,
@@ -413,16 +413,16 @@ def program(mode: Mode) -> Program:
             other_targets=(open_step,),
         )
         async def err_after_start(
-            ctx: horsies.AsyncWorkflowContext, value: OrderRef
-        ) -> horsies.WorkflowResult[Shipment, ShippingFailed]:
+            ctx: perennial.AsyncWorkflowContext, value: OrderRef
+        ) -> perennial.WorkflowResult[Shipment, ShippingFailed]:
             await ctx.start_step(open_step, value)
             match await ctx.wait(PaymentConfirmed.arrival(match_key=value.order_id), until=PAID_ORDER_WINDOW):
-                case horsies.SignalReceived():
-                    return horsies.Err(ShippingFailed(order_id=value.order_id))
-                case horsies.TimeReached():
+                case perennial.SignalReceived():
+                    return perennial.Err(ShippingFailed(order_id=value.order_id))
+                case perennial.TimeReached():
                     raise RuntimeError(f'err_after_start {value.order_id}: signal never arrived')
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(reserve_stock, release_stock, refund_payment, ship_order, open_step),
         workflows=(process_order, err_after_start),
     )
@@ -433,12 +433,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'dur01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async, shared_thread)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

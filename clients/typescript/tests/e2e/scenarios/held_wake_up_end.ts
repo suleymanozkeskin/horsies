@@ -1,7 +1,7 @@
 // A hold on the end of a wake-up: a test transaction locks a row that the end needs, so the end stands still before it
 // writes.
 //
-// `horsies_release_wake_up` (core/baseline/0005_workflow_functions.sql) ends a wake-up that did not end its run. It locks
+// `perennial_release_wake_up` (core/baseline/0005_workflow_functions.sql) ends a wake-up that did not end its run. It locks
 // the row of the run, then takes the lock of the run, then locks the queue entry of the wake-up. The end of a task run
 // that is a step takes the lock of the run as a shared lock before it writes. So the row that a test holds decides the
 // order of a step end and the end of the wake-up:
@@ -18,16 +18,16 @@ import assert from "node:assert/strict";
 
 import { Client } from "pg";
 
-import type * as H from "../../../horsies/src/index.ts";
-import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import type * as H from "../../../perennial/src/index.ts";
+import { workflowRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import * as harness from "./harness.ts";
 import type { AnyWorkflowRunRef } from "./invariants.ts";
 
 /** The SQL function that ends a wake-up whose run goes on. */
-export const WAKE_UP_END = "horsies_release_wake_up";
+export const WAKE_UP_END = "perennial_release_wake_up";
 
-/** The state of a queue entry that a worker holds (`horsies_wake_up_queue.state` in core/baseline/0001_schema.sql). */
+/** The state of a queue entry that a worker holds (`perennial_wake_up_queue.state` in core/baseline/0001_schema.sql). */
 const ENTRY_CLAIMED = 2;
 
 /** The row that the test transaction locks. */
@@ -44,10 +44,10 @@ export interface Hold {
 function lockStatement(row: HeldRow): string {
   switch (row) {
     case "WAKE_UP_ENTRY":
-      return "SELECT 1 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE";
+      return "SELECT 1 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE";
     case "RUN":
       // The weakest row lock that a `FOR UPDATE` waits for: a plain read and an update of the row go on.
-      return "SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1 FOR KEY SHARE";
+      return "SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = $1 FOR KEY SHARE";
   }
 }
 
@@ -80,7 +80,7 @@ export async function holding(
     await client.query(lockStatement(row), [runUuid]);
 
     const entry = await client.query(
-      "SELECT claim_generation::text AS generation, pg_backend_pid() AS pid FROM horsies.horsies_wake_up_queue"
+      "SELECT claim_generation::text AS generation, pg_backend_pid() AS pid FROM perennial.perennial_wake_up_queue"
       + " WHERE workflow_run_id = $1 AND state = $2",
       [runUuid, ENTRY_CLAIMED],
     );

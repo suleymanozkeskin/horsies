@@ -24,7 +24,7 @@ use crate::core::value_codec::{
 use crate::operations::attempts::convert::{output_answer, publish_answer};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::{
-    CallField, ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalKind,
+    CallField, ContractDefect, DefectCause, DefectSubject, Failure, PerennialDefect, RefusalKind,
     RefusalOf,
 };
 
@@ -43,7 +43,7 @@ fn refused_kind(failure: Failure) -> RefusalKind {
 
 fn defect_cause(failure: Failure) -> DefectCause {
     match failure {
-        Failure::Defect(HorsiesDefect { cause, subject }) => {
+        Failure::Defect(PerennialDefect { cause, subject }) => {
             assert_eq!(subject, DefectSubject::Call(CallName::WriteOutput));
             cause
         }
@@ -89,7 +89,7 @@ fn a_fence_that_holds_no_attempt_is_a_lost_claim() {
 
 #[test]
 fn a_missing_leaf_table_is_a_deploy_refusal_for_a_chunk_and_for_a_value() {
-    let leaf = || "horsies_task_run_output_c3_20200101".to_owned();
+    let leaf = || "perennial_task_run_output_c3_20200101".to_owned();
     let expected = RefusalKind::Deploy(DeployCode::DatabaseSchemaObjectMissing);
     let failure =
         output_answer(AppendOutputOutcome::MissingLeaf { leaf_name: leaf() }).expect_err("no leaf");

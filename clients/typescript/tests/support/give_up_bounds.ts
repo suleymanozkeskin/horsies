@@ -1,7 +1,7 @@
 /** The `giveUpAfter` bounds of tests whose calls get no answer: each is the shortest that still shows the case. The core
  * reads the bound only after a try failed, so a slow call that gets its answer does not meet it. */
 
-import { Duration } from "../../horsies/src/index.ts";
+import { Duration } from "../../perennial/src/index.ts";
 
 /** For a handle whose database URL names a port with no listener. Each try is refused at once, so the first refusal
  * comes long before this bound; the bound only ends the retries. */

@@ -57,10 +57,10 @@ def run() -> int:
 
     heading('the kill -9 drill')
     bullet('1. start steady in another terminal and let some orders start')
-    bullet('2. find the worker:   pgrep -f "horsies worker examples.acme"')
+    bullet('2. find the worker:   pgrep -f "perennial worker examples.acme"')
     bullet('3. kill it:           kill -9 <pid>')
     bullet('4. the Workers page shows that the worker stops to report')
-    bullet('5. restart it:        uv run horsies worker examples.acme.app:app')
+    bullet('5. restart it:        uv run perennial worker examples.acme.app:app')
     bullet('6. a claimed run that did not start runs on the new worker')
     bullet('7. a running attempt is lost and retries by its retry policy')
     if refused:

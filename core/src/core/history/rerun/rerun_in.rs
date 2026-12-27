@@ -35,7 +35,7 @@ pub enum CallerRerunOutcome {
         call: DeferredCallRecord,
         notice_routes: Vec<i32>,
     },
-    /// Keyed rerun held in `horsies_caller_commands` (`kind = 4`, `state = 1`)
+    /// Keyed rerun held in `perennial_caller_commands` (`kind = 4`, `state = 1`)
     /// for relay application after commit.
     Deferred {
         lineage: RerunLineage,
@@ -51,7 +51,7 @@ pub enum CallerRerunOutcome {
 /// separate app database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutboxRerunOutcome {
-    /// Queued in `horsies_app_outbox` (`kind = 4`) inside `app_tx`.
+    /// Queued in `perennial_app_outbox` (`kind = 4`) inside `app_tx`.
     Queued {
         lineage: RerunLineage,
         call: DeferredCallRecord,
@@ -60,21 +60,21 @@ pub enum OutboxRerunOutcome {
     Refused(TaskRerunRefusal),
 }
 
-/// Prepares a [`PreparedTaskRerun`] by reading the source on `horsies_pool` and
-/// (when unkeyed for same-DB inline execution) pre-inserting `horsies_route_priorities`
-/// in autocommit on `horsies_pool`.
+/// Prepares a [`PreparedTaskRerun`] by reading the source on `perennial_pool` and
+/// (when unkeyed for same-DB inline execution) pre-inserting `perennial_route_priorities`
+/// in autocommit on `perennial_pool`.
 pub(crate) async fn prepare_task_rerun_on_pool(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     log: StatementLog,
     request: &TaskRerunRequest,
     config: &PrepareSendConfig<'_>,
     pre_insert_route_priority: bool,
 ) -> Result<PrepareTaskRerunOutcome, TaskRerunError> {
-    let source = read_rerun_source_on_pool(horsies_pool, log, request, config).await?;
+    let source = read_rerun_source_on_pool(perennial_pool, log, request, config).await?;
     let outcome = prepare_task_rerun_from_source(request, source, config)?;
     if let PrepareTaskRerunOutcome::Ready(ref prepared) = outcome {
         if pre_insert_route_priority {
-            pre_insert_route_priorities(horsies_pool, log, std::slice::from_ref(&prepared.send))
+            pre_insert_route_priorities(perennial_pool, log, std::slice::from_ref(&prepared.send))
                 .await?;
         }
     }
@@ -83,7 +83,7 @@ pub(crate) async fn prepare_task_rerun_on_pool(
 
 /// Prepares a [`PreparedTaskRerun`] in the open transaction `tx` of a database
 /// step, with no other connection: reads the source and, for an unkeyed rerun
-/// (it is written inline), ensures its `horsies_route_priorities` pair. The
+/// (it is written inline), ensures its `perennial_route_priorities` pair. The
 /// relay ensures the pair of a keyed rerun, which is held.
 ///
 /// Errors: as [`prepare_task_rerun_on_pool`]. After a failed statement `tx` is
@@ -165,10 +165,10 @@ pub(crate) mod own_transaction_calls {
         }
     }
 
-    /// One task rerun in the open transaction `caller_tx` on the horsies
+    /// One task rerun in the open transaction `caller_tx` on the Perennial
     /// database.
     pub(crate) async fn rerun_task_in_caller_tx(
-        horsies_pool: &CorePool,
+        perennial_pool: &CorePool,
         caller_tx: &mut Transaction<'_>,
         log: StatementLog,
         app_database: AppDatabaseName,
@@ -179,7 +179,8 @@ pub(crate) mod own_transaction_calls {
     ) -> Result<CallerRerunOutcome, TaskRerunError> {
         let is_unkeyed = request.once.is_none();
         let prepared =
-            match prepare_task_rerun_on_pool(horsies_pool, log, request, config, is_unkeyed).await?
+            match prepare_task_rerun_on_pool(perennial_pool, log, request, config, is_unkeyed)
+                .await?
             {
                 PrepareTaskRerunOutcome::Ready(prepared) => prepared,
                 PrepareTaskRerunOutcome::Refused(refusal) => {
@@ -219,7 +220,7 @@ pub(crate) mod own_transaction_calls {
     /// One task rerun into the outbox of a separate app database, in the open
     /// transaction `app_tx` there.
     pub(crate) async fn outbox_rerun_task_in_tx(
-        horsies_pool: &CorePool,
+        perennial_pool: &CorePool,
         app_tx: &mut Transaction<'_>,
         log: StatementLog,
         outbox: &AppOutbox,
@@ -228,7 +229,7 @@ pub(crate) mod own_transaction_calls {
         deadline: WorkDeadline,
     ) -> Result<OutboxRerunOutcome, TaskRerunError> {
         let prepared =
-            match prepare_task_rerun_on_pool(horsies_pool, log, request, config, false).await? {
+            match prepare_task_rerun_on_pool(perennial_pool, log, request, config, false).await? {
                 PrepareTaskRerunOutcome::Ready(prepared) => prepared,
                 PrepareTaskRerunOutcome::Refused(refusal) => {
                     return Ok(OutboxRerunOutcome::Refused(refusal));

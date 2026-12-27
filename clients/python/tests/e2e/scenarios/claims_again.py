@@ -7,7 +7,7 @@ import time
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios.claim_writes import AttemptClaim, ClaimState, attempt_claim, find_attempt_claim
 from tests.e2e.scenarios.harness import POLL
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, state_at_next_beat, task_status_within, worker_facts
@@ -18,7 +18,7 @@ CLAIM_POLL_INTERVAL: Final = timedelta(seconds=5)
 
 
 async def lose_claim_in_outage(
-    app: horsies.AsyncHorsies, url: str, outage: WorkerOutage, worker: horsies.WorkerId, run: horsies.AnyTaskRunRef
+    app: perennial.AsyncPerennial, url: str, outage: WorkerOutage, worker: perennial.WorkerId, run: perennial.AnyTaskRunRef
 ) -> AttemptClaim:
     """Cut `worker`, which claimed `run` ahead of its busy seats, from the database until its claim lease ended and another
     worker gave the task back. Then let it reach the database again. Gives the lost claim.
@@ -30,11 +30,11 @@ async def lose_claim_in_outage(
     lost = attempt_claim(url, run)
     assert lost.state is ClaimState.CLAIMED, lost
     outage.begin()
-    status = await task_status_within(app, run, horsies.TaskRunStateCode.WAITING, bound=STEP_BOUND)
-    assert status == horsies.TaskRunOpen(code=horsies.TaskRunStateCode.WAITING), f'the claim did not end: {status}'
+    status = await task_status_within(app, run, perennial.TaskRunStateCode.WAITING, bound=STEP_BOUND)
+    assert status == perennial.TaskRunOpen(code=perennial.TaskRunStateCode.WAITING), f'the claim did not end: {status}'
     last_beat = (await worker_facts(app, worker)).last_beat_at
     outage.end()
-    assert await state_at_next_beat(app, worker, last_beat) is horsies.WorkerStateCode.LIVE
+    assert await state_at_next_beat(app, worker, last_beat) is perennial.WorkerStateCode.LIVE
     polls_end = time.monotonic() + 2 * CLAIM_POLL_INTERVAL.total_seconds()
     while find_attempt_claim(url, run) is None and time.monotonic() < polls_end:
         await asyncio.sleep(POLL.total_seconds())

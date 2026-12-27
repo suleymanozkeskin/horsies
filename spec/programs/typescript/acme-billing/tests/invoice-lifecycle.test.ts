@@ -13,7 +13,7 @@ import {
   type DurableRunRef,
   type RunEndHookInput,
   type TaskResult,
-} from "horsies";
+} from "perennial-engine";
 
 import { DEFINITIONS } from "../src/app";
 import {
@@ -84,9 +84,9 @@ async function periodClosed(
 
 async function openRuntime(): Promise<TestRuntime> {
   // language rule: a missing setting reads as undefined in TypeScript, not as an error, so the test checks it.
-  const url = process.env["HORSIES_TEST_DATABASE_URL"];
+  const url = process.env["PERENNIAL_TEST_DATABASE_URL"];
   if (url === undefined) {
-    return assert.fail("HORSIES_TEST_DATABASE_URL is not set");
+    return assert.fail("PERENNIAL_TEST_DATABASE_URL is not set");
   }
   const created = await TestRuntime.create(DEFINITIONS, { url });
   if (created.kind !== "OK") {
@@ -111,7 +111,7 @@ async function runUntilIdle(rt: TestRuntime): Promise<void> {
   }
 }
 
-/** Moves the database clock (horsies_now()) with no real sleep, then runs the work that became due. */
+/** Moves the database clock (perennial_now()) with no real sleep, then runs the work that became due. */
 async function advanceClock(rt: TestRuntime, by: Duration): Promise<void> {
   const advanced = await rt.clock.advance(by);
   if (advanced.kind !== "OK") {

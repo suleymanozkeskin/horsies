@@ -1,4 +1,4 @@
-"""`check` lists every default that a definition uses, and `horsies check` prints each one as a line.
+"""`check` lists every default that a definition uses, and `perennial check` prints each one as a line.
 
 The core gives the list; the three clients print the same line for it: `[DEFAULT] <option> (<subject>): <value>`. The exit
 statuses of the command are the closed `CheckExitCode` set of the core.
@@ -15,11 +15,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
-import horsies._core as _core
-from horsies import (
+import perennial.sets
+import perennial._core as _core
+from perennial import (
     AsyncAttempt,
     AsyncWorkflowContext,
     DefaultedOption,
@@ -35,8 +35,8 @@ from horsies import (
     UsedDefault,
     WorkflowResult,
 )
-from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
-from horsies.core import cli as cli_mod
+from perennial._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
+from perennial.core import cli as cli_mod
 
 SECOND: Final = timedelta(seconds=1)
 
@@ -50,26 +50,26 @@ ALL_DEFAULTS: Final = (
 
 
 def _definitions(default_retention: Retention = Retention.days(7)) -> Definitions:
-    @horsies.task('plain_task', execution=Execution.SHARED, timeout=10 * SECOND)
+    @perennial.task('plain_task', execution=Execution.SHARED, timeout=10 * SECOND)
     async def plain_task(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
 
-    @horsies.task(
+    @perennial.task(
         'named_task',
         execution=Execution.SHARED,
         timeout=10 * SECOND,
         queue=Queue('named_queue', priority=10),
-        retry=Retry.fixed(max_attempts=2, delay=2 * SECOND, on=(horsies.BuiltInCode.TASK_TIMEOUT,)),
+        retry=Retry.fixed(max_attempts=2, delay=2 * SECOND, on=(perennial.BuiltInCode.TASK_TIMEOUT,)),
         retention=Retention.days(30),
         cancel_grace=2 * SECOND,
-        output_limit=horsies.OutputLimit.at_most(1_000_000),
+        output_limit=perennial.OutputLimit.at_most(1_000_000),
     )
     async def named_task(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
 
-    @horsies.durable_function('plain_flow', version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5))
+    @perennial.durable_function('plain_flow', version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5))
     async def plain_flow(ctx: AsyncWorkflowContext, value: int) -> WorkflowResult[int]:
         _ = ctx
         return Ok(value)
@@ -79,8 +79,8 @@ def _definitions(default_retention: Retention = Retention.days(7)) -> Definition
     )
 
 
-def _passed(definitions: Definitions) -> horsies.CheckPassed:
-    answer = horsies.check(definitions)
+def _passed(definitions: Definitions) -> perennial.CheckPassed:
+    answer = perennial.check(definitions)
     assert isinstance(answer, Ok), answer
     return answer.value
 
@@ -89,9 +89,9 @@ def test_check_lists_the_defaults_that_each_definition_uses() -> None:
     """A definition that names only the required parts uses all five defaults; a definition that names each option
     uses none; a workflow version has the queue and the retention."""
     assert _passed(_definitions()).defaults == (
-        DefinitionDefaults(subject=horsies.CheckSubject(text='task plain_task'), used=ALL_DEFAULTS),
+        DefinitionDefaults(subject=perennial.CheckSubject(text='task plain_task'), used=ALL_DEFAULTS),
         DefinitionDefaults(
-            subject=horsies.CheckSubject(text='workflow plain_flow version 1'),
+            subject=perennial.CheckSubject(text='workflow plain_flow version 1'),
             used=(ALL_DEFAULTS[0], ALL_DEFAULTS[2]),
         ),
     )
@@ -103,7 +103,7 @@ def test_a_default_retention_of_the_definitions_is_the_retention_that_check_list
 
 
 def test_explicit_default_values_are_not_listed_and_isolated_leave_to_body_has_no_grace() -> None:
-    @horsies.task(
+    @perennial.task(
         'explicit_defaults',
         execution=Execution.SHARED,
         timeout=10 * SECOND,
@@ -111,24 +111,24 @@ def test_explicit_default_values_are_not_listed_and_isolated_leave_to_body_has_n
         retry=Retry.none(),
         retention=Retention.days(7),
         cancel_grace=5 * SECOND,
-        output_limit=horsies.OutputLimit.at_most(1_073_741_824),
+        output_limit=perennial.OutputLimit.at_most(1_073_741_824),
     )
     async def explicit_defaults(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
 
-    @horsies.task('iso_default', execution=Execution.ISOLATED, timeout=10 * SECOND)
-    def iso_default(attempt: horsies.Attempt, value: int) -> TaskResult[int]:
+    @perennial.task('iso_default', execution=Execution.ISOLATED, timeout=10 * SECOND)
+    def iso_default(attempt: perennial.Attempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
 
-    @horsies.task(
+    @perennial.task(
         'iso_leave',
         execution=Execution.ISOLATED,
         timeout=10 * SECOND,
-        on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY,
+        on_stop_request=perennial.OnStopRequest.LEAVE_TO_BODY,
     )
-    def iso_leave(attempt: horsies.Attempt, value: int) -> TaskResult[int]:
+    def iso_leave(attempt: perennial.Attempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
 
@@ -142,52 +142,52 @@ def test_explicit_default_values_are_not_listed_and_isolated_leave_to_body_has_n
 def test_live_check_carries_static_findings_into_output_and_exit_code(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    location = horsies.NoSourceLocation(cause=horsies.NoSourceCause.NOT_CAPTURED)
-    static_finding = horsies.ConfigProblem(
-        code=horsies.CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE,
+    location = perennial.NoSourceLocation(cause=perennial.NoSourceCause.NOT_CAPTURED)
+    static_finding = perennial.ConfigProblem(
+        code=perennial.CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE,
         severity='FINDING',
-        subject=horsies.CheckSubject(text='workflow f version 1'),
+        subject=perennial.CheckSubject(text='workflow f version 1'),
         detail='no source',
         location=location,
     )
-    live_finding = horsies.ConfigProblem(
-        code=horsies.CheckProblemCode.SYNCHRONOUS_REPLICATION_OFF,
+    live_finding = perennial.ConfigProblem(
+        code=perennial.CheckProblemCode.SYNCHRONOUS_REPLICATION_OFF,
         severity='FINDING',
-        subject=horsies.CheckSubject(text='database'),
+        subject=perennial.CheckSubject(text='database'),
         detail='off',
         location=location,
     )
-    live_problem = horsies.ConfigProblem(
-        code=horsies.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF,
+    live_problem = perennial.ConfigProblem(
+        code=perennial.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF,
         severity='PROBLEM',
-        subject=horsies.CheckSubject(text='database'),
+        subject=perennial.CheckSubject(text='database'),
         detail='off',
         location=location,
     )
 
-    def run_live_check(live_outcome: horsies.sets.LiveCheckOutcome) -> int:
-        created = horsies.Horsies.create(
-            _definitions(), database=horsies.Database(url='postgresql://postgres@127.0.0.1:55433/db')
+    def run_live_check(live_outcome: perennial.sets.LiveCheckOutcome) -> int:
+        created = perennial.Perennial.create(
+            _definitions(), database=perennial.Database(url='postgresql://postgres@127.0.0.1:55433/db')
         )
         assert isinstance(created, Ok), created
         app = created.value
 
         # SAFETY: the monkeypatch replaces the method on the bound ops object; the test ignores the self argument
-        def fake_check_live(_self: horsies.Ops) -> horsies.sets.LiveCheckOutcome:
+        def fake_check_live(_self: perennial.Ops) -> perennial.sets.LiveCheckOutcome:
             return live_outcome
 
-        def fake_check(_definitions: horsies.Definitions) -> Ok[horsies.CheckPassed] | Err[horsies.InvalidConfig]:
+        def fake_check(_definitions: perennial.Definitions) -> Ok[perennial.CheckPassed] | Err[perennial.InvalidConfig]:
             return Ok(
-                horsies.CheckPassed(
+                perennial.CheckPassed(
                     definitions=0, builders_run=0, findings=(static_finding,), defaults=()
                 )
             )
 
-        def fake_load(_locator: str) -> horsies.Horsies:
+        def fake_load(_locator: str) -> perennial.Perennial:
             return app
 
         monkeypatch.setattr(type(app.ops), 'check_live', fake_check_live)
-        def fake_oldest_transaction_line(_app: horsies.Horsies) -> str:
+        def fake_oldest_transaction_line(_app: perennial.Perennial) -> str:
             return '[TRANSACTION] the line of the core'
 
         monkeypatch.setattr(cli_mod, '_oldest_transaction_line', fake_oldest_transaction_line)
@@ -195,7 +195,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         monkeypatch.setattr(cli_mod, 'load_app_object', fake_load)
         return cli_mod.main(['check', '--live', 'unused:APP'])
 
-    assert run_live_check(horsies.LiveCheckPassed(installation='inst-1', short_samples=())) == 7
+    assert run_live_check(perennial.LiveCheckPassed(installation='inst-1', short_samples=())) == 7
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\n[TRANSACTION] the line of the core\nlive check passed\n'
     assert out.err == (
@@ -206,7 +206,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
 
     assert (
         run_live_check(
-            horsies.LiveCheckReport(problems=(), findings=(live_finding,), installation='inst-1', short_samples=())
+            perennial.LiveCheckReport(problems=(), findings=(live_finding,), installation='inst-1', short_samples=())
         )
         == 7
     )
@@ -223,7 +223,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
 
     assert (
         run_live_check(
-            horsies.LiveCheckReport(problems=(live_problem,), findings=(), installation='inst-1', short_samples=())
+            perennial.LiveCheckReport(problems=(live_problem,), findings=(), installation='inst-1', short_samples=())
         )
         == 8
     )
@@ -238,15 +238,15 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         '  = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.\n'
     )
 
-    subj = horsies.ReasonSubject(call=horsies.CallName.CHECK_LIVE, target=None)
+    subj = perennial.ReasonSubject(call=perennial.CallName.CHECK_LIVE, target=None)
     assert (
         run_live_check(
             # SAFETY: the live check of a database read reports a TransientError of its read-transient codes; the test builds that answer.
             cast(
-                'horsies.sets.LiveCheckOutcome',
-                horsies.NotChecked(
-                    reason=horsies.TransientError(
-                        code=horsies.TransientCode.DATABASE_UNREACHABLE, subject=subj, detail='no route'
+                'perennial.sets.LiveCheckOutcome',
+                perennial.NotChecked(
+                    reason=perennial.TransientError(
+                        code=perennial.TransientCode.DATABASE_UNREACHABLE, subject=subj, detail='no route'
                     )
                 ),
             )
@@ -265,10 +265,10 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         run_live_check(
             # SAFETY: the live check of a database read reports a DeployError of its read-deploy codes; the test builds that answer.
             cast(
-                'horsies.sets.LiveCheckOutcome',
-                horsies.NotChecked(
-                    reason=horsies.DeployError(
-                        code=horsies.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=subj, detail='no schema'
+                'perennial.sets.LiveCheckOutcome',
+                perennial.NotChecked(
+                    reason=perennial.DeployError(
+                        code=perennial.DeployCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=subj, detail='no schema'
                     )
                 ),
             )
@@ -285,7 +285,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, definitions: Definitions) -> str:
-    module = types.ModuleType('_horsies_check_defaults_mod')
+    module = types.ModuleType('_perennial_check_defaults_mod')
     # kein-slop: ignore[no-dynamic-getattr] -- the fake module holds one attribute with a fixed name
     module.__dict__['DEFS'] = definitions
     monkeypatch.setitem(sys.modules, module.__name__, module)
@@ -311,13 +311,13 @@ def test_the_check_command_prints_one_line_for_each_default_and_exits_0(
     assert out.err == ''
 
 
-def _worker(*, short: bool) -> horsies.Worker:
+def _worker(*, short: bool) -> perennial.Worker:
     second = timedelta(seconds=1)
-    shared = horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * second)
-    policy = horsies.WorkflowPolicy(wake_up_crash_limit=5)
+    shared = perennial.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * second)
+    policy = perennial.WorkflowPolicy(wake_up_crash_limit=5)
     if not short:
-        return horsies.Worker('lost_worker_line', shared_async=shared, workflows=policy)
-    return horsies.Worker(
+        return perennial.Worker('lost_worker_line', shared_async=shared, workflows=policy)
+    return perennial.Worker(
         'lost_worker_line',
         shared_async=shared,
         workflows=policy,
@@ -327,7 +327,7 @@ def _worker(*, short: bool) -> horsies.Worker:
     )
 
 
-@pytest.mark.parametrize('app_class', [horsies.AsyncHorsies, horsies.Horsies])
+@pytest.mark.parametrize('app_class', [perennial.AsyncPerennial, perennial.Perennial])
 @pytest.mark.parametrize(
     ('worker', 'lines'),
     [
@@ -353,16 +353,16 @@ def _worker(*, short: bool) -> horsies.Worker:
     ],
 )
 def test_the_check_of_an_app_says_when_a_lost_worker_is_dead_and_its_work_recovered(
-    app_class: type[horsies.AsyncHorsies] | type[horsies.Horsies],
-    worker: horsies.Worker | None,
+    app_class: type[perennial.AsyncPerennial] | type[perennial.Perennial],
+    worker: perennial.Worker | None,
     lines: list[str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    database = horsies.Database(url='postgresql://postgres@127.0.0.1:1/unused')
+    database = perennial.Database(url='postgresql://postgres@127.0.0.1:1/unused')
     created = app_class.create(_definitions(), database=database, worker=worker)
     assert isinstance(created, Ok), created
-    module = types.ModuleType('_horsies_check_lost_worker_mod')
+    module = types.ModuleType('_perennial_check_lost_worker_mod')
     vars(module).update(APP=created.value)
     monkeypatch.setitem(sys.modules, module.__name__, module)
     assert cli_mod.main(['check', f'{module.__name__}:APP']) == cli_mod.EXIT_OK
@@ -372,29 +372,29 @@ def test_the_check_of_an_app_says_when_a_lost_worker_is_dead_and_its_work_recove
 
 
 def _with_a_schedule() -> Definitions:
-    @horsies.task('ticked', execution=Execution.SHARED, timeout=10 * SECOND)
+    @perennial.task('ticked', execution=Execution.SHARED, timeout=10 * SECOND)
     async def ticked(attempt: AsyncAttempt, value: int) -> TaskResult[int]:
         _ = attempt
         return Ok(value)
 
-    every_second = horsies.Schedule(
-        'each_second', ticked, 1, pattern=horsies.SchedulePattern.interval(SECOND), timezone=ZoneInfo('UTC'), catch_up=1
+    every_second = perennial.Schedule(
+        'each_second', ticked, 1, pattern=perennial.SchedulePattern.interval(SECOND), timezone=ZoneInfo('UTC'), catch_up=1
     )
-    return Definitions(tasks=(ticked,), schedules=horsies.ScheduleSet('billing', (every_second,)))
+    return Definitions(tasks=(ticked,), schedules=perennial.ScheduleSet('billing', (every_second,)))
 
 
-@pytest.mark.parametrize('app_class', [horsies.AsyncHorsies, horsies.Horsies])
-@pytest.mark.parametrize('scheduler', [None, horsies.Scheduler()])
+@pytest.mark.parametrize('app_class', [perennial.AsyncPerennial, perennial.Perennial])
+@pytest.mark.parametrize('scheduler', [None, perennial.Scheduler()])
 def test_the_check_of_an_app_names_a_worker_that_lists_schedules_and_has_no_scheduler_and_create_takes_it(
-    app_class: type[horsies.AsyncHorsies] | type[horsies.Horsies],
-    scheduler: horsies.Scheduler | None,
+    app_class: type[perennial.AsyncPerennial] | type[perennial.Perennial],
+    scheduler: perennial.Scheduler | None,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    database = horsies.Database(url='postgresql://postgres@127.0.0.1:1/unused')
+    database = perennial.Database(url='postgresql://postgres@127.0.0.1:1/unused')
     created = app_class.create(_with_a_schedule(), database=database, worker=_worker(short=False), scheduler=scheduler)
     assert isinstance(created, Ok), created
-    module = types.ModuleType('_horsies_check_scheduler_mod')
+    module = types.ModuleType('_perennial_check_scheduler_mod')
     vars(module).update(APP=created.value)
     monkeypatch.setitem(sys.modules, module.__name__, module)
     status = cli_mod.main(['check', f'{module.__name__}:APP'])

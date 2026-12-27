@@ -22,7 +22,7 @@ async fn a_run_that_begins_to_wait_during_the_end_gets_its_notice_at_every_level
             .claimed;
         let waiter = crate::test_support::connect(fx.pool.url()).await;
         let entry_lock = format!(
-            "SELECT 1 FROM horsies.horsies_attempt_queue \
+            "SELECT 1 FROM perennial.perennial_attempt_queue \
              WHERE task_run_id = '{task}' FOR KEY SHARE"
         );
         begin_to_wait(&waiter, &entry_lock, task, 1, 1).await;

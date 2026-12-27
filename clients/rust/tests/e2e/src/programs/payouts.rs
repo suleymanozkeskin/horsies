@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
@@ -86,7 +86,7 @@ macro_rules! async_program {
 
             pub struct Payout;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Payout {
                 const NAME: &'static str = "ctl02_payout";
                 type Input = Label;
@@ -141,7 +141,7 @@ macro_rules! async_program {
 
             pub struct ChildGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for ChildGraph {
                 const NAME: &'static str = "ctl02_child_graph";
                 const VERSION: u16 = 1;
@@ -171,7 +171,7 @@ macro_rules! async_program {
 
             pub struct ChildDurable;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ChildDurable {
                 const NAME: &'static str = "ctl02_child_durable";
                 const VERSION: u16 = 1;
@@ -197,7 +197,7 @@ macro_rules! async_program {
 
             pub struct Batch;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Batch {
                 const NAME: &'static str = "ctl02_batch";
                 const VERSION: u16 = 1;
@@ -304,7 +304,7 @@ pub mod shared_thread {
 
     pub struct Payout;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Payout {
         const NAME: &'static str = "ctl02_payout";
         type Input = Label;
@@ -359,7 +359,7 @@ pub mod shared_thread {
 
     pub struct ChildGraph;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for ChildGraph {
         const NAME: &'static str = "ctl02_child_graph";
         const VERSION: u16 = 1;
@@ -389,7 +389,7 @@ pub mod shared_thread {
 
     pub struct ChildDurable;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for ChildDurable {
         const NAME: &'static str = "ctl02_child_durable";
         const VERSION: u16 = 1;
@@ -415,7 +415,7 @@ pub mod shared_thread {
 
     pub struct Batch;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Batch {
         const NAME: &'static str = "ctl02_batch";
         const VERSION: u16 = 1;
@@ -532,26 +532,26 @@ pub type ChildDurableRef = DurableRunRef<Label, Done, NoError>;
 pub type ChildGraphRef = GraphRunRef<Label, Done>;
 pub type PayoutTaskRef = TaskRunRef<Label, Done, NoError>;
 
-pub fn batch_ref(id: horsies::WorkflowRunId) -> BatchRef {
+pub fn batch_ref(id: perennial::WorkflowRunId) -> BatchRef {
     isolated::Batch::ref_of(id)
 }
 
-pub fn child_durable_ref(id: horsies::WorkflowRunId) -> ChildDurableRef {
+pub fn child_durable_ref(id: perennial::WorkflowRunId) -> ChildDurableRef {
     isolated::ChildDurable::ref_of(id)
 }
 
-pub fn child_graph_ref(id: horsies::WorkflowRunId) -> ChildGraphRef {
+pub fn child_graph_ref(id: perennial::WorkflowRunId) -> ChildGraphRef {
     isolated::ChildGraph::ref_of(id)
 }
 
-pub fn payout_definition() -> horsies::DefinitionRef<PayoutTaskRef> {
+pub fn payout_definition() -> perennial::DefinitionRef<PayoutTaskRef> {
     isolated::Payout::definition()
 }
 
-pub fn child_durable_definition() -> horsies::DefinitionRef<ChildDurableRef> {
+pub fn child_durable_definition() -> perennial::DefinitionRef<ChildDurableRef> {
     isolated::ChildDurable::definition()
 }
 
-pub fn child_graph_definition() -> horsies::DefinitionRef<ChildGraphRef> {
+pub fn child_graph_definition() -> perennial::DefinitionRef<ChildGraphRef> {
     isolated::ChildGraph::definition()
 }

@@ -9,7 +9,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -59,7 +59,7 @@ async def test_dur_03_a_retry_keeps_the_queue_the_priority_and_the_seat_kind_of_
         await wait_body_starts(url, 'routed', KEY, 1)
         step = await task_step_run(app, run, 1, prog.routed)
         pause = await app.queues.pause(ROUTED.name, reason='scenario')
-        assert isinstance(pause, horsies.Applied), pause
+        assert isinstance(pause, perennial.Applied), pause
         match ends:
             case FirstAttemptEnds.WITH_A_DECLARED_ERROR:
                 ledger.open_gate(url, FIRST_ATTEMPT_GATE)
@@ -73,7 +73,7 @@ async def test_dur_03_a_retry_keeps_the_queue_the_priority_and_the_seat_kind_of_
 
         retry_due = await wait_until(second_attempt_waits, bound=RECOVERED_WORK_BOUND, what='the second attempt waiting')
         sent = await app.send(prog.sibling, RouteIn(key='sibling'), priority=SIBLING_PRIORITY)
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         sibling_due = waiting_due_at(url, sent.run)
         assert sibling_due < retry_due, f'the sibling is due {sibling_due}, the retry {retry_due}'
 
@@ -83,18 +83,18 @@ async def test_dur_03_a_retry_keeps_the_queue_the_priority_and_the_seat_kind_of_
         await wait_until(retry_is_due, bound=STEP_BOUND, what='the due time of the retry passed')
         # The worker claims on: a later run on the default queue, with a priority after the one of the step, completes.
         unrouted = await app.send(prog.unrouted, RouteIn(key='unrouted'))
-        assert isinstance(unrouted, horsies.Sent), unrouted
-        assert await app.wait(unrouted.run, max_wait=STEP_BOUND) == horsies.Completed(Routed(key='unrouted'))
+        assert isinstance(unrouted, perennial.Sent), unrouted
+        assert await app.wait(unrouted.run, max_wait=STEP_BOUND) == perennial.Completed(Routed(key='unrouted'))
         # guarantee: R2
         assert [start.attempt for start in ledger.body_starts(url, 'routed')] == [1], (
             f'the retry left the paused queue {ROUTED.name}: {ledger.body_starts(url, "routed")}'
         )
 
         resume = await app.queues.resume(ROUTED.name, reason='scenario')
-        assert isinstance(resume, horsies.Applied), resume
+        assert isinstance(resume, perennial.Applied), resume
         end = await app.wait(run, max_wait=STEP_BOUND)
-        assert end == horsies.Completed(Routed(key=KEY)), f'{end}: {await describe_run(app, run)}'
-        assert await app.wait(sent.run, max_wait=STEP_BOUND) == horsies.Completed(Routed(key='sibling'))
+        assert end == perennial.Completed(Routed(key=KEY)), f'{end}: {await describe_run(app, run)}'
+        assert await app.wait(sent.run, max_wait=STEP_BOUND) == perennial.Completed(Routed(key='sibling'))
         starts = ledger.body_starts(url)
         # guarantee: R2
         assert [(start.body, start.attempt) for start in starts] == [
@@ -107,7 +107,7 @@ async def test_dur_03_a_retry_keeps_the_queue_the_priority_and_the_seat_kind_of_
 
         attempts = await attempts_of_run(app, step)
         assert [attempt.number for attempt in attempts] == [1, 2], attempts
-        assert isinstance(attempts[1].end, horsies.AttemptCompleted), attempts
+        assert isinstance(attempts[1].end, perennial.AttemptCompleted), attempts
         inv.check_effects_once(url, {'routed': {KEY}, 'sibling': {'sibling'}, 'unrouted': {'unrouted'}})
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         await inv.check_no_stuck_run(app)

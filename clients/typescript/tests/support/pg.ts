@@ -1,7 +1,7 @@
 import { Client } from "pg";
 
 const DEFAULT_ADMIN_URL = "postgresql://postgres@127.0.0.1:55433/postgres";
-const DEFAULT_DB_PREFIX = "horsies_ts_";
+const DEFAULT_DB_PREFIX = "perennial_ts_";
 
 /**
  * The `idle_in_transaction_session_timeout` of every test database, in seconds.
@@ -24,16 +24,16 @@ export async function createTestDatabase(admin: Client, name: string): Promise<v
 }
 
 export function adminDatabaseUrl(): string {
-  return process.env["HORSIES_TEST_DATABASE_URL"] ?? DEFAULT_ADMIN_URL;
+  return process.env["PERENNIAL_TEST_DATABASE_URL"] ?? DEFAULT_ADMIN_URL;
 }
 
 export function testDatabasePrefix(): string {
-  return process.env["HORSIES_TEST_DATABASE_PREFIX"] ?? DEFAULT_DB_PREFIX;
+  return process.env["PERENNIAL_TEST_DATABASE_PREFIX"] ?? DEFAULT_DB_PREFIX;
 }
 
 /**
- * Create an isolated temporary PostgreSQL database with prefix `HORSIES_TEST_DATABASE_PREFIX`
- * (default `horsies_ts_`), run `fn(dbUrl)`, and unconditionally drop the database in `finally`.
+ * Create an isolated temporary PostgreSQL database with prefix `PERENNIAL_TEST_DATABASE_PREFIX`
+ * (default `perennial_ts_`), run `fn(dbUrl)`, and unconditionally drop the database in `finally`.
  */
 export async function withTempDatabase<T>(label: string, fn: (dbUrl: string, dbName: string) => Promise<T>): Promise<T> {
   const adminUrl = adminDatabaseUrl();

@@ -1,9 +1,9 @@
 from dataclasses import dataclass
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AnyWorkflowRunRef,
-    AsyncHorsies,
+    AsyncPerennial,
     MaybeKeyedSignaled,
     NotSignaled,
     Signal,
@@ -14,7 +14,7 @@ from horsies import (
 SAME_CALL_TRIES = 3
 
 
-@horsies.signal("quarantine_ticket_opened", buffer_limit=500)
+@perennial.signal("quarantine_ticket_opened", buffer_limit=500)
 @dataclass(frozen=True)
 class QuarantineTicketOpened(Signal):
     ticket_id: str
@@ -44,7 +44,7 @@ type EscalationNotice = EscalationTold | EscalationNotTold | EscalationMaybeTold
 
 
 async def notify_escalation_case(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     escalation_ref: AnyWorkflowRunRef,
     payload: QuarantineTicketOpened,
     *,

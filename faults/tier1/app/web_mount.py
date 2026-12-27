@@ -7,7 +7,7 @@ from typing import Final
 
 from fastapi import FastAPI
 
-import horsies
+import perennial
 
 from faults.tier1.app.config import build_app_config
 from faults.tier1.app.instance import definitions
@@ -17,14 +17,14 @@ DEFAULT_PORT: Final = 8080
 MOUNT_PATH: Final = '/monitoring'
 
 
-def _observe_app() -> horsies.AsyncHorsies:
+def _observe_app() -> perennial.AsyncPerennial:
     cfg = build_app_config()
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         definitions,
         database=cfg.database,
         telemetry=cfg.telemetry,
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'fault observe app create refused: {created.error}')
     return created.value
 
@@ -34,7 +34,7 @@ observe_app = _observe_app()
 
 def build_host_app() -> FastAPI:
     """Build the FastAPI host app with the read-only monitoring UI mounted at ``/monitoring``."""
-    host_app = FastAPI(title='Horsies Fault Monitoring Host')
+    host_app = FastAPI(title='Perennial Fault Monitoring Host')
     host_app.mount(MOUNT_PATH, observe_app.ops.web_ui(allow_commands=True))
     return host_app
 
@@ -42,7 +42,7 @@ def build_host_app() -> FastAPI:
 def main() -> None:
     import uvicorn
 
-    parser = argparse.ArgumentParser(description='Serve the mounted Horsies monitoring web UI.')
+    parser = argparse.ArgumentParser(description='Serve the mounted Perennial monitoring web UI.')
     parser.add_argument('--host', default=DEFAULT_HOST)
     parser.add_argument('--port', type=int, default=DEFAULT_PORT)
     args = parser.parse_args()

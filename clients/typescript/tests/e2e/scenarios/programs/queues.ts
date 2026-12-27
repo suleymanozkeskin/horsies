@@ -37,8 +37,8 @@ import {
   type Pending,
   type TaskDefinition,
   type TaskImplementation,
-} from "../../../../horsies/src/index.ts";
-import type { GraphChildOutcome, StepOutcome } from "../../../../horsies/src/sets.ts";
+} from "../../../../perennial/src/index.ts";
+import type { GraphChildOutcome, StepOutcome } from "../../../../perennial/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

@@ -8,8 +8,8 @@ import { performance } from "node:perf_hooks";
 import { describe, test } from "bun:test";
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { workflowRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersG from "./helpers_g.ts";
@@ -49,7 +49,7 @@ async function signalWaitDue(url: string, runs: readonly H.GraphRunRef<RaceIn, {
   try {
     const rows = await client.query(
       "SELECT workflow_run_id::text AS run, (EXTRACT(EPOCH FROM due_at) * 1000)::double precision AS due_ms "
-        + "FROM horsies.horsies_workflow_run_steps "
+        + "FROM perennial.perennial_workflow_run_steps "
         + "WHERE workflow_run_id = ANY($1::uuid[]) AND kind = 6",
       [ids],
     );
@@ -66,7 +66,7 @@ async function signalWaitDue(url: string, runs: readonly H.GraphRunRef<RaceIn, {
   }
 }
 
-async function nodeFacts(app: H.Horsies, run: invariants.AnyWorkflowRunRef, node: string): Promise<H.StepFacts> {
+async function nodeFacts(app: H.Perennial, run: invariants.AnyWorkflowRunRef, node: string): Promise<H.StepFacts> {
   const facts = (await invariants.steps(app, run)).filter((step) => step.node === node);
 
   // guarantee: G03p
@@ -81,7 +81,7 @@ async function nodeFacts(app: H.Horsies, run: invariants.AnyWorkflowRunRef, node
 
 /** The signal wait `node` failed because no signal came in its time. */
 async function checkWaitTimedOut<N extends string, P>(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.GraphRunRef<unknown, unknown>,
   node: string,
   signal: H.SignalDefinition<N, P, never>,
@@ -588,13 +588,13 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
 });
 
 /** Wait until the sleep node `nap` of `run` sleeps; give the time at which it is due, in milliseconds since the epoch. */
-async function waitNapDue(app: H.Horsies, url: string, run: invariants.AnyGraphRunRef): Promise<number> {
+async function waitNapDue(app: H.Perennial, url: string, run: invariants.AnyGraphRunRef): Promise<number> {
   await waitForStepAtRest(app, run, "SLEEP", "the sleep node asleep");
 
   const rows = await readRows(
     url,
     "SELECT (EXTRACT(EPOCH FROM due_at) * 1000)::double precision AS due_ms "
-      + "FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1::uuid AND kind = 5",
+      + "FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1::uuid AND kind = 5",
     [runUuid(run)],
   );
 
@@ -642,13 +642,13 @@ describe("SIG-03 a sleep node holds no seat and no claim", () => {
         const wakeUps = await readRows(
           url,
           "SELECT state, worker_id, (EXTRACT(EPOCH FROM due_at) * 1000)::double precision AS due_ms "
-            + "FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1::uuid",
+            + "FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1::uuid",
           [runUuid(run)],
         );
 
         const openAttempts = await readRows(
           url,
-          "SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1::uuid",
+          "SELECT task_run_id FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1::uuid",
           [runUuid(run)],
         );
 
@@ -696,7 +696,7 @@ describe("SIG-03 a sleep node that fired in a lost wake-up does not fire again",
 
           const wakeUps = await readRows(
             url,
-            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1::uuid",
+            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1::uuid",
             [runUuid(run)],
           );
 

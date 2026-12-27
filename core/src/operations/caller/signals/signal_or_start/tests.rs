@@ -78,7 +78,7 @@ async fn payload_of(h: &GraphTestHarness, command_id: Uuid) -> Option<Vec<u8>> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_opt(
-            "SELECT payload FROM horsies.horsies_caller_commands WHERE command_id = $1 AND kind = 5 AND state = 1",
+            "SELECT payload FROM perennial.perennial_caller_commands WHERE command_id = $1 AND kind = 5 AND state = 1",
             &[&command_id],
         )
         .await
@@ -90,7 +90,7 @@ async fn payload_of(h: &GraphTestHarness, command_id: Uuid) -> Option<Vec<u8>> {
 async fn a_signal_or_start_is_held_through_a_driver_adapter_and_survives_only_its_commit() {
     let h = fixture().await;
     let on = Connected::for_test_url(h.db.url(), 4).await;
-    let op = SignalOrStartWorkflowInCaller::on_horsies(
+    let op = SignalOrStartWorkflowInCaller::on_perennial(
         request(&h, "k-1", None),
         definition(),
         app_name(),
@@ -101,7 +101,7 @@ async fn a_signal_or_start_is_held_through_a_driver_adapter_and_survives_only_it
         .await
         .expect("held");
     let HeldCallAnswer::SameDatabase { call, .. } = answer else {
-        panic!("a call on the horsies database is held");
+        panic!("a call on the Perennial database is held");
     };
     assert_eq!(call.verb, DeferredVerb::SignalOrStart);
     assert_eq!(call.storage, DeferredCallStorage::SameDbHeld);
@@ -115,7 +115,7 @@ async fn a_signal_or_start_is_held_through_a_driver_adapter_and_survives_only_it
         "rolled back by the caller"
     );
 
-    let again = SignalOrStartWorkflowInCaller::on_horsies(
+    let again = SignalOrStartWorkflowInCaller::on_perennial(
         request(&h, "k-2", None),
         definition(),
         app_name(),
@@ -147,7 +147,7 @@ const OWED_NOTICE_POLL: std::time::Duration = std::time::Duration::from_millis(1
 async fn owed_relay_notices(h: &GraphTestHarness) -> i64 {
     h.db.client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
+            "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1",
             &[&RELAY_NOTICE_CHANNEL],
         )
         .await
@@ -163,7 +163,7 @@ async fn owed_relay_notices(h: &GraphTestHarness) -> i64 {
 async fn the_commit_of_a_held_call_sends_its_relay_notice_with_no_other_drain() {
     let h = fixture().await;
     let on = Connected::for_test_url(h.db.url(), 4).await;
-    let op = SignalOrStartWorkflowInCaller::on_horsies(
+    let op = SignalOrStartWorkflowInCaller::on_perennial(
         request(&h, "k-watch", None),
         definition(),
         app_name(),
@@ -175,7 +175,7 @@ async fn the_commit_of_a_held_call_sends_its_relay_notice_with_no_other_drain() 
         .expect("held");
     assert!(
         matches!(answer, HeldCallAnswer::SameDatabase { .. }),
-        "a call on the horsies database is held: {answer:?}"
+        "a call on the Perennial database is held: {answer:?}"
     );
     caller.commit().await;
 
@@ -203,7 +203,7 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
     let req = request(&h, "k-3", None);
     let command_id = req.start.workflow_run_id;
     let make = || {
-        SignalOrStartWorkflowInCaller::on_horsies(req.clone(), definition(), app_name())
+        SignalOrStartWorkflowInCaller::on_perennial(req.clone(), definition(), app_name())
             .expect("op")
     };
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
@@ -213,7 +213,7 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
     let via_adapter = caller
         .client()
         .query_one(
-            "SELECT payload, kind, state FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            "SELECT payload, kind, state FROM perennial.perennial_caller_commands WHERE command_id = $1",
             &[&command_id],
         )
         .await
@@ -238,7 +238,7 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
         &mut tx,
         StatementLog::Off,
         "held_sos_tests_read",
-        "SELECT payload, kind, state FROM horsies.horsies_caller_commands WHERE command_id = $1",
+        "SELECT payload, kind, state FROM perennial.perennial_caller_commands WHERE command_id = $1",
         &[crate::db::ParameterType::Uuid],
         &[&command_id],
         deadline,
@@ -318,7 +318,7 @@ async fn a_signal_or_start_is_outboxed_on_the_app_database_in_the_names_form_and
     h.teardown().await;
 }
 
-/// The two forms of a signal-or-start row: the held row of the horsies
+/// The two forms of a signal-or-start row: the held row of the Perennial
 /// database and the outbox row of a separate app database.
 #[derive(Clone, Copy, Debug)]
 enum SignalOrStartForm {
@@ -470,7 +470,7 @@ async fn a_statement_that_fails_with_a_conflict_answers_caller_transaction_faile
         fail_on: "outbox_held_caller_command_insert",
         state: "40001",
     };
-    let op = SignalOrStartWorkflowInCaller::on_horsies(
+    let op = SignalOrStartWorkflowInCaller::on_perennial(
         request(&h, "k-5", None),
         definition(),
         app_name(),
@@ -505,7 +505,7 @@ async fn a_statement_that_fails_with_a_conflict_answers_caller_transaction_faile
 async fn a_start_in_a_class_that_is_not_a_workflow_class_is_a_deploy_refusal_in_the_transaction() {
     let h = fixture().await;
     let on = Connected::for_test_url(h.db.url(), 4).await;
-    let op = SignalOrStartWorkflowInCaller::on_horsies(
+    let op = SignalOrStartWorkflowInCaller::on_perennial(
         request(&h, "k-6", Some(h.task_class_id)),
         definition(),
         app_name(),

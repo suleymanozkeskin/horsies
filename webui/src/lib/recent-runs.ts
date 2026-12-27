@@ -132,7 +132,7 @@ export const FAMILY_WORDS: Record<ErrorFamily, { label: string; hint: string }> 
   OPERATIONAL: { label: 'operational', hint: 'Code raised, a worker or a child process died, or the database failed.' },
   CONTRACT: { label: 'contract', hint: 'A value of the task or of its call does not fit the definition.' },
   OUTCOME: { label: 'outcome', hint: 'The run was cancelled, timed out, did not start in time, or a run below it failed.' },
-  OTHER: { label: 'other', hint: 'A code of horsies outside the three families.' },
+  OTHER: { label: 'other', hint: 'A code of Perennial outside the three families.' },
 };
 
 export function familyColor(family: ErrorFamily): string {

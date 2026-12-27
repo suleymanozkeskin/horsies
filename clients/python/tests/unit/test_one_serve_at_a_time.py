@@ -9,15 +9,15 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 
-import horsies
-from horsies._codes import ServeInvalid
-from horsies.core.worker import child_entry
+import perennial
+from perennial._codes import ServeInvalid
+from perennial.core.worker import child_entry
 
-DATABASE = horsies.Database(url='postgresql://user@127.0.0.1:1/none')
-REFUSAL: horsies.InvalidCall[ServeInvalid] = horsies.InvalidCall(
-    code=horsies.InvalidCallCode.WORKER_CONFIG_MISSING,
+DATABASE = perennial.Database(url='postgresql://user@127.0.0.1:1/none')
+REFUSAL: perennial.InvalidCall[ServeInvalid] = perennial.InvalidCall(
+    code=perennial.InvalidCallCode.WORKER_CONFIG_MISSING,
     field='worker',
-    subject=horsies.ReasonSubject(call=horsies.CallName.SERVE, target=None),
+    subject=perennial.ReasonSubject(call=perennial.CallName.SERVE, target=None),
     detail='the first serve ends here',
 )
 DEFECT = 'a worker of this program runs already: serve one app for each process'
@@ -32,7 +32,7 @@ class FirstServe:
         self.may_end = asyncio.Event()
         self.raises = False
 
-    async def enter(self, app: horsies.AsyncHorsies, *, has_worker: bool) -> horsies.InvalidCall[ServeInvalid]:
+    async def enter(self, app: perennial.AsyncPerennial, *, has_worker: bool) -> perennial.InvalidCall[ServeInvalid]:
         _ = (app, has_worker)
         if self.runs.is_set():
             return REFUSAL
@@ -43,26 +43,26 @@ class FirstServe:
         return REFUSAL
 
 
-def _refuse_at_once(app: horsies.Horsies, *, has_worker: bool) -> horsies.InvalidCall[ServeInvalid]:
+def _refuse_at_once(app: perennial.Perennial, *, has_worker: bool) -> perennial.InvalidCall[ServeInvalid]:
     _ = (app, has_worker)
     return REFUSAL
 
 
-def _async_app() -> horsies.AsyncHorsies:
-    created = horsies.AsyncHorsies.create(horsies.Definitions(), database=DATABASE)
-    assert isinstance(created, horsies.Ok), created
+def _async_app() -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(perennial.Definitions(), database=DATABASE)
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-def _blocking_app() -> horsies.Horsies:
-    created = horsies.Horsies.create(horsies.Definitions(), database=DATABASE)
-    assert isinstance(created, horsies.Ok), created
+def _blocking_app() -> perennial.Perennial:
+    created = perennial.Perennial.create(perennial.Definitions(), database=DATABASE)
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
 async def _returns(first: asyncio.Task[object], entered: FirstServe) -> None:
     entered.may_end.set()
-    assert await first == horsies.Err(REFUSAL)
+    assert await first == perennial.Err(REFUSAL)
 
 
 async def _raises(first: asyncio.Task[object], entered: FirstServe) -> None:
@@ -93,10 +93,10 @@ async def test_a_second_serve_is_a_defect_until_the_first_one_ended_and_then_ser
     first: asyncio.Task[object] = asyncio.create_task(_async_app().serve())
     await entered.runs.wait()
 
-    with pytest.raises(horsies.HorsiesDefect, match=DEFECT):
+    with pytest.raises(perennial.PerennialDefect, match=DEFECT):
         await _async_app().serve()
-    with pytest.raises(horsies.HorsiesDefect, match=DEFECT):
+    with pytest.raises(perennial.PerennialDefect, match=DEFECT):
         await asyncio.to_thread(_blocking_app().serve)
 
     await end(first, entered)
-    assert await asyncio.to_thread(_blocking_app().serve) == horsies.Err(REFUSAL)
+    assert await asyncio.to_thread(_blocking_app().serve) == perennial.Err(REFUSAL)

@@ -1,6 +1,6 @@
-# Horsies Documentation Site
+# Perennial Documentation Site
 
-Documentation site for [Horsies](https://github.com/suleymanozkeskin/horsies), built with [Astro](https://astro.build) + [Starlight](https://starlight.astro.build).
+Documentation site for [Perennial](https://github.com/suleymanozkeskin/perennial), built with [Astro](https://astro.build) + [Starlight](https://starlight.astro.build).
 
 ## Local Development
 

@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
-use crate::core::error::{HorsiesError, HorsiesErrorCode, ValidationReport};
+use crate::core::error::{EngineErrorCode, PerennialError, ValidationReport};
 
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::socket::input::{
@@ -26,7 +26,7 @@ pub const BROKER_MAX_OVERFLOW_DEFAULT: u32 = 0;
 ///
 /// `Debug` is implemented manually to redact the password in the connection
 /// URLs so structured logs / panics never leak credentials. Parity with
-/// horsies PR #101 f368965c.
+/// Perennial PR #101 f368965c.
 ///
 /// Deserialization refuses an unknown key, and refuses each pool field that
 /// 0.7.0 removed by name ([`RemovedPoolField`]).
@@ -296,9 +296,9 @@ impl RemovedPoolField {
 
     /// The refusal of the field, with `CONFIG_INVALID_DATABASE_POOL` and the
     /// text of Python's refusal.
-    pub fn refusal(self) -> HorsiesError {
-        let refusal = HorsiesError::new(format!("{} was removed in 0.7.0", self.key()))
-            .with_code(HorsiesErrorCode::ConfigInvalidDatabasePool);
+    pub fn refusal(self) -> PerennialError {
+        let refusal = PerennialError::new(format!("{} was removed in 0.7.0", self.key()))
+            .with_code(EngineErrorCode::ConfigInvalidDatabasePool);
         match self {
             Self::WorkerChildPoolMinSize => child_pool_refusal(refusal, "min_size=N"),
             Self::WorkerChildPoolMaxSize => {
@@ -321,7 +321,7 @@ impl RemovedPoolField {
 
 /// The note and help of a removed child pool field: the pool argument of
 /// each child kind that replaces it.
-fn child_pool_refusal(refusal: HorsiesError, pool_argument: &str) -> HorsiesError {
+fn child_pool_refusal(refusal: PerennialError, pool_argument: &str) -> PerennialError {
     refusal
         .with_note("each child kind of a worker profile has its own connection pool")
         .with_help(format!(
@@ -334,7 +334,7 @@ fn child_pool_refusal(refusal: HorsiesError, pool_argument: &str) -> HorsiesErro
 
 /// The notes and help of a removed worker pool field: the pool of the
 /// worker process in the worker profile replaces it.
-fn parent_pool_refusal(refusal: HorsiesError, note: &str) -> HorsiesError {
+fn parent_pool_refusal(refusal: PerennialError, note: &str) -> PerennialError {
     refusal.with_note(note).with_help(
         "set the pool of the worker process in AppConfig.worker_profiles: \
              WorkerProfile(pool=ParentPool(max_size=PoolSize(connections=N))); the \
@@ -348,7 +348,7 @@ fn parent_pool_refusal(refusal: HorsiesError, note: &str) -> HorsiesError {
 /// Any value is refused, `null` included. Pure.
 pub fn removed_pool_field_refusal(
     fields: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), HorsiesError> {
+) -> Result<(), PerennialError> {
     let mut report = ValidationReport::new("database");
     for field in RemovedPoolField::ALL {
         if fields.contains_key(field.key()) {
@@ -752,7 +752,7 @@ mod tests {
     }
 
     /// The first line of each refusal that a collected refusal carries.
-    fn first_lines(refusal: &HorsiesError) -> Vec<&str> {
+    fn first_lines(refusal: &PerennialError) -> Vec<&str> {
         refusal
             .notes
             .iter()
@@ -814,15 +814,15 @@ mod tests {
             ),
         ];
         assert_eq!(
-            HorsiesErrorCode::ConfigInvalidDatabasePool.to_string(),
-            "HRS-213"
+            EngineErrorCode::ConfigInvalidDatabasePool.to_string(),
+            "CONFIG_INVALID_DATABASE_POOL"
         );
-        assert!(HorsiesErrorCode::ConfigInvalidDatabasePool.is_config_error());
+        assert!(EngineErrorCode::ConfigInvalidDatabasePool.is_config_error());
         for (field, note) in cases {
             let refusal = field.refusal();
             assert_eq!(
                 refusal.code,
-                Some(HorsiesErrorCode::ConfigInvalidDatabasePool)
+                Some(EngineErrorCode::ConfigInvalidDatabasePool)
             );
             assert_eq!(
                 refusal.message,
@@ -845,7 +845,7 @@ mod tests {
                 let text = error.to_string();
                 assert!(
                     text.contains(&format!(
-                        "error[HRS-213]: {} was removed in 0.7.0",
+                        "error[CONFIG_INVALID_DATABASE_POOL]: {} was removed in 0.7.0",
                         field.key()
                     )),
                     "{text}",
@@ -876,7 +876,7 @@ mod tests {
             let refusal = field.refusal();
             assert_eq!(
                 refusal.code,
-                Some(HorsiesErrorCode::ConfigInvalidDatabasePool)
+                Some(EngineErrorCode::ConfigInvalidDatabasePool)
             );
             assert_eq!(
                 refusal.message,
@@ -903,7 +903,7 @@ mod tests {
                 .expect_err("a removed pool field is refused");
             assert!(
                 error.to_string().contains(&format!(
-                    "error[HRS-213]: {} was removed in 0.7.0",
+                    "error[CONFIG_INVALID_DATABASE_POOL]: {} was removed in 0.7.0",
                     field.key()
                 )),
                 "{error}",
@@ -927,14 +927,14 @@ mod tests {
 
         assert_eq!(
             refusal.code,
-            Some(HorsiesErrorCode::ConfigInvalidDatabasePool)
+            Some(EngineErrorCode::ConfigInvalidDatabasePool)
         );
         assert_eq!(
             first_lines(&refusal),
             [
-                "error[HRS-213]: worker_child_pool_max_size was removed in 0.7.0",
-                "error[HRS-213]: worker_pool_size was removed in 0.7.0",
-                "error[HRS-213]: worker_max_overflow was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_child_pool_max_size was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_pool_size was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_max_overflow was removed in 0.7.0",
             ],
         );
         let error = serde_json::from_value::<PostgresConfig>(config)
@@ -942,7 +942,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("error[HRS-213]: aborting due to 3 previous errors"),
+                .contains("error[CONFIG_INVALID_DATABASE_POOL]: aborting due to 3 previous errors"),
             "{error}",
         );
     }
@@ -964,9 +964,9 @@ mod tests {
         assert_eq!(
             first_lines(&refusal),
             [
-                "error[HRS-213]: worker_child_pool_min_size was removed in 0.7.0",
-                "error[HRS-213]: worker_child_pool_max_size was removed in 0.7.0",
-                "error[HRS-213]: worker_child_pool_check was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_child_pool_min_size was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_child_pool_max_size was removed in 0.7.0",
+                "error[CONFIG_INVALID_DATABASE_POOL]: worker_child_pool_check was removed in 0.7.0",
             ],
         );
     }

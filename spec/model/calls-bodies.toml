@@ -1,10 +1,10 @@
-# horsies API v10: task attempts, durable bodies, wait members and graph builders (capability rows ATT-*, DUR-*,
+# Perennial API v10: task attempts, durable bodies, wait members and graph builders (capability rows ATT-*, DUR-*,
 # GRA-*). A failed outcome that a body never looks at ends the attempt or the run as failed (built-in code
 # UNHANDLED_FAILED_OUTCOME; a Maybe outcome that it never looks at: UNHANDLED_MAYBE_OUTCOME); a body can return a failed
 # outcome of its calls that the next attempt can safely repeat (a Not... outcome, or the Maybe of a keyed call), which
 # ends it as failed with FAILED_OUTCOME_RETURNED. It may not return the Maybe of an unkeyed call (a type error;
 # definitions.toml, result_rule). `ignore(outcome)` is the one deliberate discard.
-# Progress writes (publish, output.write) and ctx.reply give no outcome (family "progress"): horsies records a failure
+# Progress writes (publish, output.write) and ctx.reply give no outcome (family "progress"): Perennial records a failure
 # there and the run goes on; a second reply to one signal, or a value over its size limit, is a defect.
 # A durable body's calls are recorded: the replay handles transient and deployment faults, so its calls list neither.
 

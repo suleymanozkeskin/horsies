@@ -69,13 +69,13 @@ async fn world() -> RelayWorld {
 
 /// One relay pass over the outbox of the app database.
 async fn outbox_pass(world: &RelayWorld) -> RelayPassReport {
-    let (horsies, app, log) = (&world.h.pool, &world.app_pool, StatementLog::Off);
-    relay_app_outbox(horsies, app, &world.outbox, log, None, None, RELAY_BATCH)
+    let (perennial, app, log) = (&world.h.pool, &world.app_pool, StatementLog::Off);
+    relay_app_outbox(perennial, app, &world.outbox, log, None, None, RELAY_BATCH)
         .await
         .expect("a relay pass over the outbox")
 }
 
-/// One relay pass over the held commands of the horsies database.
+/// One relay pass over the held commands of the Perennial database.
 async fn held_pass(world: &RelayWorld) -> RelayPassReport {
     relay_same_db_commands(&world.h.pool, StatementLog::Off, None, None, RELAY_BATCH)
         .await
@@ -84,7 +84,7 @@ async fn held_pass(world: &RelayWorld) -> RelayPassReport {
 
 async fn database_now(h: &GraphTestHarness) -> DateTime<Utc> {
     h.db.client()
-        .query_one("SELECT horsies.horsies_now()", &[])
+        .query_one("SELECT perennial.perennial_now()", &[])
         .await
         .expect("read the clock of the database")
         .get(0)
@@ -285,10 +285,10 @@ async fn a_call_of_a_newer_client_waits_for_a_newer_worker_and_is_never_refused(
 /// Writes the payload version `version` into the outbox row `command_id`. Gives
 /// the version that it had.
 async fn change_version(world: &RelayWorld, command_id: Uuid, version: u8) -> u8 {
-    let read = "SELECT get_byte(payload, 0) FROM public.horsies_app_outbox WHERE command_id = $1";
+    let read = "SELECT get_byte(payload, 0) FROM public.perennial_app_outbox WHERE command_id = $1";
     let row = world.app_db.client().query_one(read, &[&command_id]).await;
     let before: i32 = row.expect("read the version of the row").get(0);
-    let write = "UPDATE public.horsies_app_outbox SET payload = set_byte(payload, 0, $2) \
+    let write = "UPDATE public.perennial_app_outbox SET payload = set_byte(payload, 0, $2) \
                  WHERE command_id = $1";
     let changed = world
         .app_db
@@ -503,9 +503,9 @@ async fn hold_workflow_rerun(h: &GraphTestHarness, run: Uuid) {
     let kind = CallerCommandKind::WorkflowRerun.to_db_code();
     h.db.client()
         .execute(
-            "INSERT INTO horsies.horsies_caller_commands \
+            "INSERT INTO perennial.perennial_caller_commands \
                  (command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail) \
-             VALUES ($1, horsies.horsies_now(), NULL, $2, 1, NULL, $3, NULL)",
+             VALUES ($1, perennial.perennial_now(), NULL, $2, 1, NULL, $3, NULL)",
             &[&run, &kind, &payload],
         )
         .await
@@ -578,10 +578,10 @@ async fn a_call_that_ends_with_a_refusal_leaves_its_closed_id_range_as_it_was() 
 /// The columns of a closed range after a purge, during and after its drop, and
 /// while a purge works on it beside an open run.
 const TAKEN_BY_RETENTION: [&str; 4] = [
-    "purged_at = horsies.horsies_clock_timestamp()",
+    "purged_at = perennial.perennial_clock_timestamp()",
     "state = 3",
-    "state = 4, dropped_at = horsies.horsies_clock_timestamp()",
-    "state = 5, closed_at = NULL, purged_at = horsies.horsies_clock_timestamp()",
+    "state = 4, dropped_at = perennial.perennial_clock_timestamp()",
+    "state = 5, closed_at = NULL, purged_at = perennial.perennial_clock_timestamp()",
 ];
 
 #[tokio::test]
@@ -603,7 +603,7 @@ async fn a_call_whose_id_range_retention_took_is_refused_and_the_range_stays_as_
         h.db.client()
             .execute(
                 &format!(
-                    "UPDATE horsies.horsies_partition_ranges SET {columns} WHERE range_id = $1"
+                    "UPDATE perennial.perennial_partition_ranges SET {columns} WHERE range_id = $1"
                 ),
                 &[&range.range_id],
             )
@@ -645,7 +645,7 @@ async fn a_call_that_was_applied_before_makes_no_second_run_when_its_closed_id_r
     let client = h.db.client();
     let swept = client
         .execute(
-            "DELETE FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            "DELETE FROM perennial.perennial_caller_commands WHERE command_id = $1",
             &[&send.task_run_id],
         )
         .await
@@ -667,7 +667,7 @@ async fn a_call_that_was_applied_before_makes_no_second_run_when_its_closed_id_r
     );
     let runs: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1",
             &[&send.task_run_id],
         )
         .await

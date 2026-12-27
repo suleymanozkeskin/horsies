@@ -1,12 +1,12 @@
 // The close of a test runtime while a body runs: the close waits for the body, and a call that the body then makes is
 // refused as a call on a closed runtime. So the body ends, and the close ends. Needs the addon
-// (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, defineTask, Duration, h, type Horsies, implement, ok, Retention, Retry, TestRuntime } from "../../horsies/src/index.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { Definitions, defineTask, Duration, h, type Perennial, implement, ok, Retention, Retry, TestRuntime } from "../../perennial/src/index.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertOk } from "../support/outcomes.ts";
 
@@ -45,7 +45,7 @@ describe("the close of a test runtime while a body runs", () => {
     await withTempDatabase("close_running_body", async (databaseUrl) => {
       const bodyRuns = gate();
       const bodyGoesOn = gate();
-      let app: Horsies | undefined;
+      let app: Perennial | undefined;
       let callOfBody = "no call";
 
       const definitions = Definitions({

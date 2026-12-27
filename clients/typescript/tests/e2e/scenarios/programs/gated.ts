@@ -17,7 +17,7 @@ import {
   type Retry as RetryPolicy,
   type TaskDefinition,
   type TaskImplementation,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {

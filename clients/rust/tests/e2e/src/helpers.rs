@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts as AttemptRead, Client, RunId, StepFacts, StepKind, StepStateCode,
     WaitAnswer, WaitError, WakeUpEndCode, WorkflowRef, WorkflowRunEvent,
 };

@@ -38,7 +38,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Final, Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_i import wait_gate_through_outages
 from tests.e2e.scenarios.programs.common import (
@@ -81,7 +81,7 @@ def attempt_gate(key: str, number: int) -> str:
     return f'queue_claims_attempt:{key}:{number}'
 
 
-class RetryLater(horsies.Error, code='QUEUE_CLAIM_RETRY_LATER'):
+class RetryLater(perennial.Error, code='QUEUE_CLAIM_RETRY_LATER'):
     key: str
 
 
@@ -107,83 +107,83 @@ class Held:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    ordered_retry: horsies.Task[ClaimIn, Claimed, RetryLater]
-    ordered_ok: horsies.Task[ClaimIn, Claimed, Never]
-    hold: horsies.Task[HoldIn, Held, Never]
-    quick: horsies.Task[ClaimIn, Claimed, Never]
-    quick_gated: horsies.Task[ClaimIn, Claimed, Never]
-    gated_retry: horsies.Task[ClaimIn, Claimed, RetryLater]
-    run_quick: horsies.DurableFunction[ClaimIn, Claimed, Never]
+    definitions: perennial.Definitions
+    ordered_retry: perennial.Task[ClaimIn, Claimed, RetryLater]
+    ordered_ok: perennial.Task[ClaimIn, Claimed, Never]
+    hold: perennial.Task[HoldIn, Held, Never]
+    quick: perennial.Task[ClaimIn, Claimed, Never]
+    quick_gated: perennial.Task[ClaimIn, Claimed, Never]
+    gated_retry: perennial.Task[ClaimIn, Claimed, RetryLater]
+    run_quick: perennial.DurableFunction[ClaimIn, Claimed, Never]
 
 
 @functools.cache
 def program() -> Program:
-    execution = horsies.Execution.ISOLATED
-    retry_policy = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(RetryLater,))
-    hold_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    execution = perennial.Execution.ISOLATED
+    retry_policy = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(RetryLater,))
+    hold_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
 
-    @horsies.task('qc_ordered_retry', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry_policy)
-    async def ordered_retry(attempt: horsies.AsyncAttempt, value: ClaimIn) -> horsies.TaskResult[Claimed, RetryLater]:
+    @perennial.task('qc_ordered_retry', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry_policy)
+    async def ordered_retry(attempt: perennial.AsyncAttempt, value: ClaimIn) -> perennial.TaskResult[Claimed, RetryLater]:
         await ledger.record_start_async('claim_order', value.key, facts_of(attempt))
         if attempt.number == 1:
             closed = await ledger.wait_gate_async(RETRY_GATE)
             if closed is not None:
                 raise RuntimeError(f'ordered_retry {value.key}: the gate {closed.gate} was never opened')
-            return horsies.Err(RetryLater(key=value.key))
+            return perennial.Err(RetryLater(key=value.key))
         await ledger.apply_effect_async('claim_order', value.key, facts_of(attempt))
-        return horsies.Ok(Claimed(key=value.key))
+        return perennial.Ok(Claimed(key=value.key))
 
-    @horsies.task('qc_ordered_ok', execution=execution, timeout=BODY_TIMEOUT)
-    async def ordered_ok(attempt: horsies.AsyncAttempt, value: ClaimIn) -> horsies.TaskResult[Claimed]:
+    @perennial.task('qc_ordered_ok', execution=execution, timeout=BODY_TIMEOUT)
+    async def ordered_ok(attempt: perennial.AsyncAttempt, value: ClaimIn) -> perennial.TaskResult[Claimed]:
         await ledger.record_start_async('claim_order', value.key, facts_of(attempt))
         await ledger.apply_effect_async('claim_order', value.key, facts_of(attempt))
-        return horsies.Ok(Claimed(key=value.key))
+        return perennial.Ok(Claimed(key=value.key))
 
-    @horsies.task('qc_hold', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=hold_retry)
-    async def hold(attempt: horsies.AsyncAttempt, value: HoldIn) -> horsies.TaskResult[Held]:
+    @perennial.task('qc_hold', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=hold_retry)
+    async def hold(attempt: perennial.AsyncAttempt, value: HoldIn) -> perennial.TaskResult[Held]:
         await ledger.record_start_async('hold', value.key, facts_of(attempt))
         closed = await wait_gate_through_outages(hold_gate(value.key))
         if closed is not None:
             raise RuntimeError(f'hold {value.key}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('hold', value.key, facts_of(attempt))
-        return horsies.Ok(Held(key=value.key))
+        return perennial.Ok(Held(key=value.key))
 
-    @horsies.task('qc_quick', execution=execution, timeout=BODY_TIMEOUT)
-    async def quick(attempt: horsies.AsyncAttempt, value: ClaimIn) -> horsies.TaskResult[Claimed]:
+    @perennial.task('qc_quick', execution=execution, timeout=BODY_TIMEOUT)
+    async def quick(attempt: perennial.AsyncAttempt, value: ClaimIn) -> perennial.TaskResult[Claimed]:
         await ledger.record_start_async('quick', value.key, facts_of(attempt))
         await ledger.apply_effect_async('quick', value.key, facts_of(attempt))
-        return horsies.Ok(Claimed(key=value.key))
+        return perennial.Ok(Claimed(key=value.key))
 
-    @horsies.task('qc_quick_gated', execution=execution, timeout=GATED_BODY_TIMEOUT)
-    async def quick_gated(attempt: horsies.AsyncAttempt, value: ClaimIn) -> horsies.TaskResult[Claimed]:
+    @perennial.task('qc_quick_gated', execution=execution, timeout=GATED_BODY_TIMEOUT)
+    async def quick_gated(attempt: perennial.AsyncAttempt, value: ClaimIn) -> perennial.TaskResult[Claimed]:
         await ledger.record_start_async('quick_gated', value.key, facts_of(attempt))
         closed = await ledger.wait_gate_async(quick_gate(value.key))
         if closed is not None:
             raise RuntimeError(f'quick_gated {value.key}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('quick_gated', value.key, facts_of(attempt))
-        return horsies.Ok(Claimed(key=value.key))
+        return perennial.Ok(Claimed(key=value.key))
 
-    @horsies.task('qc_gated_retry', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry_policy)
-    async def gated_retry(attempt: horsies.AsyncAttempt, value: ClaimIn) -> horsies.TaskResult[Claimed, RetryLater]:
+    @perennial.task('qc_gated_retry', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry_policy)
+    async def gated_retry(attempt: perennial.AsyncAttempt, value: ClaimIn) -> perennial.TaskResult[Claimed, RetryLater]:
         await ledger.record_start_async('gated_retry', value.key, facts_of(attempt))
         closed = await ledger.wait_gate_async(attempt_gate(value.key, attempt.number))
         if closed is not None:
             raise RuntimeError(f'gated_retry {value.key}: the gate {closed.gate} was never opened')
         if attempt.number == 1:
-            return horsies.Err(RetryLater(key=value.key))
+            return perennial.Err(RetryLater(key=value.key))
         await ledger.apply_effect_async('gated_retry', value.key, facts_of(attempt))
-        return horsies.Ok(Claimed(key=value.key))
+        return perennial.Ok(Claimed(key=value.key))
 
-    @horsies.durable_function('qc_run_quick', version=1, execution=horsies.Execution.SHARED, deadline=GATED_BODY_TIMEOUT)
-    async def run_quick(ctx: horsies.AsyncWorkflowContext, value: ClaimIn) -> horsies.WorkflowResult[Claimed]:
+    @perennial.durable_function('qc_run_quick', version=1, execution=perennial.Execution.SHARED, deadline=GATED_BODY_TIMEOUT)
+    async def run_quick(ctx: perennial.AsyncWorkflowContext, value: ClaimIn) -> perennial.WorkflowResult[Claimed]:
         match await ctx.run_step(quick, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(ordered_retry, ordered_ok, hold, quick, quick_gated, gated_retry), workflows=(run_quick,)
     )
     return Program(
@@ -199,21 +199,21 @@ def program() -> Program:
 
 
 @functools.cache
-def peer_definitions() -> horsies.Definitions:
+def peer_definitions() -> perennial.Definitions:
     """The definitions of a peer that takes no work of the scenarios: a worker needs at least one definition, and a seat
     for the execution of each."""
 
-    @horsies.task('qc_never_sent', execution=horsies.Execution.SHARED, timeout=BODY_TIMEOUT)
-    async def never_sent(attempt: horsies.AsyncAttempt, value: ClaimIn) -> horsies.TaskResult[Claimed]:
+    @perennial.task('qc_never_sent', execution=perennial.Execution.SHARED, timeout=BODY_TIMEOUT)
+    async def never_sent(attempt: perennial.AsyncAttempt, value: ClaimIn) -> perennial.TaskResult[Claimed]:
         raise RuntimeError(f'no test sends this task: {value.key}, attempt {attempt.number}')
 
-    return horsies.Definitions(tasks=(never_sent,), workflows=())
+    return perennial.Definitions(tasks=(never_sent,), workflows=())
 
 
-def _peer(name: str, *, self_stop_after: timedelta) -> horsies.Worker:
-    return horsies.Worker(
+def _peer(name: str, *, self_stop_after: timedelta) -> perennial.Worker:
+    return perennial.Worker(
         name,
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=MAX_DRAIN_TIME),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=MAX_DRAIN_TIME),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=self_stop_after,
@@ -237,7 +237,7 @@ def _worker(
     claim_lease: timedelta = CLAIM_LEASE,
     self_stop_after: timedelta = SELF_STOP_AFTER,
     shutdown_wait_limit: timedelta = SHUTDOWN_WAIT_LIMIT,
-) -> horsies.Worker:
+) -> perennial.Worker:
     match places:
         case TaskPlaces.ONE_SEAT:
             prefetch_buffer = None
@@ -245,13 +245,13 @@ def _worker(
             prefetch_buffer = 1
         case TaskPlaces.ONE_SEAT_AND_TWO_AHEAD:
             prefetch_buffer = 2
-    return horsies.Worker(
+    return perennial.Worker(
         name,
-        isolated=horsies.IsolatedProcesses(count=1),
-        shared_async=horsies.SharedAsyncProcesses(
+        isolated=perennial.IsolatedProcesses(count=1),
+        shared_async=perennial.SharedAsyncProcesses(
             count=1, seats_per_process=WAKE_UP_SEATS, max_drain_time=MAX_DRAIN_TIME
         ),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         prefetch_buffer=prefetch_buffer,
         claim_lease=claim_lease,
         beat_interval=BEAT_INTERVAL,
@@ -261,7 +261,7 @@ def _worker(
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_one_seat':
             worker = _worker('qc-one-seat', TaskPlaces.ONE_SEAT)

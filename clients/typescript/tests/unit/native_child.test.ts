@@ -41,7 +41,7 @@ describe("the child host entry of the addon", () => {
     assert.equal(ended.stdout, "", "the second serve gives the program nothing back");
     assert.match(
       ended.stderr,
-      /the host of this child ended with a defect: HorsiesDefect: serve_child: serveChild called more than once in the same process/u,
+      /the host of this child ended with a defect: PerennialDefect: serve_child: serveChild called more than once in the same process/u,
     );
   });
 
@@ -52,7 +52,7 @@ describe("the child host entry of the addon", () => {
 
     const raised = runChildCase(SCRIPT, "unwrap-marks", CHILD_CASE_BOUND_MS);
 
-    assert.equal(raised.stdout, "threw HorsiesDefect", raised.stderr);
+    assert.equal(raised.stdout, "threw PerennialDefect", raised.stderr);
   });
 
   test("a background panic after the first read of the core stops it, and a core call ends the child with 80", () => {
@@ -60,10 +60,10 @@ describe("the child host entry of the addon", () => {
 
     assert.equal(ended.status, 80, ended.stderr);
     assert.equal(ended.stdout, "");
-    assert.match(ended.stderr, /horsies: the core stopped in process \d+: panic in thread horsies-log-forwarder: planned forwarder panic/u);
+    assert.match(ended.stderr, /perennial: the core stopped in process \d+: panic in thread perennial-log-forwarder: planned forwarder panic/u);
     assert.match(
       ended.stderr,
-      /horsies: At a core call of this child: the core of this child stopped after a panic in a core background task \(thread horsies-log-forwarder: planned forwarder panic.*; the child ends itself with exit code 80/u,
+      /perennial: At a core call of this child: the core of this child stopped after a panic in a core background task \(thread perennial-log-forwarder: planned forwarder panic.*; the child ends itself with exit code 80/u,
     );
   });
 });

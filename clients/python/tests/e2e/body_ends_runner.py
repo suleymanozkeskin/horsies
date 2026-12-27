@@ -16,7 +16,7 @@ from typing import Final, assert_never
 
 import psycopg
 
-import horsies
+import perennial
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e import body_ends_programs as programs
 from tests.e2e.body_ends_cases import Beside, BodyKind, Case, ChildAfter, Does, SeatKind, Stop, Then, seat_of
@@ -159,15 +159,15 @@ def follower_case(kind: SeatKind) -> str:
     return f'{kind.value}-follower'
 
 
-def _code_of(attempt: horsies.AttemptEnded) -> str:
+def _code_of(attempt: perennial.AttemptEnded) -> str:
     match attempt.end:
-        case horsies.AttemptCompleted():
+        case perennial.AttemptCompleted():
             return 'COMPLETED'
-        case horsies.AttemptCancelled():
+        case perennial.AttemptCancelled():
             return 'CANCELLED'
-        case horsies.AttemptEndedByHorsies(code=code):
+        case perennial.AttemptEndedByEngine(code=code):
             return code.value
-        case horsies.AttemptFailed() as failed:
+        case perennial.AttemptFailed() as failed:
             return str(failed)
         case _:
             assert_never(attempt.end)
@@ -175,15 +175,15 @@ def _code_of(attempt: horsies.AttemptEnded) -> str:
 
 def _end_of_run(outcome: object) -> str:  # SAFETY: a wait answers one closed union for each form of a run; this function names the ends that a case can have
     match outcome:
-        case horsies.Completed():
+        case perennial.Completed():
             return 'COMPLETED'
-        case horsies.NotCompleted(horsies.Cancelled()):
+        case perennial.NotCompleted(perennial.Cancelled()):
             return 'CANCELLED'
         case _:
             return str(outcome)
 
 
-def events_with_times[E: horsies.WorkflowRunEvent](events: HistoryEvents, kind: type[E]) -> list[tuple[datetime, E]]:
+def events_with_times[E: perennial.WorkflowRunEvent](events: HistoryEvents, kind: type[E]) -> list[tuple[datetime, E]]:
     return [(at, event) for at, event in events if isinstance(event, kind)]
 
 
@@ -201,7 +201,7 @@ class CrewRun:
     """One worker of the suite with its database, while it runs its cases."""
 
     crew: Crew
-    app: horsies.AsyncHorsies
+    app: perennial.AsyncPerennial
     workers: Workers
     worker: WorkerProcess
     database_url: str
@@ -228,7 +228,7 @@ class CrewRun:
         """Runs `case`. A failure is an answer: it must not hide the other cases."""
         try:
             return await self._run(case)
-        except (AssertionError, horsies.HorsiesDefect) as failed:  # kein-slop: ignore[no-swallowed-failure] -- the answer carries the text of the failure, and the test of this case fails with it
+        except (AssertionError, perennial.PerennialDefect) as failed:  # kein-slop: ignore[no-swallowed-failure] -- the answer carries the text of the failure, and the test of this case fails with it
             return NotSeen(f'{type(failed).__name__}: {failed}')
 
     async def _run(self, case: Case) -> Sight:
@@ -241,7 +241,7 @@ class CrewRun:
                 raise AssertionError('this client has no program for the case')
             case TaskRun(task=task):
                 sent = await when_range_open(lambda: self.app.send(task, work))
-                assert isinstance(sent, horsies.Sent), sent
+                assert isinstance(sent, perennial.Sent), sent
                 await self._stop(case, sent.run)
                 end = _end_of_run(await self.app.wait(sent.run, max_wait=self._run_ends_within()))
                 attempt = await self._first_attempt(sent.run)
@@ -251,7 +251,7 @@ class CrewRun:
                 await self._stop(case, run)
                 end = _end_of_run(await self.app.wait(run, max_wait=self._run_ends_within()))
                 step = next(iter(await steps(self.app, run)))
-                attempt = await self._first_attempt(horsies.TaskRunRef.of_id(task_run_id_of_step(step)))
+                attempt = await self._first_attempt(perennial.TaskRunRef.of_id(task_run_id_of_step(step)))
                 first_end, recorded = _code_of(attempt), EndedAt(await self._end_of_a_step(case, run, attempt))
             case DurableRun(function=function):
                 run = await self._started(function, work)
@@ -268,23 +268,23 @@ class CrewRun:
     def _run_ends_within(self) -> timedelta:
         return RUN_ENDS_AFTER_A_DRAIN_WITHIN if self.crew is Crew.DRAINS else RUN_ENDS_WITHIN
 
-    async def _started(self, function: programs.DurableProgram, work: Work) -> horsies.DurableRunRef[Work, int, None]:
+    async def _started(self, function: programs.DurableProgram, work: Work) -> perennial.DurableRunRef[Work, int, None]:
         started = await when_range_open(lambda: self.app.start(function, work))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         return started.run
 
-    async def _stop(self, case: Case, run: horsies.AnyTaskRunRef | horsies.AnyWorkflowRunRef) -> None:
+    async def _stop(self, case: Case, run: perennial.AnyTaskRunRef | perennial.AnyWorkflowRunRef) -> None:
         """Asks the first body to stop, when the case does it from outside. The drain is one for all cases of a worker."""
         if case.stop is not Stop.OPERATOR_CANCEL:
             return
         await self._first_body_starts(case.id)
-        if isinstance(run, horsies.TaskRunRef):
-            cancelled = await self.app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='the case stops it')
+        if isinstance(run, perennial.TaskRunRef):
+            cancelled = await self.app.cancel(run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='the case stops it')
         else:
             cancelled = await self.app.cancel(
-                run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='the case stops it'
+                run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='the case stops it'
             )
-        assert isinstance(cancelled, horsies.Applied), cancelled
+        assert isinstance(cancelled, perennial.Applied), cancelled
         Path(self._path(case.id)).with_suffix('.cancelled').touch()
 
     async def drain(self, cases: Sequence[Case]) -> None:
@@ -304,31 +304,31 @@ class CrewRun:
         if self.worker.process.poll() != 0:
             self.problems.append(f'the worker did not end by itself with 0 after its signal: {self.worker.process.returncode}')
 
-    async def _first_attempt(self, run: horsies.AnyTaskRunRef) -> horsies.AttemptEnded:
+    async def _first_attempt(self, run: perennial.AnyTaskRunRef) -> perennial.AttemptEnded:
         found = await self.app.attempts(run)
-        assert isinstance(found, horsies.Found), found
+        assert isinstance(found, perennial.Found), found
         first = next((attempt for attempt in found.value if attempt.number == 1), None)
-        assert isinstance(first, horsies.AttemptEnded), f'the first attempt has no end: {found.value}'
+        assert isinstance(first, perennial.AttemptEnded), f'the first attempt has no end: {found.value}'
         return first
 
-    async def _end_of_a_step(self, case: Case, run: horsies.AnyWorkflowRunRef, attempt: horsies.AttemptEnded) -> float:
+    async def _end_of_a_step(self, case: Case, run: perennial.AnyWorkflowRunRef, attempt: perennial.AttemptEnded) -> float:
         """The end of an inline step waits for its body, and the end of its wake-up also for the work that the body left. The
         body of a database step is in the transaction of its attempt, whose record has the time of the begin."""
         wake_up = (await self._first_wake_up(run)).ended_at.timestamp()
         is_inline = case.body in (BodyKind.INLINE_STEP, BodyKind.BLOCKING_INLINE_STEP)
         return min(attempt.end.ended_at.timestamp(), wake_up) if is_inline and case.does is not Does.LEAVES_WORK else wake_up
 
-    async def _end_of_a_wake_up(self, case: Case, run: horsies.AnyWorkflowRunRef, end: str) -> tuple[str, RecordedEnd]:
+    async def _end_of_a_wake_up(self, case: Case, run: perennial.AnyWorkflowRunRef, end: str) -> tuple[str, RecordedEnd]:
         """The end of the first body of a durable function, and the first recorded end of what it worked for."""
         if case.stop is Stop.NOTHING and case.then is Then.NOTHING:
             return end, EndComesFirst()
         wake_up = await self._first_wake_up(run)
         # A wake-up that ends its run has the end of the run.
-        first_end = end if wake_up.ended_how is horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED else wake_up.ended_how.value
+        first_end = end if wake_up.ended_how is perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED else wake_up.ended_how.value
         ended_at = wake_up.ended_at.timestamp()
         match case.then:
             case Then.NOTHING:
-                run_ended_at, _ = next(iter(events_with_times(await history(self.app, run), horsies.WorkflowRunEndedEvent)))
+                run_ended_at, _ = next(iter(events_with_times(await history(self.app, run), perennial.WorkflowRunEndedEvent)))
                 return first_end, EndedAt(min(run_ended_at.timestamp(), ended_at))
             case Then.SAME_WAKE_UP:
                 return first_end, WakeUpGoesOn(ended_at)
@@ -337,8 +337,8 @@ class CrewRun:
             case _:
                 assert_never(case.then)
 
-    async def _first_wake_up(self, run: horsies.AnyWorkflowRunRef) -> horsies.WakeUpEndedEvent:
-        ended = events_of(await history(self.app, run), horsies.WakeUpEndedEvent)
+    async def _first_wake_up(self, run: perennial.AnyWorkflowRunRef) -> perennial.WakeUpEndedEvent:
+        ended = events_of(await history(self.app, run), perennial.WakeUpEndedEvent)
         assert ended, f'no wake-up of {run} has an end'
         return min(ended, key=lambda event: event.ended_at)
 
@@ -387,14 +387,14 @@ class CrewRun:
         name = f'neighbour-of-{case.id}'
         task = programs.thread_neighbour if seat_of(case.body) is SeatKind.THREAD else programs.neighbour
         sent = await self.app.send(task, Work(case='neighbour', run=name, stop=Stop.NOTHING, does=Does.RETURNS, path=self._path(name)))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         await self._first_body_starts(name)
 
-    async def _send_a_follower(self, kind: SeatKind, name: str) -> horsies.AnyTaskRunRef:
+    async def _send_a_follower(self, kind: SeatKind, name: str) -> perennial.AnyTaskRunRef:
         work = Work(case=follower_case(kind), run=name, stop=Stop.NOTHING, does=Does.RETURNS, path=self._path(f'{kind.value}-followers'))
         self.sent_at[name] = time.time()
         sent = await self.app.send(programs.FOLLOWERS[kind], work)
-        assert isinstance(sent, horsies.Sent), f'the follower {name} was refused: {sent}'
+        assert isinstance(sent, perennial.Sent), f'the follower {name} was refused: {sent}'
         return sent.run
 
     async def _steady_followers(self) -> None:

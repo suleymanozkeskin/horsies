@@ -6,37 +6,37 @@ import asyncio
 import time
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.statement_costs import programs
 
 BODY_SECONDS: Final = 0.2
-ONE_AT_A_TIME: Final = horsies.Queue('cost_one_at_a_time', priority=10, cap=horsies.Cap.at_most(1))
+ONE_AT_A_TIME: Final = perennial.Queue('cost_one_at_a_time', priority=10, cap=perennial.Cap.at_most(1))
 
 
-@horsies.task(
-    'cost_capped', execution=horsies.Execution.SHARED, queue=ONE_AT_A_TIME, timeout=programs.BODY_TIMEOUT,
-    retry=horsies.Retry.none(),
+@perennial.task(
+    'cost_capped', execution=perennial.Execution.SHARED, queue=ONE_AT_A_TIME, timeout=programs.BODY_TIMEOUT,
+    retry=perennial.Retry.none(),
 )
-async def capped(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def capped(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
     await asyncio.sleep(BODY_SECONDS)
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.task(
-    'cost_capped_isolated', execution=horsies.Execution.ISOLATED, queue=ONE_AT_A_TIME, timeout=programs.BODY_TIMEOUT,
-    retry=horsies.Retry.none(),
+@perennial.task(
+    'cost_capped_isolated', execution=perennial.Execution.ISOLATED, queue=ONE_AT_A_TIME, timeout=programs.BODY_TIMEOUT,
+    retry=perennial.Retry.none(),
 )
-def capped_isolated(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[int]:
+def capped_isolated(attempt: perennial.Attempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
     time.sleep(BODY_SECONDS)
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-DEFINITIONS: Final = horsies.Definitions(tasks=(capped, capped_isolated, programs.echo), workflows=())
+DEFINITIONS: Final = perennial.Definitions(tasks=(capped, capped_isolated, programs.echo), workflows=())
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """The worker app `app`, made at its first use: only a worker process has a database in its environment."""
     if name != 'app':
         raise AttributeError(name)

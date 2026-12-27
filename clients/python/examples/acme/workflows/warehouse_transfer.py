@@ -11,8 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd
+import perennial
+from perennial import AllOf, Execution, GraphBuilder, GraphEnd
 
 from ..domain import StockRelease
 from ..tasks.inventory import ReleaseStockInput, release_stock
@@ -29,7 +29,7 @@ class TransferParams:
 _CHECK_PARAMS: Final[TransferParams] = TransferParams(sku='ACME-SKU-0001', quantity=5)
 
 
-@horsies.graph(
+@perennial.graph(
     'warehouse_transfer',
     version=1,
     execution=Execution.SHARED,

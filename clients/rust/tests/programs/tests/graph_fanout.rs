@@ -5,8 +5,8 @@ mod common;
 
 use std::time::Duration;
 
-use horsies::{Graph, StartOutcome, TestRuntime, TestSettings, WaitAnswer};
-use horsies_program_test_support::database::ScratchDatabase;
+use perennial::{Graph, StartOutcome, TestRuntime, TestSettings, WaitAnswer};
+use perennial_program_test_support::database::ScratchDatabase;
 use standard_programs::graph_fanout::app::definitions;
 use standard_programs::graph_fanout::domain::BatchInput;
 use standard_programs::graph_fanout::main::run_batch;

@@ -18,12 +18,12 @@ import {
   HeldCall,
   DurableRunRef,
   Duration,
-  Horsies,
+  Perennial,
   ignore,
   Once,
   TaskRunRef,
   type CallerTransaction,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import {
   APP_DATABASE_NAME,
   DEFINITIONS,
@@ -36,7 +36,7 @@ import {
   TX_WAIT,
   type EffectInput,
 } from "../support/caller_tx_defs.ts";
-import { taskRunIdToUuid, workflowRunIdToUuid } from "../../horsies/src/engine/ids.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../perennial/src/engine/ids.ts";
 import { adminDatabaseUrl, createTestDatabase, testDatabasePrefix } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
@@ -85,8 +85,8 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function newApp(live: LiveEnv): Horsies {
-  const created = Horsies.create(DEFINITIONS, {
+function newApp(live: LiveEnv): Perennial {
+  const created = Perennial.create(DEFINITIONS, {
     database: { url: live.dbUrl },
     appDatabases: [
       { name: APP_DATABASE_NAME, url: live.appDbUrl, relayWake: { kind: "POLL", every: Duration.milliseconds(100) } },
@@ -96,7 +96,7 @@ function newApp(live: LiveEnv): Horsies {
   assert.equal(created.kind, "OK", JSON.stringify(created));
 
   // SAFETY: the kind is "OK", asserted above.
-  return (created as { readonly value: Horsies }).value;
+  return (created as { readonly value: Perennial }).value;
 }
 
 /** Repeats a write that the core answered with a `LATER` reason (a worker that has just become live may not have opened the id ranges of today). */
@@ -115,7 +115,7 @@ async function untilWritten<O extends { readonly kind: string }>(call: () => Pro
 
 /** Waits for the worker, then runs one task and one workflow: a new worker opens the id ranges of today with the first
  * runs, and a call in a caller transaction needs an open range. */
-async function waitForLiveWorker(app: Horsies, exited: () => boolean, markerDir: string): Promise<void> {
+async function waitForLiveWorker(app: Perennial, exited: () => boolean, markerDir: string): Promise<void> {
   const deadline = Date.now() + WORKER_LIVE_WAIT_MS;
   let live = false;
 
@@ -179,7 +179,7 @@ async function createDatabase(label: string): Promise<{ readonly url: string; re
   };
 }
 
-/** Installs the outbox table of a fresh app database with the one horsies call. */
+/** Installs the outbox table of a fresh app database with the one Perennial call. */
 async function installOutboxViaCall(live: LiveEnv): Promise<void> {
   const app = newApp(live);
 
@@ -212,16 +212,16 @@ function refusedCallLines(): string[] {
 }
 
 /** Starts the worker process of `live`; its output goes to `logPath` (a pipe that nobody reads wedges the worker).
- * With `withAppDatabase` false the worker serves the horsies database only, to install its schema. */
+ * With `withAppDatabase` false the worker serves the Perennial database only, to install its schema. */
 function spawnWorker(live: LiveEnv, logPath: string, withAppDatabase = true): WorkerProcess {
   const logFd = openSync(logPath, "w");
 
   const child = spawn(process.execPath, [WORKER_SCRIPT], {
     env: {
       ...process.env,
-      HORSIES_E2E_DB_URL: live.dbUrl,
-      HORSIES_E2E_APP_DB_URL: withAppDatabase ? live.appDbUrl : "",
-      HORSIES_E2E_REFUSED_CALLS: refusedCallsPath(live),
+      PERENNIAL_E2E_DB_URL: live.dbUrl,
+      PERENNIAL_E2E_APP_DB_URL: withAppDatabase ? live.appDbUrl : "",
+      PERENNIAL_E2E_REFUSED_CALLS: refusedCallsPath(live),
     },
     stdio: ["ignore", logFd, logFd],
   });
@@ -265,10 +265,10 @@ before(async () => {
     await appDatabase.drop();
   };
 
-  const markerDir = mkdtempSync(path.join(tmpdir(), "horsies-caller-tx-"));
+  const markerDir = mkdtempSync(path.join(tmpdir(), "perennial-caller-tx-"));
   const live = { dbUrl: main.url, appDbUrl: appDatabase.url, markerDir };
 
-  // A worker without an app database installs the horsies schema, so the application installs the outbox table
+  // A worker without an app database installs the Perennial schema, so the application installs the outbox table
   // before the worker that serves the app database starts.
   const schemaWorker = spawnWorker(live, path.join(markerDir, "schema-worker.log"), false);
   const schemaProbe = newApp(live);
@@ -327,15 +327,15 @@ async function countRows(url: string, sql: string, params: readonly unknown[]): 
 }
 
 function taskRunRows(runId: string): Promise<number> {
-  return countRows(liveEnv().dbUrl, "SELECT count(*)::int AS n FROM horsies.horsies_task_runs WHERE id = $1", [runId]);
+  return countRows(liveEnv().dbUrl, "SELECT count(*)::int AS n FROM perennial.perennial_task_runs WHERE id = $1", [runId]);
 }
 
 function workflowRunRows(runId: string): Promise<number> {
-  return countRows(liveEnv().dbUrl, "SELECT count(*)::int AS n FROM horsies.horsies_workflow_runs WHERE id = $1", [runId]);
+  return countRows(liveEnv().dbUrl, "SELECT count(*)::int AS n FROM perennial.perennial_workflow_runs WHERE id = $1", [runId]);
 }
 
 function outboxRows(): Promise<number> {
-  return countRows(liveEnv().appDbUrl, "SELECT count(*)::int AS n FROM public.horsies_app_outbox", []);
+  return countRows(liveEnv().appDbUrl, "SELECT count(*)::int AS n FROM public.perennial_app_outbox", []);
 }
 
 interface Pending {
@@ -348,7 +348,7 @@ function isPending(answer: { readonly kind: string }): answer is Pending {
   );
 }
 
-/** The answer of a held call, once horsies applied it. */
+/** The answer of a held call, once Perennial applied it. */
 async function answerOf<A extends { readonly kind: string }>(read: () => Promise<A>, what: string): Promise<A> {
   const deadline = Date.now() + ANSWER_WAIT_MS;
   let answer = await read();
@@ -394,20 +394,20 @@ function onceOf(label: string): ReturnType<typeof Once> {
 
 class RollBack extends Error {}
 
-type Form = "horsies" | "outbox";
+type Form = "perennial" | "outbox";
 
-const FORMS: readonly Form[] = ["horsies", "outbox"];
+const FORMS: readonly Form[] = ["perennial", "outbox"];
 
 /** Runs `call` in a caller transaction of `form` on the databases of `live`, then commits (the body returns) or rolls
  * back (the body throws). */
 async function inTransaction<T>(
-  app: Horsies,
+  app: Perennial,
   form: Form,
   commit: boolean,
   call: (tx: CallerTransaction<Client>) => Promise<T>,
   live: LiveEnv = liveEnv(),
 ): Promise<T> {
-  const client = new Client({ connectionString: form === "horsies" ? live.dbUrl : live.appDbUrl });
+  const client = new Client({ connectionString: form === "perennial" ? live.dbUrl : live.appDbUrl });
   const results: T[] = [];
 
   await client.connect();
@@ -425,7 +425,7 @@ async function inTransaction<T>(
 
     try {
       const outcome =
-        form === "horsies"
+        form === "perennial"
           ? await app.inTransaction(client, (tx) => body(tx))
           : // SAFETY: the outbox transaction has the calls of the caller transaction that these tests make; each gives a held outcome.
             await app.inTransaction(client, { database: APP_DATABASE_NAME }, (tx) =>
@@ -446,11 +446,11 @@ async function inTransaction<T>(
   return results[0] as T;
 }
 
-/** The calls without a key of a transaction of `form`. The horsies form applies them in the transaction; the outbox form
+/** The calls without a key of a transaction of `form`. The Perennial form applies them in the transaction; the outbox form
  * has only calls that are held until the commit. */
 function unkeyedCalls(tx: CallerTransaction<Client>, form: Form): CallerTransaction<Client>["now"] {
   switch (form) {
-    case "horsies":
+    case "perennial":
       return tx.now;
     case "outbox":
       // SAFETY: `inTransaction` gives the outbox transaction in this form; its `afterCommit` has the same calls without a key.
@@ -466,7 +466,7 @@ function asOutcome(value: unknown): { readonly kind: string; readonly [key: stri
 describe("installOutbox on a fresh app database", () => {
   test("creates the outbox table once, reports it current, refuses an old table with the action to take, and refuses an unknown name", async () => {
     const appDatabase = await createDatabase("ctx_install_app");
-    const markerDir = mkdtempSync(path.join(tmpdir(), "horsies-install-outbox-"));
+    const markerDir = mkdtempSync(path.join(tmpdir(), "perennial-install-outbox-"));
     const live = { dbUrl: liveEnv().dbUrl, appDbUrl: appDatabase.url, markerDir };
 
     try {
@@ -476,7 +476,7 @@ describe("installOutbox on a fresh app database", () => {
         const first = await app.ops.installOutbox(APP_DATABASE_NAME);
 
         assert.equal(first.kind, "OUTBOX_INSTALLED", JSON.stringify(first));
-        assert.equal(await countRows(appDatabase.url, "SELECT count(*)::int AS n FROM public.horsies_app_outbox", []), 0);
+        assert.equal(await countRows(appDatabase.url, "SELECT count(*)::int AS n FROM public.perennial_app_outbox", []), 0);
         const second = await app.ops.installOutbox(APP_DATABASE_NAME);
 
         assert.equal(second.kind, "OUTBOX_ALREADY_CURRENT", JSON.stringify(second));
@@ -494,9 +494,9 @@ describe("installOutbox on a fresh app database", () => {
         await conn.connect();
 
         try {
-          await conn.query("DROP TABLE public.horsies_app_outbox");
+          await conn.query("DROP TABLE public.perennial_app_outbox");
           await conn.query(
-            "CREATE TABLE public.horsies_app_outbox (command_id uuid PRIMARY KEY, kind smallint NOT NULL)",
+            "CREATE TABLE public.perennial_app_outbox (command_id uuid PRIMARY KEY, kind smallint NOT NULL)",
           );
         } finally {
           await conn.end();
@@ -545,7 +545,7 @@ describe("caller transactions on a live worker", () => {
               let run: TaskRunRef<EffectInput, { readonly done: string }, never> = outcome["run"];
 
               if (outcome.kind === "SENT_ON_COMMIT") {
-                assert.ok(form === "horsies" && !keyed);
+                assert.ok(form === "perennial" && !keyed);
               } else {
                 assert.equal(outcome.kind, "SEND_HELD");
                 assert.equal(outcome["call"].kind, keyed ? "SEND_KEYED" : "SEND");
@@ -598,12 +598,12 @@ describe("caller transactions on a live worker", () => {
       const call = (tx: CallerTransaction<Client>): Promise<unknown> =>
         tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) });
 
-      const first = asOutcome(await inTransaction(app, "horsies", true, call));
+      const first = asOutcome(await inTransaction(app, "perennial", true, call));
       const firstAnswer = asOutcome(await answerOf(() => app.heldAnswer(first["call"]), "first call"));
 
       assert.equal(firstAnswer.kind, "SENT");
 
-      const second = asOutcome(await inTransaction(app, "horsies", true, call));
+      const second = asOutcome(await inTransaction(app, "perennial", true, call));
       const secondAnswer = asOutcome(await answerOf(() => app.heldAnswer(second["call"]), "second call"));
 
       assert.equal(secondAnswer.kind, "ALREADY_SENT");
@@ -621,7 +621,7 @@ describe("caller transactions on a live worker", () => {
 
     try {
       const first = asOutcome(
-        await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) })),
+        await inTransaction(app, "perennial", true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) })),
       );
 
       const firstAnswer = asOutcome(await answerOf(() => app.heldAnswer(first["call"]), "first call"));
@@ -631,7 +631,7 @@ describe("caller transactions on a live worker", () => {
       const other = `${label}-other`;
 
       const second = asOutcome(
-        await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(other), { key: onceOf(label) })),
+        await inTransaction(app, "perennial", true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(other), { key: onceOf(label) })),
       );
 
       const answer = asOutcome(await answerOf(() => app.heldAnswer(second["call"]), "second call"));
@@ -760,7 +760,7 @@ describe("caller transactions on a live worker", () => {
               runs = answer["answers"].map((sent: { readonly run: TaskRunRef<EffectInput, { readonly done: string }, never> }) => sent.run);
             } else if (commit) {
               assert.equal(outcome.kind, "BATCH_SENT_ON_COMMIT");
-              assert.ok(form === "horsies" && !keyed);
+              assert.ok(form === "perennial" && !keyed);
             }
 
             for (const [index, run] of runs.entries()) {
@@ -811,7 +811,7 @@ describe("caller transactions on a live worker", () => {
                 }),
               );
 
-              const written = form === "horsies" && !keyed;
+              const written = form === "perennial" && !keyed;
 
               assert.equal(outcome.kind, written ? "STARTED_ON_COMMIT" : "START_HELD");
 
@@ -884,7 +884,7 @@ describe("caller transactions on a live worker", () => {
               ),
             );
 
-            const written = form === "horsies" && !keyed;
+            const written = form === "perennial" && !keyed;
             const runs: StartedFlowRun[] = outcome["runs"];
             const rows = async () => await Promise.all(runs.map((run) => workflowRunRows(workflowRunIdToUuid(run.id))));
 
@@ -1063,7 +1063,7 @@ describe("caller transactions on a live worker", () => {
                 }
               } else {
                 assert.equal(outcome.kind, "RERUN_ON_COMMIT");
-                assert.ok(form === "horsies" && !keyed);
+                assert.ok(form === "perennial" && !keyed);
               }
 
               const rows = workflow
@@ -1208,7 +1208,7 @@ describe("caller transactions on a live worker", () => {
         const note = `note-${label}`;
 
         const held = asOutcome(
-          await inTransaction(app, "horsies", true, (tx) =>
+          await inTransaction(app, "perennial", true, (tx) =>
             tx.afterCommit.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
           ),
         );
@@ -1261,7 +1261,7 @@ async function untilOwedNoticesSent(url: string): Promise<void> {
   const deadline = Date.now() + ANSWER_WAIT_MS;
 
   const owedNotices = (): Promise<number> =>
-    countRows(url, "SELECT count(*)::int AS n FROM horsies.horsies_notice_outbox", []);
+    countRows(url, "SELECT count(*)::int AS n FROM perennial.perennial_notice_outbox", []);
 
   let owed = await owedNotices();
 
@@ -1278,7 +1278,7 @@ describe("a held call committed while no worker runs", () => {
     // notice, so no notice wakes its relay loop for this call; the loop passes once when it starts.
     const main = await createDatabase("ctx_nowork");
     const appDatabase = await createDatabase("ctx_nowork_app");
-    const markerDir = mkdtempSync(path.join(tmpdir(), "horsies-caller-tx-nowork-"));
+    const markerDir = mkdtempSync(path.join(tmpdir(), "perennial-caller-tx-nowork-"));
     const live = { dbUrl: main.url, appDbUrl: appDatabase.url, markerDir };
 
     try {
@@ -1310,7 +1310,7 @@ describe("a held call committed while no worker runs", () => {
         const label = "start-held-while-no-worker-runs";
 
         const held = asOutcome(
-          await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.startKeyed(TX_FLOW, { label, markerDir }, { key: onceOf(label) }), live),
+          await inTransaction(app, "perennial", true, (tx) => tx.afterCommit.startKeyed(TX_FLOW, { label, markerDir }, { key: onceOf(label) }), live),
         );
 
         assert.equal(held.kind, "START_HELD");

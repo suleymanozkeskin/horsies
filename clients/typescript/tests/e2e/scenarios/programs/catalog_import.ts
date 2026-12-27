@@ -1,6 +1,6 @@
 // Scenario CMP-05: catalog import, a deploy bug and its bulk repair.
 //
-// Two builds of one program, chosen by the environment variable `HORSIES_E2E_CMP05_BUILD` that a worker reads at import:
+// Two builds of one program, chosen by the environment variable `PERENNIAL_E2E_CMP05_BUILD` that a worker reads at import:
 // - build 1 has a bug: the durable function `normalize_item` raises for a sku that starts with `X`, and the graph builder
 //   `shard_index` builds two nodes with one id when the shard count is 3 (a graph that the engine refuses, so no node
 //   was made and no body ran);
@@ -30,7 +30,7 @@ import {
   type DurableFunctionDefinition,
   type GraphDefinition,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -46,7 +46,7 @@ import {
 } from "./common.ts";
 import { stopRequested } from "./gated.ts";
 
-export const BUILD_VARIABLE = "HORSIES_E2E_CMP05_BUILD";
+export const BUILD_VARIABLE = "PERENNIAL_E2E_CMP05_BUILD";
 export const BUILD_WITH_BUG = "1";
 export const BUILD_FIXED = "2";
 export const BUG_IN_THIS_PROCESS = (process.env[BUILD_VARIABLE] ?? BUILD_FIXED) === BUILD_WITH_BUG;

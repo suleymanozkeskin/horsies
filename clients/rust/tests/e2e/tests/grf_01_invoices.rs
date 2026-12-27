@@ -3,22 +3,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, OpenStepRun, RunEndKind, StepError, StepFacts,
     StepKind, StepOpenCode, StepRun, StepState, WaitAnswer, WaitError, WorkflowRef,
     WorkflowRunState, WorkflowRunStateCode,
     sets::{GraphRunEndReason, NodeEndReason},
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, body_key, completed_text, effect_set, task_id};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::invoices::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, body_key, completed_text, effect_set, task_id};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::invoices::{
     self as program, InvoiceDagRef, InvoiceIn, RATE_ATTEMPTS, RateBusy, ReviewReport, key_of,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const DAG: &str = "i1";
@@ -157,7 +157,7 @@ async fn check_open_graph(app: &Client, run: &InvoiceDagRef, url: &str) {
     match state.state {
         WorkflowRunState::Open(open) => {
             // guarantee: G2
-            assert_eq!(open.code, horsies::WorkflowRunOpenCode::Active)
+            assert_eq!(open.code, perennial::WorkflowRunOpenCode::Active)
         }
         other => panic!("state {other}"),
     }
@@ -373,7 +373,7 @@ async fn check_dag_nodes(
     collected
 }
 
-fn run_of(facts: &StepFacts) -> Option<horsies::RunId> {
+fn run_of(facts: &StepFacts) -> Option<perennial::RunId> {
     match facts {
         StepFacts::Ended(ended) => match &ended.run {
             StepRun::StepHasRun(has) => Some(has.run_id.clone()),
@@ -463,7 +463,7 @@ async fn check_attempts(url: &str, attempts: &BTreeMap<&'static str, Vec<Attempt
             assert!(
                 !matches!(
                     facts[0],
-                    AttemptFacts::Ended(horsies::AttemptEnded {
+                    AttemptFacts::Ended(perennial::AttemptEnded {
                         end: AttemptEnd::Completed { .. },
                         ..
                     })
@@ -516,7 +516,7 @@ async fn scenario(mode: Mode) {
     })
     .await;
     let dag = match started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("start invoice_dag: {other:?}"),
     };
     let solo_started = app
@@ -528,7 +528,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let solo = match solo_started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("start solo_graph: {other:?}"),
     };
     let chain_started = app
@@ -540,7 +540,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let chain = match chain_started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("start failing_chain: {other:?}"),
     };
 

@@ -1,6 +1,6 @@
-import horsies
-from horsies import (
-    AsyncHorsies,
+import perennial
+from perennial import (
+    AsyncPerennial,
     CheckProblemCode,
     Definitions,
     Err,
@@ -49,7 +49,7 @@ def _unsafe_report(
 
 
 async def run_pre_deploy_gate(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     definitions: Definitions,
     *,
     max_runs: int,
@@ -57,7 +57,7 @@ async def run_pre_deploy_gate(
     clock_violations: list[str] = []
     other_problems: list[str] = []
 
-    match horsies.check(definitions):
+    match perennial.check(definitions):
         case Ok():
             pass
         case Err(invalid):

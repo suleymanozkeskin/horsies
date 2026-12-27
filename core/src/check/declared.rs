@@ -836,7 +836,7 @@ pub struct DeclaredClusterSettings {
     /// 0 to `BATCHES_AT_ONCE_MAXIMUM`.
     pub batches_at_once: DeclaredNumber,
     /// The shared lock table entries that the live check keeps free for the
-    /// applications of the server that are not horsies apps.
+    /// applications of the server that are not Perennial apps.
     pub lock_entries_for_other_apps: DeclaredNumber,
     /// The site of the cluster settings declaration.
     pub site: DefinitionSite,

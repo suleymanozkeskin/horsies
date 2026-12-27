@@ -542,8 +542,8 @@ impl HeldGraph {
         let client = crate::test_support::connect(self.h.db.url()).await;
         let marked = client
             .execute(
-                "UPDATE horsies.horsies_workers \
-                 SET dead_at = greatest(horsies.horsies_now(), alive_at) WHERE worker_id = $1",
+                "UPDATE perennial.perennial_workers \
+                 SET dead_at = greatest(perennial.perennial_now(), alive_at) WHERE worker_id = $1",
                 &[&self.h.ids.worker_id],
             )
             .await
@@ -563,7 +563,7 @@ impl HeldGraph {
         // worker that serves the run after the reaper pass.
         let revived = client
             .execute(
-                "UPDATE horsies.horsies_workers SET dead_at = NULL, reaped_at = NULL WHERE worker_id = $1",
+                "UPDATE perennial.perennial_workers SET dead_at = NULL, reaped_at = NULL WHERE worker_id = $1",
                 &[&self.h.ids.worker_id],
             )
             .await

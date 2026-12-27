@@ -21,7 +21,7 @@ use crate::manifest_schema::IntBound;
 pub const CRON_EXPRESSION_MAX_BYTES: usize = DEFINITION_NAME_MAX_BYTES;
 
 /// Maximum UTF-8 byte length of the stored form of a pattern, its JSON text
-/// (the CHECK of `horsies_schedule_definitions.pattern`).
+/// (the CHECK of `perennial_schedule_definitions.pattern`).
 ///
 /// The stored form of each cron expression of [`CRON_EXPRESSION_MAX_BYTES`]
 /// bytes fits: the longest term for its size is a weekday range such as `3-3,`,
@@ -29,7 +29,7 @@ pub const CRON_EXPRESSION_MAX_BYTES: usize = DEFINITION_NAME_MAX_BYTES;
 /// less than 5,000 bytes.
 pub const STORED_PATTERN_MAX_BYTES: usize = 8_192;
 
-/// Maximum UTF-8 byte length of stored `horsies_schedule_definitions.time_zone`.
+/// Maximum UTF-8 byte length of stored `perennial_schedule_definitions.time_zone`.
 pub const SCHEDULE_TIMEZONE_MAX_BYTES: usize = 64;
 
 /// Invalid IANA timezone name error returned by non-panicking schedule calculators.
@@ -165,7 +165,7 @@ pub struct DueSlotsPlan {
     pub skipped: i32,
     /// Ordered oldest-first slots to fire in this transaction (`<= max_batch`).
     pub slots_to_fire: Vec<DateTime<Utc>>,
-    /// Next `horsies_schedule_state.next_fire_at` to persist after this batch.
+    /// Next `perennial_schedule_state.next_fire_at` to persist after this batch.
     pub next_fire_at: DateTime<Utc>,
 }
 
@@ -183,7 +183,7 @@ pub fn parse_timezone(timezone: &str) -> Result<Tz, InvalidTimezone> {
 
 /// Serialize a validated [`SchedulePattern`] to its compact canonical JSON text
 /// (at most [`STORED_PATTERN_MAX_BYTES`]) for
-/// `horsies_schedule_definitions.pattern`.
+/// `perennial_schedule_definitions.pattern`.
 pub fn canonical_pattern_text(
     pattern: &SchedulePattern,
 ) -> Result<String, SchedulePatternTextError> {
@@ -729,7 +729,7 @@ pub fn fire_times_after_anchor(
 /// Check whether `fire_time` is an exact fire time of `pattern` in `timezone`.
 ///
 /// Schedules fire on whole seconds only. For `Interval` patterns, when
-/// `interval_anchor` (typically `horsies_schedule_state.next_fire_at`) is
+/// `interval_anchor` (typically `perennial_schedule_state.next_fire_at`) is
 /// supplied, verifies that `fire_time` aligns to an exact integer multiple of
 /// `interval.every` from that anchor.
 pub fn is_fire_time_of_pattern(

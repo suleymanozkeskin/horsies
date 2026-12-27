@@ -391,7 +391,7 @@ class TestPublicCallCounts:
     def test_public_call_allows_nested_statement_drift_when_client_counts_match(
         self,
     ) -> None:
-        """``horsies_owe_notice`` checks outbox depth once every 1,024 notices
+        """``perennial_owe_notice`` checks outbox depth once every 1,024 notices
         and workflow start takes a shorter path with a caller trace id, so
         nested counts can differ while client statements and transactions match."""
         blocks = BlockReadings(

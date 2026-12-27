@@ -9,7 +9,7 @@
 //! library handle, every worker, scheduler and child, and the writing tools)
 //! connects only to a server that takes writes when its URL does not set
 //! `target_session_attrs`; the monitoring commands
-//! ([`ConnectPurpose::MonitoringReads`]: `horsies web`, `horsies metrics`)
+//! ([`ConnectPurpose::MonitoringReads`]: `perennial web`, `perennial metrics`)
 //! connect to the first host that answers. A value in the URL is kept, but a
 //! plan that writes refuses `read-only` ([`target_session_attrs`]).
 
@@ -127,8 +127,8 @@ pub enum ConnectPurpose {
     /// still sends), every worker, scheduler and child, and the writing tools
     /// (`installation reset`, `check --live`).
     Writes,
-    /// The connections of the monitoring commands (`horsies web`,
-    /// `horsies metrics`): reads, and the actions of the web page. A read
+    /// The connections of the monitoring commands (`perennial web`,
+    /// `perennial metrics`): reads, and the actions of the web page. A read
     /// replica, or a primary that a read-only role reaches, serves them.
     MonitoringReads,
 }

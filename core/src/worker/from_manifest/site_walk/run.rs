@@ -44,9 +44,9 @@ const BEGUN: i16 = 3;
 /// The state of one workflow run, and the quarantine of a run of its database.
 const WORK_STOP_SQL: &str = "\
     SELECT r.state, q.quarantine_reason, q.quarantine_detail \
-    FROM horsies.horsies_workflow_runs r \
+    FROM perennial.perennial_workflow_runs r \
     LEFT JOIN LATERAL (SELECT quarantine_reason, quarantine_detail \
-                       FROM horsies.horsies_workflow_runs \
+                       FROM perennial.perennial_workflow_runs \
                        WHERE quarantine_reason IS NOT NULL LIMIT 1) q ON true \
     WHERE r.id = $1";
 
@@ -54,18 +54,18 @@ const WORK_STOP_SQL: &str = "\
 /// and every permit is back.
 const LEFT_OPEN_SQL: &str = "\
     SELECT what || ': ' || n FROM (VALUES \
-        ('attempt entries', (SELECT count(*) FROM horsies.horsies_attempt_queue)), \
-        ('wake-up entries', (SELECT count(*) FROM horsies.horsies_wake_up_queue)), \
-        ('inbox items', (SELECT count(*) FROM horsies.horsies_workflow_run_inbox)), \
-        ('open waits', (SELECT count(*) FROM horsies.horsies_workflow_run_open_waits)), \
-        ('ready steps', (SELECT count(*) FROM horsies.horsies_workflow_run_ready_steps)), \
-        ('wait answers', (SELECT count(*) FROM horsies.horsies_workflow_run_wait_answers)), \
-        ('quarantines', (SELECT count(*) FROM horsies.horsies_workflow_run_quarantines)), \
-        ('limit waiters', (SELECT count(*) FROM horsies.horsies_run_limit_waiters)), \
-        ('held places', (SELECT count(*) FROM horsies.horsies_run_limit_places \
+        ('attempt entries', (SELECT count(*) FROM perennial.perennial_attempt_queue)), \
+        ('wake-up entries', (SELECT count(*) FROM perennial.perennial_wake_up_queue)), \
+        ('inbox items', (SELECT count(*) FROM perennial.perennial_workflow_run_inbox)), \
+        ('open waits', (SELECT count(*) FROM perennial.perennial_workflow_run_open_waits)), \
+        ('ready steps', (SELECT count(*) FROM perennial.perennial_workflow_run_ready_steps)), \
+        ('wait answers', (SELECT count(*) FROM perennial.perennial_workflow_run_wait_answers)), \
+        ('quarantines', (SELECT count(*) FROM perennial.perennial_workflow_run_quarantines)), \
+        ('limit waiters', (SELECT count(*) FROM perennial.perennial_run_limit_waiters)), \
+        ('held places', (SELECT count(*) FROM perennial.perennial_run_limit_places \
                          WHERE holder_id IS NOT NULL)), \
         ('taken permits', (SELECT coalesce(sum(capacity - free), 0) \
-                           FROM horsies.horsies_queue_permit_stripes)) \
+                           FROM perennial.perennial_queue_permit_stripes)) \
     ) AS open(what, n) WHERE n <> 0 ORDER BY 1";
 
 /// What a scenario works with.
@@ -125,8 +125,8 @@ impl Bench {
                 .database
                 .client()
                 .query_opt(
-                    "SELECT e.outcome, c.code FROM horsies.horsies_task_run_ends e \
-                     LEFT JOIN horsies.horsies_error_codes c USING (error_code_id) \
+                    "SELECT e.outcome, c.code FROM perennial.perennial_task_run_ends e \
+                     LEFT JOIN perennial.perennial_error_codes c USING (error_code_id) \
                      WHERE e.task_run_id = $1",
                     &[&run],
                 )
@@ -152,7 +152,7 @@ impl Bench {
                 .database
                 .client()
                 .query_one(
-                    "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+                    "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1",
                     &[&run],
                 )
                 .await
@@ -202,7 +202,7 @@ impl Bench {
         self.database
             .client()
             .query_opt(
-                "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
                 &[&run],
             )
             .await

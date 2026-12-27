@@ -103,11 +103,11 @@ pub(crate) use target_run::{
 /// Upper bound of a signal name, in UTF-8 bytes (the registry's name bound).
 pub const SIGNAL_NAME_MAXIMUM: usize = 255;
 
-const DOMAIN_SIGNAL_DEDUP_KEY: &[u8] = b"horsies:0.9:signal:dedup_key";
-const DOMAIN_SIGNAL_REQUEST_ID: &[u8] = b"horsies:0.9:signal:request_id";
-const DOMAIN_SIGNAL_END_REQUEST: &[u8] = b"horsies:0.9:signal:end_request";
-const DOMAIN_SIGNAL_MATCH_KEY: &[u8] = b"horsies:0.9:signal:match_key";
-const DOMAIN_SIGNAL_PAYLOAD: &[u8] = b"horsies:0.9:signal:payload";
+const DOMAIN_SIGNAL_DEDUP_KEY: &[u8] = b"perennial:0.9:signal:dedup_key";
+const DOMAIN_SIGNAL_REQUEST_ID: &[u8] = b"perennial:0.9:signal:request_id";
+const DOMAIN_SIGNAL_END_REQUEST: &[u8] = b"perennial:0.9:signal:end_request";
+const DOMAIN_SIGNAL_MATCH_KEY: &[u8] = b"perennial:0.9:signal:match_key";
+const DOMAIN_SIGNAL_PAYLOAD: &[u8] = b"perennial:0.9:signal:payload";
 
 /// The digest of a match key: a graph signal wait, a durable signal arrival and
 /// a sent signal all compare this digest, never the text.
@@ -178,7 +178,7 @@ impl MatchKeyRefused {
 }
 
 impl MatchKeyRule {
-    /// The code of `horsies_signal_names.match_key_rule`. Pure.
+    /// The code of `perennial_signal_names.match_key_rule`. Pure.
     pub(crate) const fn stored_code(self) -> i16 {
         match self {
             Self::NotTaken => 1,
@@ -576,7 +576,7 @@ fn validate_text_bound(bytes: usize, maximum: usize) -> Result<(), usize> {
 // Answers and refusals
 // ---------------------------------------------------------------------------
 
-/// The first answer of an accepted signal (`horsies_workflow_run_signals.accept_answer`).
+/// The first answer of an accepted signal (`perennial_workflow_run_signals.accept_answer`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SignalDelivery {
     /// The matching gave the signal an open wait.
@@ -677,7 +677,7 @@ pub enum SignalSendError {
     Absent(WorkflowAbsenceReason),
     #[error("signal payload or match key could not be encoded: {0}")]
     NotEncodable(ValueCodecError),
-    #[error("cluster settings are not registered in horsies_cluster_settings")]
+    #[error("cluster settings are not registered in perennial_cluster_settings")]
     ClusterSettingsNotRegistered,
     #[error("commit reply for `{statement}` was lost; repeat with the same request id: {source}")]
     OutcomeUnknown {

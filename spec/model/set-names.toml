@@ -11,7 +11,7 @@
 # the name with the reason.
 
 [order]
-# Where the call is made: in a caller transaction on the horsies database, in the transaction of an app database, the
+# Where the call is made: in a caller transaction on the Perennial database, in the transaction of an app database, the
 # answer of a held call, a client that does not wait, a recorded call of a durable function, the repeat of a lost call.
 place = ["Tx", "Outbox", "Held", "NoWait", "Recorded", "Repeat"]
 # `Token`: a wait that goes on after a change token. More than one can be present, in this order.
@@ -40,7 +40,7 @@ Deferred = "Held"
 Repeated = "Repeat"
 
 [sets_module]
-# A program imports the exact sets from the module of the sets (`horsies.sets`, `horsies/sets`, `horsies::sets`), and not
+# A program imports the exact sets from the module of the sets (`perennial.sets`, `perennial-engine/sets`, `perennial::sets`), and not
 # from the root. A set is a type whose name ends with `Outcome`, `Reason` or `Answer`, or as a code set (`SendDeploy`,
 # `SendFaults`, `StepEndCancel`). In Rust, the outcome and answer enums stay in the root: a program matches their variants.
 # `in_root`: the classes and codes that end with one of these words and are no set: a program matches or reads them.

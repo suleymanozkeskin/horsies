@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, GATED_BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -42,7 +42,7 @@ RETRY_START_BY: Final = timedelta(seconds=2)
 WORKFLOW_DEADLINE: Final = timedelta(minutes=10)
 ISOLATED_PROCESSES: Final = 4
 SEATS_PER_SHARED_PROCESS: Final = 6
-FIRST_QUEUE: Final = horsies.Queue('grf02_first', priority=1)
+FIRST_QUEUE: Final = perennial.Queue('grf02_first', priority=1)
 """The queue of `blocker`: a higher priority than the default queue, so `blocker` takes the seat before `late`."""
 
 
@@ -50,7 +50,7 @@ def slow_gate(label: str) -> str:
     return f'slow:{label}'
 
 
-class Late(horsies.Error, code='GRF02_LATE'):
+class Late(perennial.Error, code='GRF02_LATE'):
     node: str
 
 
@@ -73,96 +73,96 @@ class NodeOut:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    ok_node: horsies.Task[NodeIn, NodeOut, Any]
-    boom_node: horsies.Task[NodeIn, NodeOut, Any]
-    slow_node: horsies.Task[NodeIn, NodeOut, Any]
-    blocker_node: horsies.Task[NodeIn, NodeOut, Any]
-    late_node: horsies.Task[NodeIn, NodeOut, Any]
-    flaky_node: horsies.Task[NodeIn, NodeOut, Any]
-    quorum_graph: horsies.Graph[GraphIn, NodeOut]
-    any_graph: horsies.Graph[GraphIn, NodeOut]
-    end_any_graph: horsies.Graph[GraphIn, NodeOut]
-    end_quorum_graph: horsies.Graph[GraphIn, NodeOut]
-    late_graph: horsies.Graph[GraphIn, NodeOut]
-    retry_graph: horsies.Graph[GraphIn, NodeOut]
-    fan_graph: horsies.Graph[GraphIn, NodeOut]
+    definitions: perennial.Definitions
+    ok_node: perennial.Task[NodeIn, NodeOut, Any]
+    boom_node: perennial.Task[NodeIn, NodeOut, Any]
+    slow_node: perennial.Task[NodeIn, NodeOut, Any]
+    blocker_node: perennial.Task[NodeIn, NodeOut, Any]
+    late_node: perennial.Task[NodeIn, NodeOut, Any]
+    flaky_node: perennial.Task[NodeIn, NodeOut, Any]
+    quorum_graph: perennial.Graph[GraphIn, NodeOut]
+    any_graph: perennial.Graph[GraphIn, NodeOut]
+    end_any_graph: perennial.Graph[GraphIn, NodeOut]
+    end_quorum_graph: perennial.Graph[GraphIn, NodeOut]
+    late_graph: perennial.Graph[GraphIn, NodeOut]
+    retry_graph: perennial.Graph[GraphIn, NodeOut]
+    fan_graph: perennial.Graph[GraphIn, NodeOut]
 
 
 def key_of(value: NodeIn) -> str:
     return f'{value.label}:{value.node}'
 
 
-def _ok(facts: ledger.AttemptFacts, value: NodeIn) -> horsies.TaskResult[NodeOut]:
+def _ok(facts: ledger.AttemptFacts, value: NodeIn) -> perennial.TaskResult[NodeOut]:
     ledger.record_start('ok', key_of(value), facts)
     ledger.apply_effect('ok', key_of(value), facts)
-    return horsies.Ok(NodeOut(node=value.node))
+    return perennial.Ok(NodeOut(node=value.node))
 
 
-def _boom(facts: ledger.AttemptFacts, value: NodeIn) -> horsies.TaskResult[NodeOut]:
+def _boom(facts: ledger.AttemptFacts, value: NodeIn) -> perennial.TaskResult[NodeOut]:
     ledger.record_start('boom', key_of(value), facts)
     raise ValueError(f'{key_of(value)} raised')
 
 
-def _blocker(facts: ledger.AttemptFacts, value: NodeIn) -> horsies.TaskResult[NodeOut]:
+def _blocker(facts: ledger.AttemptFacts, value: NodeIn) -> perennial.TaskResult[NodeOut]:
     ledger.record_start('blocker', key_of(value), facts)
     time.sleep(BLOCKER_HOLD.total_seconds())
     ledger.apply_effect('blocker', key_of(value), facts)
-    return horsies.Ok(NodeOut(node=value.node))
+    return perennial.Ok(NodeOut(node=value.node))
 
 
-def _late(facts: ledger.AttemptFacts, value: NodeIn) -> horsies.TaskResult[NodeOut]:
+def _late(facts: ledger.AttemptFacts, value: NodeIn) -> perennial.TaskResult[NodeOut]:
     ledger.record_start('late', key_of(value), facts)
     ledger.apply_effect('late', key_of(value), facts)
-    return horsies.Ok(NodeOut(node=value.node))
+    return perennial.Ok(NodeOut(node=value.node))
 
 
-def _flaky(facts: ledger.AttemptFacts, value: NodeIn) -> horsies.TaskResult[NodeOut, Late]:
+def _flaky(facts: ledger.AttemptFacts, value: NodeIn) -> perennial.TaskResult[NodeOut, Late]:
     ledger.record_start('flaky', key_of(value), facts)
-    return horsies.Err(Late(node=value.node))
+    return perennial.Err(Late(node=value.node))
 
 
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
-    flaky_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_AFTER, on=(Late,))
+    flaky_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_AFTER, on=(Late,))
     assert not mode.blocking, 'GRF-02 runs on async seats only (isolated and shared_async)'
 
-    @horsies.task('grf02_ok', execution=execution, timeout=BODY_TIMEOUT)
-    async def ok_node(attempt: horsies.AsyncAttempt, value: NodeIn) -> horsies.TaskResult[NodeOut]:
+    @perennial.task('grf02_ok', execution=execution, timeout=BODY_TIMEOUT)
+    async def ok_node(attempt: perennial.AsyncAttempt, value: NodeIn) -> perennial.TaskResult[NodeOut]:
         return await asyncio.to_thread(_ok, facts_of(attempt), value)
 
-    @horsies.task('grf02_boom', execution=execution, timeout=BODY_TIMEOUT)
-    async def boom_node(attempt: horsies.AsyncAttempt, value: NodeIn) -> horsies.TaskResult[NodeOut]:
+    @perennial.task('grf02_boom', execution=execution, timeout=BODY_TIMEOUT)
+    async def boom_node(attempt: perennial.AsyncAttempt, value: NodeIn) -> perennial.TaskResult[NodeOut]:
         return await asyncio.to_thread(_boom, facts_of(attempt), value)
 
-    @horsies.task('grf02_slow', execution=execution, timeout=GATED_BODY_TIMEOUT)
-    async def slow_node(attempt: horsies.AsyncAttempt, value: NodeIn) -> horsies.TaskResult[NodeOut]:
+    @perennial.task('grf02_slow', execution=execution, timeout=GATED_BODY_TIMEOUT)
+    async def slow_node(attempt: perennial.AsyncAttempt, value: NodeIn) -> perennial.TaskResult[NodeOut]:
         """Waits at its gate; a stop request ends it at once with no effect."""
         await ledger.record_start_async('slow', key_of(value), facts_of(attempt))
         closed = await ledger.wait_gate_or_stop_async(
-            slow_gate(value.label), lambda: isinstance(attempt.stop_request(), horsies.StopRequested)
+            slow_gate(value.label), lambda: isinstance(attempt.stop_request(), perennial.StopRequested)
         )
         match closed:
             case ledger.GateStopped():
-                return horsies.Ok(NodeOut(node=value.node))
+                return perennial.Ok(NodeOut(node=value.node))
             case ledger.GateTimedOut():
                 raise RuntimeError(f'{key_of(value)}: the gate {closed.gate} was never opened')
             case None:
                 pass
         await ledger.apply_effect_async('slow', key_of(value), facts_of(attempt))
-        return horsies.Ok(NodeOut(node=value.node))
+        return perennial.Ok(NodeOut(node=value.node))
 
-    @horsies.task('grf02_blocker', execution=execution, timeout=GATED_BODY_TIMEOUT, queue=FIRST_QUEUE)
-    async def blocker_node(attempt: horsies.AsyncAttempt, value: NodeIn) -> horsies.TaskResult[NodeOut]:
+    @perennial.task('grf02_blocker', execution=execution, timeout=GATED_BODY_TIMEOUT, queue=FIRST_QUEUE)
+    async def blocker_node(attempt: perennial.AsyncAttempt, value: NodeIn) -> perennial.TaskResult[NodeOut]:
         return await asyncio.to_thread(_blocker, facts_of(attempt), value)
 
-    @horsies.task('grf02_late', execution=execution, timeout=BODY_TIMEOUT)
-    async def late_node(attempt: horsies.AsyncAttempt, value: NodeIn) -> horsies.TaskResult[NodeOut]:
+    @perennial.task('grf02_late', execution=execution, timeout=BODY_TIMEOUT)
+    async def late_node(attempt: perennial.AsyncAttempt, value: NodeIn) -> perennial.TaskResult[NodeOut]:
         return await asyncio.to_thread(_late, facts_of(attempt), value)
 
-    @horsies.task('grf02_flaky', execution=execution, timeout=BODY_TIMEOUT, retry=flaky_retry)
-    async def flaky_node(attempt: horsies.AsyncAttempt, value: NodeIn) -> horsies.TaskResult[NodeOut, Late]:
+    @perennial.task('grf02_flaky', execution=execution, timeout=BODY_TIMEOUT, retry=flaky_retry)
+    async def flaky_node(attempt: perennial.AsyncAttempt, value: NodeIn) -> perennial.TaskResult[NodeOut, Late]:
         return await asyncio.to_thread(_flaky, facts_of(attempt), value)
 
     def node_in(value: GraphIn, node: str) -> NodeIn:
@@ -172,61 +172,61 @@ def program(mode: Mode) -> Program:
         'version': 1, 'execution': execution, 'deadline': WORKFLOW_DEADLINE, 'check_inputs': (GraphIn(label='check'),),
     }
 
-    @horsies.graph('grf02_quorum_graph', **graph_options)
-    def quorum_graph(g: horsies.GraphBuilder, value: GraphIn) -> horsies.GraphEnd[NodeOut]:
+    @perennial.graph('grf02_quorum_graph', **graph_options)
+    def quorum_graph(g: perennial.GraphBuilder, value: GraphIn) -> perennial.GraphEnd[NodeOut]:
         p1 = g.task('p1', boom_node, node_in(value, 'p1'))
         p2 = g.task('p2', boom_node, node_in(value, 'p2'))
         p3 = g.task('p3', slow_node, node_in(value, 'p3'))
-        after = g.task('after', ok_node, node_in(value, 'after'), waits_for=horsies.QuorumOf(3, p1, p2, p3))
-        return g.end(output=after, completes_when=horsies.AllOf(after))
+        after = g.task('after', ok_node, node_in(value, 'after'), waits_for=perennial.QuorumOf(3, p1, p2, p3))
+        return g.end(output=after, completes_when=perennial.AllOf(after))
 
-    @horsies.graph('grf02_any_graph', **graph_options)
-    def any_graph(g: horsies.GraphBuilder, value: GraphIn) -> horsies.GraphEnd[NodeOut]:
+    @perennial.graph('grf02_any_graph', **graph_options)
+    def any_graph(g: perennial.GraphBuilder, value: GraphIn) -> perennial.GraphEnd[NodeOut]:
         a1 = g.task('a1', boom_node, node_in(value, 'a1'))
         a2 = g.task('a2', boom_node, node_in(value, 'a2'))
         a3 = g.task('a3', boom_node, node_in(value, 'a3'))
-        after = g.task('after', ok_node, node_in(value, 'after'), waits_for=horsies.AnyOf(a1, a2, a3))
-        return g.end(output=after, completes_when=horsies.AllOf(after))
+        after = g.task('after', ok_node, node_in(value, 'after'), waits_for=perennial.AnyOf(a1, a2, a3))
+        return g.end(output=after, completes_when=perennial.AllOf(after))
 
-    @horsies.graph('grf02_end_any_graph', **graph_options)
-    def end_any_graph(g: horsies.GraphBuilder, value: GraphIn) -> horsies.GraphEnd[NodeOut]:
+    @perennial.graph('grf02_end_any_graph', **graph_options)
+    def end_any_graph(g: perennial.GraphBuilder, value: GraphIn) -> perennial.GraphEnd[NodeOut]:
         a = g.task('a', boom_node, node_in(value, 'a'))
         b = g.task('b', ok_node, node_in(value, 'b'))
         out = g.task('out', ok_node, node_in(value, 'out'))
-        return g.end(output=out, completes_when=horsies.AllOf(out, horsies.AnyOf(a, b)))
+        return g.end(output=out, completes_when=perennial.AllOf(out, perennial.AnyOf(a, b)))
 
-    @horsies.graph('grf02_end_quorum_graph', **graph_options)
-    def end_quorum_graph(g: horsies.GraphBuilder, value: GraphIn) -> horsies.GraphEnd[NodeOut]:
+    @perennial.graph('grf02_end_quorum_graph', **graph_options)
+    def end_quorum_graph(g: perennial.GraphBuilder, value: GraphIn) -> perennial.GraphEnd[NodeOut]:
         a = g.task('a', boom_node, node_in(value, 'a'))
         b = g.task('b', ok_node, node_in(value, 'b'))
         c = g.task('c', ok_node, node_in(value, 'c'))
         out = g.task('out', ok_node, node_in(value, 'out'))
-        return g.end(output=out, completes_when=horsies.AllOf(out, horsies.QuorumOf(2, a, b, c)))
+        return g.end(output=out, completes_when=perennial.AllOf(out, perennial.QuorumOf(2, a, b, c)))
 
-    @horsies.graph('grf02_late_graph', **graph_options)
-    def late_graph(g: horsies.GraphBuilder, value: GraphIn) -> horsies.GraphEnd[NodeOut]:
+    @perennial.graph('grf02_late_graph', **graph_options)
+    def late_graph(g: perennial.GraphBuilder, value: GraphIn) -> perennial.GraphEnd[NodeOut]:
         blocker = g.task('blocker', blocker_node, node_in(value, 'blocker'))
         late = g.task(
-            'late', late_node, node_in(value, 'late'), start_by=horsies.FirstAttempt(LATE_START_BY)
+            'late', late_node, node_in(value, 'late'), start_by=perennial.FirstAttempt(LATE_START_BY)
         )
-        return g.end(output=blocker, completes_when=horsies.AllOf(blocker, late))
+        return g.end(output=blocker, completes_when=perennial.AllOf(blocker, late))
 
-    @horsies.graph('grf02_retry_graph', **graph_options)
-    def retry_graph(g: horsies.GraphBuilder, value: GraphIn) -> horsies.GraphEnd[NodeOut]:
+    @perennial.graph('grf02_retry_graph', **graph_options)
+    def retry_graph(g: perennial.GraphBuilder, value: GraphIn) -> perennial.GraphEnd[NodeOut]:
         flaky = g.task(
-            'flaky', flaky_node, node_in(value, 'flaky'), start_by=horsies.EveryAttempt(RETRY_START_BY)
+            'flaky', flaky_node, node_in(value, 'flaky'), start_by=perennial.EveryAttempt(RETRY_START_BY)
         )
-        after = g.task('after', ok_node, node_in(value, 'after'), waits_for=horsies.AllOf(flaky))
-        return g.end(output=after, completes_when=horsies.AllOf(after))
+        after = g.task('after', ok_node, node_in(value, 'after'), waits_for=perennial.AllOf(flaky))
+        return g.end(output=after, completes_when=perennial.AllOf(after))
 
-    @horsies.graph('grf02_fan_graph', **graph_options)
-    def fan_graph(g: horsies.GraphBuilder, value: GraphIn) -> horsies.GraphEnd[NodeOut]:
+    @perennial.graph('grf02_fan_graph', **graph_options)
+    def fan_graph(g: perennial.GraphBuilder, value: GraphIn) -> perennial.GraphEnd[NodeOut]:
         parents = [g.task(f'p{n}', ok_node, node_in(value, f'p{n}')) for n in range(FAN_WIDTH)]
-        fan = g.join('fan', horsies.AllOf(*parents))
-        final = g.task('final', ok_node, node_in(value, 'final'), waits_for=horsies.AllOf(fan))
-        return g.end(output=final, completes_when=horsies.AllOf(final))
+        fan = g.join('fan', perennial.AllOf(*parents))
+        final = g.task('final', ok_node, node_in(value, 'final'), waits_for=perennial.AllOf(fan))
+        return g.end(output=final, completes_when=perennial.AllOf(final))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(ok_node, boom_node, slow_node, blocker_node, late_node, flaky_node),
         workflows=(quorum_graph, any_graph, end_any_graph, end_quorum_graph, late_graph, retry_graph, fan_graph),
     )
@@ -238,14 +238,14 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode, *, one_seat: bool) -> horsies.AsyncHorsies:
+def _app(mode: Mode, *, one_seat: bool) -> perennial.AsyncPerennial:
     isolated = 1 if one_seat else ISOLATED_PROCESSES
     seats = 1 if one_seat else SEATS_PER_SHARED_PROCESS
     name = f'grf02-{"one-seat-" if one_seat else ""}{mode.value}'
     return worker_app(program(mode).definitions, mixed_worker(name, isolated=isolated, shared_seats=seats))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>` and `app_one_seat_<mode>`: the async worker apps. Modes: isolated, shared_async."""
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':

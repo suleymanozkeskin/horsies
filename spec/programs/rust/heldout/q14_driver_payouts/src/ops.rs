@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     Client, CommandApplied, CommandOutcome, Fire, FireRefusalCode, PageRequest, Reason,
     ScheduleFireOutcome, sets::ScheduleFireReason,
 };

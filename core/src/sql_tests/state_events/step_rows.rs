@@ -31,44 +31,44 @@ const QUARANTINE_OF_NO_RUN: i64 = i64::MAX;
 /// its entry and its end.
 const READ_STEP: &str = "\
 SELECT r.state AS owner_state, r.pause_reason, r.intended_end, r.ending_task_policy, \
-       w.state AS wake_up_state, w.due_at <= horsies.horsies_now() AS wake_up_is_due, \
+       w.state AS wake_up_state, w.due_at <= perennial.perennial_now() AS wake_up_is_due, \
        q.state AS entry_state, q.attempt, q.stop_cause, \
-       q.due_at <= horsies.horsies_now() AS entry_is_due, \
+       q.due_at <= perennial.perennial_now() AS entry_is_due, \
        e.outcome, e.ended_by \
-FROM horsies.horsies_workflow_runs r \
-LEFT JOIN horsies.horsies_wake_up_queue w ON w.workflow_run_id = r.id \
-LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = $2 \
-LEFT JOIN horsies.horsies_task_run_ends e ON e.task_run_id = $2 \
+FROM perennial.perennial_workflow_runs r \
+LEFT JOIN perennial.perennial_wake_up_queue w ON w.workflow_run_id = r.id \
+LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = $2 \
+LEFT JOIN perennial.perennial_task_run_ends e ON e.task_run_id = $2 \
 WHERE r.id = $1";
 
 /// The tables of open work. The database has one open owner at a time, so they
 /// are empty after its end.
 const OPEN_WORK: [&str; 11] = [
-    "horsies_wake_up_queue",
-    "horsies_attempt_queue",
-    "horsies_workflow_run_inbox",
-    "horsies_workflow_run_open_waits",
-    "horsies_workflow_run_wait_answers",
-    "horsies_workflow_run_ready_steps",
-    "horsies_workflow_run_quarantines",
-    "horsies_run_change_waiters",
-    "horsies_run_limit_waiters",
-    "horsies_run_limit_places",
-    "horsies_run_limit_keys",
+    "perennial_wake_up_queue",
+    "perennial_attempt_queue",
+    "perennial_workflow_run_inbox",
+    "perennial_workflow_run_open_waits",
+    "perennial_workflow_run_wait_answers",
+    "perennial_workflow_run_ready_steps",
+    "perennial_workflow_run_quarantines",
+    "perennial_run_change_waiters",
+    "perennial_run_limit_waiters",
+    "perennial_run_limit_places",
+    "perennial_run_limit_keys",
 ];
 
 /// What an ended owner `$1` has none of, with the count of it.
 const NEVER_OPEN_AFTER_THE_END: [(&str, &str); 2] = [
     (
         "open steps in its journal",
-        "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+        "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
          WHERE workflow_run_id = $1 AND state IN (1, 2, 3)",
     ),
     (
         "step task runs with no end",
-        "SELECT count(*) FROM horsies.horsies_task_runs t \
+        "SELECT count(*) FROM perennial.perennial_task_runs t \
          WHERE t.workflow_run_id = $1 AND NOT EXISTS ( \
-             SELECT 1 FROM horsies.horsies_task_run_ends e WHERE e.task_run_id = t.id)",
+             SELECT 1 FROM perennial.perennial_task_run_ends e WHERE e.task_run_id = t.id)",
     ),
 ];
 
@@ -111,29 +111,29 @@ impl StepWorld {
 
     /// The task run of the step that the owner started first.
     pub(super) async fn first_step_of(&self, owner: Uuid) -> Uuid {
-        let sql = "SELECT task_run_id FROM horsies.horsies_workflow_run_steps \
+        let sql = "SELECT task_run_id FROM perennial.perennial_workflow_run_steps \
                    WHERE workflow_run_id = $1 AND task_run_id IS NOT NULL \
                    ORDER BY step_seq LIMIT 1";
         self.read(sql, owner).await.get(0)
     }
 
     pub(super) async fn owner_is_due(&self, owner: Uuid) -> bool {
-        let sql = "SELECT EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue \
+        let sql = "SELECT EXISTS (SELECT 1 FROM perennial.perennial_wake_up_queue \
                    WHERE workflow_run_id = $1 AND state = 1 \
-                   AND due_at <= horsies.horsies_now())";
+                   AND due_at <= perennial.perennial_now())";
         self.read(sql, owner).await.get(0)
     }
 
     /// Whether the journal holds a call of `stop_steps` (kind 15).
     pub(super) async fn journal_has_a_stop(&self, owner: Uuid) -> bool {
-        let sql = "SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_steps \
+        let sql = "SELECT EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_steps \
                    WHERE workflow_run_id = $1 AND kind = 15)";
         self.read(sql, owner).await.get(0)
     }
 
     /// Whether the attempt of `step` was asked to stop, as its worker learns it.
     pub(super) async fn stop_request_of(&self, step: Uuid) -> Stop {
-        let sql = "SELECT EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue \
+        let sql = "SELECT EXISTS (SELECT 1 FROM perennial.perennial_attempt_queue \
                    WHERE task_run_id = $1 AND state = 5)";
         let is_requested: bool = self.read(sql, step).await.get(0);
         match is_requested {
@@ -144,15 +144,16 @@ impl StepWorld {
 
     /// The error code of the end of `step`, when it has one.
     pub(super) async fn end_code_of(&self, step: Uuid) -> Option<String> {
-        let sql = "SELECT (SELECT c.code FROM horsies.horsies_task_run_ends e \
-                   JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+        let sql = "SELECT (SELECT c.code FROM perennial.perennial_task_run_ends e \
+                   JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
                    WHERE e.task_run_id = $1)";
         self.read(sql, step).await.get(0)
     }
 
     /// The current quarantine of the owner, or one of no run.
     pub(super) async fn quarantine_of(&self, owner: Uuid) -> i64 {
-        let sql = "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs WHERE id = $1";
+        let sql =
+            "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs WHERE id = $1";
         let current: Option<i64> = self.read(sql, owner).await.get(0);
         current.unwrap_or(QUARANTINE_OF_NO_RUN)
     }
@@ -161,7 +162,7 @@ impl StepWorld {
     pub(super) async fn left_behind(&self, owner: Uuid) -> Vec<String> {
         let mut left = Vec::new();
         for table in OPEN_WORK {
-            let sql = format!("SELECT count(*) FROM horsies.{table}");
+            let sql = format!("SELECT count(*) FROM perennial.{table}");
             let count: i64 = self
                 .h
                 .db
@@ -186,7 +187,8 @@ impl StepWorld {
     /// Removes every open run, after a pair that broke.
     pub(super) async fn delete_open_work(&self) {
         for table in OPEN_WORK {
-            self.execute(&format!("DELETE FROM horsies.{table}")).await;
+            self.execute(&format!("DELETE FROM perennial.{table}"))
+                .await;
         }
         revive_the_workers(self.h.db.client()).await;
     }

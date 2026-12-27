@@ -11,13 +11,13 @@ from typing import Never
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.task_support import TEST_TIMEOUT, WEEK, shared_graph, shared_task
 
 DAY = timedelta(days=1)
-ONE_DAY = horsies.Retention.days(1)
+ONE_DAY = perennial.Retention.days(1)
 # The test runtime drops no partition: its purge removes the record of an ended run after the retention. The purge leaves
 # a record to the drop of its partition when that drop is at most one partition away, as it always is with a retention of
 # one day.
@@ -25,96 +25,96 @@ PURGED_AFTER = WEEK
 ECHO_NAME = 'other_runs_echo'
 RECEIVER_NAME = 'other_runs_receiver'
 GRAPH_NAME = 'other_runs_graph'
-THE_GRAPH = horsies.NamedTarget(kind=horsies.NameKind.WORKFLOW, name=GRAPH_NAME)
-STATUS = horsies.PublishedValue('status', str)
+THE_GRAPH = perennial.NamedTarget(kind=perennial.NameKind.WORKFLOW, name=GRAPH_NAME)
+STATUS = perennial.PublishedValue('status', str)
 
 
-@horsies.signal('other_runs.go', buffer_limit=4)
+@perennial.signal('other_runs.go', buffer_limit=4)
 @dataclass(frozen=True)
-class _Go(horsies.Signal[Never]):
+class _Go(perennial.Signal[Never]):
     tag: str
 
 
 @shared_task(ECHO_NAME, retention=ONE_DAY)
-async def _echo(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def _echo(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @shared_task('other_runs_other_task', retention=ONE_DAY)
-async def _other_task(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def _other_task(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     RECEIVER_NAME,
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=DAY,
     retention=PURGED_AFTER,
     signals=(_Go,),
 )
-async def _receiver(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+async def _receiver(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _taken = await ctx.wait(_Go.arrival(), until=timedelta(hours=12))
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @shared_graph(GRAPH_NAME, check_input=1, retention=ONE_DAY)
-def _graph(g: horsies.GraphBuilder, value: int) -> horsies.GraphEnd[int]:
+def _graph(g: perennial.GraphBuilder, value: int) -> perennial.GraphEnd[int]:
     node = g.task('node', _echo, value)
-    return g.end(output=node, completes_when=horsies.AllOf(node))
+    return g.end(output=node, completes_when=perennial.AllOf(node))
 
 
-@horsies.database_step_task('other_runs_signal_in_step', timeout=TEST_TIMEOUT, retry=horsies.Retry.none())
-async def _signal_in_step(tx: horsies.AsyncCallerTransaction, receiver: str) -> horsies.DatabaseStepResult[str]:
+@perennial.database_step_task('other_runs_signal_in_step', timeout=TEST_TIMEOUT, retry=perennial.Retry.none())
+async def _signal_in_step(tx: perennial.AsyncCallerTransaction, receiver: str) -> perennial.DatabaseStepResult[str]:
     """Signals the run of its input in the step's transaction, and gives the text of the held call."""
     match await tx.after_commit.signal(_receiver.ref(_run_id(receiver)), _Go(tag='late')):
-        case horsies.SignalHeld(call=call):
-            return horsies.Ok(call.to_text())
+        case perennial.SignalHeld(call=call):
+            return perennial.Ok(call.to_text())
         case refused:
-            return horsies.Ok(f'the signal was refused: {refused}')
+            return perennial.Ok(f'the signal was refused: {refused}')
 
 
-@horsies.durable_function(
-    'other_runs_signals_in_step', version=1, execution=horsies.Execution.SHARED, deadline=DAY, retention=ONE_DAY
+@perennial.durable_function(
+    'other_runs_signals_in_step', version=1, execution=perennial.Execution.SHARED, deadline=DAY, retention=ONE_DAY
 )
-async def _signals_in_step(ctx: horsies.AsyncWorkflowContext, receiver: str) -> horsies.WorkflowResult[str]:
+async def _signals_in_step(ctx: perennial.AsyncWorkflowContext, receiver: str) -> perennial.WorkflowResult[str]:
     match await ctx.run_database_step(_signal_in_step, receiver):
-        case horsies.Completed(value=text):
-            return horsies.Ok(text)
+        case perennial.Completed(value=text):
+            return perennial.Ok(text)
         case failure:
             return failure
 
 
-@horsies.durable_function(
-    'other_runs_asker', version=1, execution=horsies.Execution.SHARED, deadline=DAY, retention=ONE_DAY
+@perennial.durable_function(
+    'other_runs_asker', version=1, execution=perennial.Execution.SHARED, deadline=DAY, retention=ONE_DAY
 )
-async def _asker(ctx: horsies.AsyncWorkflowContext, run: str) -> horsies.WorkflowResult[list[str]]:
+async def _asker(ctx: perennial.AsyncWorkflowContext, run: str) -> perennial.WorkflowResult[list[str]]:
     """Asks the run of its input to end and to move to version 2, signals it, and gives the definition that each answer
     found."""
-    ref = horsies.DurableRunRef.of_id(_run_id(run))
+    ref = perennial.DurableRunRef.of_id(_run_id(run))
     ended = await ctx.request_end(ref, window=DAY, reason='stop')
     moved = await ctx.move_to_version(ref, version=2, reason='next')
     signaled = await ctx.signal(ref, _Go(tag='other form'))
-    return horsies.Ok([_found_by(ended), _found_by(moved), _found_by_signal(signaled)])
+    return perennial.Ok([_found_by(ended), _found_by(moved), _found_by_signal(signaled)])
 
 
-DEFINITIONS = horsies.Definitions(
+DEFINITIONS = perennial.Definitions(
     tasks=(_echo, _other_task, _signal_in_step), workflows=(_receiver, _graph, _signals_in_step, _asker)
 )
 
 
-def _run_id(text: str) -> horsies.WorkflowRunId:
-    parsed = horsies.WorkflowRunId.parse(text)
-    assert isinstance(parsed, horsies.Ok), parsed
+def _run_id(text: str) -> perennial.WorkflowRunId:
+    parsed = perennial.WorkflowRunId.parse(text)
+    assert isinstance(parsed, perennial.Ok), parsed
     return parsed.value
 
 
-def _found_by(outcome: horsies.sets.RecordedRequestEndOutcome | horsies.sets.RecordedVersionMoveOutcome) -> str:
+def _found_by(outcome: perennial.sets.RecordedRequestEndOutcome | perennial.sets.RecordedVersionMoveOutcome) -> str:
     """The definition that a refused command found, or the whole outcome."""
     match outcome:
-        case horsies.NotApplied(reason=horsies.RunOfAnotherDefinition(found=found)):
+        case perennial.NotApplied(reason=perennial.RunOfAnotherDefinition(found=found)):
             return found.name
         case _:
             return repr(outcome)
@@ -124,42 +124,42 @@ def _found_by(outcome: horsies.sets.RecordedRequestEndOutcome | horsies.sets.Rec
 def _found_by_signal(outcome: object) -> str:
     """The definition that a refused signal found, or the whole outcome."""
     match outcome:
-        case horsies.NotSignaled(reason=horsies.RunOfAnotherDefinition(found=found)):
+        case perennial.NotSignaled(reason=perennial.RunOfAnotherDefinition(found=found)):
             return found.name
         case _:
             return repr(outcome)
 
 
-async def _open(db_url: str) -> horsies.TestRuntime:
-    created = await horsies.TestRuntime.create(DEFINITIONS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+async def _open(db_url: str) -> perennial.TestRuntime:
+    created = await perennial.TestRuntime.create(DEFINITIONS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-async def _idle(rt: horsies.TestRuntime) -> None:
+async def _idle(rt: perennial.TestRuntime) -> None:
     result = await rt.run_until_idle(max_items=500)
-    assert isinstance(result, horsies.Ok), result
+    assert isinstance(result, perennial.Ok), result
 
 
-async def _dropped_run(rt: horsies.TestRuntime) -> horsies.DurableRunRef[int, int, Never]:
+async def _dropped_run(rt: perennial.TestRuntime) -> perennial.DurableRunRef[int, int, Never]:
     """A run of `_receiver` that ended, and whose record retention dropped."""
     started = await rt.app.start(_receiver, 1)
-    assert isinstance(started, horsies.Started), started
+    assert isinstance(started, perennial.Started), started
     cancelled = await rt.app.cancel(
-        started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='not needed'
+        started.run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='not needed'
     )
-    assert isinstance(cancelled, horsies.Applied), cancelled
+    assert isinstance(cancelled, perennial.Applied), cancelled
     await _idle(rt)
-    assert isinstance(await rt.clock.advance(timedelta(days=60)), horsies.Ok)
+    assert isinstance(await rt.clock.advance(timedelta(days=60)), perennial.Ok)
     await _idle(rt)
     state = await rt.app.state(started.run)
-    assert isinstance(state, horsies.NotRead) and isinstance(state.reason, horsies.RunDroppedByRetention), state
+    assert isinstance(state, perennial.NotRead) and isinstance(state.reason, perennial.RunDroppedByRetention), state
     return started.run
 
 
-async def _graph_run(rt: horsies.TestRuntime) -> horsies.WorkflowRunId:
+async def _graph_run(rt: perennial.TestRuntime) -> perennial.WorkflowRunId:
     started = await rt.app.start(_graph, 1)
-    assert isinstance(started, horsies.Started), started
+    assert isinstance(started, perennial.Started), started
     return started.run.id
 
 
@@ -173,11 +173,11 @@ async def test_a_signal_in_a_caller_transaction_to_a_dropped_run_is_held_and_its
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             async with connection.transaction():
                 held = await rt.app.transaction(connection).after_commit.signal(run, _Go(tag='late'))
-        assert isinstance(held, horsies.SignalHeld), held
+        assert isinstance(held, perennial.SignalHeld), held
         await _idle(rt)
         answer = await rt.app.held_answer(held.call)
-    assert isinstance(answer, horsies.NotSignaled), answer
-    assert isinstance(answer.reason, horsies.RunDroppedByRetention), answer
+    assert isinstance(answer, perennial.NotSignaled), answer
+    assert isinstance(answer.reason, perennial.RunDroppedByRetention), answer
 
 
 @pytest.mark.integration
@@ -186,16 +186,16 @@ async def test_a_signal_in_a_database_step_to_a_dropped_run_is_held_and_its_answ
     async with await _open(db_url) as rt:
         run = await _dropped_run(rt)
         sender = await rt.app.start(_signals_in_step, run.id.to_text())
-        assert isinstance(sender, horsies.Started), sender
+        assert isinstance(sender, perennial.Started), sender
         await _idle(rt)
         end = await rt.app.wait(sender.run, max_wait=timedelta(seconds=5))
-        assert isinstance(end, horsies.Completed), end
-        parsed = horsies.HeldCall.parse(end.value)
-        assert isinstance(parsed, horsies.Ok) and isinstance(parsed.value, horsies.HeldSignal), end
+        assert isinstance(end, perennial.Completed), end
+        parsed = perennial.HeldCall.parse(end.value)
+        assert isinstance(parsed, perennial.Ok) and isinstance(parsed.value, perennial.HeldSignal), end
         await _idle(rt)
         answer = await rt.app.held_answer(parsed.value)
-    assert isinstance(answer, horsies.NotSignaled), answer
-    assert isinstance(answer.reason, horsies.RunDroppedByRetention), answer
+    assert isinstance(answer, perennial.NotSignaled), answer
+    assert isinstance(answer.reason, perennial.RunDroppedByRetention), answer
 
 
 @pytest.mark.integration
@@ -204,12 +204,12 @@ async def test_an_end_request_and_a_version_move_of_a_graph_run_answer_the_graph
     db_url: str,
 ) -> None:
     async with await _open(db_url) as rt:
-        ref = horsies.DurableRunRef.of_id(await _graph_run(rt))
+        ref = perennial.DurableRunRef.of_id(await _graph_run(rt))
         ended = await rt.app.request_end(ref, window=DAY, reason='stop')
         moved = await rt.app.move_to_version(ref, version=2, reason='next')
-    assert isinstance(ended, horsies.NotApplied) and isinstance(ended.reason, horsies.RunOfAnotherDefinition), ended
+    assert isinstance(ended, perennial.NotApplied) and isinstance(ended.reason, perennial.RunOfAnotherDefinition), ended
     assert ended.reason.found == THE_GRAPH, ended
-    assert isinstance(moved, horsies.NotApplied) and isinstance(moved.reason, horsies.RunOfAnotherDefinition), moved
+    assert isinstance(moved, perennial.NotApplied) and isinstance(moved.reason, perennial.RunOfAnotherDefinition), moved
     assert moved.reason.found == THE_GRAPH, moved
 
 
@@ -221,10 +221,10 @@ async def test_a_durable_body_that_asks_a_graph_run_to_end_or_to_move_or_signals
     async with await _open(db_url) as rt:
         graph = await _graph_run(rt)
         asker = await rt.app.start(_asker, graph.to_text())
-        assert isinstance(asker, horsies.Started), asker
+        assert isinstance(asker, perennial.Started), asker
         await _idle(rt)
         end = await rt.app.wait(asker.run, max_wait=timedelta(seconds=5))
-    assert isinstance(end, horsies.Completed), end
+    assert isinstance(end, perennial.Completed), end
     assert end.value == [GRAPH_NAME, GRAPH_NAME, GRAPH_NAME], end
 
 
@@ -240,14 +240,14 @@ class _Read:
 def _read(outcome: object) -> _Read:
     answer = str(outcome)
     match outcome:
-        case horsies.NotRead(reason=horsies.RunOfAnotherDefinition(found=found)):
+        case perennial.NotRead(reason=perennial.RunOfAnotherDefinition(found=found)):
             return _Read(found.name, answer)
         case _:
             return _Read(None, answer)
 
 
 async def _reads_of_either_form(
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, token: horsies.ChangeToken
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, token: perennial.ChangeToken
 ) -> dict[str, _Read]:
     """What each read and each wait that takes a run of either form answers."""
     now = timedelta(0)
@@ -266,7 +266,7 @@ async def _reads_of_either_form(
 
 
 async def _each_read_of_a_durable_ref(
-    app: horsies.AsyncHorsies, run: horsies.AnyDurableRunRef, token: horsies.ChangeToken
+    app: perennial.AsyncPerennial, run: perennial.AnyDurableRunRef, token: perennial.ChangeToken
 ) -> dict[str, _Read]:
     return {
         **await _reads_of_either_form(app, run, token),
@@ -277,7 +277,7 @@ async def _each_read_of_a_durable_ref(
 
 
 async def _each_read_of_a_graph_ref(
-    app: horsies.AsyncHorsies, run: horsies.GraphRunRef[object, object], token: horsies.ChangeToken
+    app: perennial.AsyncPerennial, run: perennial.GraphRunRef[object, object], token: perennial.ChangeToken
 ) -> dict[str, _Read]:
     return {
         **await _reads_of_either_form(app, run, token),
@@ -287,9 +287,9 @@ async def _each_read_of_a_graph_ref(
     }
 
 
-async def _state_token(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> horsies.ChangeToken:
+async def _state_token(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> perennial.ChangeToken:
     seen = await app.wait_change(run, max_wait=timedelta(0))
-    assert isinstance(seen, horsies.Seen), seen
+    assert isinstance(seen, perennial.Seen), seen
     return seen.token
 
 
@@ -299,12 +299,12 @@ async def test_each_read_and_wait_by_a_ref_of_the_other_form_answers_the_workflo
     async with await _open(db_url) as rt:
         receiver = await rt.app.start(_receiver, 1)
         graph = await rt.app.start(_graph, 1)
-        assert isinstance(receiver, horsies.Started) and isinstance(graph, horsies.Started), (receiver, graph)
+        assert isinstance(receiver, perennial.Started) and isinstance(graph, perennial.Started), (receiver, graph)
         await _idle(rt)
         receiver_id, graph_id = receiver.run.id, graph.run.id
         of_receiver = await _state_token(rt.app, receiver.run)
         of_graph = await _state_token(rt.app, graph.run)
-        graph_ref, durable_ref = horsies.GraphRunRef.of_id, horsies.DurableRunRef.of_id
+        graph_ref, durable_ref = perennial.GraphRunRef.of_id, perennial.DurableRunRef.of_id
         receiver_as_graph = await _each_read_of_a_graph_ref(rt.app, graph_ref(receiver_id), of_receiver)
         graph_as_durable = await _each_read_of_a_durable_ref(rt.app, durable_ref(graph_id), of_graph)
         receiver_by_id = await _each_read_of_a_durable_ref(rt.app, durable_ref(receiver_id), of_receiver)
@@ -323,7 +323,7 @@ async def test_each_read_and_wait_by_a_ref_of_the_other_form_answers_the_workflo
 # SAFETY: the outcome of any command of the app. One arm names the only one that holds a definition.
 def _definition_that_a_command_found(outcome: object) -> str | None:
     match outcome:
-        case horsies.NotApplied(reason=horsies.RunOfAnotherDefinition(found=found)):
+        case perennial.NotApplied(reason=perennial.RunOfAnotherDefinition(found=found)):
             return found.name
         case _:
             return None
@@ -332,13 +332,13 @@ def _definition_that_a_command_found(outcome: object) -> str | None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_each_command_by_a_ref_of_the_other_form_answers_the_workflow_of_the_run_and_changes_nothing(db_url: str) -> None:
-    stop, why = horsies.RunningSteps.STOP_RUNNING_STEPS, 'by another form'
+    stop, why = perennial.RunningSteps.STOP_RUNNING_STEPS, 'by another form'
     async with await _open(db_url) as rt:
         receiver = await rt.app.start(_receiver, 1)
         graph = await rt.app.start(_graph, 1)
-        assert isinstance(receiver, horsies.Started) and isinstance(graph, horsies.Started), (receiver, graph)
-        as_graph = horsies.GraphRunRef.of_id(receiver.run.id)
-        as_durable = horsies.DurableRunRef.of_id(graph.run.id)
+        assert isinstance(receiver, perennial.Started) and isinstance(graph, perennial.Started), (receiver, graph)
+        as_graph = perennial.GraphRunRef.of_id(receiver.run.id)
+        as_durable = perennial.DurableRunRef.of_id(graph.run.id)
         of_the_receiver: list[object] = [
             await rt.app.pause(as_graph, reason=why),
             await rt.app.resume(as_graph, reason=why),
@@ -351,10 +351,10 @@ async def test_each_command_by_a_ref_of_the_other_form_answers_the_workflow_of_t
             await rt.app.move_to_version(as_durable, version=2, reason=why),
             await rt.app.cancel(as_durable, running_steps=stop, reason=why),
         ]
-        paused = await rt.app.pause(horsies.DurableRunRef.of_id(receiver.run.id), reason='by its own form')
+        paused = await rt.app.pause(perennial.DurableRunRef.of_id(receiver.run.id), reason='by its own form')
     assert [_definition_that_a_command_found(outcome) for outcome in of_the_receiver] == [RECEIVER_NAME] * 4, of_the_receiver
     assert [_definition_that_a_command_found(outcome) for outcome in of_the_graph] == [GRAPH_NAME] * 4, of_the_graph
-    assert isinstance(paused, horsies.Applied), paused
+    assert isinstance(paused, perennial.Applied), paused
 
 
 @pytest.mark.integration
@@ -362,36 +362,36 @@ async def test_each_command_by_a_ref_of_the_other_form_answers_the_workflow_of_t
 async def test_a_signal_by_a_ref_of_the_other_form_answers_the_workflow_of_the_run_and_sends_nothing(db_url: str) -> None:
     async with await _open(db_url) as rt:
         started = await rt.app.start(_receiver, 1)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await _idle(rt)
-        other_form = horsies.GraphRunRef.of_id(started.run.id)
+        other_form = perennial.GraphRunRef.of_id(started.run.id)
         now = await rt.app.signal(other_form, _Go(tag='now'))
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             async with connection.transaction():
                 held = await rt.app.transaction(connection).after_commit.signal(other_form, _Go(tag='held'))
-        assert isinstance(held, horsies.SignalHeld), held
+        assert isinstance(held, perennial.SignalHeld), held
         await _idle(rt)
         later = await rt.app.held_answer(held.call)
         waits = await rt.app.wait(started.run, max_wait=timedelta(0))
-        own_form = await rt.app.signal(horsies.DurableRunRef.of_id(started.run.id), _Go(tag='own'))
+        own_form = await rt.app.signal(perennial.DurableRunRef.of_id(started.run.id), _Go(tag='own'))
     assert _found_by_signal(now) == RECEIVER_NAME, now
     assert _found_by_signal(later) == RECEIVER_NAME, later
-    assert isinstance(waits, horsies.StillOpen), waits
-    assert isinstance(own_form, horsies.Signaled), own_form
+    assert isinstance(waits, perennial.StillOpen), waits
+    assert isinstance(own_form, perennial.Signaled), own_form
 
 
-async def _cancelled_runs(rt: horsies.TestRuntime) -> tuple[horsies.TaskRunId, horsies.WorkflowRunId]:
+async def _cancelled_runs(rt: perennial.TestRuntime) -> tuple[perennial.TaskRunId, perennial.WorkflowRunId]:
     """A run of `_echo` and a run of `_receiver` that were cancelled, so a rerun takes them."""
     sent = await rt.app.send(_echo, 1)
     started = await rt.app.start(_receiver, 1)
-    assert isinstance(sent, horsies.Sent) and isinstance(started, horsies.Started), (sent, started)
+    assert isinstance(sent, perennial.Sent) and isinstance(started, perennial.Started), (sent, started)
     for cancelled in (
-        await rt.app.cancel(sent.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='not needed'),
+        await rt.app.cancel(sent.run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='not needed'),
         await rt.app.cancel(
-            started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='not needed'
+            started.run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='not needed'
         ),
     ):
-        assert isinstance(cancelled, horsies.Applied), cancelled
+        assert isinstance(cancelled, perennial.Applied), cancelled
     await _idle(rt)
     return sent.run.id, started.run.id
 
@@ -400,7 +400,7 @@ async def _cancelled_runs(rt: horsies.TestRuntime) -> tuple[horsies.TaskRunId, h
 def _source_found(outcome: object) -> str | None:
     """The definition that a refused rerun found; `None` for each other answer."""
     match outcome:
-        case horsies.NotRerun(reason=horsies.RunOfAnotherDefinition(found=found)):
+        case perennial.NotRerun(reason=perennial.RunOfAnotherDefinition(found=found)):
             return found.name
         case _:
             return None
@@ -412,7 +412,7 @@ async def test_a_rerun_by_a_ref_of_another_definition_answers_the_definition_of_
     async with await _open(db_url) as rt:
         task_run, workflow_run = await _cancelled_runs(rt)
         task, workflow = _other_task.ref(task_run), _asker.ref(workflow_run)
-        key = horsies.Once('again', keep=DAY)
+        key = perennial.Once('again', keep=DAY)
         of_task: list[object] = [
             await rt.app.rerun(task, reason='again'),
             await rt.app.rerun_keyed(task, reason='again', key=key),
@@ -433,8 +433,8 @@ async def test_a_rerun_by_a_ref_of_another_definition_answers_the_definition_of_
     for outcomes, found in [(of_task, ECHO_NAME), (of_workflow, RECEIVER_NAME)]:
         for outcome in outcomes:
             assert _source_found(outcome) == found, outcome
-    assert isinstance(same_task, horsies.Rerun), same_task
-    assert isinstance(same_workflow, horsies.Rerun), same_workflow
+    assert isinstance(same_task, perennial.Rerun), same_task
+    assert isinstance(same_workflow, perennial.Rerun), same_workflow
 
 
 # From the call to this time are about 240 years: the due time is in the year 2266, and the latest time that every client
@@ -448,11 +448,11 @@ _LATE = timedelta(days=200 * 365)
 async def test_a_delay_that_ends_after_the_latest_readable_time_is_refused_and_a_shorter_one_is_taken(db_url: str) -> None:
     async with await _open(db_url) as rt:
         sent = await rt.app.send(_echo, 1, delay=_TOO_LATE)
-        batch = await rt.app.send_batch(_echo, [horsies.SendItem(1), horsies.SendItem(2, delay=_TOO_LATE)])
+        batch = await rt.app.send_batch(_echo, [perennial.SendItem(1), perennial.SendItem(2, delay=_TOO_LATE)])
         started = await rt.app.start(_receiver, 1, delay=_TOO_LATE)
         late = await rt.app.send(_echo, 1, delay=_LATE)
         # Each time is readable, and the two lengths together end after the latest readable one.
-        send_start_by = await rt.app.send(_echo, 1, delay=_LATE, start_by=horsies.FirstAttempt(_LATE))
+        send_start_by = await rt.app.send(_echo, 1, delay=_LATE, start_by=perennial.FirstAttempt(_LATE))
         start_deadline = await rt.app.start(_receiver, 1, delay=_LATE, deadline=_LATE)
     for refused, field in (
         (sent, 'delay'),
@@ -461,12 +461,12 @@ async def test_a_delay_that_ends_after_the_latest_readable_time_is_refused_and_a
         (send_start_by, 'start_by'),
         (start_deadline, 'deadline'),
     ):
-        assert isinstance(refused, (horsies.NotSent, horsies.NotStarted)), refused
+        assert isinstance(refused, (perennial.NotSent, perennial.NotStarted)), refused
         reason = refused.reason
-        if isinstance(reason, horsies.BatchItemRefused):
+        if isinstance(reason, perennial.BatchItemRefused):
             assert (refused, reason.item) == (batch, 1), refused
             reason = reason.cause
-        assert isinstance(reason, horsies.InvalidCall), refused
-        assert reason.code is horsies.InvalidCallCode.DUE_TIME_OVER_MAXIMUM, refused
+        assert isinstance(reason, perennial.InvalidCall), refused
+        assert reason.code is perennial.InvalidCallCode.DUE_TIME_OVER_MAXIMUM, refused
         assert field in reason.field, refused
-    assert isinstance(late, horsies.Sent), late
+    assert isinstance(late, perennial.Sent), late

@@ -20,16 +20,16 @@ import { TOML } from "bun";
 import { beforeAll, describe, test } from "bun:test";
 import { Client } from "pg";
 
-import { Duration, Horsies, TaskRunRef } from "../../horsies/src/index.ts";
-import type { AttemptFacts, DurableRunRef, TaskRunId, WakeUpEndedEvent } from "../../horsies/src/index.ts";
-import type { ExecutionKind } from "../../horsies/src/api/types.ts";
+import { Duration, Perennial, TaskRunRef } from "../../perennial/src/index.ts";
+import type { AttemptFacts, DurableRunRef, TaskRunId, WakeUpEndedEvent } from "../../perennial/src/index.ts";
+import type { ExecutionKind } from "../../perennial/src/api/types.ts";
 import { casesOf, definitionsOf, programOf, seatKindOf, SEATS_PER_PROCESS, stageOf, taskBeside, waitingTask, type BodyEndCase, type Place, type Program, type Stage, type StagePlan } from "../support/body_end_cases.ts";
 import { besideOf, mostAtOnce, rowOf, seatOf, startedBeside, startedWhileItRan, type WaitingRun } from "../support/body_end_checks.ts";
 import { BodyReader, processLives, tellOfTheStop, textOfBody, type BodyLife } from "../support/body_end_lines.ts";
 import { endedWithin, spawnWorker } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { whenRangeOpen } from "./scenarios/harness.ts";
-import type * as H from "../../horsies/src/index.ts";
+import type * as H from "../../perennial/src/index.ts";
 
 const LIST = path.resolve(import.meta.dirname, "../../../../core/tests/fixtures/body_ends/cases.toml");
 const CASES = casesOf(TOML.parse(readFileSync(LIST, "utf8"))).present;
@@ -87,7 +87,7 @@ function casesIn(stage: Stage): readonly BodyEndCase[] {
 
 /** The app of the test, on the database of a stage with a live worker. `drain`: a second worker takes over. */
 interface Served {
-  readonly app: Horsies;
+  readonly app: Perennial;
   readonly directory: string;
   readonly reader: BodyReader;
   readonly drain: () => Promise<void>;
@@ -148,7 +148,7 @@ function sleep(milliseconds: number): Promise<void> {
 // The run of a case
 // ---------------------------------------------------------------------------------------------------------------------
 
-async function startRun(app: Horsies, { subject }: Program, place: Place): Promise<StartedRun> {
+async function startRun(app: Perennial, { subject }: Program, place: Place): Promise<StartedRun> {
   switch (subject.kind) {
     case "TASK": {
       const sent = await whenRangeOpen(() => app.send(subject.task, place));
@@ -168,7 +168,7 @@ async function startRun(app: Horsies, { subject }: Program, place: Place): Promi
   }
 }
 
-async function cancel(app: Horsies, started: StartedRun): Promise<void> {
+async function cancel(app: Perennial, started: StartedRun): Promise<void> {
   const reason = "the test stops it";
   const cancelled = started.kind === "TASK" ? await app.cancel(started.run, { scope: "STOP_IF_RUNNING", reason }) : await app.cancel(started.run, { runningSteps: "STOP_RUNNING_STEPS", reason });
 
@@ -197,7 +197,7 @@ async function stopFromOutside({ app, directory, drain }: Served, { id, stop }: 
 }
 
 /** Waits for the end of the run, and gives `COMPLETED`, the reason of another end, or the state of a run that stays open. */
-async function runEndOf(app: Horsies, started: StartedRun): Promise<string> {
+async function runEndOf(app: Perennial, started: StartedRun): Promise<string> {
   const deadline = Date.now() + RUN_WAIT_MS;
 
   for (;;) {
@@ -215,7 +215,7 @@ async function runEndOf(app: Horsies, started: StartedRun): Promise<string> {
 }
 
 /** Why a run is held, for a failure text. A run with another end needs no such line. */
-async function whyHeld(app: Horsies, started: StartedRun, runEnd: string): Promise<readonly string[]> {
+async function whyHeld(app: Perennial, started: StartedRun, runEnd: string): Promise<readonly string[]> {
   if (runEnd !== "QUARANTINED" || started.kind === "TASK") {
     return [];
   }
@@ -282,12 +282,12 @@ function attemptCode(attempt: AttemptFacts): string {
       return "CANCELLED";
     case "ATTEMPT_FAILED":
       return attempt.end.error.code;
-    case "ATTEMPT_ENDED_BY_HORSIES":
+    case "ATTEMPT_ENDED_BY_ENGINE":
       return attempt.end.code;
   }
 }
 
-async function attemptsOf(app: Horsies, run: Parameters<Horsies["attempts"]>[0]): Promise<readonly AttemptFacts[]> {
+async function attemptsOf(app: Perennial, run: Parameters<Perennial["attempts"]>[0]): Promise<readonly AttemptFacts[]> {
   const found = await app.attempts(run);
 
   assert.ok(found.kind === "FOUND", JSON.stringify(found));
@@ -296,7 +296,7 @@ async function attemptsOf(app: Horsies, run: Parameters<Horsies["attempts"]>[0])
 }
 
 /** The attempts of the step that the durable function of a case runs. */
-async function stepAttemptsOf(app: Horsies, run: DurableRunRef<Place, null, never>): Promise<readonly AttemptFacts[]> {
+async function stepAttemptsOf(app: Perennial, run: DurableRunRef<Place, null, never>): Promise<readonly AttemptFacts[]> {
   const found = await app.steps(run, { pageSize: 10 });
 
   assert.ok(found.kind === "FOUND", JSON.stringify(found));
@@ -308,7 +308,7 @@ async function stepAttemptsOf(app: Horsies, run: DurableRunRef<Place, null, neve
   return attemptsOf(app, TaskRunRef.ofId(step.run.runId as TaskRunId));
 }
 
-async function wakeUpsOf(app: Horsies, run: DurableRunRef<Place, null, never>): Promise<readonly WakeUpEndedEvent[]> {
+async function wakeUpsOf(app: Perennial, run: DurableRunRef<Place, null, never>): Promise<readonly WakeUpEndedEvent[]> {
   const found = await app.history(run, { pageSize: 100 });
 
   assert.ok(found.kind === "FOUND", JSON.stringify(found));
@@ -319,7 +319,7 @@ async function wakeUpsOf(app: Horsies, run: DurableRunRef<Place, null, never>): 
     .toSorted((one, other) => one.generation - other.generation);
 }
 
-async function recordOf(app: Horsies, { body }: BodyEndCase, started: StartedRun, runEnd: string): Promise<RunRecord> {
+async function recordOf(app: Perennial, { body }: BodyEndCase, started: StartedRun, runEnd: string): Promise<RunRecord> {
   if (started.kind === "TASK") {
     const attempts = await attemptsOf(app, started.run);
     const [first] = attempts;
@@ -681,11 +681,11 @@ type WorkerProcess = ReturnType<typeof spawnWorker>;
 
 /** The worker processes of one stage. */
 class StageWorkers {
-  readonly #app: Horsies;
+  readonly #app: Perennial;
   readonly #spawn: () => WorkerProcess;
   readonly #workers: WorkerProcess[] = [];
 
-  constructor(app: Horsies, spawn: () => WorkerProcess) {
+  constructor(app: Perennial, spawn: () => WorkerProcess) {
     this.#app = app;
     this.#spawn = spawn;
   }
@@ -776,18 +776,18 @@ async function setIdleTimeout(databaseUrl: string, databaseName: string): Promis
 async function reportOf(runtimePath: string, stage: Stage): Promise<StageReport> {
   const cases = casesIn(stage);
   const plan: StagePlan = { stage, cases: stage === "ONE_PROCESS_WITH_TWO_SEATS" ? [...cases, ...LEAVES_WORK] : cases, waited: WAITED[stage] };
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-body-ends-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-body-ends-"));
 
   try {
     return await withTempDatabase("body_ends", async (databaseUrl, databaseName) => {
       await setIdleTimeout(databaseUrl, databaseName);
 
-      const created = Horsies.create(definitionsOf(plan), { database: { url: databaseUrl } });
+      const created = Perennial.create(definitionsOf(plan), { database: { url: databaseUrl } });
 
       assert.ok(created.kind === "OK", JSON.stringify(created));
 
       const app = created.value;
-      const workers = new StageWorkers(app, () => spawnWorker([WORKER_SCRIPT], databaseUrl, { HORSIES_BODY_END_PLAN: JSON.stringify(plan) }, runtimePath));
+      const workers = new StageWorkers(app, () => spawnWorker([WORKER_SCRIPT], databaseUrl, { PERENNIAL_BODY_END_PLAN: JSON.stringify(plan) }, runtimePath));
 
       try {
         await workers.startOne();

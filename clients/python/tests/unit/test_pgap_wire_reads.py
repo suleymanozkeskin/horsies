@@ -8,10 +8,10 @@ import uuid
 
 import pytest
 
-import horsies
-from horsies._catalog import wire_ops
-from horsies._catalog.wire_common import WireDecoder, WireDecodeError
-from horsies.core.wire_reads import task_status_of, workflow_status_of
+import perennial
+from perennial._catalog import wire_ops
+from perennial._catalog.wire_common import WireDecoder, WireDecodeError
+from perennial.core.wire_reads import task_status_of, workflow_status_of
 
 
 def test_a_choice_text_outside_the_allowed_list_is_a_wire_decode_error_that_names_the_path_and_the_text() -> None:
@@ -24,14 +24,14 @@ def test_a_known_choice_text_is_returned_as_it_is() -> None:
 
 
 def test_an_unknown_end_kind_of_a_task_run_is_a_defect_with_a_subject() -> None:
-    with pytest.raises(horsies.HorsiesDefect, match='EXPLODED'):
-        task_status_of(horsies.TaskRunStateCode.ENDED, 'EXPLODED', 'ctx.state')
+    with pytest.raises(perennial.PerennialDefect, match='EXPLODED'):
+        task_status_of(perennial.TaskRunStateCode.ENDED, 'EXPLODED', 'ctx.state')
 
 
 def test_an_unknown_end_kind_of_a_workflow_run_is_a_defect_with_a_subject() -> None:
-    with pytest.raises(horsies.HorsiesDefect, match='EXPLODED'):
+    with pytest.raises(perennial.PerennialDefect, match='EXPLODED'):
         workflow_status_of(
-            horsies.WorkflowRunStateCode.ENDED,
+            perennial.WorkflowRunStateCode.ENDED,
             run=uuid.UUID(int=1),
             quarantine=None,
             pause_reason=None,
@@ -41,9 +41,9 @@ def test_an_unknown_end_kind_of_a_workflow_run_is_a_defect_with_a_subject() -> N
 
 
 def test_a_workflow_run_in_the_ended_state_with_no_end_kind_is_a_defect_that_names_the_missing_end() -> None:
-    with pytest.raises(horsies.HorsiesDefect, match='core fact missing: the end of a run in the state ENDED'):
+    with pytest.raises(perennial.PerennialDefect, match='core fact missing: the end of a run in the state ENDED'):
         workflow_status_of(
-            horsies.WorkflowRunStateCode.ENDED,
+            perennial.WorkflowRunStateCode.ENDED,
             run=uuid.UUID(int=1),
             quarantine=None,
             pause_reason=None,
@@ -54,7 +54,7 @@ def test_a_workflow_run_in_the_ended_state_with_no_end_kind_is_a_defect_that_nam
 
 def test_each_reason_that_a_replay_group_could_not_be_tested_for_is_one_public_member_and_one_wire_text() -> None:
     wire_texts = typing.get_args(typing.get_type_hints(wire_ops.ReplayTestAnsCouldNotTestItem)['reason'])
-    assert sorted(member.value for member in horsies.ReplayCouldNotTestReason) == sorted(wire_texts)
+    assert sorted(member.value for member in perennial.ReplayCouldNotTestReason) == sorted(wire_texts)
     assert {
         'BODY_NEW_SEGMENT_REFUSED',
         'BODY_WORKFLOW_FAILED',

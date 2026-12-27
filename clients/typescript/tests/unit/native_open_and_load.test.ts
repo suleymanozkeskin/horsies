@@ -1,5 +1,5 @@
 // The selection of the open step of the platform package (`#native/platform-open` of the `imports` map of
-// `horsies/package.json`), the outcomes of both open steps (the workspace installs no platform package, so each open
+// `perennial/package.json`), the outcomes of both open steps (the workspace installs no platform package, so each open
 // fails with its cause), and the load of the dev build with a built addon. Runs on Node and on Bun.
 
 import assert from "node:assert/strict";
@@ -8,17 +8,17 @@ import { createRequire } from "node:module";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { platformPackageName } from "../../horsies/src/native/addon-file.ts";
-import type { NativePlatform } from "../../horsies/src/native/addon-file.ts";
-import { DEV_ADDON_PATH_VARIABLE, loadDevAddon, requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { loadAddon } from "../../horsies/src/native/load.ts";
-import { openPlatformPackage as openOnBun } from "../../horsies/src/native/platform-open/bun.ts";
-import { openPlatformPackage as openOnNode } from "../../horsies/src/native/platform-open/node.ts";
-import { ClientDefect } from "../../horsies/src/thrown-errors.ts";
+import { platformPackageName } from "../../perennial/src/native/addon-file.ts";
+import type { NativePlatform } from "../../perennial/src/native/addon-file.ts";
+import { DEV_ADDON_PATH_VARIABLE, loadDevAddon, requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { loadAddon } from "../../perennial/src/native/load.ts";
+import { openPlatformPackage as openOnBun } from "../../perennial/src/native/platform-open/bun.ts";
+import { openPlatformPackage as openOnNode } from "../../perennial/src/native/platform-open/node.ts";
+import { ClientDefect } from "../../perennial/src/thrown-errors.ts";
 
-const LOADER_FILE = fileURLToPath(new URL("../../horsies/src/native/load.ts", import.meta.url));
+const LOADER_FILE = fileURLToPath(new URL("../../perennial/src/native/load.ts", import.meta.url));
 
-const BUN_OPEN_FILE = fileURLToPath(new URL("../../horsies/src/native/platform-open/bun.ts", import.meta.url));
+const BUN_OPEN_FILE = fileURLToPath(new URL("../../perennial/src/native/platform-open/bun.ts", import.meta.url));
 
 const onBun = process.versions["bun"] !== undefined;
 

@@ -1,6 +1,6 @@
 // End to end on a live TypeScript worker (real processes, real Postgres): the refusals and ends that the client gives.
 // One worker serves the task bodies; a client in this process sends to it. A worker with a bad schedule is started
-// on its own and must refuse to start. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// on its own and must refuse to start. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -10,9 +10,9 @@ import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
-import { Definitions, defineDurableFunction, defineTask, Duration, h, Horsies, ignore, implement, Once, ok, Retention, RunFilter } from "../../horsies/src/index.ts";
-import type { CallerTransaction } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, workerScriptSource } from "../support/cli_worker.ts";
+import { Definitions, defineDurableFunction, defineTask, Duration, h, Perennial, ignore, implement, Once, ok, Retention, RunFilter } from "../../perennial/src/index.ts";
+import type { CallerTransaction } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -86,9 +86,9 @@ const SENDER = Definitions({
   workflows: [implement(OPTION_WORKFLOW, async (_ctx, input) => ok(input))],
 });
 
-type AnyTask = Parameters<Horsies["send"]>[0];
+type AnyTask = Parameters<Perennial["send"]>[0];
 
-async function endOf(client: Horsies, task: AnyTask, input: unknown): Promise<Record<string, unknown>> {
+async function endOf(client: Perennial, task: AnyTask, input: unknown): Promise<Record<string, unknown>> {
   const sent = (await client.send(task, input as never)) as unknown as { readonly kind: string; readonly run: never };
 
   assert.equal(sent.kind, "SENT");
@@ -102,8 +102,8 @@ function codeOf(end: Record<string, unknown>): string {
   return (end["reason"] as { readonly code: string }).code;
 }
 
-async function withLiveWorker(label: string, body: (client: Horsies, databaseUrl: string) => Promise<void>): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-fixes-"));
+async function withLiveWorker(label: string, body: (client: Perennial, databaseUrl: string) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-fixes-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -112,7 +112,7 @@ async function withLiveWorker(label: string, body: (client: Horsies, databaseUrl
       writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE, OTHER_SEATS), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl);
-      const created = Horsies.create(SENDER, { database: { url: databaseUrl } });
+      const created = Perennial.create(SENDER, { database: { url: databaseUrl } });
 
       assert.ok(created.kind === "OK");
 
@@ -243,7 +243,7 @@ describe("a live worker ends and refuses as the spec says", () => {
       await pg.connect();
 
       const countRuns = async (): Promise<number> =>
-        Number((await pg.query("SELECT (SELECT count(*) FROM horsies.horsies_task_runs) + (SELECT count(*) FROM horsies.horsies_workflow_runs) AS n")).rows[0]?.n);
+        Number((await pg.query("SELECT (SELECT count(*) FROM perennial.perennial_task_runs) + (SELECT count(*) FROM perennial.perennial_workflow_runs) AS n")).rows[0]?.n);
 
       try {
         const before = await countRuns();
@@ -300,7 +300,7 @@ describe("a live worker ends and refuses as the spec says", () => {
   });
 
   test("a worker that another worker declared dead stops itself and exits with 5 (SELF_STOPPED_BY_LIVENESS)", { timeout: TIMEOUT_MS }, async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-liveness-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-liveness-"));
 
     try {
       await withTempDatabase("tsfix_liveness", async (databaseUrl) => {
@@ -309,7 +309,7 @@ describe("a live worker ends and refuses as the spec says", () => {
         writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE, OTHER_SEATS), "utf8");
 
         const worker = spawnWorker([scriptPath], databaseUrl);
-        const created = Horsies.create(SENDER, { database: { url: databaseUrl } });
+        const created = Perennial.create(SENDER, { database: { url: databaseUrl } });
 
         assert.ok(created.kind === "OK");
 
@@ -319,7 +319,7 @@ describe("a live worker ends and refuses as the spec says", () => {
           await untilLive(created.value, worker.stderr);
           await pg.connect();
 
-          const declared = await pg.query("UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE dead_at IS NULL");
+          const declared = await pg.query("UPDATE perennial.perennial_workers SET dead_at = perennial.perennial_now() WHERE dead_at IS NULL");
 
           assert.ok((declared.rowCount ?? 0) >= 1);
 
@@ -357,7 +357,7 @@ describe("a live worker ends and refuses as the spec says", () => {
           }),
         );
 
-        const before = Number((await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs")).rows[0]?.n);
+        const before = Number((await pg.query("SELECT count(*)::int AS n FROM perennial.perennial_task_runs")).rows[0]?.n);
 
         for (const tx of [committed, rolledBack]) {
           assert.ok(tx !== undefined, "the body of the transaction ran");
@@ -371,7 +371,7 @@ describe("a live worker ends and refuses as the spec says", () => {
           }
         }
 
-        assert.equal(Number((await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs")).rows[0]?.n), before);
+        assert.equal(Number((await pg.query("SELECT count(*)::int AS n FROM perennial.perennial_task_runs")).rows[0]?.n), before);
       } finally {
         await pg.end();
       }
@@ -389,17 +389,17 @@ describe("a worker with a bad schedule", () => {
 
   for (const [label, timezone, pattern, code] of BAD_SCHEDULES) {
     test(`${label} stops the worker before it serves, with INVALID_CONFIG`, { timeout: TIMEOUT_MS }, async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-fixes-sched-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-fixes-sched-"));
 
       try {
         await withTempDatabase("tsfix_sched", async (databaseUrl) => {
           const scriptPath = path.join(directory, "worker_script.ts");
 
           const source = [
-            `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Schedule, ScheduleSet, SchedulePattern } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+            `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Schedule, ScheduleSet, SchedulePattern } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
             `const task = defineTask({ name: "sched_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10), retention: Retention.days(1) });`,
             `const definitions = Definitions({ tasks: [implement(task, async () => ok(1))], schedules: ScheduleSet({ name: "test", schedules: [Schedule({ name: "bad", target: task, input: 1, pattern: ${pattern}, timezone: ${timezone}, catchUp: 1 })] }) });`,
-            `const created = Horsies.create(definitions, { database: { url: process.env.HORSIES_CLI_DB_URL ?? "" }, worker: { name: "sched-worker", sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) } } });`,
+            `const created = Perennial.create(definitions, { database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" }, worker: { name: "sched-worker", sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) } } });`,
             `if (created.kind === "ERR") { process.stderr.write("REFUSED " + created.error.code + " " + created.error.problems.map((p) => p.code).join(",") + "\\n"); process.exit(4); }`,
             `await created.value.serve();`,
             "",

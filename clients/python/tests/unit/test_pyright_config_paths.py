@@ -1,7 +1,7 @@
 """`pyrightconfig.clean.json` names only paths that exist, and it covers the whole package.
 
 Pyright skips a path of `include` that does not exist and says nothing, so a config that names moved files checks
-nothing. The config must name the `horsies` package and every path must exist.
+nothing. The config must name the `perennial` package and every path must exist.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pathlib import Path
 
 CLIENT_FOLDER = Path(__file__).resolve().parents[2]
 CLEAN_CONFIG = CLIENT_FOLDER / 'pyrightconfig.clean.json'
-PACKAGE_PATH = 'horsies'
+PACKAGE_PATH = 'perennial'
 
 
 def included_paths(config_file: Path) -> list[str]:

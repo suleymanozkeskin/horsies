@@ -102,7 +102,7 @@ fn the_written_run(outcomes: &[RaceOutcome]) -> (Uuid, i16) {
 }
 
 async fn task_run_count(fx: &TaskSendFixture) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+    sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
         .fetch_one(&fx.pool)
         .await
         .expect("count the task runs")

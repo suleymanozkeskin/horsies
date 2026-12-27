@@ -32,8 +32,8 @@ A child is a full run with its own id, its own record, its own deadline and its 
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AllOf,
     AsyncAttempt,
     AsyncWorkflowContext,
@@ -50,7 +50,7 @@ from horsies import (
     WorkflowResult,
     values_of,
 )
-from horsies.sets import GraphChildNodeOutcome, NodeOutcome
+from perennial.sets import GraphChildNodeOutcome, NodeOutcome
 
 
 # --- Task inputs and declared errors
@@ -77,7 +77,7 @@ class AuditInput:
     numbers: tuple[int, ...]
 
 
-class AuditRejected(horsies.Error, code="AUDIT_REJECTED"):
+class AuditRejected(perennial.Error, code="AUDIT_REJECTED"):
     name: str
 
 
@@ -103,24 +103,24 @@ class OnboardReport:
 # --- Tasks
 
 
-@horsies.task("square", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("square", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def square(attempt: AsyncAttempt, input: OneNumber) -> TaskResult[int]:
     return Ok(input.number * input.number)
 
 
-@horsies.task("total", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("total", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def total(attempt: AsyncAttempt, input: TotalInput) -> TaskResult[int]:
     return Ok(sum(input.parts))
 
 
-@horsies.task("audit_check", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("audit_check", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def audit_check(attempt: AsyncAttempt, input: str) -> TaskResult[str, AuditRejected]:
     if input.startswith("bad"):
         return Err(AuditRejected(name=input))
     return Ok(input)
 
 
-@horsies.task("summarize_pipeline", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("summarize_pipeline", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def summarize_pipeline(attempt: AsyncAttempt, input: SummaryInput) -> TaskResult[str]:
     match input.audit:
         case Completed(text):
@@ -140,7 +140,7 @@ async def summarize_pipeline(attempt: AsyncAttempt, input: SummaryInput) -> Task
 # --- A graph that is a child of both parents
 
 
-@horsies.graph(
+@perennial.graph(
     "square_all",
     version=1,
     execution=Execution.SHARED,
@@ -156,7 +156,7 @@ def square_all(g: GraphBuilder, input: SquareInput) -> GraphEnd[int]:
 # --- A durable function that runs a graph as a child
 
 
-@horsies.durable_function("audit", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5))
+@perennial.durable_function("audit", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5))
 async def audit(ctx: AsyncWorkflowContext, input: AuditInput) -> WorkflowResult[str, AuditRejected]:
     match await ctx.run_step(audit_check, input.name):
         case Completed():
@@ -175,7 +175,7 @@ async def audit(ctx: AsyncWorkflowContext, input: AuditInput) -> WorkflowResult[
 # --- A durable parent: durable children in parallel, then a graph child
 
 
-@horsies.durable_function("onboard", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=10))
+@perennial.durable_function("onboard", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=10))
 async def onboard(ctx: AsyncWorkflowContext, input: OnboardInput) -> WorkflowResult[OnboardReport]:
     pending = [
         await ctx.start_child(
@@ -204,7 +204,7 @@ async def onboard(ctx: AsyncWorkflowContext, input: OnboardInput) -> WorkflowRes
 # --- A graph parent: a durable child and a graph child as nodes
 
 
-@horsies.graph(
+@perennial.graph(
     "pipeline",
     version=1,
     execution=Execution.SHARED,
@@ -235,7 +235,7 @@ DEFINITIONS = Definitions(
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from compose import DEFINITIONS
 
@@ -246,8 +246,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -255,7 +255,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -268,7 +268,7 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Completed, Database, Err, NotCompleted, Ok, Started
+from perennial import AsyncPerennial, Completed, Database, Err, NotCompleted, Ok, Started
 
 from compose import DEFINITIONS, AuditInput, OnboardInput, onboard, pipeline
 
@@ -276,11 +276,11 @@ WAIT = timedelta(seconds=60)
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         # A durable function runs durable children in parallel, then a graph child.
@@ -315,8 +315,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -402,10 +402,10 @@ A node of a graph that waits for a child through a join that needs it to complet
 - `app.steps(run, page_size=)` lists the steps and nodes of a run. A step of a child has the kind of a child run and the id of the child run.
 - `app.step(run, step, workflow)` reads one step or node by its number or its node id. The third argument is the definition that the step runs, or the signal class that a signal wait node of a graph waits for. A step of another definition, or of none (a recorded value, a sleep), gives `NotRead(InvalidCall)` with the code `STEP_OF_ANOTHER_DEFINITION`. A send step and a start step run no definition: `app.steps` gives the run that they made (`StepHasRun`).
 - `RunFilter.children_of(run)` lists the child runs of a run in `app.ops.list_runs`.
-- `ChangeOf.end(child_ref)` is a wait member that observes the end of a run that the body holds a ref to. List the definition of that run in `other_targets`. See [Declare Wait Targets](/horsies/concepts/workflows/durable-functions/#declare-wait-targets). A step or a child that a run started is waited for with its `Pending`.
+- `ChangeOf.end(child_ref)` is a wait member that observes the end of a run that the body holds a ref to. List the definition of that run in `other_targets`. See [Declare Wait Targets](/perennial/concepts/workflows/durable-functions/#declare-wait-targets). A step or a child that a run started is waited for with its `Pending`.
 
 ## Next Steps
 
-- [Durable Functions](/horsies/concepts/workflows/durable-functions/)
-- [Graphs](/horsies/concepts/workflows/graphs/)
-- [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/)
+- [Durable Functions](/perennial/concepts/workflows/durable-functions/)
+- [Graphs](/perennial/concepts/workflows/graphs/)
+- [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/)

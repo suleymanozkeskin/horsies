@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, HorsiesError, Retention,
+use perennial::{
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, PerennialError, Retention,
     Retry, Task, TaskSpec, blocking,
 };
 use serde::{Deserialize, Serialize};
@@ -13,11 +13,11 @@ use crate::instance::DEFAULT_QUEUE;
 use crate::markers;
 use crate::tasks::basic::TokenInput;
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum FenceCode {
-    #[horsies(code = "TRANSIENT")]
+    #[perennial(code = "TRANSIENT")]
     Transient { detail: String },
-    #[horsies(code = "MARKER_FAILED")]
+    #[perennial(code = "MARKER_FAILED")]
     MarkerFailed { detail: String },
 }
 
@@ -51,7 +51,7 @@ fn fence_from_blocking(attempt: &blocking::Attempt) -> Fence {
 }
 
 pub struct FenceIsolatedAsync;
-#[horsies::task]
+#[perennial::task]
 impl Task for FenceIsolatedAsync {
     const NAME: &'static str = "e2e_fence_isolated_async";
     type Input = ();
@@ -69,7 +69,7 @@ impl Task for FenceIsolatedAsync {
 }
 
 pub struct FenceIsolatedBlocking;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for FenceIsolatedBlocking {
     const NAME: &'static str = "e2e_fence_isolated_blocking";
     type Input = ();
@@ -87,7 +87,7 @@ impl BlockingTask for FenceIsolatedBlocking {
 }
 
 pub struct FenceSharedAsync;
-#[horsies::task]
+#[perennial::task]
 impl Task for FenceSharedAsync {
     const NAME: &'static str = "e2e_fence_shared_async";
     type Input = ();
@@ -105,7 +105,7 @@ impl Task for FenceSharedAsync {
 }
 
 pub struct FenceSharedThread;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for FenceSharedThread {
     const NAME: &'static str = "e2e_fence_shared_thread";
     type Input = ();
@@ -122,7 +122,7 @@ impl BlockingTask for FenceSharedThread {
 }
 
 pub struct FenceRetry;
-#[horsies::task]
+#[perennial::task]
 impl Task for FenceRetry {
     const NAME: &'static str = "e2e_fence_retry";
     type Input = TokenInput;

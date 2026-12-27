@@ -1,6 +1,6 @@
 // A child whose host ends with a defect ends with a code that is not 0, and names the cause. The handler for detached
 // failures of the child would take the error, and the worker would read a program that ended by itself. Needs the addon: set
-// HORSIES_NATIVE_ADDON_PATH.
+// PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-const ENGINE = join(import.meta.dirname, "../../horsies/src/engine");
+const ENGINE = join(import.meta.dirname, "../../perennial/src/engine");
 
 /** A child with the handlers of a running host. No worker reads the descriptor. */
 const PROGRAM = `
@@ -20,7 +20,7 @@ endAtHostDefect({ socketFd: 987, workerPid: 1 }, new Error("the native call brok
 `;
 
 test("a defect of the child host ends the child with its cause and with a code that is not 0", () => {
-  const program = join(mkdtempSync(join(tmpdir(), "horsies-host-defect-")), "child.mjs");
+  const program = join(mkdtempSync(join(tmpdir(), "perennial-host-defect-")), "child.mjs");
 
   writeFileSync(program, PROGRAM);
 

@@ -3,11 +3,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { envelopeValue, nativeValue, nativeValueAsync, thrownError } from "../../horsies/src/native/call/envelope.ts";
-import { impossibleValueDefect } from "../../horsies/src/native/call/impossible-value.ts";
-import { unreachable } from "../../horsies/src/native/call/never.ts";
-import type { NativeThrown } from "../../horsies/src/native/call/envelope.ts";
-import { CoreError } from "../../horsies/src/thrown-errors.ts";
+import { envelopeValue, nativeValue, nativeValueAsync, thrownError } from "../../perennial/src/native/call/envelope.ts";
+import { impossibleValueDefect } from "../../perennial/src/native/call/impossible-value.ts";
+import { unreachable } from "../../perennial/src/native/call/never.ts";
+import type { NativeThrown } from "../../perennial/src/native/call/envelope.ts";
+import { CoreError } from "../../perennial/src/thrown-errors.ts";
 
 /** The facts of the error of a thrown code: its own fields, its message, and its base class. */
 interface ErrorFacts {
@@ -141,7 +141,7 @@ describe("thrownError", () => {
         subject: "taskId",
         rule: "a UUID",
       },
-      message: "a defect of the horsies package: taskId: a UUID",
+      message: "a defect of the Perennial package: taskId: a UUID",
       base: "CoreDefect",
     });
   });

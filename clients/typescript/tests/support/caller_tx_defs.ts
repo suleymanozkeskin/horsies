@@ -1,7 +1,7 @@
 // The definitions of the live caller-transaction tests, shared by the test and by the worker process it spawns.
 //
 // Every body leaves one marker file per execution (`<label>.<unique>`) in the folder of its input, so a test counts
-// the executions of a call that horsies held and applied: exactly one on a commit, none on a rollback.
+// the executions of a call that Perennial held and applied: exactly one on a commit, none on a rollback.
 
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -23,7 +23,7 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 export const TX_QUEUE = Queue("tx_main", { priority: 50 });
 export const TX_WF_QUEUE = Queue("tx_wf", { priority: 20 });

@@ -185,7 +185,7 @@ pub(super) async fn send_owed_notices(h: &GraphTestHarness) {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT notices_sent FROM horsies.horsies_send_owed_notices(1000)",
+            "SELECT notices_sent FROM perennial.perennial_send_owed_notices(1000)",
             &[],
         )
         .await

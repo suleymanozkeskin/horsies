@@ -3,19 +3,19 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     CommandOutcome, KeyedStartOutcome, Once, QuarantineReason, RunningSteps, SignalOutcome,
     StartOutcome, StepKind, WebUi, WebUiRequest, WorkflowRunId,
 };
-use horsies_core::text_forms::WorkflowRunIdText;
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{wait_body_keys, wait_for_end};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::{wait_quarantined, wait_suspended_in};
-use horsies_e2e::programs::claim_flow::{self, Claim, DECISION, Decision};
-use horsies_e2e::programs::web_ui::{self, Go, LIMIT_NAME, WorkIn, WorkOut};
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_core::text_forms::WorkflowRunIdText;
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{wait_body_keys, wait_for_end};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::obs_ver_helpers::{wait_quarantined, wait_suspended_in};
+use perennial_e2e::programs::claim_flow::{self, Claim, DECISION, Decision};
+use perennial_e2e::programs::web_ui::{self, Go, LIMIT_NAME, WorkIn, WorkOut};
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -40,7 +40,7 @@ async fn worker_id_of(url: &str, pid: u32) -> i32 {
     let pid = i32::try_from(pid).unwrap_or_else(|_| panic!("worker pid {pid} fits i32"));
     let row = client
         .query_one(
-            "SELECT worker_id FROM horsies.horsies_workers WHERE pid = $1",
+            "SELECT worker_id FROM perennial.perennial_workers WHERE pid = $1",
             &[&pid],
         )
         .await
@@ -48,7 +48,7 @@ async fn worker_id_of(url: &str, pid: u32) -> i32 {
     row.get::<_, i32>(0)
 }
 
-fn started_durable(outcome: horsies::StartOutcome<web_ui::ChildRef>) -> web_ui::ChildRef {
+fn started_durable(outcome: perennial::StartOutcome<web_ui::ChildRef>) -> web_ui::ChildRef {
     match outcome {
         StartOutcome::Started(started) => started.run,
         other @ (StartOutcome::NotStarted(_) | StartOutcome::MaybeStarted(_)) => {
@@ -57,7 +57,7 @@ fn started_durable(outcome: horsies::StartOutcome<web_ui::ChildRef>) -> web_ui::
     }
 }
 
-fn started_graph(outcome: horsies::StartOutcome<web_ui::GraphRef>) -> web_ui::GraphRef {
+fn started_graph(outcome: perennial::StartOutcome<web_ui::GraphRef>) -> web_ui::GraphRef {
     match outcome {
         StartOutcome::Started(started) => started.run,
         other @ (StartOutcome::NotStarted(_) | StartOutcome::MaybeStarted(_)) => {
@@ -635,7 +635,7 @@ async fn obs_04_durable_view_names_the_wake_up_state() {
         .await
         .expect("a connection to the scenario database")
         .query_one(
-            "SELECT due_at FROM horsies.horsies_workflow_run_steps \
+            "SELECT due_at FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1::text::uuid AND step_seq = 1",
             &[&uuid_of(sleeper.id())],
         )
@@ -664,7 +664,7 @@ async fn obs_04_durable_view_names_the_wake_up_state() {
         "{cancelled:?}"
     );
     let _ = wait_for_end(&app, &sleeper, STEP_BOUND).await;
-    horsies_e2e::invariants::check_no_stuck_run(&app).await;
+    perennial_e2e::invariants::check_no_stuck_run(&app).await;
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
 }

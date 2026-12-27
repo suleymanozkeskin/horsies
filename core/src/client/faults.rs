@@ -155,6 +155,6 @@ impl FaultSeam {
 pub enum IdClock {
     /// Run ids are minted from the wall clock (production).
     Wall,
-    /// Run ids are minted from `horsies_now()` (a test clock may run ahead).
+    /// Run ids are minted from `perennial_now()` (a test clock may run ahead).
     DatabaseClock,
 }

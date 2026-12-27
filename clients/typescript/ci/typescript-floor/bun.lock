@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "horsies-ci-typescript-floor",
+      "name": "perennial-ci-typescript-floor",
       "devDependencies": {
         "typescript": "6.0.3",
       },

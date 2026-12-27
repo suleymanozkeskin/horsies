@@ -4,21 +4,21 @@
 //!
 //! Transaction and lock-order invariants:
 //! - Every slice transaction acquires locks strictly in global order:
-//!   1. `horsies_workflow_runs_<leaf>` row `FOR UPDATE` (predicate names BOTH
+//!   1. `perennial_workflow_runs_<leaf>` row `FOR UPDATE` (predicate names BOTH
 //!      `id` and `retention_class_id`).
 //!   2. Workflow run advisory lock `X(R)` (`1213354823`).
 //!   3. Shape lock `S(shape_id)` (`1213354824`, stage-2 build only).
 //!   4. Run-limit key advisory locks `1213354828` in ascending second-key order
 //!      for all task/child dispatches and task cancellations in this slice.
-//!   5. In-flight table rows (`horsies_workflow_run_inbox`, `horsies_attempt_queue`,
-//!      `horsies_wake_up_queue`, `horsies_workflow_run_open_waits`,
-//!      `horsies_workflow_run_ready_steps`).
-//! - Terminal workflow ending delegates exclusively to `horsies_end_workflow_run`
+//!   5. In-flight table rows (`perennial_workflow_run_inbox`, `perennial_attempt_queue`,
+//!      `perennial_wake_up_queue`, `perennial_workflow_run_open_waits`,
+//!      `perennial_workflow_run_ready_steps`).
+//! - Terminal workflow ending delegates exclusively to `perennial_end_workflow_run`
 //!   in its own fenced commit after `open_steps == 0`.
 //! - Cancelling waiting/claimed/parked/limit-waiting step tasks delegates
-//!   exclusively to `horsies_end_task_run_batch` (`ended_by = 4`).
-//! - Every `INSERT INTO horsies_task_runs`, `horsies_workflow_runs`, and
-//!   `horsies_workflow_run_events` writes its matching `horsies_feed_pending`
+//!   exclusively to `perennial_end_task_run_batch` (`ended_by = 4`).
+//! - Every `INSERT INTO perennial_task_runs`, `perennial_workflow_runs`, and
+//!   `perennial_workflow_run_events` writes its matching `perennial_feed_pending`
 //!   group atomically in the same SQL statement.
 //! - A slice decides the commands to its child runs and holds no lock of a
 //!   child. They are delivered after its commit
@@ -125,7 +125,7 @@ pub const DEFAULT_WAKE_UP_STARTS: usize = 64;
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "graph_steps_lock_workflow_run_excl",
-    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
@@ -140,8 +140,8 @@ static LOAD_WORKFLOW_VERSION_META: TypedStatement = TypedStatement::new(
          wv.wake_up_queue_id, \
          wv.wake_up_priority, \
          wv.execution_mode \
-     FROM horsies.horsies_workflow_versions wv \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     FROM perennial.perennial_workflow_versions wv \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
      WHERE wv.workflow_version_id = $1",
     &[ParameterType::Int4],
 );
@@ -149,7 +149,7 @@ static LOAD_WORKFLOW_VERSION_META: TypedStatement = TypedStatement::new(
 static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
     "graph_steps_load_inbox",
     "SELECT seq, kind, step_seq, outcome_kind, signal_seq, command, ending_task_policy, other_run_id, fact_kind \
-     FROM horsies.horsies_workflow_run_inbox \
+     FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
      ORDER BY seq ASC",
     &[ParameterType::Uuid],
@@ -157,7 +157,7 @@ static LOAD_INBOX_ITEMS: TypedStatement = TypedStatement::new(
 
 static DELETE_INBOX_ITEMS: TypedStatement = TypedStatement::new(
     "graph_steps_delete_inbox",
-    "DELETE FROM horsies.horsies_workflow_run_inbox \
+    "DELETE FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND seq = ANY($2::int8[])",
     &[ParameterType::Uuid, ParameterType::Int8Array],
@@ -165,7 +165,7 @@ static DELETE_INBOX_ITEMS: TypedStatement = TypedStatement::new(
 
 static DELETE_INBOX_BY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_delete_inbox_by_steps",
-    "DELETE FROM horsies.horsies_workflow_run_inbox \
+    "DELETE FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND kind = 1 \
        AND step_seq = ANY($2::int4[])",
@@ -175,7 +175,7 @@ static DELETE_INBOX_BY_STEPS: TypedStatement = TypedStatement::new(
 static LOAD_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "graph_steps_load_open_waits",
     "SELECT step_seq, kind, due_at \
-     FROM horsies.horsies_workflow_run_open_waits \
+     FROM perennial.perennial_workflow_run_open_waits \
      WHERE workflow_run_id = $1 \
      ORDER BY step_seq ASC",
     &[ParameterType::Uuid],
@@ -186,7 +186,7 @@ static LOAD_OPEN_WAITS: TypedStatement = TypedStatement::new(
 // lock and the workflow run lock.
 static INSERT_OPEN_WAIT: TypedStatement = TypedStatement::new(
     "graph_steps_insert_open_wait",
-    "INSERT INTO horsies.horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
+    "INSERT INTO perennial.perennial_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
      VALUES ($1, $2, $3, $4)",
     &[
         ParameterType::Uuid,
@@ -198,7 +198,7 @@ static INSERT_OPEN_WAIT: TypedStatement = TypedStatement::new(
 
 static DELETE_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "graph_steps_delete_open_waits",
-    "DELETE FROM horsies.horsies_workflow_run_open_waits \
+    "DELETE FROM perennial.perennial_workflow_run_open_waits \
      WHERE workflow_run_id = $1 \
        AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
@@ -207,7 +207,7 @@ static DELETE_OPEN_WAITS: TypedStatement = TypedStatement::new(
 static LOAD_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_load_ready_steps",
     "SELECT step_seq \
-     FROM horsies.horsies_workflow_run_ready_steps \
+     FROM perennial.perennial_workflow_run_ready_steps \
      WHERE workflow_run_id = $1 \
      ORDER BY step_seq ASC",
     &[ParameterType::Uuid],
@@ -217,7 +217,7 @@ static LOAD_READY_STEPS: TypedStatement = TypedStatement::new(
 // the run's first wake-up and only a wake-up of the run writes them.
 static INSERT_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_insert_ready_steps",
-    "INSERT INTO horsies.horsies_workflow_run_ready_steps (workflow_run_id, step_seq) \
+    "INSERT INTO perennial.perennial_workflow_run_ready_steps (workflow_run_id, step_seq) \
      SELECT $1, u.seq \
      FROM unnest($2::int4[]) AS u(seq) \
      ORDER BY u.seq",
@@ -228,7 +228,7 @@ static INSERT_READY_STEPS: TypedStatement = TypedStatement::new(
 // their rows, so a row of the key can exist.
 static UPSERT_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_upsert_ready_steps",
-    "INSERT INTO horsies.horsies_workflow_run_ready_steps (workflow_run_id, step_seq) \
+    "INSERT INTO perennial.perennial_workflow_run_ready_steps (workflow_run_id, step_seq) \
      SELECT $1, u.seq \
      FROM unnest($2::int4[]) AS u(seq) \
      ORDER BY u.seq \
@@ -238,7 +238,7 @@ static UPSERT_READY_STEPS: TypedStatement = TypedStatement::new(
 
 static DELETE_READY_STEPS: TypedStatement = TypedStatement::new(
     "graph_steps_delete_ready_steps",
-    "DELETE FROM horsies.horsies_workflow_run_ready_steps \
+    "DELETE FROM perennial.perennial_workflow_run_ready_steps \
      WHERE workflow_run_id = $1 \
        AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
@@ -259,24 +259,24 @@ static LOAD_TASK_DISPATCH_META: TypedStatement = TypedStatement::new(
          rl.name AS run_limit_name, \
          rl.key_field AS run_limit_key_field, \
          q.priority AS queue_priority \
-     FROM horsies.horsies_task_names tn \
-     JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
-     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
-     LEFT JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
+     FROM perennial.perennial_task_names tn \
+     JOIN perennial.perennial_task_options o ON o.options_id = tn.options_id \
+     LEFT JOIN perennial.perennial_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
+     LEFT JOIN perennial.perennial_queues q ON q.queue_id = tn.queue_id \
      WHERE tn.name = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
 
 static LOAD_QUEUES_BY_NAME: TypedStatement = TypedStatement::new(
     "graph_steps_load_queues_by_name",
-    "SELECT name, queue_id, priority FROM horsies.horsies_queues WHERE name = ANY($1::text[])",
+    "SELECT name, queue_id, priority FROM perennial.perennial_queues WHERE name = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
 
 static LOAD_ATTEMPT_ROUTES: TypedStatement = TypedStatement::new(
     "graph_steps_load_attempt_routes",
     "SELECT queue_id, execution_mode, route_id \
-     FROM horsies.horsies_claim_routes \
+     FROM perennial.perennial_claim_routes \
      WHERE kind = 1 \
        AND (queue_id, execution_mode) IN ( \
            SELECT q, m FROM unnest($1::int2[], $2::int2[]) AS p(q, m) \
@@ -301,14 +301,14 @@ static LOAD_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
          r.route_id, \
          wv.run_deadline_kind, \
          (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros \
-     FROM horsies.horsies_workflows wf \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
-     JOIN horsies.horsies_claim_routes r \
+     FROM perennial.perennial_workflows wf \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
+     JOIN perennial.perennial_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = wv.workflow_version_id \
       AND r.queue_id = wv.wake_up_queue_id \
       AND r.execution_mode = wv.execution_mode \
-     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
+     LEFT JOIN perennial.perennial_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
      WHERE wf.name = ANY($1::text[]) \
      ORDER BY wf.name, wv.version DESC",
     &[ParameterType::TextArray],
@@ -317,9 +317,9 @@ static LOAD_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
 static LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new(
     "graph_steps_load_newest_child_workflow_versions",
     "SELECT wf.name AS workflow_name, max(wv.version) AS version \
-     FROM horsies.horsies_workflows wf \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
-     JOIN horsies.horsies_claim_routes r \
+     FROM perennial.perennial_workflows wf \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_id = wf.workflow_id \
+     JOIN perennial.perennial_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = wv.workflow_version_id \
       AND r.queue_id = wv.wake_up_queue_id \
@@ -332,7 +332,7 @@ static LOAD_NEWEST_CHILD_WORKFLOW_VERSIONS: TypedStatement = TypedStatement::new
 static LOAD_SIGNAL_NAMES_FOR_WORKFLOW: TypedStatement = TypedStatement::new(
     "graph_steps_load_signal_names",
     "SELECT signal_name_id, name \
-     FROM horsies.horsies_signal_names \
+     FROM perennial.perennial_signal_names \
      WHERE workflow_id = $1",
     &[ParameterType::Int4],
 );
@@ -340,21 +340,21 @@ static LOAD_SIGNAL_NAMES_FOR_WORKFLOW: TypedStatement = TypedStatement::new(
 static LOAD_PUBLISHED_VALUE_NAMES_FOR_WORKFLOW: TypedStatement = TypedStatement::new(
     "graph_steps_load_published_value_names",
     "SELECT value_name_id, name \
-     FROM horsies.horsies_value_names \
+     FROM perennial.perennial_value_names \
      WHERE owner_kind = 2 AND workflow_id = $1",
     &[ParameterType::Int4],
 );
 
 static LOAD_ERROR_CODES_BY_NAME: TypedStatement = TypedStatement::new(
     "graph_steps_load_error_codes",
-    "SELECT code, error_code_id FROM horsies.horsies_error_codes WHERE code = ANY($1::text[])",
+    "SELECT code, error_code_id FROM perennial.perennial_error_codes WHERE code = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
 
 static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
     "graph_steps_call_run_limit_arrive_locked",
     "SELECT status, due_at, wait_seq \
-     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, $4, $5)",
+     FROM perennial.perennial_run_limit_arrive_locked($1, $2, $3, $4, $5)",
     &[
         ParameterType::Int4,
         ParameterType::Uuid,
@@ -366,21 +366,21 @@ static CALL_RUN_LIMIT_ARRIVE_LOCKED: TypedStatement = TypedStatement::new(
 
 static OWE_RUN_CHANGE: TypedStatement = TypedStatement::new(
     "graph_steps_owe_run_change",
-    "SELECT horsies.horsies_owe_run_change($1)",
+    "SELECT perennial.perennial_owe_run_change($1)",
     &[ParameterType::Uuid],
 );
 
 static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
     "graph_steps_peek_open_task_attempts",
     "SELECT task_run_id, state, run_limit_id, limit_key_digest \
-     FROM horsies.horsies_attempt_queue \
+     FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = ANY($1::uuid[])",
     &[ParameterType::UuidArray],
 );
 
 static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "graph_steps_park_waiting_step_tasks",
-    "UPDATE horsies.horsies_attempt_queue \
+    "UPDATE perennial.perennial_attempt_queue \
      SET state = 4::smallint, \
          parked_at = $2 \
      WHERE workflow_run_id = $1 \
@@ -391,7 +391,7 @@ static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
 
 static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "graph_steps_unpark_waiting_step_tasks",
-    "UPDATE horsies.horsies_attempt_queue \
+    "UPDATE perennial.perennial_attempt_queue \
      SET state = 1::smallint, \
          parked_at = NULL \
      WHERE workflow_run_id = $1 \
@@ -403,11 +403,11 @@ static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
 
 static EMIT_PUBLISH_CHANGE_NOTICES: TypedStatement = TypedStatement::new(
     "graph_steps_emit_publish_change_notices",
-    "INSERT INTO horsies.horsies_run_change_notices ( \
+    "INSERT INTO perennial.perennial_run_change_notices ( \
          target_id, noticed_at, value_name_id, target_kind, fact_kind \
      ) \
      SELECT DISTINCT w.target_id, $2, w.value_name_id, 2::smallint, 3::smallint \
-     FROM horsies.horsies_run_change_waiters w \
+     FROM perennial.perennial_run_change_waiters w \
      WHERE w.target_id = $1 \
        AND w.target_kind = 2 \
        AND w.fact_kind = 3 \
@@ -422,7 +422,7 @@ static EMIT_PUBLISH_CHANGE_NOTICES: TypedStatement = TypedStatement::new(
 
 static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
     "graph_steps_call_enter_workflow_ending",
-    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8, $9) AS status",
+    "SELECT perennial.perennial_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8, $9) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -439,7 +439,7 @@ static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
 static CALL_END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "graph_steps_call_end_workflow_run",
     "SELECT write_status, ended_at \
-     FROM horsies.horsies_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+     FROM perennial.perennial_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -465,7 +465,7 @@ static CALL_END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
 pub struct GraphWakeUpOptions {
     /// Maximum steps started per wake-up slice (`WAKE_UP_STARTS`, default 64).
     pub max_starts_per_slice: usize,
-    /// Maximum retries for `horsies_graph_shapes` lookup + shared lock races.
+    /// Maximum retries for `perennial_graph_shapes` lookup + shared lock races.
     pub shape_tries: usize,
     /// The worker's hook target ids for this database, shared by its wake-ups.
     pub hook_targets: Arc<HookTargetCache>,
@@ -803,7 +803,7 @@ impl RegistryLookup {
                 let value = format!(
                     "the published value {name:?} of step {step_seq} of workflow run {run}"
                 );
-                ContractBreach::row_missing(value, "horsies_value_names")
+                ContractBreach::row_missing(value, "perennial_value_names")
             })
     }
 
@@ -933,11 +933,11 @@ pub async fn execute_graph_wake_up(
 /// (`BegunWakeUp` from `begin_wake_up`).
 ///
 /// - If `build_stage == 2`, runs the registered [`GraphBuilder`], validates
-///   the blueprint, persists/locks `horsies_graph_shapes`, writes initial
+///   the blueprint, persists/locks `perennial_graph_shapes`, writes initial
 ///   steps, dispatches root steps, and freezes `build_stage = 1`.
 /// - If `build_stage == 1`, consumes pending inbox items and due open waits,
 ///   evaluates joins and skip propagation, dispatches ready task/sleep/signal/child
-///   steps, drains `ENDING` state, and calls `horsies_end_workflow_run` once
+///   steps, drains `ENDING` state, and calls `perennial_end_workflow_run` once
 ///   `open_steps == 0`.
 ///
 /// A run whose leaf is gone answers [`GraphWakeUpOutcome::RunAbsent`], whichever
@@ -1016,31 +1016,31 @@ async fn build_or_run_slice(
     };
 
     let run_leaf = retention_leaf_name(
-        "horsies_workflow_runs",
+        "perennial_workflow_runs",
         begun.workflow_run_id,
         begun.retention_class_id,
         meta,
     )?;
     let steps_leaf = retention_leaf_name(
-        "horsies_workflow_run_steps",
+        "perennial_workflow_run_steps",
         begun.workflow_run_id,
         begun.retention_class_id,
         meta,
     )?;
     let outcomes_leaf = retention_leaf_name(
-        "horsies_workflow_run_step_outcomes",
+        "perennial_workflow_run_step_outcomes",
         begun.workflow_run_id,
         begun.retention_class_id,
         meta,
     )?;
     let signals_leaf = retention_leaf_name(
-        "horsies_workflow_run_signals",
+        "perennial_workflow_run_signals",
         begun.workflow_run_id,
         begun.retention_class_id,
         meta,
     )?;
     let pub_leaf = retention_leaf_name(
-        "horsies_workflow_run_published_values",
+        "perennial_workflow_run_published_values",
         begun.workflow_run_id,
         begun.retention_class_id,
         meta,
@@ -2132,7 +2132,7 @@ fn build_upstream_outcome_map(
                 }
                 5 => {
                     // Every writer of a failed step writes its outcome row with its
-                    // error envelope (CHECK horsies_workflow_run_step_outcomes_code_by_kind).
+                    // error envelope (CHECK perennial_workflow_run_step_outcomes_code_by_kind).
                     let Some(env) = outcomes
                         .of_step(node.step_seq)
                         .and_then(|o| o.envelope.clone())
@@ -2190,7 +2190,7 @@ fn build_upstream_outcome_map(
                     }
                 }
                 // `visible_ended` holds a state of at least 4; the CHECK
-                // horsies_workflow_run_steps_state_known holds 1 to 8.
+                // perennial_workflow_run_steps_state_known holds 1 to 8.
                 other => {
                     return Err(QuarantineDetail::record_unreadable(
                         UnreadableRecord::StepOutcome,
@@ -2703,9 +2703,9 @@ fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
              r.wake_up_generation, r.wake_up_worker_id, r.intended_end, \
              r.ending_task_policy, r.ending_cause, r.input, \
              r.result_or_error, r.trace_id, r.trace_carrier, {lineage}, \
-             (SELECT sn.name FROM horsies.horsies_schedule_names sn \
+             (SELECT sn.name FROM perennial.perennial_schedule_names sn \
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
-         FROM horsies.{leaf} r \
+         FROM perennial.{leaf} r \
          WHERE r.id = $1 AND r.retention_class_id = $2{lock_suffix}"
     )
 }
@@ -2942,13 +2942,13 @@ fn decode_inbox_rows(rows: &[crate::db::Row]) -> Result<Vec<InboxRow>, BrokerErr
 }
 
 /// The defect of the inbox item `item` of run `workflow_run_id` that breaks
-/// the CHECK `horsies_workflow_run_inbox_shape_by_kind`: `what` says how. Pure.
+/// the CHECK `perennial_workflow_run_inbox_shape_by_kind`: `what` says how. Pure.
 fn inbox_shape_defect(workflow_run_id: Uuid, item: &InboxRow, what: &str) -> BrokerError {
     RowDecodeError::Shape {
         statement: LOAD_INBOX_ITEMS.name(),
         reason: format!(
             "inbox item {} (kind {}) of workflow run {workflow_run_id} {what} (CHECK \
-             horsies_workflow_run_inbox_shape_by_kind)",
+             perennial_workflow_run_inbox_shape_by_kind)",
             item.seq, item.kind
         ),
     }
@@ -3096,7 +3096,7 @@ async fn load_all_steps_in(
              started_at, ended_at, ended_rank, input_rank_bound, \
              remaining_dependencies, succeeded_dependencies, failed_dependencies, \
              limit_key_digest, signal_name_ids, signal_match_key_digests \
-         FROM horsies.{steps_leaf} \
+         FROM perennial.{steps_leaf} \
          WHERE workflow_run_id = $1 AND retention_class_id = $2 \
          ORDER BY step_seq ASC"
     );
@@ -3214,7 +3214,7 @@ async fn load_outcomes_in(
 ) -> Result<LeafAnswer<HashMap<i32, StepOutcomeRow>>, BrokerError> {
     let sql = format!(
         "SELECT step_seq, signal_seq, envelope \
-         FROM horsies.{outcomes_leaf} \
+         FROM perennial.{outcomes_leaf} \
          WHERE workflow_run_id = $1 AND retention_class_id = $2 \
            AND step_seq = ANY($3::int4[])"
     );
@@ -3425,7 +3425,7 @@ async fn insert_step_outcome_in(
     // step that has not ended, under the run row lock and the workflow run
     // lock.
     let sql = format!(
-        "INSERT INTO horsies.{outcomes_leaf} ( \
+        "INSERT INTO perennial.{outcomes_leaf} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, \
              error_code_id, outcome_kind, retention_class_id, envelope \
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
@@ -3497,7 +3497,7 @@ async fn upsert_published_value_in(
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<()>, BrokerError> {
     let sql = format!(
-        "INSERT INTO horsies.{pub_leaf} AS pv ( \
+        "INSERT INTO perennial.{pub_leaf} AS pv ( \
              workflow_run_id, set_at, value_name_id, step_seq, publish_count, retention_class_id \
          ) VALUES ($1, $2, $3, $4, 1, $5) \
          ON CONFLICT (workflow_run_id, value_name_id, retention_class_id) \
@@ -3947,7 +3947,7 @@ async fn try_match_graph_signal_in(
 ) -> Result<LeafAnswer<Option<i32>>, BrokerError> {
     let sql = format!(
         "SELECT signal_name_id, match_key_digest, arrived_at, consumed_by_step_seq \
-         FROM horsies.{signals_leaf} \
+         FROM perennial.{signals_leaf} \
          WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3"
     );
     let rows = match query_unnamed_in(
@@ -4023,7 +4023,7 @@ async fn try_match_graph_signal_in(
     };
 
     let consume_sql = format!(
-        "UPDATE horsies.{signals_leaf} \
+        "UPDATE perennial.{signals_leaf} \
          SET consumed_by_step_seq = $4 \
          WHERE workflow_run_id = $1 \
            AND signal_seq = $2 \
@@ -4168,8 +4168,8 @@ async fn record_signal_consumed_event_in(
     data.extend_from_slice(dedup.as_bytes());
     data.extend_from_slice(&signal_seq.to_be_bytes());
     let event_leaf = signals_leaf.replacen(
-        "horsies_workflow_run_signals",
-        "horsies_workflow_run_events",
+        "perennial_workflow_run_signals",
+        "perennial_workflow_run_events",
         1,
     );
     let _event_seq = insert_durable_workflow_event_in(
@@ -4232,7 +4232,7 @@ async fn try_consume_buffered_signal_in(
         Some(_) => (
             format!(
                 "SELECT signal_seq \
-                 FROM horsies.{signals_leaf} \
+                 FROM perennial.{signals_leaf} \
                  WHERE workflow_run_id = $1 \
                    AND retention_class_id = $2 \
                    AND signal_name_id = $3 \
@@ -4253,7 +4253,7 @@ async fn try_consume_buffered_signal_in(
         None => (
             format!(
                 "SELECT signal_seq \
-                 FROM horsies.{signals_leaf} \
+                 FROM perennial.{signals_leaf} \
                  WHERE workflow_run_id = $1 \
                    AND retention_class_id = $2 \
                    AND signal_name_id = $3 \
@@ -4322,7 +4322,7 @@ async fn try_consume_buffered_signal_in(
         })?;
 
     let consume_sql = format!(
-        "UPDATE horsies.{signals_leaf} \
+        "UPDATE perennial.{signals_leaf} \
          SET consumed_by_step_seq = $4 \
          WHERE workflow_run_id = $1 \
            AND signal_seq = $2 \
@@ -4433,7 +4433,7 @@ async fn load_signal_payloads_in(
         return Ok(LeafAnswer::Answered(BTreeMap::new()));
     }
     let sql = format!(
-        "SELECT signal_seq, payload FROM horsies.{signals_leaf} \
+        "SELECT signal_seq, payload FROM perennial.{signals_leaf} \
          WHERE workflow_run_id = $1 AND signal_seq = ANY($2) AND retention_class_id = $3"
     );
     let rows = match query_unnamed_in(
@@ -4489,7 +4489,7 @@ async fn load_signal_payload_in(
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<Option<Vec<u8>>>, BrokerError> {
     let sql = format!(
-        "SELECT payload FROM horsies.{signals_leaf} \
+        "SELECT payload FROM perennial.{signals_leaf} \
          WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3"
     );
     let rows = match query_unnamed_in(
@@ -4712,7 +4712,7 @@ mod trace_end_tests {
             .db
             .client()
             .query_one(
-                "SELECT run_trace_id, run_span_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT run_trace_id, run_span_id FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -4741,7 +4741,7 @@ mod trace_end_tests {
             &harness.pool,
             StatementLog::Off,
             &begun,
-            "horsies_workflow_runs",
+            "perennial_workflow_runs",
             end.clone(),
             None,
         )
@@ -4756,7 +4756,7 @@ mod trace_end_tests {
             &harness.pool,
             StatementLog::Off,
             &begun,
-            "horsies_workflow_runs",
+            "perennial_workflow_runs",
             end,
             None,
         )

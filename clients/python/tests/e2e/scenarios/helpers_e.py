@@ -13,7 +13,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, Final, Never, overload
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import wait_until
@@ -37,7 +37,7 @@ STEP_BOUND: Final = timedelta(seconds=60)
 DATABASE_STEP_CONNECTIONS: Final = 2
 """Connections per shared child process for database steps (a shared group refuses a database step without them)."""
 
-type Core[In, T, E: horsies.Error] = Callable[[ledger.AttemptFacts, In], horsies.TaskResult[T, E]]
+type Core[In, T, E: perennial.Error] = Callable[[ledger.AttemptFacts, In], perennial.TaskResult[T, E]]
 """The sync body of a task: the facts of the attempt and the input give the task result."""
 
 
@@ -50,15 +50,15 @@ def sync_task[In, T](
     input_type: type[In],
     ok_type: type[T],
     error_type: None = None,
-    retry: horsies.Retry | None = None,
+    retry: perennial.Retry | None = None,
     timeout: timedelta = BODY_TIMEOUT,
     shared: bool = False,
-    published: tuple[horsies.AnyPublishedValue, ...] = (),
-) -> horsies.Task[In, T, Never]: ...
+    published: tuple[perennial.AnyPublishedValue, ...] = (),
+) -> perennial.Task[In, T, Never]: ...
 
 
 @overload
-def sync_task[In, T, E: horsies.Error](
+def sync_task[In, T, E: perennial.Error](
     name: str,
     mode: Mode,
     core: Core[In, T, E],
@@ -66,14 +66,14 @@ def sync_task[In, T, E: horsies.Error](
     input_type: type[In],
     ok_type: type[T],
     error_type: type[E],
-    retry: horsies.Retry | None = None,
+    retry: perennial.Retry | None = None,
     timeout: timedelta = BODY_TIMEOUT,
     shared: bool = False,
-    published: tuple[horsies.AnyPublishedValue, ...] = (),
-) -> horsies.Task[In, T, E]: ...
+    published: tuple[perennial.AnyPublishedValue, ...] = (),
+) -> perennial.Task[In, T, E]: ...
 
 
-def sync_task[In, T, E: horsies.Error](
+def sync_task[In, T, E: perennial.Error](
     name: str,
     mode: Mode,
     core: Core[In, T, E],
@@ -81,31 +81,31 @@ def sync_task[In, T, E: horsies.Error](
     input_type: type[In],
     ok_type: type[T],
     error_type: type[E] | None = None,
-    retry: horsies.Retry | None = None,
+    retry: perennial.Retry | None = None,
     timeout: timedelta = BODY_TIMEOUT,
     shared: bool = False,
-    published: tuple[horsies.AnyPublishedValue, ...] = (),
-) -> horsies.Task[In, T, E]:
+    published: tuple[perennial.AnyPublishedValue, ...] = (),
+) -> perennial.Task[In, T, E]:
     """The task `name` whose body is `core`. A thread seat runs `core` directly; every other seat kind runs it on a
     worker thread of the body (the ledger blocks). `shared=True` declares it on a shared seat whatever the mode (an
     inline step is never isolated)."""
     # SAFETY: the result type is a Python type expression that the body annotation takes at run time; it is built from `ok_type` and `error_type`
-    result_type: object = horsies.TaskResult[ok_type] if error_type is None else horsies.TaskResult[ok_type, error_type]
-    execution = horsies.Execution.SHARED if shared else mode.execution
-    policy = retry if retry is not None else horsies.Retry.none()
+    result_type: object = perennial.TaskResult[ok_type] if error_type is None else perennial.TaskResult[ok_type, error_type]
+    execution = perennial.Execution.SHARED if shared else mode.execution
+    policy = retry if retry is not None else perennial.Retry.none()
     if mode.blocking:
 
-        def blocking_body(attempt: horsies.Attempt, value: In) -> horsies.TaskResult[T, E]:
+        def blocking_body(attempt: perennial.Attempt, value: In) -> perennial.TaskResult[T, E]:
             return core(facts_of(attempt), value)
 
-        blocking_body.__annotations__ = {'attempt': horsies.Attempt, 'value': input_type, 'return': result_type}
-        return horsies.task(name, execution=execution, timeout=timeout, retry=policy, published=published)(blocking_body)
+        blocking_body.__annotations__ = {'attempt': perennial.Attempt, 'value': input_type, 'return': result_type}
+        return perennial.task(name, execution=execution, timeout=timeout, retry=policy, published=published)(blocking_body)
 
-    async def async_body(attempt: horsies.AsyncAttempt, value: In) -> horsies.TaskResult[T, E]:
+    async def async_body(attempt: perennial.AsyncAttempt, value: In) -> perennial.TaskResult[T, E]:
         return await asyncio.to_thread(core, facts_of(attempt), value)
 
-    async_body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': input_type, 'return': result_type}
-    return horsies.task(name, execution=execution, timeout=timeout, retry=policy, published=published)(async_body)
+    async_body.__annotations__ = {'attempt': perennial.AsyncAttempt, 'value': input_type, 'return': result_type}
+    return perennial.task(name, execution=execution, timeout=timeout, retry=policy, published=published)(async_body)
 
 
 def effect_core[In, T](
@@ -114,7 +114,7 @@ def effect_core[In, T](
     """A core that records its start under `body`, waits at `gate` when it has one, applies the effect `body` under the
     business key `key_of(value)`, and returns `Ok(result_of(value))`."""
 
-    def core(facts: ledger.AttemptFacts, value: In) -> horsies.TaskResult[T, Never]:
+    def core(facts: ledger.AttemptFacts, value: In) -> perennial.TaskResult[T, Never]:
         key = key_of(value)
         ledger.record_start(body, key, facts)
         if gate is not None:
@@ -122,7 +122,7 @@ def effect_core[In, T](
             if closed is not None:
                 raise RuntimeError(f'{body} {key}: the gate {closed.gate} was never opened')
         ledger.apply_effect(body, key, facts)
-        return horsies.Ok(result_of(value))
+        return perennial.Ok(result_of(value))
 
     return core
 
@@ -131,21 +131,21 @@ GATED_TIMEOUT: Final = GATED_BODY_TIMEOUT
 """The timeout of a body that waits at a gate (re-exported: above the gate bound)."""
 
 
-def database_step_worker(name: str, *, isolated: int, shared_seats: int, linger: timedelta | None = None) -> horsies.Worker:
+def database_step_worker(name: str, *, isolated: int, shared_seats: int, linger: timedelta | None = None) -> perennial.Worker:
     """A worker with the three child groups; the shared groups hold connections for database steps."""
     policy = (
-        horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT)
+        perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT)
         if linger is None
-        else horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, linger=linger)
+        else perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, linger=linger)
     )
-    return horsies.Worker(
+    return perennial.Worker(
         name,
-        isolated=horsies.IsolatedProcesses(count=isolated),
-        shared_async=horsies.SharedAsyncProcesses(
+        isolated=perennial.IsolatedProcesses(count=isolated),
+        shared_async=perennial.SharedAsyncProcesses(
             count=1, seats_per_process=shared_seats, max_drain_time=MAX_DRAIN_TIME,
             database_step_connections=DATABASE_STEP_CONNECTIONS,
         ),
-        shared_thread=horsies.SharedThreadProcesses(
+        shared_thread=perennial.SharedThreadProcesses(
             count=1, seats_per_process=shared_seats, max_drain_time=MAX_DRAIN_TIME,
             database_step_connections=DATABASE_STEP_CONNECTIONS,
         ),
@@ -163,39 +163,39 @@ def database_step_worker(name: str, *, isolated: int, shared_seats: int, linger:
 
 @overload
 async def child_run[In, T, E](
-    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.Task[In, T, E], *, what: str
-) -> horsies.TaskRunRef[In, T, E]: ...
+    app: perennial.AsyncPerennial, parent: perennial.AnyWorkflowRunRef, step: int | str, definition: perennial.Task[In, T, E], *, what: str
+) -> perennial.TaskRunRef[In, T, E]: ...
 
 
 @overload
 async def child_run[In, T, E](
-    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.DurableFunction[In, T, E], *, what: str
-) -> horsies.DurableRunRef[In, T, E]: ...
+    app: perennial.AsyncPerennial, parent: perennial.AnyWorkflowRunRef, step: int | str, definition: perennial.DurableFunction[In, T, E], *, what: str
+) -> perennial.DurableRunRef[In, T, E]: ...
 
 
 @overload
 async def child_run[In, T](
-    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.Graph[In, T], *, what: str
-) -> horsies.GraphRunRef[In, T]: ...
+    app: perennial.AsyncPerennial, parent: perennial.AnyWorkflowRunRef, step: int | str, definition: perennial.Graph[In, T], *, what: str
+) -> perennial.GraphRunRef[In, T]: ...
 
 
 @overload
 async def child_run(
-    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, step: int | str, definition: horsies.AnyWorkflow, *, what: str
-) -> horsies.AnyWorkflowRunRef: ...
+    app: perennial.AsyncPerennial, parent: perennial.AnyWorkflowRunRef, step: int | str, definition: perennial.AnyWorkflow, *, what: str
+) -> perennial.AnyWorkflowRunRef: ...
 
 
 async def child_run(
-    app: horsies.AsyncHorsies,
-    parent: horsies.AnyWorkflowRunRef,
+    app: perennial.AsyncPerennial,
+    parent: perennial.AnyWorkflowRunRef,
     step: int | str,
     definition: Any,  # SAFETY: the overloads of child_run tie the definition kind to the returned ref; this implementation runs the step read for whichever definition kind the caller gives
     *,
     what: str,
-) -> horsies.AnyTaskRunRef | horsies.AnyWorkflowRunRef:
+) -> perennial.AnyTaskRunRef | perennial.AnyWorkflowRunRef:
     """The ref of the run that step or node `step` of `parent` made, once it made it."""
 
-    async def read() -> horsies.TaskRunId | horsies.WorkflowRunId | None:
+    async def read() -> perennial.TaskRunId | perennial.WorkflowRunId | None:
         return await inv.step_run_id(app, parent, step, definition)
 
     return inv.ref_of_definition(definition, await wait_until(read, bound=STEP_BOUND, what=what))

@@ -26,7 +26,7 @@ from faults.tier1.app.config import load_profile_timing
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.report import Verdict
 from faults.tier2.app.l49_parent_memory import (
-    HORSIES_CHILD_PROCESS_ENV,
+    PERENNIAL_CHILD_PROCESS_ENV,
     MallInfo2,
     Mallinfo2Counter,
     Mallinfo2Unavailable,
@@ -1881,8 +1881,8 @@ def test_parse_proc_status_vmrss_paths() -> None:
 
 def test_samples_parent_memory_only_in_the_worker_parent() -> None:
     assert samples_parent_memory({L49_PARENT_MEMORY_SAMPLER_ENV: '1'}) is True
-    # A horsies child (task, handler or preload) inherits the variable and marks itself first.
-    assert samples_parent_memory({L49_PARENT_MEMORY_SAMPLER_ENV: '1', HORSIES_CHILD_PROCESS_ENV: '1'}) is False
+    # A Perennial child (task, handler or preload) inherits the variable and marks itself first.
+    assert samples_parent_memory({L49_PARENT_MEMORY_SAMPLER_ENV: '1', PERENNIAL_CHILD_PROCESS_ENV: '1'}) is False
     # The harness, the producer and the other services do not set the variable.
     assert samples_parent_memory({}) is False
     assert samples_parent_memory({L49_PARENT_MEMORY_SAMPLER_ENV: '0'}) is False
@@ -2188,8 +2188,8 @@ def test_show_pools_parser_paths() -> None:
     cols = ['database', 'user', 'cl_active', 'cl_waiting', 'maxwait', 'maxwait_us']
     rows = [
         ('pgbouncer', 'pgbouncer', 1, 0, 0, 0),
-        ('horsies_faults', 'horsies', 3, 2, 0, 250_000),
-        ('horsies_faults', 'other', 1, 1, 1, 0),
+        ('perennial_faults', 'perennial', 3, 2, 0, 250_000),
+        ('perennial_faults', 'other', 1, 1, 1, 0),
     ]
     assert parse_pgbouncer_show_pools(cols, rows) == PgBouncerPoolStats(cl_waiting=3, maxwait_s=1.0)
     assert parse_pgbouncer_show_pools(cols, rows[:1]) == PgBouncerPoolAbsent()
@@ -2200,15 +2200,15 @@ def test_show_pools_parser_paths() -> None:
 def test_metrics_array_slope_and_startup_parsers() -> None:
     prom = '\n'.join(
         [
-            'horsies_end_path_held_ends 8',
-            'horsies_end_path_held_bytes 33521664',
-            'horsies_end_path_held_ends_refused_total 1',
-            'horsies_end_path_span_ended_total 2',
-            'horsies_end_path_retries_total{cause="queue_full"} 0',
-            'horsies_worker_memory_rss_bytes{process="parent"} 90000000',
-            'horsies_worker_memory_rss_bytes{process="children"} 45000000',
-            'horsies_worker_seats_in_use 8',
-            'horsies_worker_claim_passes_total{result="claimed"} 12',
+            'perennial_end_path_held_ends 8',
+            'perennial_end_path_held_bytes 33521664',
+            'perennial_end_path_held_ends_refused_total 1',
+            'perennial_end_path_span_ended_total 2',
+            'perennial_end_path_retries_total{cause="queue_full"} 0',
+            'perennial_worker_memory_rss_bytes{process="parent"} 90000000',
+            'perennial_worker_memory_rss_bytes{process="children"} 45000000',
+            'perennial_worker_seats_in_use 8',
+            'perennial_worker_claim_passes_total{result="claimed"} 12',
         ],
     )
     snap = parse_l49_worker_metrics(prom)
@@ -2222,8 +2222,8 @@ def test_metrics_array_slope_and_startup_parsers() -> None:
     assert parse_pg_array_dim(struct.pack('!iiiii', 1, 0, 2950, 7, 1)) == 7
     assert compute_ols_slope([0.0, 2.0, 4.0, 6.0, 8.0], [100.0, 110.0, 120.0, 130.0, 140.0]) == 5.0
     assert compute_ols_slope([1.0, 1.0], [50.0, 60.0]) is None
-    assert parse_startup_application_name(b'user\x00horsies\x00application_name\x00fault_l49_w3\x00\x00') == 'fault_l49_w3'
-    assert parse_startup_application_name(b'user\x00horsies\x00\x00') == ''
+    assert parse_startup_application_name(b'user\x00perennial\x00application_name\x00fault_l49_w3\x00\x00') == 'fault_l49_w3'
+    assert parse_startup_application_name(b'user\x00perennial\x00\x00') == ''
 
 
 # --------------------------------------------------------------------------- #
@@ -2231,14 +2231,14 @@ def test_metrics_array_slope_and_startup_parsers() -> None:
 # --------------------------------------------------------------------------- #
 
 FUSED_PARSE_BODY = (
-    b'\x00SELECT * FROM horsies_end_task_run_batch('
+    b'\x00SELECT * FROM perennial_end_task_run_batch('
     b'$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20'
     b')\x00' + struct.pack('!H', 0)
 )
 
 
 def _startup(app: str) -> bytes:
-    params = b'user\x00horsies\x00application_name\x00' + app.encode() + b'\x00\x00'
+    params = b'user\x00perennial\x00application_name\x00' + app.encode() + b'\x00\x00'
     return struct.pack('!II', 8 + len(params), 196_608) + params
 
 
@@ -2437,7 +2437,7 @@ def test_l49_compose_manifest_plan_and_readme_contracts() -> None:
         assert svc in compose_text
     assert 'ghcr.io/suleymanozkeskin/horsies/pgbouncer:v1.24.1-p1@sha256:' in compose_text
     for i in range(1, L49_WORKER_COUNT + 1):
-        assert f'@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w{i}\n' in compose_text
+        assert f'@l49-wire-tap:16432/perennial_faults?sslmode=disable&application_name=fault_l49_w{i}\n' in compose_text
 
     expected_ids = {'L49-bytes-fill', 'L49-count-fill', 'L49-above-budget', 'L49-past-span'}
     loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')

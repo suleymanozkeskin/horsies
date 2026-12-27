@@ -33,7 +33,7 @@ static LIST_LIMITS: TypedStatement = TypedStatement::new(
             round(extract(epoch FROM l.place_reuse_after) * 1000000)::int8 AS reuse_micros, \
             l.place_reuse_from, \
             u.keys_in_use, u.full_keys, u.held, u.cooling, u.waiting \
-       FROM (SELECT * FROM horsies.horsies_run_limits \
+       FROM (SELECT * FROM perennial.perennial_run_limits \
               WHERE name > $1 ORDER BY name LIMIT $2) l \
        CROSS JOIN LATERAL ( \
            SELECT count(*)::int8 AS keys_in_use, \
@@ -43,16 +43,16 @@ static LIST_LIMITS: TypedStatement = TypedStatement::new(
                   coalesce(sum(c.held_later + c.free_later), 0)::int8 AS cooling, \
                   coalesce(sum(k.waiters), 0)::int8 AS waiting \
              FROM (SELECT x.key_digest, x.holders, x.waiters \
-                     FROM horsies.horsies_run_limit_keys x \
+                     FROM perennial.perennial_run_limit_keys x \
                     WHERE x.run_limit_id = l.run_limit_id \
-                      AND (x.idle_from IS NULL OR x.idle_from > horsies.horsies_now()) \
+                      AND (x.idle_from IS NULL OR x.idle_from > perennial.perennial_now()) \
                     LIMIT $3) k \
              CROSS JOIN LATERAL ( \
-                 SELECT count(*) FILTER (WHERE p.taken_from > horsies.horsies_now()) \
+                 SELECT count(*) FILTER (WHERE p.taken_from > perennial.perennial_now()) \
                             AS held_later, \
-                        count(*) FILTER (WHERE p.reuse_from > horsies.horsies_now()) \
+                        count(*) FILTER (WHERE p.reuse_from > perennial.perennial_now()) \
                             AS free_later \
-                   FROM horsies.horsies_run_limit_places p \
+                   FROM perennial.perennial_run_limit_places p \
                   WHERE l.place_reuse_after IS NOT NULL \
                     AND p.run_limit_id = l.run_limit_id AND p.key_digest = k.key_digest) c) u \
       ORDER BY l.name",

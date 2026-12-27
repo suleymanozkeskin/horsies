@@ -4,27 +4,27 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, DurableFunction, KeyedSignalOutcome, Origin, RunEndKind,
     SignalDelivery, SignalOutcome, StartOutcome, StepKind, WaitError, WakeUpEndCode,
     WorkflowRunEvent, sets::SignalReason,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
+use perennial_e2e::invariants::{
     self, EffectSet, StepAddress, body_key, completed_text, effect_set, task_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::RECOVERY_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::obs_ver_helpers::unknown_workflow_run_ref;
-use horsies_e2e::programs::tickets::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::RECOVERY_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::obs_ver_helpers::unknown_workflow_run_ref;
+use perennial_e2e::programs::tickets::{
     self as program, CUSTOMER_NOTE, CUSTOMER_REPLY, CustomerNote, CustomerReply,
     KEYED_CUSTOMER_NOTE, Notes, NotesIn, REPLIES_PER_TICKET, TakeNotes, TicketIn, TicketRunRef,
     Transcript,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const T1: &str = "T1";
@@ -104,7 +104,7 @@ async fn wait_parked(app: &Client, run: &TicketRunRef, consumed: u32, what: &str
     .await;
 }
 
-fn reply(text: &str, match_key: &str) -> horsies::SignalCall<CustomerReply, Infallible> {
+fn reply(text: &str, match_key: &str) -> perennial::SignalCall<CustomerReply, Infallible> {
     CUSTOMER_REPLY.with_match_key(
         CustomerReply {
             text: text.to_owned(),
@@ -411,7 +411,7 @@ async fn scenario(mode: Mode) {
 
     let mut ends: BTreeMap<
         &str,
-        Result<Transcript, WaitError<program::TicketError, horsies::sets::DurableRunEndReason>>,
+        Result<Transcript, WaitError<program::TicketError, perennial::sets::DurableRunEndReason>>,
     > = BTreeMap::new();
     for (ticket_id, run) in &runs {
         let end = wait_for_end(&app, run, RECOVERY_BOUND).await;
@@ -522,7 +522,7 @@ async fn scenario(mode: Mode) {
         (T2, 2usize, t2_expected_names),
     ] {
         let events = invariants::history(&app, &runs[ticket_id]).await;
-        let consumed_events: Vec<&horsies::HistoryRow> = events
+        let consumed_events: Vec<&perennial::HistoryRow> = events
             .iter()
             .filter(|row| matches!(row.event, WorkflowRunEvent::SignalConsumed { .. }))
             .collect();
@@ -531,7 +531,7 @@ async fn scenario(mode: Mode) {
             REPLIES_PER_TICKET as usize,
             "{ticket_id}"
         );
-        let left_events: Vec<&horsies::HistoryRow> = events
+        let left_events: Vec<&perennial::HistoryRow> = events
             .iter()
             .filter(|row| matches!(row.event, WorkflowRunEvent::SignalNotConsumedAtEnd { .. }))
             .collect();
@@ -576,7 +576,7 @@ async fn scenario(mode: Mode) {
     // effects_once, bodies_bounded, history_matches_effects, no_overlap.
     invariants::check_effects_once(&url, &expected_effects()).await;
     invariants::check_body_starts(&url, &expected_body_starts()).await;
-    let mut task_runs: Vec<(horsies::TaskRunId, &'static str, String)> = Vec::new();
+    let mut task_runs: Vec<(perennial::TaskRunId, &'static str, String)> = Vec::new();
     for ticket_id in [T1, T2] {
         let made = invariants::step_run_id(&app, &runs[ticket_id], StepAddress::Number(1))
             .await

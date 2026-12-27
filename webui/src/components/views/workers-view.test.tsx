@@ -124,7 +124,7 @@ describe('the workers page', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'compact' }));
     expect(screen.queryByRole('list', { name: 'Seats by mode' })).toBeNull();
     expect(screen.getAllByRole('listitem', { name: /^Worker \d+$/ })).toHaveLength(up.length);
-    expect(kept.get('horsies-workers-form')).toBe('"compact"');
+    expect(kept.get('perennial-workers-form')).toBe('"compact"');
     cleanup();
     const again = show('/workers');
     expect(await screen.findAllByRole('listitem', { name: /^Worker \d+$/ })).toHaveLength(up.length);

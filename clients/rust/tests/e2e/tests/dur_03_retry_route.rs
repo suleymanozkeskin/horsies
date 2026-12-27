@@ -1,21 +1,21 @@
 //! Scenario DUR-03, the route of a retry: the second attempt of a step waits on the queue of the first one, with the
 //! priority of its call, and runs on a seat of the same kind, after a declared error and after the loss of its worker.
 
-use horsies::{AttemptEnd, CommandOutcome, RunEndKind};
-use horsies_e2e::flt_helpers::RECOVERED_WORK_BOUND;
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::describe_run;
-use horsies_e2e::invariants::{self, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::{attempts_of_run, send_task, wait_completed};
-use horsies_e2e::programs::retry_route::{
+use perennial::{AttemptEnd, CommandOutcome, RunEndKind};
+use perennial_e2e::flt_helpers::RECOVERED_WORK_BOUND;
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::helpers::describe_run;
+use perennial_e2e::invariants::{self, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::{attempts_of_run, send_task, wait_completed};
+use perennial_e2e::programs::retry_route::{
     self as program, FIRST_ATTEMPT_GATE, ROUTED, Routed, SIBLING_PRIORITY, STEP_PRIORITY,
 };
-use horsies_e2e::sch_helpers::database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::waiting_entry::{waiting_due_at, waiting_since};
+use perennial_e2e::sch_helpers::database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::waiting_entry::{waiting_due_at, waiting_since};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const KEY: &str = "r";

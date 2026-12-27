@@ -49,7 +49,7 @@ use super::child_sizing::{
     DEFAULT_DATABASE_STEP_CONNECTIONS, DEFAULT_ISOLATED_POOL_CONNECTIONS, FINALIZE_BATCH_FLUSHERS,
     PARENT_POOL_CLAIM_CONNECTIONS, PARENT_POOL_MIN_CONNECTIONS, PARENT_POOL_RESERVE,
 };
-use crate::core::error::{HorsiesError, HorsiesErrorCode};
+use crate::core::error::{EngineErrorCode, PerennialError};
 
 pub mod input;
 
@@ -100,7 +100,7 @@ pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(300);
 pub const MAX_DRAIN_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The most bytes of a profile name: the CHECK
-/// `horsies_worker_states_names` holds the same bound.
+/// `perennial_worker_states_names` holds the same bound.
 pub const PROFILE_NAME_MAX_BYTES: usize = 255;
 
 /// A task count of a limit, 1 to [`MAX_TASK_LIMIT`].
@@ -774,7 +774,7 @@ impl ChildPreload {
     Eq,
     Serialize,
     Deserialize,
-    horsies_core_derive::ManifestSchema,
+    perennial_core_derive::ManifestSchema,
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ParentCpu {
@@ -1093,9 +1093,9 @@ pub fn quoted_profile_name(name: &str) -> String {
     format!("'{escaped}'")
 }
 
-fn profile_error(message: String, notes: &[String], help: String) -> HorsiesError {
+fn profile_error(message: String, notes: &[String], help: String) -> PerennialError {
     let refusal =
-        HorsiesError::new(message).with_code(HorsiesErrorCode::ConfigInvalidWorkerProfile);
+        PerennialError::new(message).with_code(EngineErrorCode::ConfigInvalidWorkerProfile);
     notes
         .iter()
         .fold(refusal, |refusal, note| refusal.with_note(note.as_str()))
@@ -1105,13 +1105,13 @@ fn profile_error(message: String, notes: &[String], help: String) -> HorsiesErro
 /// Whether `name` names a worker profile: a free text of 1 to
 /// [`PROFILE_NAME_MAX_BYTES`] bytes with no control character (the Unicode
 /// category Cc, which has U+0000). The name goes into log lines, pages and metric
-/// labels as it is. The CHECK `horsies_worker_states_names` holds the length. Pure.
+/// labels as it is. The CHECK `perennial_worker_states_names` holds the length. Pure.
 pub fn is_valid_profile_name(name: &str) -> bool {
     (1..=PROFILE_NAME_MAX_BYTES).contains(&name.len()) && !name.chars().any(char::is_control)
 }
 
 /// Refuses a name that is no profile name ([`is_valid_profile_name`]).
-fn profile_name_error(name: &str) -> Option<HorsiesError> {
+fn profile_name_error(name: &str) -> Option<PerennialError> {
     match is_valid_profile_name(name) {
         true => None,
         false => Some(profile_error(
@@ -1125,7 +1125,7 @@ fn profile_name_error(name: &str) -> Option<HorsiesError> {
 }
 
 /// Refuse a profile that starts no children.
-fn profile_children_error(name: &str, profile: &WorkerProfile) -> Option<HorsiesError> {
+fn profile_children_error(name: &str, profile: &WorkerProfile) -> Option<PerennialError> {
     let path = profile_path(name);
     match profile.child_count() {
         0 => Some(profile_error(
@@ -1154,7 +1154,7 @@ fn shared_pool_size_note(pool: &SharedPool, seats: u32, max_size: PoolConnection
 }
 
 /// The refusal of a pool whose `min_size` is above its resolved `max_size`.
-fn pool_bounds_error(path: &str, refused: PoolMinAboveMax, size_note: String) -> HorsiesError {
+fn pool_bounds_error(path: &str, refused: PoolMinAboveMax, size_note: String) -> PerennialError {
     let (min_size, max_size) = (refused.min_size.get(), refused.max_size.get());
     profile_error(
         format!("{path}.min_size: {min_size} is above the pool max_size ({max_size})"),
@@ -1172,7 +1172,7 @@ fn pool_bounds_error(path: &str, refused: PoolMinAboveMax, size_note: String) ->
 /// Refuse a child pool whose `min_size` is above its resolved `max_size`,
 /// for each mode with children, in the order isolated, shared async, shared
 /// thread.
-fn profile_pool_errors(name: &str, profile: &WorkerProfile) -> Vec<HorsiesError> {
+fn profile_pool_errors(name: &str, profile: &WorkerProfile) -> Vec<PerennialError> {
     let path = profile_path(name);
     let isolated = match profile.isolated {
         IsolatedSetting::IsolatedChildren(children) => {
@@ -1215,7 +1215,7 @@ fn profile_pool_errors(name: &str, profile: &WorkerProfile) -> Vec<HorsiesError>
 /// Refuse a set pool of the worker process below
 /// [`PARENT_POOL_MIN_CONNECTIONS`]. A size derived from the seats is at
 /// least that minimum.
-fn profile_parent_pool_error(name: &str, profile: &WorkerProfile) -> Option<HorsiesError> {
+fn profile_parent_pool_error(name: &str, profile: &WorkerProfile) -> Option<PerennialError> {
     match profile.pool.max_size {
         PoolSizeSetting::PoolSize { connections }
             if connections.get() < PARENT_POOL_MIN_CONNECTIONS =>
@@ -1250,7 +1250,7 @@ fn profile_parent_pool_error(name: &str, profile: &WorkerProfile) -> Option<Hors
 
 /// The children, child pool and worker pool refusals of one checked
 /// profile. Pure.
-fn profile_shape_errors(name: &str, profile: &WorkerProfile) -> Vec<HorsiesError> {
+fn profile_shape_errors(name: &str, profile: &WorkerProfile) -> Vec<PerennialError> {
     let mut errors = Vec::new();
     errors.extend(profile_children_error(name, profile));
     errors.extend(profile_pool_errors(name, profile));
@@ -1268,14 +1268,14 @@ fn profile_shape_errors(name: &str, profile: &WorkerProfile) -> Vec<HorsiesError
 /// bound has no checked form, so its other checks do not run.
 pub fn worker_profiles_shape_errors(
     profiles: &BTreeMap<String, input::WorkerProfile>,
-) -> Vec<HorsiesError> {
+) -> Vec<PerennialError> {
     let mut errors = Vec::new();
     for (name, profile) in profiles {
         errors.extend(profile_name_error(name));
         match profile.checked(name) {
             Ok(checked) => errors.extend(profile_shape_errors(name, &checked)),
             Err(refusals) => {
-                errors.extend(refusals.iter().map(ProfileValueRefused::to_horsies_error));
+                errors.extend(refusals.iter().map(ProfileValueRefused::to_perennial_error));
             }
         }
     }
@@ -1284,7 +1284,7 @@ pub fn worker_profiles_shape_errors(
 
 /// The name, children, child pool and worker pool refusals of every
 /// checked profile, in name order. Pure.
-fn profile_set_shape_errors(profiles: &BTreeMap<String, WorkerProfile>) -> Vec<HorsiesError> {
+fn profile_set_shape_errors(profiles: &BTreeMap<String, WorkerProfile>) -> Vec<PerennialError> {
     let mut errors = Vec::new();
     for (name, profile) in profiles {
         errors.extend(profile_name_error(name));
@@ -1366,7 +1366,7 @@ fn profile_claim_errors(
     name: &str,
     profile: &WorkerProfile,
     prefetch_buffer: u32,
-) -> Vec<HorsiesError> {
+) -> Vec<PerennialError> {
     let capacity = u64::from(profile.seat_count()) + u64::from(prefetch_buffer);
     let claim_path = format!("{}.claim", profile_path(name));
     let limits = [
@@ -1404,7 +1404,7 @@ fn profile_claim_errors(
 fn profile_set_claim_errors(
     profiles: &BTreeMap<String, WorkerProfile>,
     prefetch_buffer: u32,
-) -> Vec<HorsiesError> {
+) -> Vec<PerennialError> {
     profiles
         .iter()
         .filter(|(_, profile)| profile.child_count() >= 1)
@@ -1420,7 +1420,7 @@ fn profile_set_claim_errors(
 pub fn worker_profiles_claim_errors(
     profiles: &BTreeMap<String, input::WorkerProfile>,
     prefetch_buffer: u32,
-) -> Vec<HorsiesError> {
+) -> Vec<PerennialError> {
     let checked: BTreeMap<String, WorkerProfile> = profiles
         .iter()
         .filter_map(|(name, profile)| match profile.checked(name) {
@@ -1437,7 +1437,7 @@ pub fn worker_profiles_claim_errors(
 pub fn worker_profiles_database_step_errors(
     profiles: &BTreeMap<String, input::WorkerProfile>,
     database_pool_size: u32,
-) -> Vec<HorsiesError> {
+) -> Vec<PerennialError> {
     let mut errors = Vec::new();
     for (name, profile) in profiles {
         let Ok(checked) = profile.checked(name) else {
@@ -1479,7 +1479,7 @@ pub fn worker_profiles_database_step_errors(
 }
 
 /// The profile that a worker runs, by its name in the profile set (Python
-/// `SelectedProfile`, `clients/python/horsies/core/cli.py:425-430`).
+/// `SelectedProfile`, `clients/python/perennial/core/cli.py:425-430`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectedProfile {
     pub name: String,
@@ -1487,9 +1487,9 @@ pub struct SelectedProfile {
 }
 
 /// The profile that a worker start asks for: the `--profile` value of
-/// `horsies worker`.
+/// `perennial worker`.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ProfileRequest {
@@ -1506,7 +1506,7 @@ pub enum ProfileRequest {
 pub enum ProfileSelectionRefused {
     /// The profile set fails the checks of AppConfig validation: each
     /// refusal, in the order AppConfig validation reports them.
-    InvalidProfiles { errors: Vec<HorsiesError> },
+    InvalidProfiles { errors: Vec<PerennialError> },
     /// The start named no profile. `defined` is every profile name, sorted.
     NotGiven { defined: Vec<String> },
     /// The start named a profile that the set does not have.
@@ -1518,23 +1518,23 @@ pub enum ProfileSelectionRefused {
 
 impl ProfileSelectionRefused {
     /// The startup errors of the refusal, with Python's text
-    /// (`clients/python/horsies/core/cli.py:467-518`, `_profile_selection_error`). Pure.
-    pub(crate) fn errors(&self) -> Vec<HorsiesError> {
+    /// (`clients/python/perennial/core/cli.py:467-518`, `_profile_selection_error`). Pure.
+    pub(crate) fn errors(&self) -> Vec<PerennialError> {
         match self {
             Self::InvalidProfiles { errors } => errors.clone(),
-            Self::NotGiven { defined } => vec![HorsiesError::new("--profile is required")
-                .with_code(HorsiesErrorCode::CliInvalidArgs)
+            Self::NotGiven { defined } => vec![PerennialError::new("--profile is required")
+                .with_code(EngineErrorCode::CliInvalidArgs)
                 .with_note(
                     "a worker takes its settings from a named profile in \
                      AppConfig.worker_profiles; there is no default profile",
                 )
                 .with_note(defined_profiles_note(defined))
                 .with_help(profile_help(defined))],
-            Self::Unknown { requested, defined } => vec![HorsiesError::new(format!(
+            Self::Unknown { requested, defined } => vec![PerennialError::new(format!(
                 "unknown worker profile {}",
                 quoted_profile_name(requested)
             ))
-            .with_code(HorsiesErrorCode::CliInvalidArgs)
+            .with_code(EngineErrorCode::CliInvalidArgs)
             .with_note(defined_profiles_note(defined))
             .with_help(profile_help(defined))],
         }
@@ -1555,16 +1555,16 @@ fn profile_help(defined: &[String]) -> String {
         [] => "add a profile to the app config, for example:\n  \
                AppConfig(..., worker_profiles={\n      \
                'default': WorkerProfile(isolated=IsolatedChildren(count=4)),\n  \
-               })\nthen start the worker with: horsies worker <app> --profile default"
+               })\nthen start the worker with: perennial worker <app> --profile default"
             .to_owned(),
-        [first, ..] => format!("start the worker with: horsies worker <app> --profile {first}"),
+        [first, ..] => format!("start the worker with: perennial worker <app> --profile {first}"),
     }
 }
 
 /// Check every profile of `profiles` as AppConfig validation does (the
 /// shape refusals, then the claim refusals with `prefetch_buffer`), then
 /// pick the profile that `request` names (Python `select_worker_profile`,
-/// `clients/python/horsies/core/cli.py:448-464`). Pure.
+/// `clients/python/perennial/core/cli.py:448-464`). Pure.
 ///
 /// Errors: [`ProfileSelectionRefused`]: the refusals of the set, no
 /// request, or a name that the set does not have.
@@ -1661,17 +1661,17 @@ mod tests {
             .collect()
     }
 
-    fn messages(errors: &[HorsiesError]) -> Vec<&str> {
+    fn messages(errors: &[PerennialError]) -> Vec<&str> {
         errors.iter().map(|error| error.message.as_str()).collect()
     }
 
     /// The one refusal of a profile set, with its code checked.
-    fn only_refusal(errors: Vec<HorsiesError>) -> HorsiesError {
+    fn only_refusal(errors: Vec<PerennialError>) -> PerennialError {
         assert_eq!(errors.len(), 1, "{:?}", messages(&errors));
         let refusal = errors.into_iter().next().expect("one refusal");
         assert_eq!(
             refusal.code,
-            Some(HorsiesErrorCode::ConfigInvalidWorkerProfile)
+            Some(EngineErrorCode::ConfigInvalidWorkerProfile)
         );
         refusal
     }
@@ -2691,14 +2691,14 @@ mod tests {
         );
         assert!(errors
             .iter()
-            .all(|error| error.code == Some(HorsiesErrorCode::ConfigInvalidWorkerProfile)));
+            .all(|error| error.code == Some(EngineErrorCode::ConfigInvalidWorkerProfile)));
     }
 
     /// The shape and claim refusals of the config, as AppConfig validation
     /// collects them.
     fn profile_errors_of_the_config(
         profiles: &BTreeMap<String, input::WorkerProfile>,
-    ) -> Vec<HorsiesError> {
+    ) -> Vec<PerennialError> {
         let mut errors = worker_profiles_shape_errors(profiles);
         errors.extend(worker_profiles_claim_errors(profiles, 0));
         errors

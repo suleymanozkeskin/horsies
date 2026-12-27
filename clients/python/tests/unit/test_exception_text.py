@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from horsies.core.exception_text import exception_end_text, exception_message
+from perennial.core.exception_text import exception_end_text, exception_message
 
 
 class _Strict(BaseModel):

@@ -4,20 +4,20 @@
 //! active production module tree of `core/src/`, and verifies the installed
 //! PostgreSQL catalog on a live baseline database:
 //!
-//! 1. Only `horsies_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
-//!    executes `INSERT INTO horsies_task_run_ends` in SQL, and only
+//! 1. Only `perennial_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
+//!    executes `INSERT INTO perennial_task_run_ends` in SQL, and only
 //!    `workflow_engine/durable/inline_step.rs` inserts directly into an
 //!    `ends_leaf` in production Rust (for inline step success), paired with
-//!    `horsies_feed_pending` via `horsies_feed_event(...)` in the same
+//!    `perennial_feed_pending` via `perennial_feed_event(...)` in the same
 //!    statement.
-//! 2. Only `horsies_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
-//!    executes `INSERT INTO horsies_task_run_superseded_attempts`.
-//! 3. `horsies_attempt_queue` CHECK admits only non-terminal states `1..7`
+//! 2. Only `perennial_end_task_run_batch` in `core/baseline/0004_task_functions.sql`
+//!    executes `INSERT INTO perennial_task_run_superseded_attempts`.
+//! 3. `perennial_attempt_queue` CHECK admits only non-terminal states `1..7`
 //!    (`state IN (1, 2, 3, 4, 5, 6, 7)`).
-//! 4. Every `INSERT INTO horsies_task_runs`, `INSERT INTO horsies_task_run_ends`,
-//!    or `INSERT INTO horsies_task_run_superseded_attempts` in
+//! 4. Every `INSERT INTO perennial_task_runs`, `INSERT INTO perennial_task_run_ends`,
+//!    or `INSERT INTO perennial_task_run_superseded_attempts` in
 //!    `core/baseline/0004_task_functions.sql` pairs with
-//!    `INSERT INTO horsies_feed_pending` in the same SQL statement.
+//!    `INSERT INTO perennial_feed_pending` in the same SQL statement.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -29,15 +29,15 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use crate::test_database;
 
 /// Installs the embedded 0.9.0 compact baseline into the test template, in
-/// the schema `horsies`, as the installer does: the schema is the search path
+/// the schema `perennial`, as the installer does: the schema is the search path
 /// of this test connection while the baseline files run.
 pub(crate) async fn install_template(url: &str) {
     let client = test_database::connect(url).await;
     client
-        .batch_execute("CREATE SCHEMA horsies; SET search_path = horsies, pg_temp")
+        .batch_execute("CREATE SCHEMA perennial; SET search_path = perennial, pg_temp")
         .await
-        .unwrap_or_else(|err| panic!("create the schema horsies: {err}"));
-    for (name, sql) in horsies_core::BASELINE_SQL_FILE_TEXTS {
+        .unwrap_or_else(|err| panic!("create the schema perennial: {err}"));
+    for (name, sql) in perennial_core::BASELINE_SQL_FILE_TEXTS {
         client
             .batch_execute(sql)
             .await
@@ -59,7 +59,7 @@ fn strip_sql_line_comments(sql: &str) -> String {
     out
 }
 
-/// Normalize whitespace, ASCII case and the schema qualifier `horsies.` so SQL
+/// Normalize whitespace, ASCII case and the schema qualifier `perennial.` so SQL
 /// pattern checks cannot be bypassed by line breaks, extra spaces, casing, or
 /// a name with or without its schema.
 fn compact_sql(sql: &str) -> String {
@@ -68,7 +68,7 @@ fn compact_sql(sql: &str) -> String {
         .filter(|ch| !ch.is_whitespace())
         .collect::<String>()
         .to_ascii_uppercase()
-        .replace("HORSIES.HORSIES_", "HORSIES_")
+        .replace("PERENNIAL.PERENNIAL_", "PERENNIAL_")
 }
 
 /// Split a SQL file into `(function_name, full_function_sql)` segments for each
@@ -338,12 +338,12 @@ fn active_production_rust_files(src_dir: &Path) -> Vec<(PathBuf, Vec<String>)> {
 #[test]
 fn a_write_with_or_without_the_schema_compacts_to_one_form() {
     for sql in [
-        "INSERT INTO horsies.horsies_task_run_ends (task_run_id) VALUES (uuidv7())",
-        "insert  into\n  HORSIES.horsies_task_run_ends (task_run_id) VALUES (uuidv7())",
-        "INSERT INTO horsies_task_run_ends (task_run_id) VALUES (uuidv7())",
+        "INSERT INTO perennial.perennial_task_run_ends (task_run_id) VALUES (uuidv7())",
+        "insert  into\n  PERENNIAL.perennial_task_run_ends (task_run_id) VALUES (uuidv7())",
+        "INSERT INTO perennial_task_run_ends (task_run_id) VALUES (uuidv7())",
     ] {
         assert!(
-            compact_sql(sql).contains("INSERTINTOHORSIES_TASK_RUN_ENDS"),
+            compact_sql(sql).contains("INSERTINTOPERENNIAL_TASK_RUN_ENDS"),
             "{sql}"
         );
     }
@@ -385,10 +385,10 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
         for (fn_name, fn_sql) in &functions {
             covered_len += fn_sql.len();
             let compact = compact_sql(fn_sql);
-            if compact.contains("INSERTINTOHORSIES_TASK_RUN_ENDS") {
+            if compact.contains("INSERTINTOPERENNIAL_TASK_RUN_ENDS") {
                 ends_writers.push((file_name.clone(), fn_name.clone()));
             }
-            if compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS") {
+            if compact.contains("INSERTINTOPERENNIAL_TASK_RUN_SUPERSEDED_ATTEMPTS") {
                 superseded_writers.push((file_name.clone(), fn_name.clone()));
             }
             if compact.contains("ENDED_XACT_ID=") && file_name != "0001_schema.sql" {
@@ -398,33 +398,34 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
         let full_compact = compact_sql(&content);
         if functions.is_empty() {
             assert!(
-                !full_compact.contains("INSERTINTOHORSIES_TASK_RUN_ENDS"),
-                "{file_name} must not write directly to horsies_task_run_ends"
+                !full_compact.contains("INSERTINTOPERENNIAL_TASK_RUN_ENDS"),
+                "{file_name} must not write directly to perennial_task_run_ends"
             );
             assert!(
-                !full_compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS"),
-                "{file_name} must not write directly to horsies_task_run_superseded_attempts"
+                !full_compact.contains("INSERTINTOPERENNIAL_TASK_RUN_SUPERSEDED_ATTEMPTS"),
+                "{file_name} must not write directly to perennial_task_run_superseded_attempts"
             );
         } else {
             assert!(covered_len > 0);
         }
 
         // Verify feed pairing in 0004_task_functions.sql: every INSERT into
-        // horsies_task_runs, horsies_task_run_ends, or horsies_task_run_superseded_attempts
-        // must pair with INSERT INTO horsies_feed_pending in the same SQL statement.
+        // perennial_task_runs, perennial_task_run_ends, or perennial_task_run_superseded_attempts
+        // must pair with INSERT INTO perennial_feed_pending in the same SQL statement.
         if file_name == "0004_task_functions.sql" {
             for (fn_name, fn_sql) in &functions {
                 for stmt in split_statements(fn_sql) {
                     let compact_stmt = compact_sql(stmt);
-                    let writes_task_fact = compact_stmt.contains("INSERTINTOHORSIES_TASK_RUNS")
-                        || compact_stmt.contains("INSERTINTOHORSIES_TASK_RUN_ENDS")
-                        || compact_stmt.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS");
+                    let writes_task_fact = compact_stmt.contains("INSERTINTOPERENNIAL_TASK_RUNS")
+                        || compact_stmt.contains("INSERTINTOPERENNIAL_TASK_RUN_ENDS")
+                        || compact_stmt
+                            .contains("INSERTINTOPERENNIAL_TASK_RUN_SUPERSEDED_ATTEMPTS");
                     if writes_task_fact {
                         assert!(
-                            compact_stmt.contains("INSERTINTOHORSIES_FEED_PENDING")
-                                && compact_stmt.contains("HORSIES_FEED_EVENT("),
+                            compact_stmt.contains("INSERTINTOPERENNIAL_FEED_PENDING")
+                                && compact_stmt.contains("PERENNIAL_FEED_EVENT("),
                             "task fact insert in {file_name}::{fn_name} must write \
-                             horsies_feed_pending via horsies_feed_event(...) in the same statement"
+                             perennial_feed_pending via perennial_feed_event(...) in the same statement"
                         );
                     }
                 }
@@ -432,26 +433,26 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
         }
 
         // Verify feed pairing in 0005_workflow_functions.sql: every fact insert
-        // (horsies_workflow_runs, horsies_workflow_run_wake_ups, horsies_workflow_run_events,
+        // (perennial_workflow_runs, perennial_workflow_run_wake_ups, perennial_workflow_run_events,
         // or leaf-targeted EXECUTE writing wake_ups/events) must pair with
-        // INSERT INTO horsies_feed_pending + horsies_feed_event(...) in the same statement.
+        // INSERT INTO perennial_feed_pending + perennial_feed_event(...) in the same statement.
         if file_name == "0005_workflow_functions.sql" {
             for (fn_name, fn_sql) in &functions {
                 for stmt in split_statements(fn_sql) {
                     let compact_stmt = compact_sql(stmt);
                     let writes_workflow_fact = compact_stmt
-                        .contains("INSERTINTOHORSIES_WORKFLOW_RUNS")
-                        || compact_stmt.contains("INSERTINTOHORSIES_WORKFLOW_RUN_WAKE_UPS")
-                        || compact_stmt.contains("INSERTINTOHORSIES_WORKFLOW_RUN_EVENTS")
+                        .contains("INSERTINTOPERENNIAL_WORKFLOW_RUNS")
+                        || compact_stmt.contains("INSERTINTOPERENNIAL_WORKFLOW_RUN_WAKE_UPS")
+                        || compact_stmt.contains("INSERTINTOPERENNIAL_WORKFLOW_RUN_EVENTS")
                         || (compact_stmt.contains("INSERTINTO%I(")
                             && (compact_stmt.contains("WAKE_UP_GENERATION")
                                 || compact_stmt.contains("OPERATOR_REASON")));
                     if writes_workflow_fact {
                         assert!(
-                            compact_stmt.contains("INSERTINTOHORSIES_FEED_PENDING")
-                                && compact_stmt.contains("HORSIES_FEED_EVENT("),
+                            compact_stmt.contains("INSERTINTOPERENNIAL_FEED_PENDING")
+                                && compact_stmt.contains("PERENNIAL_FEED_EVENT("),
                             "workflow fact insert in {file_name}::{fn_name} must write \
-                             horsies_feed_pending via horsies_feed_event(...) in the same statement"
+                             perennial_feed_pending via perennial_feed_event(...) in the same statement"
                         );
                     }
                 }
@@ -463,38 +464,38 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
         ends_writers,
         vec![(
             "0004_task_functions.sql".to_owned(),
-            "horsies_end_task_run_batch".to_owned()
+            "perennial_end_task_run_batch".to_owned()
         )],
-        "only horsies_end_task_run_batch in 0004_task_functions.sql may write to horsies_task_run_ends"
+        "only perennial_end_task_run_batch in 0004_task_functions.sql may write to perennial_task_run_ends"
     );
     assert_eq!(
         superseded_writers,
         vec![(
             "0004_task_functions.sql".to_owned(),
-            "horsies_end_task_run_batch".to_owned()
+            "perennial_end_task_run_batch".to_owned()
         )],
-        "only horsies_end_task_run_batch in 0004_task_functions.sql may write to horsies_task_run_superseded_attempts"
+        "only perennial_end_task_run_batch in 0004_task_functions.sql may write to perennial_task_run_superseded_attempts"
     );
     assert_eq!(
         workflow_end_writers,
         vec![(
             "0005_workflow_functions.sql".to_owned(),
-            "horsies_end_workflow_run".to_owned()
+            "perennial_end_workflow_run".to_owned()
         )],
-        "only horsies_end_workflow_run in 0005_workflow_functions.sql may set ended_xact_id on horsies_workflow_runs"
+        "only perennial_end_workflow_run in 0005_workflow_functions.sql may set ended_xact_id on perennial_workflow_runs"
     );
 
-    // 2. Verify horsies_attempt_queue and horsies_wake_up_queue CHECK constraints in 0001_schema.sql.
+    // 2. Verify perennial_attempt_queue and perennial_wake_up_queue CHECK constraints in 0001_schema.sql.
     let schema_sql = fs::read_to_string(baseline_dir.join("0001_schema.sql"))
         .expect("read core/baseline/0001_schema.sql");
     let compact_schema = compact_sql(&schema_sql);
     assert!(
-        compact_schema.contains("CONSTRAINTHORSIES_ATTEMPT_QUEUE_STATE_KNOWNCHECK(STATEIN(1,2,3,4,5,6,7))"),
-        "horsies_attempt_queue_state_known CHECK in 0001_schema.sql must admit only non-terminal states 1..7"
+        compact_schema.contains("CONSTRAINTPERENNIAL_ATTEMPT_QUEUE_STATE_KNOWNCHECK(STATEIN(1,2,3,4,5,6,7))"),
+        "perennial_attempt_queue_state_known CHECK in 0001_schema.sql must admit only non-terminal states 1..7"
     );
     assert!(
-        compact_schema.contains("CONSTRAINTHORSIES_WAKE_UP_QUEUE_STATE_KNOWNCHECK(STATEIN(1,2,6,7))"),
-        "horsies_wake_up_queue_state_known CHECK in 0001_schema.sql must admit only non-terminal states 1, 2, 6, 7"
+        compact_schema.contains("CONSTRAINTPERENNIAL_WAKE_UP_QUEUE_STATE_KNOWNCHECK(STATEIN(1,2,6,7))"),
+        "perennial_wake_up_queue_state_known CHECK in 0001_schema.sql must admit only non-terminal states 1, 2, 6, 7"
     );
 
     // 3. Scan active production Rust modules under core/src/: zero direct inserts.
@@ -518,21 +519,21 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
             .replace('\\', "/");
         for lit in literals {
             let compact = compact_sql(lit);
-            if compact.contains("INSERTINTOHORSIES_TASK_RUN_ENDS") {
+            if compact.contains("INSERTINTOPERENNIAL_TASK_RUN_ENDS") {
                 rust_ends_violations.push(rel.clone());
             }
-            let writes_ends_leaf = compact.contains("INSERTINTOHORSIES.{ENDS_LEAF}");
-            let writes_task_runs_leaf = compact.contains("INSERTINTOHORSIES.{TASK_RUNS_LEAF}");
+            let writes_ends_leaf = compact.contains("INSERTINTOPERENNIAL.{ENDS_LEAF}");
+            let writes_task_runs_leaf = compact.contains("INSERTINTOPERENNIAL.{TASK_RUNS_LEAF}");
             if writes_ends_leaf {
                 rust_ends_leaf_writers.insert(rel.clone());
             }
             if (writes_ends_leaf || writes_task_runs_leaf)
-                && !(compact.contains("INSERTINTOHORSIES_FEED_PENDING")
-                    && compact.contains("HORSIES_FEED_EVENT("))
+                && !(compact.contains("INSERTINTOPERENNIAL_FEED_PENDING")
+                    && compact.contains("PERENNIAL_FEED_EVENT("))
             {
                 rust_leaf_feed_violations.push(rel.clone());
             }
-            if compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS") {
+            if compact.contains("INSERTINTOPERENNIAL_TASK_RUN_SUPERSEDED_ATTEMPTS") {
                 rust_superseded_violations.push(rel.clone());
             }
             if compact.contains("ENDED_XACT_ID=") && compact.contains("UPDATE") {
@@ -543,8 +544,8 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
 
     assert!(
         rust_ends_violations.is_empty(),
-        "production Rust code must never write directly to horsies_task_run_ends; \
-         call horsies_end_task_run instead. Violations: {rust_ends_violations:?}"
+        "production Rust code must never write directly to perennial_task_run_ends; \
+         call perennial_end_task_run instead. Violations: {rust_ends_violations:?}"
     );
     assert_eq!(
         rust_ends_leaf_writers,
@@ -554,18 +555,18 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
     assert!(
         rust_leaf_feed_violations.is_empty(),
         "every direct task_runs_leaf or ends_leaf insert in production Rust must pair with \
-         horsies_feed_pending via horsies_feed_event(...) in the same statement. Violations: \
+         perennial_feed_pending via perennial_feed_event(...) in the same statement. Violations: \
          {rust_leaf_feed_violations:?}"
     );
     assert!(
         rust_superseded_violations.is_empty(),
-        "production Rust code must never write directly to horsies_task_run_superseded_attempts; \
-         call horsies_end_task_run instead. Violations: {rust_superseded_violations:?}"
+        "production Rust code must never write directly to perennial_task_run_superseded_attempts; \
+         call perennial_end_task_run instead. Violations: {rust_superseded_violations:?}"
     );
     assert!(
         rust_workflow_end_violations.is_empty(),
-        "production Rust code must never write directly to horsies_workflow_runs.ended_xact_id; \
-         call horsies_end_workflow_run instead. Violations: {rust_workflow_end_violations:?}"
+        "production Rust code must never write directly to perennial_workflow_runs.ended_xact_id; \
+         call perennial_end_workflow_run instead. Violations: {rust_workflow_end_violations:?}"
     );
 }
 
@@ -574,13 +575,13 @@ fn static_baseline_and_rust_inventory_pins_single_task_end_writer_and_feed_pairi
 /// (`%I`, or a leaf variable of the Rust code) with a column of the record
 /// table in its `SET` list.
 fn changes_a_wake_up_record(compact: &str) -> bool {
-    let by_name = compact.contains("UPDATEHORSIES_WORKFLOW_RUN_WAKE_UPS")
-        || compact.contains("DELETEFROMHORSIES_WORKFLOW_RUN_WAKE_UPS")
-        || compact.contains("TRUNCATEHORSIES_WORKFLOW_RUN_WAKE_UPS");
+    let by_name = compact.contains("UPDATEPERENNIAL_WORKFLOW_RUN_WAKE_UPS")
+        || compact.contains("DELETEFROMPERENNIAL_WORKFLOW_RUN_WAKE_UPS")
+        || compact.contains("TRUNCATEPERENNIAL_WORKFLOW_RUN_WAKE_UPS");
     let by_leaf = (compact.contains("UPDATE%I")
-        || compact.contains("UPDATEHORSIES.{WAKE_UPS_LEAF}")
+        || compact.contains("UPDATEPERENNIAL.{WAKE_UPS_LEAF}")
         || compact.contains("DELETEFROM%I")
-        || compact.contains("DELETEFROMHORSIES.{WAKE_UPS_LEAF}"))
+        || compact.contains("DELETEFROMPERENNIAL.{WAKE_UPS_LEAF}"))
         && (compact.contains("ENDED_HOW=")
             || compact.contains("STEPS_RECORDED=")
             || compact.contains("EXIT_KIND=")
@@ -623,10 +624,10 @@ fn no_statement_updates_or_deletes_a_wake_up_record() {
         "a wake-up record is changed: {changes:#?}"
     );
     for refused in [
-        "UPDATE horsies.horsies_workflow_run_wake_ups SET ended_how = 1",
-        "DELETE FROM horsies_workflow_run_wake_ups WHERE workflow_run_id = $1",
+        "UPDATE perennial.perennial_workflow_run_wake_ups SET ended_how = 1",
+        "DELETE FROM perennial_workflow_run_wake_ups WHERE workflow_run_id = $1",
         "UPDATE %I SET exit_kind = 1 WHERE workflow_run_id = $1",
-        "DELETE FROM horsies.{wake_ups_leaf} WHERE workflow_run_id = $1",
+        "DELETE FROM perennial.{wake_ups_leaf} WHERE workflow_run_id = $1",
     ] {
         assert!(changes_a_wake_up_record(&compact_sql(refused)), "{refused}");
     }
@@ -643,12 +644,12 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
                     pg_get_functiondef(p.oid) AS definition
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = 'horsies' AND p.prokind = 'f'
+             WHERE n.nspname = 'perennial' AND p.prokind = 'f'
              ORDER BY p.proname",
             &[],
         )
         .await
-        .expect("read the functions of the schema horsies from pg_proc");
+        .expect("read the functions of the schema perennial from pg_proc");
 
     let mut ends_writers = Vec::new();
     let mut superseded_writers = Vec::new();
@@ -657,10 +658,10 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
         let name: String = row.get("proname");
         let definition: String = row.get("definition");
         let compact = compact_sql(&definition);
-        if compact.contains("INSERTINTOHORSIES_TASK_RUN_ENDS") {
+        if compact.contains("INSERTINTOPERENNIAL_TASK_RUN_ENDS") {
             ends_writers.push(name.clone());
         }
-        if compact.contains("INSERTINTOHORSIES_TASK_RUN_SUPERSEDED_ATTEMPTS") {
+        if compact.contains("INSERTINTOPERENNIAL_TASK_RUN_SUPERSEDED_ATTEMPTS") {
             superseded_writers.push(name.clone());
         }
         if compact.contains("ENDED_XACT_ID=") {
@@ -668,60 +669,63 @@ async fn postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_
         }
     }
 
-    assert_eq!(ends_writers, vec!["horsies_end_task_run_batch".to_owned()]);
+    assert_eq!(
+        ends_writers,
+        vec!["perennial_end_task_run_batch".to_owned()]
+    );
     assert_eq!(
         superseded_writers,
-        vec!["horsies_end_task_run_batch".to_owned()]
+        vec!["perennial_end_task_run_batch".to_owned()]
     );
     assert_eq!(
         workflow_end_writers,
-        vec!["horsies_end_workflow_run".to_owned()]
+        vec!["perennial_end_workflow_run".to_owned()]
     );
 
-    // Verify the live rule on horsies_attempt_queue admits only states 1..7: the row rule function of
+    // Verify the live rule on perennial_attempt_queue admits only states 1..7: the row rule function of
     // the table holds the rule, and refuses a row that breaks it under the name of its constraint.
     let state_rules: String = client
         .query_one(
             "SELECT p.prosrc AS source
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = 'horsies'
-               AND p.proname = 'horsies_attempt_queue_row_rules'",
+             WHERE n.nspname = 'perennial'
+               AND p.proname = 'perennial_attempt_queue_row_rules'",
             &[],
         )
         .await
-        .expect("read the row rule function of horsies_attempt_queue")
+        .expect("read the row rule function of perennial_attempt_queue")
         .get("source");
 
     let compact_rules = compact_sql(&state_rules);
     assert!(
         compact_rules.contains(
             "IFNOT(STATEIN(1,2,3,4,5,6,7))THENRAISEEXCEPTIONUSINGERRCODE='CHECK_VIOLATION',\
-             SCHEMA='HORSIES',TABLE='HORSIES_ATTEMPT_QUEUE',CONSTRAINT='HORSIES_ATTEMPT_QUEUE_STATE_KNOWN'"
+             SCHEMA='PERENNIAL',TABLE='PERENNIAL_ATTEMPT_QUEUE',CONSTRAINT='PERENNIAL_ATTEMPT_QUEUE_STATE_KNOWN'"
         ),
-        "the rule horsies_attempt_queue_state_known must restrict state to 1..7; got:\n{state_rules}"
+        "the rule perennial_attempt_queue_state_known must restrict state to 1..7; got:\n{state_rules}"
     );
 
-    // Verify the live rule on horsies_wake_up_queue admits only states 1, 2, 6, 7, in the same way.
+    // Verify the live rule on perennial_wake_up_queue admits only states 1, 2, 6, 7, in the same way.
     let wake_rules: String = client
         .query_one(
             "SELECT p.prosrc AS source
              FROM pg_proc p
              JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname = 'horsies'
-               AND p.proname = 'horsies_wake_up_queue_row_rules'",
+             WHERE n.nspname = 'perennial'
+               AND p.proname = 'perennial_wake_up_queue_row_rules'",
             &[],
         )
         .await
-        .expect("read the row rule function of horsies_wake_up_queue")
+        .expect("read the row rule function of perennial_wake_up_queue")
         .get("source");
 
     let compact_wake_rules = compact_sql(&wake_rules);
     assert!(
         compact_wake_rules.contains(
             "IFNOT(STATEIN(1,2,6,7))THENRAISEEXCEPTIONUSINGERRCODE='CHECK_VIOLATION',\
-             SCHEMA='HORSIES',TABLE='HORSIES_WAKE_UP_QUEUE',CONSTRAINT='HORSIES_WAKE_UP_QUEUE_STATE_KNOWN'"
+             SCHEMA='PERENNIAL',TABLE='PERENNIAL_WAKE_UP_QUEUE',CONSTRAINT='PERENNIAL_WAKE_UP_QUEUE_STATE_KNOWN'"
         ),
-        "the rule horsies_wake_up_queue_state_known must restrict state to 1, 2, 6, 7; got:\n{wake_rules}"
+        "the rule perennial_wake_up_queue_state_known must restrict state to 1, 2, 6, 7; got:\n{wake_rules}"
     );
 }

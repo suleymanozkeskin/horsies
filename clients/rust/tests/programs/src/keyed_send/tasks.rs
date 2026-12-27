@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry,
+use perennial::{
+    Attempt, AttemptStop, Execution, PROCESS_LOSS_CODES, PerennialError, Queue, Retention, Retry,
     Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -13,15 +13,15 @@ use crate::keyed_send::domain::{ReportInput, ReportOutput};
 
 pub const REPORTS: Queue = Queue::new("reports", 1);
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum ReportError {
-    #[horsies(code = "SOURCE_UNAVAILABLE")]
+    #[perennial(code = "SOURCE_UNAVAILABLE")]
     SourceUnavailable { source: String },
 }
 
 pub struct GenerateReport;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for GenerateReport {
     const NAME: &'static str = "generate_report";
     type Input = ReportInput;

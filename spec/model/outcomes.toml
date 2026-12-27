@@ -1,10 +1,10 @@
-# horsies API v10: the outcome types. A call gives one outcome as a value; no call raises (only HorsiesDefect).
+# Perennial API v10: the outcome types. A call gives one outcome as a value; no call raises (only PerennialDefect).
 # `fact`:
 #   happened  the write happened (one per verb)
 #   not       nothing was written, and nothing will be; carries a reason of the call's reason set
 #   maybe     the write may have happened; carries LostReply (or OutcomeUnknowable from repeat and held_answer)
 #   other     a second fact of a write that is not a failure (KeyConflict, AlreadyInTargetState, ...)
-#   held      a write in a caller transaction that horsies applies after the commit
+#   held      a write in a caller transaction that Perennial applies after the commit
 #   answer    an answer of a read, a wait, a test or a durable wait (not a failure)
 #   not_read  a read or a wait could not read; carries a reason
 #   ended     a step, node or run ended with no output and no declared error; carries a run-end reason
@@ -293,49 +293,49 @@ verb = "send_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
 fields = { run = "R (pre-assigned)", call = "D: HeldSend[R] or HeldKeyedSend[R]" }
-meaning = "The send is held in the caller transaction; after the commit horsies applies it. app.held_answer(call) reads its answer. A held call names its verb and carries its pre-assigned run."
+meaning = "The send is held in the caller transaction; after the commit Perennial applies it. app.held_answer(call) reads its answer. A held call names its verb and carries its pre-assigned run."
 
 [outcome.StartHeld]
 verb = "start_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
 fields = { run = "R (pre-assigned)", call = "D: HeldStart[R] or HeldKeyedStart[R]" }
-meaning = "The start is held in the caller transaction; after the commit horsies applies it."
+meaning = "The start is held in the caller transaction; after the commit Perennial applies it."
 
 [outcome.SendBatchHeld]
 verb = "send_batch_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
 fields = { runs = "list of R (pre-assigned)", call = "D: HeldBatchSend[R] or HeldKeyedBatchSend[R]" }
-meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
+meaning = "The batch is held in the caller transaction; after the commit Perennial applies it."
 
 [outcome.StartBatchHeld]
 verb = "start_batch_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
 fields = { runs = "list of R (pre-assigned)", call = "D: HeldBatchStart[R] or HeldKeyedBatchStart[R]" }
-meaning = "The batch is held in the caller transaction; after the commit horsies applies it."
+meaning = "The batch is held in the caller transaction; after the commit Perennial applies it."
 
 [outcome.SignalHeld]
 verb = "signal (caller transaction)"
 fact = "held"
 params = ["S"]
 fields = { call = "HeldSignal[S]" }
-meaning = "The signal is held in the caller transaction; after the commit horsies applies it and finds its run then."
+meaning = "The signal is held in the caller transaction; after the commit Perennial applies it and finds its run then."
 
 [outcome.SignalOrStartHeld]
 verb = "signal_or_start (caller transaction)"
 fact = "held"
 params = ["R", "S"]
 fields = { run = "R (pre-assigned for a start)", call = "HeldSignalOrStart[R, S]" }
-meaning = "The call is held in the caller transaction; after the commit horsies applies it."
+meaning = "The call is held in the caller transaction; after the commit Perennial applies it."
 
 [outcome.RerunHeld]
 verb = "rerun_keyed (caller transaction)"
 fact = "held"
 params = ["R", "D"]
 fields = { run = "R (pre-assigned)", call = "D: HeldRerun[R] or HeldKeyedRerun[R]" }
-meaning = "The rerun is held in the caller transaction; after the commit horsies applies it."
+meaning = "The rerun is held in the caller transaction; after the commit Perennial applies it."
 
 [outcome.CallNotCommittedYet]
 verb = "held_answer"
@@ -345,7 +345,7 @@ meaning = "No record yet and the id window is open: the caller transaction may s
 [outcome.CallNotYetApplied]
 verb = "held_answer"
 fact = "answer"
-meaning = "The caller transaction committed; horsies has not applied the held call yet."
+meaning = "The caller transaction committed; Perennial has not applied the held call yet."
 
 [outcome.CallNotCommitted]
 verb = "held_answer"
@@ -771,7 +771,7 @@ fact = "happened"
 params = ["T"]
 fields = { value = "T (what the body returned)" }
 languages = ["typescript"]
-meaning = "The transaction committed. Every ...OnCommit and ...Held outcome of the body now holds. The TypeScript form of the caller transaction: horsies owns BEGIN and COMMIT, as node-pg has no transaction scope."
+meaning = "The transaction committed. Every ...OnCommit and ...Held outcome of the body now holds. The TypeScript form of the caller transaction: Perennial owns BEGIN and COMMIT, as node-pg has no transaction scope."
 
 [outcome.RolledBack]
 verb = "in_transaction (TypeScript)"
@@ -779,7 +779,7 @@ fact = "other"
 params = ["T"]
 fields = { value = "T (what the body returned)" }
 languages = ["typescript"]
-meaning = "A horsies call or a statement of the body failed, so the COMMIT became a rollback. Nothing is stored."
+meaning = "A Perennial call or a statement of the body failed, so the COMMIT became a rollback. Nothing is stored."
 
 [outcome.NotCommitted]
 verb = "in_transaction (TypeScript)"

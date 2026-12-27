@@ -11,7 +11,7 @@
 //
 // The tasks run on isolated seats and the wake-ups on shared async seats. The worker `claims_ahead` has one task seat and
 // claims one task ahead of it; the worker `free_task_seats` has `FREE_TASK_SEATS` task seats and claims nothing ahead. They
-// keep the default liveness of horsies: no scenario of this program ends a worker.
+// keep the default liveness of perennial: no scenario of this program ends a worker.
 
 import {
   Cap,
@@ -29,7 +29,7 @@ import {
   type DurableFunctionDefinition,
   type TaskDefinition,
   type Worker,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {

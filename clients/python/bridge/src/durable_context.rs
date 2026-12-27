@@ -11,13 +11,13 @@
 )]
 
 use chrono::{DateTime, Utc};
-use horsies_core::db::CommandCount;
-use horsies_core::host::{
+use perennial_core::db::CommandCount;
+use perennial_core::host::{
     DurableContextHandle, HookSubject, StepParam, StepRow, StepStatement, StepStatementFailure,
     StepStatementOutcome, StepStatementRefusal, StepStopCause, StepValue, WorkflowRunOrigin,
 };
-use horsies_core::operations::wire::{WireCall, WireReply};
-use horsies_core::refusal::{CoreComponent, RunId};
+use perennial_core::operations::wire::{WireCall, WireReply};
+use perennial_core::refusal::{CoreComponent, RunId};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
@@ -33,7 +33,7 @@ use crate::errors::refusal_error;
 use crate::process_core::core_for_call;
 
 /// Durable workflow context handle passed to a Python durable body.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct CoreDurableContext {
     handle: DurableContextHandle,
 }
@@ -140,7 +140,7 @@ impl CoreDurableContext {
     }
 }
 
-/// The origin of a workflow run as the dict that `horsies.core.events_conv.decode_origin_dict` reads.
+/// The origin of a workflow run as the dict that `perennial.core.events_conv.decode_origin_dict` reads.
 pub(crate) fn workflow_origin_to_py<'py>(
     py: Python<'py>,
     origin: &WorkflowRunOrigin,
@@ -203,7 +203,7 @@ pub enum StepTxMsg {
 /// Handle passed to a Python database step body to execute SQL statements and
 /// caller-transaction operations inside the step's active transaction
 /// (`DatabaseStepTx`).
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct CoreStepTx {
     sender: mpsc::Sender<StepTxMsg>,
 }
@@ -497,8 +497,8 @@ fn step_rows_to_py<'py>(py: Python<'py>, rows: Vec<StepRow>) -> PyResult<Bound<'
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horsies_core::host::step_statements::StepStatementFailure;
-    use horsies_core::host::StepStatementRefusal;
+    use perennial_core::host::step_statements::StepStatementFailure;
+    use perennial_core::host::StepStatementRefusal;
 
     #[tokio::test]
     async fn a_dropped_step_statement_reply_is_outcome_unknown_not_no_open_step() {

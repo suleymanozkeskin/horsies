@@ -82,7 +82,7 @@ fn is_first_thread(thread: ThreadId) -> bool {
 fn twice_loaded_text(count: u32) -> String {
     let pid = std::process::id();
     format!(
-        "the native addon of horsies was loaded twice in process {pid} (Node-API \
+        "the native addon of Perennial was loaded twice in process {pid} (Node-API \
          environment {count}); load it once, through the package loader"
     )
 }
@@ -118,11 +118,11 @@ fn undrained_line(outcome: DrainOutcome) -> Option<String> {
     match outcome {
         DrainOutcome::Drained => None,
         DrainOutcome::ForwarderStopped { left } => Some(format!(
-            "horsies: the log forwarder is not running; {left} log records did not reach the \
+            "perennial: the log forwarder is not running; {left} log records did not reach the \
              log sink before the end of the environment"
         )),
         DrainOutcome::BoundReached { left } => Some(format!(
-            "horsies: {left} log records were still in the channel after {} ms and did not \
+            "perennial: {left} log records were still in the channel after {} ms and did not \
              reach the log sink before the end of the environment",
             ENVIRONMENT_LOG_DRAIN_BOUND.as_millis()
         )),
@@ -157,7 +157,7 @@ mod tests {
     /// The child test to run, set in the environment of a child process. The
     /// closing flag and the log bridge are per process, so the test that ends
     /// the environment runs in a child process.
-    const CHILD_TEST_ENV: &str = "HORSIES_TYPESCRIPT_ENVIRONMENT_CHILD_TEST";
+    const CHILD_TEST_ENV: &str = "PERENNIAL_TYPESCRIPT_ENVIRONMENT_CHILD_TEST";
 
     /// Records that the child test writes before the environment ends.
     const CHILD_RECORD_COUNT: usize = 50;

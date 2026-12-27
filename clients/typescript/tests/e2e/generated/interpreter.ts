@@ -16,7 +16,7 @@ import {
   ok,
   outcomesOf,
   valuesOf,
-} from "../../../horsies/src/index.ts";
+} from "../../../perennial/src/index.ts";
 
 import {
   GenError,
@@ -64,7 +64,7 @@ import type {
 import { canonicalJson } from "./json.ts";
 import type { JsonObject } from "./json.ts";
 import { payloadText, viewOfOutcome } from "./views.ts";
-import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import { isInstant } from "../../../perennial/src/engine/value_kinds.ts";
 
 interface WorkflowLogs {
   readonly readLog: ReadLog;

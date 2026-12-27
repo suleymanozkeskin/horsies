@@ -10,8 +10,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     Execution, InvalidCall, IsolatedProcesses, NoError, RunStop, SharedAsyncProcesses,
@@ -103,7 +103,7 @@ macro_rules! tell_seats {
     ($struct:ident, $name:literal, $execution:expr) => {
         pub struct $struct;
 
-        #[horsies::workflow]
+        #[perennial::workflow]
         impl DurableFunction for $struct {
             const NAME: &'static str = $name;
             const VERSION: u16 = 1;
@@ -141,7 +141,7 @@ tell_seats!(
 
 pub struct TellSeatsSharedThread;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl BlockingDurableFunction for TellSeatsSharedThread {
     const NAME: &'static str = "wake_up_seats_tell_shared_thread";
     const VERSION: u16 = 1;
@@ -178,7 +178,7 @@ blocking_effect_task!(
 
 pub struct BlockASeat;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl BlockingDurableFunction for BlockASeat {
     const NAME: &'static str = "wake_up_seats_block_a_seat";
     const VERSION: u16 = 1;

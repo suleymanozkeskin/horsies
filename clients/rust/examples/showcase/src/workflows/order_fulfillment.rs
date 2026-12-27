@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
-use horsies::Task;
-use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
+use perennial::Task;
+use perennial::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::{EmailReceipt, Order, OrderLine};
 use crate::tasks::inventory::{ReserveStock, ReserveStockInput};
@@ -25,7 +25,7 @@ use super::shipping::{Shipping, ShippingParams};
 /// order went: the email runs after a failure too, so the end needs only the email.
 pub struct OrderFulfillment;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for OrderFulfillment {
     const NAME: &'static str = "order_fulfillment";
     const VERSION: u16 = 1;

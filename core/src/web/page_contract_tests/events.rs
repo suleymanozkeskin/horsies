@@ -12,7 +12,7 @@ use crate::web::event_json::{named_type, VARIANT_NAME};
 const HEADER: &str = "\
 // The events of the history of a workflow run. The core test
 // `web::page_contract_tests` writes this file from the event contract; do not
-// edit it. Run that test with HORSIES_UPDATE_PAGE_CONTRACT=1 to write it again.
+// edit it. Run that test with PERENNIAL_UPDATE_PAGE_CONTRACT=1 to write it again.
 ";
 
 /// The TypeScript type of a value, with the named types that it needs added

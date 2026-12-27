@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from horsies.core import cli
+from perennial.core import cli
 
 _COMMANDS: dict[str, tuple[list[str], list[str], int]] = {
     'check': (['check'], [], cli.EXIT_IMPORT_ERROR),

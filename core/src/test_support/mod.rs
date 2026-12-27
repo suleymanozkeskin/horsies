@@ -57,8 +57,8 @@ pub(crate) const SCRIPT_SHELL: &str = "/bin/bash";
 
 /// The registered workers of a copied fixture database started now: their rows
 /// are as old as the prepared database.
-pub(crate) const WORKERS_START_NOW_SQL: &str = "UPDATE horsies.horsies_workers \
-     SET booted_at = horsies.horsies_now(), alive_at = horsies.horsies_now()";
+pub(crate) const WORKERS_START_NOW_SQL: &str = "UPDATE perennial.perennial_workers \
+     SET booted_at = perennial.perennial_now(), alive_at = perennial.perennial_now()";
 
 /// The app key horizon of the tests' app configs: one day.
 pub(crate) const TEST_KEY_HORIZON: crate::KeyHorizon = match crate::KeyHorizon::from_days(1) {
@@ -268,13 +268,13 @@ pub(crate) async fn raised_server_error(
 pub(crate) async fn set_run_depth(client: &tokio_postgres::Client, run: uuid::Uuid, depth: i16) {
     broken_rows::lift_checks(
         client,
-        "horsies_workflow_runs",
-        &["horsies_workflow_runs_parent_shape"],
+        "perennial_workflow_runs",
+        &["perennial_workflow_runs_parent_shape"],
     )
     .await;
     let updated = client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET depth = $2 WHERE id = $1",
+            "UPDATE perennial.perennial_workflow_runs SET depth = $2 WHERE id = $1",
             &[&run, &depth],
         )
         .await
@@ -324,13 +324,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn server_url_requires_horsies_test_database_url_and_ignores_legacy_variables() {
-        assert_eq!(SERVER_URL_VARIABLE, "HORSIES_TEST_DATABASE_URL");
+    fn server_url_requires_perennial_test_database_url_and_ignores_legacy_variables() {
+        assert_eq!(SERVER_URL_VARIABLE, "PERENNIAL_TEST_DATABASE_URL");
 
         let only_legacy = |name: &str| match name {
             "DATABASE_URL" => Some("postgresql://postgres:pw@db-a:5432/prod".to_owned()),
             "HORSES_E2E_DB_URL" => Some("postgresql://postgres:pw@db-b:5432/old".to_owned()),
-            "HORSIES_TEST_DATABASE_URL_DIRECT" => {
+            "PERENNIAL_TEST_DATABASE_URL_DIRECT" => {
                 Some("postgresql://postgres:pw@db-c:15432/direct".to_owned())
             }
             "DB_PASSWORD" => Some("secret".to_owned()),
@@ -345,12 +345,12 @@ mod tests {
         );
 
         let empty = |name: &str| match name {
-            "HORSIES_TEST_DATABASE_URL" => Some("   ".to_owned()),
+            "PERENNIAL_TEST_DATABASE_URL" => Some("   ".to_owned()),
             "DATABASE_URL" => Some("postgresql://postgres:pw@db-a:5432/prod".to_owned()),
             _ => None,
         };
         let Err(blank) = resolve_server_url(empty) else {
-            panic!("blank HORSIES_TEST_DATABASE_URL must fail closed");
+            panic!("blank PERENNIAL_TEST_DATABASE_URL must fail closed");
         };
         assert!(
             blank.contains(SERVER_URL_VARIABLE),
@@ -358,28 +358,28 @@ mod tests {
         );
 
         let configured = |name: &str| match name {
-            "HORSIES_TEST_DATABASE_URL" => {
-                Some("postgresql://postgres:pw@disposable:5432/horsies".to_owned())
+            "PERENNIAL_TEST_DATABASE_URL" => {
+                Some("postgresql://postgres:pw@disposable:5432/perennial".to_owned())
             }
             "DATABASE_URL" => Some("postgresql://postgres:pw@prod:5432/prod".to_owned()),
             _ => None,
         };
         assert_eq!(
             resolve_server_url(configured),
-            Ok("postgresql://postgres:pw@disposable:5432/horsies".to_owned())
+            Ok("postgresql://postgres:pw@disposable:5432/perennial".to_owned())
         );
     }
 
     #[test]
     fn the_prefix_rule_is_python_s() {
-        for valid in ["horsies_test_", "pyexit_", "a_", "rs_run_2_"] {
+        for valid in ["perennial_test_", "pyexit_", "a_", "rs_run_2_"] {
             assert!(is_valid_prefix(valid), "{valid}");
         }
         for invalid in [
             "",
             "_",
-            "Horsies_",
-            "horsies",
+            "Perennial_",
+            "perennial",
             "9run_",
             "run-1_",
             "abcdefghijklmnopqrstuvwxy_",
@@ -387,30 +387,30 @@ mod tests {
             assert!(!is_valid_prefix(invalid), "{invalid}");
         }
         assert!(is_valid_prefix("abcdefghijklmnopqrstuvw_"));
-        assert_eq!(DEFAULT_DATABASE_PREFIX, "horsies_test_");
-        assert_eq!(DATABASE_PREFIX_VARIABLE, "HORSIES_TEST_DATABASE_PREFIX");
+        assert_eq!(DEFAULT_DATABASE_PREFIX, "perennial_test_");
+        assert_eq!(DATABASE_PREFIX_VARIABLE, "PERENNIAL_TEST_DATABASE_PREFIX");
     }
 
     #[test]
     fn only_generated_names_of_the_prefix_are_swept() {
         let hex = "0123456789abcdef0123456789abcdef";
         assert!(is_generated_name(
-            &format!("horsies_test_rs_{hex}"),
-            "horsies_test_"
+            &format!("perennial_test_rs_{hex}"),
+            "perennial_test_"
         ));
         assert!(is_generated_name(
-            &format!("horsies_test_rstpl_{hex}"),
-            "horsies_test_"
+            &format!("perennial_test_rstpl_{hex}"),
+            "perennial_test_"
         ));
         for other in [
-            format!("horsies_test_{hex}"),
-            format!("horsies_test_iso_{hex}"),
+            format!("perennial_test_{hex}"),
+            format!("perennial_test_iso_{hex}"),
             format!("pyexit_rs_{hex}"),
-            format!("horsies_test_rs_{}", &hex[..31]),
-            format!("horsies_test_rs_{}", hex.to_uppercase()),
-            "horsies-core".to_owned(),
+            format!("perennial_test_rs_{}", &hex[..31]),
+            format!("perennial_test_rs_{}", hex.to_uppercase()),
+            "perennial-core".to_owned(),
         ] {
-            assert!(!is_generated_name(&other, "horsies_test_"), "{other}");
+            assert!(!is_generated_name(&other, "perennial_test_"), "{other}");
         }
     }
 
@@ -463,8 +463,8 @@ mod tests {
             let row = database
                 .client()
                 .query_one(
-                    "SELECT (SELECT family FROM horsies.horsies_client_family), \
-                            (SELECT max(version) FROM horsies.horsies_migrations)",
+                    "SELECT (SELECT family FROM perennial.perennial_client_family), \
+                            (SELECT max(version) FROM perennial.perennial_migrations)",
                     &[],
                 )
                 .await
@@ -527,7 +527,7 @@ mod tests {
         assert_ne!(first, second);
     }
 
-    /// An empty database has no horsies table; the explicit drop removes it
+    /// An empty database has no Perennial table; the explicit drop removes it
     /// while another session is still open on it.
     #[tokio::test]
     async fn an_empty_database_has_no_schema_and_drops_on_request() {
@@ -535,7 +535,7 @@ mod tests {
         let row = database
             .client()
             .query_one(
-                "SELECT to_regclass('horsies.horsies_migrations') IS NULL",
+                "SELECT to_regclass('perennial.perennial_migrations') IS NULL",
                 &[],
             )
             .await

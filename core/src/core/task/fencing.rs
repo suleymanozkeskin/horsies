@@ -1,7 +1,7 @@
 //! The fencing token of a run: what task code writes next to its writes to
 //! another system, so that the system can refuse the writes of an earlier
 //! attempt of the same task (Python: `TaskRuntime.fencing_token`,
-//! `clients/python/horsies/core/task_runtime.py`).
+//! `clients/python/perennial/core/task_runtime.py`).
 //!
 //! The value is `(rerun_epoch << 16) | attempt`: the attempt number of the
 //! claim that runs the body, with the rerun epoch of its task run above it

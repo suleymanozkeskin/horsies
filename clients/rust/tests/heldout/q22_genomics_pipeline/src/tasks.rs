@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, Execution, HorsiesError, PROCESS_LOSS_CODES, Queue, Retention, Retry,
+use perennial::{
+    Attempt, AttemptStop, Execution, PROCESS_LOSS_CODES, PerennialError, Queue, Retention, Retry,
     Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -14,11 +14,11 @@ use crate::domain::{
 
 pub const GENOMICS_TASKS_QUEUE: Queue = Queue::new("genomics.compute", 30);
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum SequencingError {
-    #[horsies(code = "COMPUTE_UNAVAILABLE")]
+    #[perennial(code = "COMPUTE_UNAVAILABLE")]
     ComputeUnavailable { message: String },
-    #[horsies(code = "CORRUPT_FASTQ")]
+    #[perennial(code = "CORRUPT_FASTQ")]
     CorruptFastq { detail: String },
 }
 
@@ -55,7 +55,7 @@ fn sequencing_task_spec<D: Task<Error = SequencingError>>(
 
 pub struct AlignReads;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for AlignReads {
     const NAME: &'static str = "genomics.align_reads";
     type Input = SampleSpec;
@@ -81,7 +81,7 @@ impl Task for AlignReads {
 
 pub struct ComputeQualityControl;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ComputeQualityControl {
     const NAME: &'static str = "genomics.compute_qc";
     type Input = SampleSpec;
@@ -107,7 +107,7 @@ impl Task for ComputeQualityControl {
 
 pub struct CallVariants;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CallVariants {
     const NAME: &'static str = "genomics.call_variants";
     type Input = CallVariantsInput;
@@ -141,7 +141,7 @@ impl Task for CallVariants {
 
 pub struct FinalizeCohort;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FinalizeCohort {
     const NAME: &'static str = "genomics.finalize_cohort";
     type Input = FinalizeCohortInput;

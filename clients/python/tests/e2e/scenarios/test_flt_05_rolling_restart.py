@@ -11,7 +11,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -48,22 +48,22 @@ EXPECTED_BODY_STARTS: Final = (
     {('quick', key): 1 for key in QUICK_KEYS} | {('held', DRAIN_KEY): 1} | {('held', LONG_KEY): 2}
 )
 NOT_LOST_WAKE_UP_ENDS: Final = frozenset({
-    horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.RE_ARMED, horsies.WakeUpEndCode.YIELDED,
-    horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED, horsies.WakeUpEndCode.WORKER_SHUTDOWN_DRAIN_BOUND,
+    perennial.WakeUpEndCode.SUSPENDED, perennial.WakeUpEndCode.RE_ARMED, perennial.WakeUpEndCode.YIELDED,
+    perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED, perennial.WakeUpEndCode.WORKER_SHUTDOWN_DRAIN_BOUND,
 })
 """How the wake-ups of the run may end here: a wake-up suspends, ends the run, or (past the drain bound) is ended by the
 shutdown. Any loss code (the worker declared dead, a lost child process) is a failure of the scenario."""
 
 
 async def wait_worker_state(
-    app: horsies.AsyncHorsies, pid: int, state: horsies.WorkerStateCode, *, what: str
+    app: perennial.AsyncPerennial, pid: int, state: perennial.WorkerStateCode, *, what: str
 ) -> None:
     async def read() -> bool | None:
         health = await app.ops.health()
-        if not isinstance(health, horsies.Found):
+        if not isinstance(health, perennial.Found):
             return None
         for facts in health.value.workers:
-            if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid and facts.state is state:
+            if isinstance(facts, perennial.WorkerFacts) and facts.pid == pid and facts.state is state:
                 return True
         return None
 
@@ -76,35 +76,35 @@ may be older than the request. The worker reads the request from the answer of t
 beat only when it has handled that answer. So the third beat proves that its claim gate is closed."""
 
 
-async def wait_drain_read(app: horsies.AsyncHorsies, pid: int) -> None:
+async def wait_drain_read(app: perennial.AsyncPerennial, pid: int) -> None:
     """Wait until the worker `pid` has read a drain request that is already committed. `DRAIN_REQUESTED` in
     `ops.health()` proves only the commit: until its next beat the worker may still claim."""
     beats: set[datetime] = set()
 
     async def read() -> bool | None:
         health = await app.ops.health()
-        if not isinstance(health, horsies.Found):
+        if not isinstance(health, perennial.Found):
             return None
         for facts in health.value.workers:
-            if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid:
+            if isinstance(facts, perennial.WorkerFacts) and facts.pid == pid:
                 beats.add(facts.last_beat_at)
         return True if len(beats) >= BEATS_THAT_PROVE_A_READ_DRAIN else None
 
     await wait_until(read, bound=STEP_BOUND, what=f'the beats of worker {pid} that read its drain request')
 
 
-async def step_refs(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def step_refs(app: perennial.AsyncPerennial, prog: Program, run: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run ref of each step of the batch, by key: the steps of the run in the order of its code."""
-    tasks = sorted((s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK), key=lambda s: s.number)
+    tasks = sorted((s for s in await inv.steps(app, run) if s.kind is perennial.StepKind.TASK), key=lambda s: s.number)
     # guarantee: L12
     assert len(tasks) == len(STEP_ORDER), f'{len(tasks)} task steps: {tasks}'
     refs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for key, step in zip(STEP_ORDER, tasks, strict=True):
         # guarantee: D54p
-        assert isinstance(step.run, horsies.StepHasRun), f'step of {key}: {step}'
+        assert isinstance(step.run, perennial.StepHasRun), f'step of {key}: {step}'
         definition = prog.held if key in HELD_KEYS else prog.quick
         # guarantee: D55p
-        assert isinstance(step.run.run_id, horsies.TaskRunId), f'step of {key}: {step}'
+        assert isinstance(step.run.run_id, perennial.TaskRunId), f'step of {key}: {step}'
         refs[key] = definition.ref(step.run.run_id)
     return refs
 
@@ -126,10 +126,10 @@ async def test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_eff
         # Step 1: the remote drain of A. Its running step is let finish; it claims nothing new; B takes the rest.
         drained = await app.ops.drain_worker(id_a, reason='flt05: rolling restart')
         # guarantee: R10
-        assert isinstance(drained, horsies.Applied), drained
+        assert isinstance(drained, perennial.Applied), drained
         worker_b = scenario.workers.start(locator, name='wB')
         id_b = await live_worker_id(app, worker_b.pid)
-        await wait_worker_state(app, worker_a.pid, horsies.WorkerStateCode.DRAIN_REQUESTED, what='A in DRAIN_REQUESTED')
+        await wait_worker_state(app, worker_a.pid, perennial.WorkerStateCode.DRAIN_REQUESTED, what='A in DRAIN_REQUESTED')
         await wait_drain_read(app, worker_a.pid)
         # guarantee: P4
         assert not any(e.effect == 'held' for e in ledger.effects(scenario.url)), 'the step of A ended before its gate opened'
@@ -138,7 +138,7 @@ async def test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_eff
             lambda: _exit_code(worker_a), bound=WORKER_STOP_BOUND, what='worker A to stop after its drain'
         )
         assert a_exit == CLEAN_EXIT, f'worker A exit code {a_exit}: {worker_a.log_tail()}'
-        await wait_worker_state(app, worker_a.pid, horsies.WorkerStateCode.STOPPED, what='A in STOPPED')
+        await wait_worker_state(app, worker_a.pid, perennial.WorkerStateCode.STOPPED, what='A in STOPPED')
 
         # Step 2: B runs the steps after the drain and holds the long step; A2 starts; B gets SIGTERM with the step still
         # at its gate, longer than its shutdown_wait_limit: the attempt is lost at the shutdown and runs on A2.
@@ -152,8 +152,8 @@ async def test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_eff
         end = await wait_for_end(app, run, bound=RECOVERED_WORK_BOUND)
 
         # The outcome: every step ran, in order, read the same on every surface.
-        assert end == horsies.Completed(EXPECTED_DONE), f'{end}: {await describe_run(app, run)}'
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(EXPECTED_DONE), f'{end}: {await describe_run(app, run)}'
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, EXPECTED_EFFECTS)
         inv.check_body_starts(scenario.url, EXPECTED_BODY_STARTS)
 
@@ -169,13 +169,13 @@ async def test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_eff
         for key in ('k7', 'k8'):
             assert workers_of[key] == [id_a2], f'{key}: {workers_of[key]}'
         first_long, second_long = attempts[LONG_KEY]
-        assert isinstance(first_long, horsies.AttemptEnded) and isinstance(first_long.end, horsies.AttemptEndedByHorsies), first_long
-        assert first_long.end.code is horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN, first_long
-        assert isinstance(second_long, horsies.AttemptEnded) and isinstance(second_long.end, horsies.AttemptCompleted), second_long
+        assert isinstance(first_long, perennial.AttemptEnded) and isinstance(first_long.end, perennial.AttemptEndedByEngine), first_long
+        assert first_long.end.code is perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN, first_long
+        assert isinstance(second_long, perennial.AttemptEnded) and isinstance(second_long.end, perennial.AttemptCompleted), second_long
         assert attempt_interval(second_long)[0] >= first_long.end.ended_at, 'the retry began before the shutdown loss ended'
         for key in (*QUICK_KEYS, DRAIN_KEY):
-            assert len(attempts[key]) == 1 and isinstance(attempts[key][0], horsies.AttemptEnded), f'{key}: {attempts[key]}'
-            assert isinstance(attempts[key][0].end, horsies.AttemptCompleted), f'{key}: {attempts[key]}'
+            assert len(attempts[key]) == 1 and isinstance(attempts[key][0], perennial.AttemptEnded), f'{key}: {attempts[key]}'
+            assert isinstance(attempts[key][0].end, perennial.AttemptCompleted), f'{key}: {attempts[key]}'
         inv.check_tokens_grow(scenario.url, 'held')
         await check_attempts_match_ledger(
             app, scenario.url,
@@ -185,14 +185,14 @@ async def test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_eff
         # The wake-ups: none was lost; each ended by a suspend or the end of the run, or by the drain bound.
         events = await inv.history(app, run)
         assert lost_wake_up_codes(events) == [], f'a wake-up was lost: {lost_wake_up_codes(events)}'
-        ends = [e.ended_how for e in inv.events_of(events, horsies.WakeUpEndedEvent)]
+        ends = [e.ended_how for e in inv.events_of(events, perennial.WakeUpEndedEvent)]
         assert set(ends) <= NOT_LOST_WAKE_UP_ENDS, f'wake-up ends {ends}'
-        wake_ups = inv.events_of(events, horsies.WakeUpEndedEvent)
+        wake_ups = inv.events_of(events, perennial.WakeUpEndedEvent)
         on_a = [w for w in wake_ups if w.worker == id_a]
         assert on_a and all(w.began_at <= drained.applied_at for w in on_a), (
             f'A began a wake-up after its drain request at {drained.applied_at}: {on_a}'
         )
-        assert on_a[-1].ended_how in {horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.WORKER_SHUTDOWN_DRAIN_BOUND}, on_a
+        assert on_a[-1].ended_how in {perennial.WakeUpEndCode.SUSPENDED, perennial.WakeUpEndCode.WORKER_SHUTDOWN_DRAIN_BOUND}, on_a
         assert {w.worker for w in wake_ups} == {id_a, id_b, id_a2}, f'wake-ups ran on {[w.worker for w in wake_ups]}'
         await inv.check_no_stuck_run(app)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
@@ -204,7 +204,7 @@ async def _exit_code(worker: WorkerProcess) -> int | None:
 
 
 async def wait_until_worker_read_drain(
-    app: horsies.AsyncHorsies, worker: horsies.WorkerId, requested_at: datetime
+    app: perennial.AsyncPerennial, worker: perennial.WorkerId, requested_at: datetime
 ) -> None:
     """A worker learns of a remote drain from its next beat; `ops.health` shows DRAIN_REQUESTED before that. A beat after
     the request carries it, and the beat after that one shows that the worker ran with it."""
@@ -239,7 +239,7 @@ async def test_flt_05_a_stopping_worker_claims_nothing_and_ends_within_its_shutd
     async with open_app(prog.definitions, scenario.url) as app:
         worker_id = await live_worker_id(app, worker.pid)
         held = await app.send(prog.held, StepIn(batch_id=BATCH, key='stop-held'))
-        assert isinstance(held, horsies.Sent), held
+        assert isinstance(held, perennial.Sent), held
         await wait_body_starts(scenario.url, 'held', 'stop-held', 1)  # the gate stays closed: only the limit ends it
         match stop:
             case StopKind.SIGTERM:
@@ -247,22 +247,22 @@ async def test_flt_05_a_stopping_worker_claims_nothing_and_ends_within_its_shutd
                 worker.process.send_signal(signal.SIGTERM)
             case StopKind.REMOTE_DRAIN:
                 drained = await app.ops.drain_worker(worker_id, reason='flt05: drain with a body at its gate')
-                assert isinstance(drained, horsies.Applied), drained
+                assert isinstance(drained, perennial.Applied), drained
                 stopped_at = drained.applied_at
-                await wait_worker_state(app, worker.pid, horsies.WorkerStateCode.DRAIN_REQUESTED, what='draining')
+                await wait_worker_state(app, worker.pid, perennial.WorkerStateCode.DRAIN_REQUESTED, what='draining')
                 await wait_until_worker_read_drain(app, worker_id, drained.applied_at)
 
         # The only worker is stopping and still alive, so a run that is sent now has no other worker.
         quick = await app.send(prog.quick, StepIn(batch_id=BATCH, key='stop-quick'))
-        assert isinstance(quick, horsies.Sent), quick
+        assert isinstance(quick, perennial.Sent), quick
         await asyncio.sleep(NEW_WORK_WAIT.total_seconds())
         assert worker.process.poll() is None, f'the worker stopped before its limit: {worker.log_tail()}'
         state = await app.state(quick.run)
         # guarantee: L12
         assert (
-            isinstance(state, horsies.Found)
-            and isinstance(state.value.state, horsies.TaskRunOpen)
-            and state.value.state.code is horsies.TaskRunStateCode.WAITING
+            isinstance(state, perennial.Found)
+            and isinstance(state.value.state, perennial.TaskRunOpen)
+            and state.value.state.code is perennial.TaskRunStateCode.WAITING
             and await inv.attempts(app, quick.run) == ()
         ), f'new run during the stop: {state}'
 
@@ -271,8 +271,8 @@ async def test_flt_05_a_stopping_worker_claims_nothing_and_ends_within_its_shutd
         )
         assert exit_code == CLEAN_EXIT, f'worker exit code {exit_code}: {worker.log_tail()}'
         first = (await inv.attempts(app, held.run))[0]
-        assert isinstance(first, horsies.AttemptEnded) and isinstance(first.end, horsies.AttemptEndedByHorsies), first
-        assert first.end.code is horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN, first
+        assert isinstance(first, perennial.AttemptEnded) and isinstance(first.end, perennial.AttemptEndedByEngine), first
+        assert first.end.code is perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN, first
         drain_took = first.end.ended_at - stopped_at
         # The killed child may take CHILD_KILL_WAIT to exit, and the end is written within one beat.
         # guarantee: L12
@@ -280,6 +280,6 @@ async def test_flt_05_a_stopping_worker_claims_nothing_and_ends_within_its_shutd
 
         scenario.workers.start(locator, name='w2')
         ledger.open_gate(scenario.url, hold_gate('stop-held'))
-        assert await app.wait(quick.run, max_wait=RECOVERED_WORK_BOUND) == horsies.Completed(StepDone(key='stop-quick'))
-        assert await app.wait(held.run, max_wait=RECOVERED_WORK_BOUND) == horsies.Completed(StepDone(key='stop-held'))
+        assert await app.wait(quick.run, max_wait=RECOVERED_WORK_BOUND) == perennial.Completed(StepDone(key='stop-quick'))
+        assert await app.wait(held.run, max_wait=RECOVERED_WORK_BOUND) == perennial.Completed(StepDone(key='stop-held'))
         await inv.check_no_stuck_run(app)

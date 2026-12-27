@@ -4,7 +4,7 @@
 //! One `READ COMMITTED` transaction:
 //! 1. lock the worker row `FOR UPDATE` (a command of another operator waits;
 //!    the beat of the worker is a HOT update and never blocks on it);
-//! 2. answer a repeat of the same command id from `horsies_operator_commands`
+//! 2. answer a repeat of the same command id from `perennial_operator_commands`
 //!    (`AlreadyApplied`), refuse a command id of another kind or subject, and
 //!    refuse a command whose record the sweep may have deleted;
 //! 3. refuse a declared-dead worker; compare-and-swap `drain_requested_at` on
@@ -39,11 +39,11 @@ use crate::db::{
     Transaction, TypedStatement, WorkDeadline,
 };
 
-/// Operator command kind (`horsies_operator_commands.kind`) of a worker
+/// Operator command kind (`perennial_operator_commands.kind`) of a worker
 /// drain request.
 pub const OPERATOR_COMMAND_WORKER_DRAIN: i16 = 13;
 
-/// The answer of an applied command (`horsies_operator_commands.answer`).
+/// The answer of an applied command (`perennial_operator_commands.answer`).
 const OPERATOR_COMMAND_ANSWER_APPLIED: i16 = 1;
 
 /// The sweep mark record kind of operator commands.
@@ -52,7 +52,7 @@ const SWEEP_MARK_OPERATOR_COMMANDS: i16 = 2;
 static LOCK_WORKER: TypedStatement = TypedStatement::new(
     "ops_drain_lock_worker",
     "SELECT dead_at, drain_requested_at \
-     FROM horsies.horsies_workers \
+     FROM perennial.perennial_workers \
      WHERE worker_id = $1 \
      FOR UPDATE",
     &[ParameterType::Int4],
@@ -65,12 +65,12 @@ static PROBE_COMMAND: TypedStatement = TypedStatement::new(
          CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
               THEN m.deleted_below ELSE NULL END AS deleted_below, \
          coalesce( \
-             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = $3",
+     LEFT JOIN perennial.perennial_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN perennial.perennial_sweep_marks m ON m.record_kind = $3",
     &[
         ParameterType::Uuid,
         ParameterType::Int8,
@@ -80,8 +80,8 @@ static PROBE_COMMAND: TypedStatement = TypedStatement::new(
 
 static REQUEST_DRAIN: TypedStatement = TypedStatement::new(
     "ops_drain_request",
-    "UPDATE horsies.horsies_workers \
-     SET drain_requested_at = horsies.horsies_now(), drain_command_id = $2 \
+    "UPDATE perennial.perennial_workers \
+     SET drain_requested_at = perennial.perennial_now(), drain_command_id = $2 \
      WHERE worker_id = $1 AND dead_at IS NULL AND drain_requested_at IS NULL \
      RETURNING drain_requested_at",
     &[ParameterType::Int4, ParameterType::Uuid],
@@ -89,7 +89,7 @@ static REQUEST_DRAIN: TypedStatement = TypedStatement::new(
 
 static INSERT_COMMAND: TypedStatement = TypedStatement::new(
     "ops_drain_insert_command",
-    "INSERT INTO horsies.horsies_operator_commands ( \
+    "INSERT INTO perennial.perennial_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
          issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) VALUES ($1, NULL, NULL, $2, $3, NULL, $4, $5, NULL, $6)",
@@ -105,7 +105,7 @@ static INSERT_COMMAND: TypedStatement = TypedStatement::new(
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "ops_drain_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
@@ -200,7 +200,7 @@ fn validate(request: &DrainWorkerRequest) -> Result<(), DrainError> {
 /// Asks one worker to drain.
 ///
 /// Effects: on `Applied`, one update of the worker row and one row of
-/// `horsies_operator_commands`; nothing otherwise. It does not wait for the
+/// `perennial_operator_commands`; nothing otherwise. It does not wait for the
 /// worker to drain and does not signal it.
 pub(crate) async fn drain_worker(
     pool: &CorePool,

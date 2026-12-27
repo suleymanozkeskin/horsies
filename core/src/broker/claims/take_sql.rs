@@ -138,14 +138,14 @@ macro_rules! next_due {
             " p \
          CROSS JOIN LATERAL ( \
              SELECT e.due_at \
-             FROM horsies.",
+             FROM perennial.",
             $queue,
             " e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at > horsies.horsies_now() \
+               AND e.due_at > perennial.perennial_now() \
              ORDER BY e.due_at \
              LIMIT 1 \
          ) later \
@@ -164,7 +164,7 @@ macro_rules! next_due {
 /// that time passed after the transaction began.
 macro_rules! next_due_seconds {
     () => {
-        "(SELECT extract(epoch FROM n.due_at - horsies.horsies_clock_timestamp())::float8 \
+        "(SELECT extract(epoch FROM n.due_at - perennial.perennial_clock_timestamp())::float8 \
               FROM next_due n) AS next_due_seconds, "
     };
 }
@@ -176,23 +176,23 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
     "claims_claim_attempts_simple",
     concat!(
         "WITH w AS MATERIALIZED ( \
-         SELECT worker_id FROM horsies.horsies_workers \
+         SELECT worker_id FROM perennial.perennial_workers \
          WHERE worker_id = $6 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
-         SELECT 1 FROM horsies.horsies_queue_permit_pools \
+         SELECT 1 FROM perennial.perennial_queue_permit_pools \
          WHERE kind = 2 OR (kind = 1 AND queue_id = ANY($2::int2[])) \
          LIMIT 1 \
      ), \
      full_pools AS MATERIALIZED ( \
          SELECT p.kind, p.queue_id \
-         FROM horsies.horsies_queue_permit_pools p \
+         FROM perennial.perennial_queue_permit_pools p \
          WHERE $16::boolean \
            AND (p.kind = 2 OR p.queue_id = ANY($2::int2[])) \
            AND NOT EXISTS ( \
                SELECT 1 \
-               FROM horsies.horsies_queue_permit_stripes s \
+               FROM perennial.perennial_queue_permit_stripes s \
                WHERE s.pool_id = p.pool_id AND s.free > 0 \
            ) \
      ), \
@@ -209,11 +209,11 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
              r.queue_priority, \
              rp.priority \
          FROM routes r \
-         JOIN horsies.horsies_route_priorities rp \
+         JOIN perennial.perennial_route_priorities rp \
            ON rp.route_id = r.route_id \
          WHERE NOT EXISTS ( \
              SELECT 1 \
-             FROM horsies.horsies_queue_pauses qp \
+             FROM perennial.perennial_queue_pauses qp \
              WHERE qp.queue_id = r.queue_id \
          ) \
          AND NOT EXISTS ( \
@@ -232,13 +232,13 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          FROM seen_pairs p \
          CROSS JOIN LATERAL ( \
              SELECT e.due_at \
-             FROM horsies.horsies_attempt_queue e \
+             FROM perennial.perennial_attempt_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
-               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND e.due_at <= perennial.perennial_now() \
+               AND (e.deadline IS NULL OR e.deadline > perennial.perennial_now()) \
                AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
                ",
         not_held_by_worker!("17"),
@@ -260,13 +260,13 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
              FROM pairs p \
              CROSS JOIN LATERAL ( \
                  SELECT e.due_at, e.task_run_id \
-                 FROM horsies.horsies_attempt_queue e \
+                 FROM perennial.perennial_attempt_queue e \
                  WHERE e.route_id = p.route_id \
                    AND e.priority = p.priority \
                    AND e.claimed_at IS NULL \
                    AND e.parked_at IS NULL \
-                   AND e.due_at <= horsies.horsies_now() \
-                   AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+                   AND e.due_at <= perennial.perennial_now() \
+                   AND (e.deadline IS NULL OR e.deadline > perennial.perennial_now()) \
                    AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
                    ",
         not_held_by_worker!("17"),
@@ -292,13 +292,13 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          JOIN pairs p ON p.route_id = s.route_id AND p.priority = s.priority \
          CROSS JOIN LATERAL ( \
              SELECT e.task_run_id, e.due_at \
-             FROM horsies.horsies_attempt_queue e \
+             FROM perennial.perennial_attempt_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
-               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND e.due_at <= perennial.perennial_now() \
+               AND (e.deadline IS NULL OR e.deadline > perennial.perennial_now()) \
                AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
                ",
         not_held_by_worker!("17"),
@@ -319,13 +319,13 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          ) p \
          CROSS JOIN LATERAL ( \
              SELECT e.task_run_id, e.due_at \
-             FROM horsies.horsies_attempt_queue e \
+             FROM perennial.perennial_attempt_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
-               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND e.due_at <= perennial.perennial_now() \
+               AND (e.deadline IS NULL OR e.deadline > perennial.perennial_now()) \
                AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
                ",
         not_held_by_worker!("17"),
@@ -343,7 +343,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          SELECT * FROM rest \
      ), \
      ",
-        next_due!("seen_pairs", "horsies_attempt_queue", "picked", "5"),
+        next_due!("seen_pairs", "perennial_attempt_queue", "picked", "5"),
         "numbered AS ( \
          SELECT \
              task_run_id, \
@@ -367,12 +367,12 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          FROM numbered n \
      ), \
      updated AS ( \
-         UPDATE horsies.horsies_attempt_queue q \
+         UPDATE perennial.perennial_attempt_queue q \
          SET state = 2, \
              worker_id = $6, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + ($7::bigint * interval '1 microsecond'), \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + ($7::bigint * interval '1 microsecond'), \
              claims = least(q.claims + 1, 32767)::smallint, \
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
@@ -403,14 +403,14 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
              q.cluster_stripe \
      ), \
      consumed AS ( \
-         UPDATE horsies.horsies_queue_permit_stripes s \
+         UPDATE perennial.perennial_queue_permit_stripes s \
          SET free = s.free - d.used \
          FROM ( \
              SELECT x.pool_id, x.stripe, count(*)::int4 AS used \
              FROM ( \
                  SELECT qp.pool_id, uq.queue_stripe AS stripe \
                  FROM updated uq \
-                 JOIN horsies.horsies_claim_routes rq ON rq.route_id = uq.route_id \
+                 JOIN perennial.perennial_claim_routes rq ON rq.route_id = uq.route_id \
                  JOIN unnest($13::int2[], $14::int2[]) AS qp(queue_id, pool_id) \
                    ON qp.queue_id = rq.queue_id \
                  WHERE uq.queue_stripe IS NOT NULL \
@@ -473,8 +473,8 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          u.queue_stripe, \
          u.cluster_stripe \
      FROM updated u \
-     JOIN horsies.horsies_claim_routes r ON r.route_id = u.route_id \
-     JOIN horsies.horsies_task_names tn ON tn.task_name_id = u.task_name_id \
+     JOIN perennial.perennial_claim_routes r ON r.route_id = u.route_id \
+     JOIN perennial.perennial_task_names tn ON tn.task_name_id = u.task_name_id \
      ) c ON true \
      ORDER BY c.g_rn",
     ),
@@ -507,12 +507,12 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
     "claims_claim_attempts_capped",
     concat!(
         "WITH w AS MATERIALIZED ( \
-         SELECT worker_id FROM horsies.horsies_workers \
+         SELECT worker_id FROM perennial.perennial_workers \
          WHERE worker_id = $7 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
-         SELECT 1 FROM horsies.horsies_queue_permit_pools \
+         SELECT 1 FROM perennial.perennial_queue_permit_pools \
          WHERE kind = 2 OR (kind = 1 AND queue_id = ANY($2::int2[])) \
          LIMIT 1 \
      ), \
@@ -531,11 +531,11 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
              r.queue_limit, \
              rp.priority \
          FROM routes r \
-         JOIN horsies.horsies_route_priorities rp \
+         JOIN perennial.perennial_route_priorities rp \
            ON rp.route_id = r.route_id \
          WHERE NOT EXISTS ( \
              SELECT 1 \
-             FROM horsies.horsies_queue_pauses qp \
+             FROM perennial.perennial_queue_pauses qp \
              WHERE qp.queue_id = r.queue_id \
          ) \
          ORDER BY r.queue_priority, rp.priority, r.route_id \
@@ -552,13 +552,13 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
              FROM pairs p \
              CROSS JOIN LATERAL ( \
                  SELECT e.due_at, e.task_run_id \
-                 FROM horsies.horsies_attempt_queue e \
+                 FROM perennial.perennial_attempt_queue e \
                  WHERE e.route_id = p.route_id \
                    AND e.priority = p.priority \
                    AND e.claimed_at IS NULL \
                    AND e.parked_at IS NULL \
-                   AND e.due_at <= horsies.horsies_now() \
-                   AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+                   AND e.due_at <= perennial.perennial_now() \
+                   AND (e.deadline IS NULL OR e.deadline > perennial.perennial_now()) \
                    AND NOT coalesce(e.task_name_id = ANY($5::int4[]), false) \
                    ",
         not_held_by_worker!("18"),
@@ -582,13 +582,13 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          JOIN pairs p ON p.route_id = s.route_id AND p.priority = s.priority \
          CROSS JOIN LATERAL ( \
              SELECT e.task_run_id, e.due_at \
-             FROM horsies.horsies_attempt_queue e \
+             FROM perennial.perennial_attempt_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
-               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND e.due_at <= perennial.perennial_now() \
+               AND (e.deadline IS NULL OR e.deadline > perennial.perennial_now()) \
                AND NOT coalesce(e.task_name_id = ANY($5::int4[]), false) \
                ",
         not_held_by_worker!("18"),
@@ -621,13 +621,13 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
                  ) p \
                  CROSS JOIN LATERAL ( \
                      SELECT e.task_run_id, e.due_at \
-                     FROM horsies.horsies_attempt_queue e \
+                     FROM perennial.perennial_attempt_queue e \
                      WHERE e.route_id = p.route_id \
                        AND e.priority = p.priority \
                        AND e.claimed_at IS NULL \
                        AND e.parked_at IS NULL \
-                       AND e.due_at <= horsies.horsies_now() \
-                       AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+                       AND e.due_at <= perennial.perennial_now() \
+                       AND (e.deadline IS NULL OR e.deadline > perennial.perennial_now()) \
                        AND NOT coalesce(e.task_name_id = ANY($5::int4[]), false) \
                        ",
         not_held_by_worker!("18"),
@@ -656,7 +656,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          FROM (SELECT * FROM taken UNION ALL SELECT * FROM rest) picked \
      ), \
      ",
-        next_due!("pairs", "horsies_attempt_queue", "bounded", "6"),
+        next_due!("pairs", "perennial_attempt_queue", "bounded", "6"),
         "assigned AS ( \
          SELECT \
              b.task_run_id, \
@@ -667,12 +667,12 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          FROM bounded b \
      ), \
      updated AS ( \
-         UPDATE horsies.horsies_attempt_queue q \
+         UPDATE perennial.perennial_attempt_queue q \
          SET state = 2, \
              worker_id = $7, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + ($8::bigint * interval '1 microsecond'), \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + ($8::bigint * interval '1 microsecond'), \
              claims = least(q.claims + 1, 32767)::smallint, \
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
@@ -703,14 +703,14 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
              q.cluster_stripe \
      ), \
      consumed AS ( \
-         UPDATE horsies.horsies_queue_permit_stripes s \
+         UPDATE perennial.perennial_queue_permit_stripes s \
          SET free = s.free - d.used \
          FROM ( \
              SELECT x.pool_id, x.stripe, count(*)::int4 AS used \
              FROM ( \
                  SELECT qp.pool_id, uq.queue_stripe AS stripe \
                  FROM updated uq \
-                 JOIN horsies.horsies_claim_routes rq ON rq.route_id = uq.route_id \
+                 JOIN perennial.perennial_claim_routes rq ON rq.route_id = uq.route_id \
                  JOIN unnest($14::int2[], $15::int2[]) AS qp(queue_id, pool_id) \
                    ON qp.queue_id = rq.queue_id \
                  WHERE uq.queue_stripe IS NOT NULL \
@@ -766,8 +766,8 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          u.queue_stripe, \
          u.cluster_stripe \
      FROM updated u \
-     JOIN horsies.horsies_claim_routes r ON r.route_id = u.route_id \
-     JOIN horsies.horsies_task_names tn ON tn.task_name_id = u.task_name_id \
+     JOIN perennial.perennial_claim_routes r ON r.route_id = u.route_id \
+     JOIN perennial.perennial_task_names tn ON tn.task_name_id = u.task_name_id \
      ) c ON true \
      ORDER BY c.g_rn",
     ),
@@ -795,28 +795,28 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
 
 /// Fast-path wake-up claim when no individual queue cap is tighter than `effective_limit`.
 ///
-/// The per-route read stays on `horsies_wake_up_queue_claim` under a generic plan.
+/// The per-route read stays on `perennial_wake_up_queue_claim` under a generic plan.
 pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
     "claims_claim_wake_ups_simple",
     concat!(
         "WITH w AS MATERIALIZED ( \
-         SELECT worker_id FROM horsies.horsies_workers \
+         SELECT worker_id FROM perennial.perennial_workers \
          WHERE worker_id = $5 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
-         SELECT 1 FROM horsies.horsies_queue_permit_pools \
+         SELECT 1 FROM perennial.perennial_queue_permit_pools \
          WHERE kind = 2 OR (kind = 1 AND queue_id = ANY($2::int2[])) \
          LIMIT 1 \
      ), \
      full_pools AS MATERIALIZED ( \
          SELECT p.kind, p.queue_id \
-         FROM horsies.horsies_queue_permit_pools p \
+         FROM perennial.perennial_queue_permit_pools p \
          WHERE $14::boolean \
            AND (p.kind = 2 OR p.queue_id = ANY($2::int2[])) \
            AND NOT EXISTS ( \
                SELECT 1 \
-               FROM horsies.horsies_queue_permit_stripes s \
+               FROM perennial.perennial_queue_permit_stripes s \
                WHERE s.pool_id = p.pool_id AND s.free > 0 \
            ) \
      ), \
@@ -833,11 +833,11 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
              r.queue_priority, \
              rp.priority \
          FROM routes r \
-         JOIN horsies.horsies_route_priorities rp \
+         JOIN perennial.perennial_route_priorities rp \
            ON rp.route_id = r.route_id \
          WHERE NOT EXISTS ( \
              SELECT 1 \
-             FROM horsies.horsies_queue_pauses qp \
+             FROM perennial.perennial_queue_pauses qp \
              WHERE qp.queue_id = r.queue_id \
          ) \
          AND NOT EXISTS ( \
@@ -856,12 +856,12 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          FROM seen_pairs p \
          CROSS JOIN LATERAL ( \
              SELECT e.due_at \
-             FROM horsies.horsies_wake_up_queue e \
+             FROM perennial.perennial_wake_up_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
+               AND e.due_at <= perennial.perennial_now() \
                AND e.workflow_run_id <> ALL($15::uuid[]) \
              ORDER BY e.due_at DESC \
              LIMIT 1 \
@@ -880,12 +880,12 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
              FROM pairs p \
              CROSS JOIN LATERAL ( \
                  SELECT e.due_at, e.workflow_run_id \
-                 FROM horsies.horsies_wake_up_queue e \
+                 FROM perennial.perennial_wake_up_queue e \
                  WHERE e.route_id = p.route_id \
                    AND e.priority = p.priority \
                    AND e.claimed_at IS NULL \
                    AND e.parked_at IS NULL \
-                   AND e.due_at <= horsies.horsies_now() \
+                   AND e.due_at <= perennial.perennial_now() \
                    AND e.workflow_run_id <> ALL($15::uuid[]) \
                  ORDER BY e.due_at, e.workflow_run_id \
                  LIMIT $4 \
@@ -908,12 +908,12 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          JOIN pairs p ON p.route_id = s.route_id AND p.priority = s.priority \
          CROSS JOIN LATERAL ( \
              SELECT e.workflow_run_id, e.due_at \
-             FROM horsies.horsies_wake_up_queue e \
+             FROM perennial.perennial_wake_up_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
+               AND e.due_at <= perennial.perennial_now() \
                AND e.workflow_run_id <> ALL($15::uuid[]) \
              ORDER BY e.due_at, e.workflow_run_id \
              LIMIT s.share \
@@ -931,12 +931,12 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          ) p \
          CROSS JOIN LATERAL ( \
              SELECT e.workflow_run_id, e.due_at \
-             FROM horsies.horsies_wake_up_queue e \
+             FROM perennial.perennial_wake_up_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
+               AND e.due_at <= perennial.perennial_now() \
                AND e.workflow_run_id <> ALL($15::uuid[]) \
                AND e.workflow_run_id <> ALL(ARRAY(SELECT t.workflow_run_id FROM taken t)) \
              ORDER BY e.due_at, e.workflow_run_id \
@@ -951,7 +951,7 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          SELECT * FROM rest \
      ), \
      ",
-        next_due!("seen_pairs", "horsies_wake_up_queue", "picked", "4"),
+        next_due!("seen_pairs", "perennial_wake_up_queue", "picked", "4"),
         "numbered AS ( \
          SELECT \
              workflow_run_id, \
@@ -975,11 +975,11 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          FROM numbered n \
      ), \
      updated AS ( \
-         UPDATE horsies.horsies_wake_up_queue q \
+         UPDATE perennial.perennial_wake_up_queue q \
          SET state = 2, \
              worker_id = $5, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), \
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
@@ -1001,14 +1001,14 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
              q.cluster_stripe \
      ), \
      consumed AS ( \
-         UPDATE horsies.horsies_queue_permit_stripes s \
+         UPDATE perennial.perennial_queue_permit_stripes s \
          SET free = s.free - d.used \
          FROM ( \
              SELECT x.pool_id, x.stripe, count(*)::int4 AS used \
              FROM ( \
                  SELECT qp.pool_id, uq.queue_stripe AS stripe \
                  FROM updated uq \
-                 JOIN horsies.horsies_claim_routes rq ON rq.route_id = uq.route_id \
+                 JOIN perennial.perennial_claim_routes rq ON rq.route_id = uq.route_id \
                  JOIN unnest($11::int2[], $12::int2[]) AS qp(queue_id, pool_id) \
                    ON qp.queue_id = rq.queue_id \
                  WHERE uq.queue_stripe IS NOT NULL \
@@ -1065,9 +1065,9 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          u.queue_stripe, \
          u.cluster_stripe \
      FROM updated u \
-     JOIN horsies.horsies_claim_routes r ON r.route_id = u.route_id \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     JOIN perennial.perennial_claim_routes r ON r.route_id = u.route_id \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
      ) c ON true \
      ORDER BY c.g_rn",
     ),
@@ -1098,12 +1098,12 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
     "claims_claim_wake_ups_capped",
     concat!(
         "WITH w AS MATERIALIZED ( \
-         SELECT worker_id FROM horsies.horsies_workers \
+         SELECT worker_id FROM perennial.perennial_workers \
          WHERE worker_id = $6 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
      ), \
      permit_pools AS MATERIALIZED ( \
-         SELECT 1 FROM horsies.horsies_queue_permit_pools \
+         SELECT 1 FROM perennial.perennial_queue_permit_pools \
          WHERE kind = 2 OR (kind = 1 AND queue_id = ANY($2::int2[])) \
          LIMIT 1 \
      ), \
@@ -1122,11 +1122,11 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
              r.queue_limit, \
              rp.priority \
          FROM routes r \
-         JOIN horsies.horsies_route_priorities rp \
+         JOIN perennial.perennial_route_priorities rp \
            ON rp.route_id = r.route_id \
          WHERE NOT EXISTS ( \
              SELECT 1 \
-             FROM horsies.horsies_queue_pauses qp \
+             FROM perennial.perennial_queue_pauses qp \
              WHERE qp.queue_id = r.queue_id \
          ) \
          ORDER BY r.queue_priority, rp.priority, r.route_id \
@@ -1143,12 +1143,12 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
              FROM pairs p \
              CROSS JOIN LATERAL ( \
                  SELECT e.due_at, e.workflow_run_id \
-                 FROM horsies.horsies_wake_up_queue e \
+                 FROM perennial.perennial_wake_up_queue e \
                  WHERE e.route_id = p.route_id \
                    AND e.priority = p.priority \
                    AND e.claimed_at IS NULL \
                    AND e.parked_at IS NULL \
-                   AND e.due_at <= horsies.horsies_now() \
+                   AND e.due_at <= perennial.perennial_now() \
                    AND e.workflow_run_id <> ALL($16::uuid[]) \
                  ORDER BY e.due_at, e.workflow_run_id \
                  LIMIT least($5, p.queue_limit) \
@@ -1169,12 +1169,12 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
          JOIN pairs p ON p.route_id = s.route_id AND p.priority = s.priority \
          CROSS JOIN LATERAL ( \
              SELECT e.workflow_run_id, e.due_at \
-             FROM horsies.horsies_wake_up_queue e \
+             FROM perennial.perennial_wake_up_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
+               AND e.due_at <= perennial.perennial_now() \
                AND e.workflow_run_id <> ALL($16::uuid[]) \
              ORDER BY e.due_at, e.workflow_run_id \
              LIMIT s.share \
@@ -1204,12 +1204,12 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
                  ) p \
                  CROSS JOIN LATERAL ( \
                      SELECT e.workflow_run_id, e.due_at \
-                     FROM horsies.horsies_wake_up_queue e \
+                     FROM perennial.perennial_wake_up_queue e \
                      WHERE e.route_id = p.route_id \
                        AND e.priority = p.priority \
                        AND e.claimed_at IS NULL \
                        AND e.parked_at IS NULL \
-                       AND e.due_at <= horsies.horsies_now() \
+                       AND e.due_at <= perennial.perennial_now() \
                        AND e.workflow_run_id <> ALL($16::uuid[]) \
                        AND e.workflow_run_id <> ALL(ARRAY(SELECT t.workflow_run_id FROM taken t)) \
                      ORDER BY e.due_at, e.workflow_run_id \
@@ -1235,7 +1235,7 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
          FROM (SELECT * FROM taken UNION ALL SELECT * FROM rest) picked \
      ), \
      ",
-        next_due!("pairs", "horsies_wake_up_queue", "bounded", "5"),
+        next_due!("pairs", "perennial_wake_up_queue", "bounded", "5"),
         "assigned AS ( \
          SELECT \
              b.workflow_run_id, \
@@ -1246,11 +1246,11 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
          FROM bounded b \
      ), \
      updated AS ( \
-         UPDATE horsies.horsies_wake_up_queue q \
+         UPDATE perennial.perennial_wake_up_queue q \
          SET state = 2, \
              worker_id = $6, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), \
              queue_stripe = a.queue_stripe, \
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
@@ -1272,14 +1272,14 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
              q.cluster_stripe \
      ), \
      consumed AS ( \
-         UPDATE horsies.horsies_queue_permit_stripes s \
+         UPDATE perennial.perennial_queue_permit_stripes s \
          SET free = s.free - d.used \
          FROM ( \
              SELECT x.pool_id, x.stripe, count(*)::int4 AS used \
              FROM ( \
                  SELECT qp.pool_id, uq.queue_stripe AS stripe \
                  FROM updated uq \
-                 JOIN horsies.horsies_claim_routes rq ON rq.route_id = uq.route_id \
+                 JOIN perennial.perennial_claim_routes rq ON rq.route_id = uq.route_id \
                  JOIN unnest($12::int2[], $13::int2[]) AS qp(queue_id, pool_id) \
                    ON qp.queue_id = rq.queue_id \
                  WHERE uq.queue_stripe IS NOT NULL \
@@ -1329,9 +1329,9 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
          u.queue_stripe, \
          u.cluster_stripe \
      FROM updated u \
-     JOIN horsies.horsies_claim_routes r ON r.route_id = u.route_id \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     JOIN perennial.perennial_claim_routes r ON r.route_id = u.route_id \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
      ) c ON true \
      ORDER BY c.g_rn",
     ),
@@ -1365,12 +1365,12 @@ mod linear_batch_tests {
         assert_linear_in_the_batch(
             "",
             &[
-                "horsies_attempt_queue",
-                "horsies_wake_up_queue",
-                "horsies_claim_routes",
-                "horsies_route_priorities",
-                "horsies_queue_pauses",
-                "horsies_queue_permit_stripes",
+                "perennial_attempt_queue",
+                "perennial_wake_up_queue",
+                "perennial_claim_routes",
+                "perennial_route_priorities",
+                "perennial_queue_pauses",
+                "perennial_queue_permit_stripes",
             ],
             &[
                 BatchStatement {

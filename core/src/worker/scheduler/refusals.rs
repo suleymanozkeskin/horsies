@@ -33,13 +33,13 @@ pub(crate) struct RefusedFire {
 
 static READ_SCHEDULE_NAME: TypedStatement = TypedStatement::new(
     "scheduler_read_refused_schedule_name",
-    "SELECT n.name, d.owner FROM horsies.horsies_schedule_names n \
-     LEFT JOIN horsies.horsies_schedule_definitions d USING (schedule_name_id) \
+    "SELECT n.name, d.owner FROM perennial.perennial_schedule_names n \
+     LEFT JOIN perennial.perennial_schedule_definitions d USING (schedule_name_id) \
      WHERE n.schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
-/// The owner of a schedule definition (`horsies_schedule_definitions.owner`).
+/// The owner of a schedule definition (`perennial_schedule_definitions.owner`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScheduleOwner {
     Code,

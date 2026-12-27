@@ -765,7 +765,7 @@ impl TestConnection {
         }
         let statement = match self.depth {
             0 => "BEGIN".to_owned(),
-            depth => format!("SAVEPOINT horsies_test_savepoint_{depth}"),
+            depth => format!("SAVEPOINT perennial_test_savepoint_{depth}"),
         };
         self.client.batch_execute(&statement).await?;
         self.depth += 1;
@@ -780,10 +780,10 @@ impl TestConnection {
             (TransactionClose::Commit, 1) => "COMMIT".to_owned(),
             (TransactionClose::Rollback, 1) => "ROLLBACK".to_owned(),
             (TransactionClose::Commit, _) => {
-                format!("RELEASE SAVEPOINT horsies_test_savepoint_{savepoint}")
+                format!("RELEASE SAVEPOINT perennial_test_savepoint_{savepoint}")
             }
             (TransactionClose::Rollback, _) => {
-                format!("ROLLBACK TO SAVEPOINT horsies_test_savepoint_{savepoint}")
+                format!("ROLLBACK TO SAVEPOINT perennial_test_savepoint_{savepoint}")
             }
         }
     }

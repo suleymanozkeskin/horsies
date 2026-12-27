@@ -1,4 +1,4 @@
-// Brings core/webui-dist, the build that horsies-core embeds, to the content
+// Brings core/webui-dist, the build that perennial-core embeds, to the content
 // of webui/dist, the build that Vite has just made. A file whose bytes are
 // equal is not written, so it keeps its time: cargo builds the core again for
 // every embedded file with a new time.

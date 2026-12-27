@@ -97,7 +97,7 @@ pub(crate) enum ApiCode {
     OutcomeUnknowable,
     /// The task run is a step of a workflow run: command the workflow run.
     TaskRunIsStepOfWorkflowRun,
-    /// The database holds no horsies schema, or an empty one.
+    /// The database holds no Perennial schema, or an empty one.
     DatabaseSchemaObjectMissing,
     /// A required partition of a live run's window is missing and partition
     /// maintenance does not cover that window.

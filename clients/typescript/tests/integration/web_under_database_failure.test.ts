@@ -14,8 +14,8 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+} from "../../perennial/src/index.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -188,7 +188,7 @@ describe("web UI under database failure", () => {
           path: "/api/queues/default/pause",
           headers: new Map([
             ["content-type", "application/json"],
-            ["x-horsies-intent", "action"],
+            ["x-perennial-intent", "action"],
           ]),
           body: new TextEncoder().encode(JSON.stringify({ reason: "outage test" })),
         });

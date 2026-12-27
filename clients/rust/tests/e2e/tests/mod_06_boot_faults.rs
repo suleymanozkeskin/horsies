@@ -4,24 +4,24 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use horsies::{AttemptEnd, Client, WaitAnswer, WakeUpEndCode, WorkerExitCode};
-use horsies_e2e::harness::{
+use perennial::{AttemptEnd, Client, WaitAnswer, WakeUpEndCode, WorkerExitCode};
+use perennial_e2e::harness::{
     Scenario, WORKER_BOOT_BOUND, WorkerExit, WorkerRef, live_worker_id, producer, try_wait_until,
 };
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
-use horsies_e2e::invariants;
-use horsies_e2e::liveness::BEAT_INTERVAL;
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::{
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
+use perennial_e2e::invariants;
+use perennial_e2e::liveness::BEAT_INTERVAL;
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::{
     DEATH_BOUND, attempts_of_run, check_fresh_completed, drain_worker, fresh_producer,
     process_alive, send_task, stop_worker, task_waiting, wait_completed, wake_up_ends,
 };
-use horsies_e2e::programs::boot_faults::{
+use perennial_e2e::programs::boot_faults::{
     self as program, BUDGET_VARIABLE, BootFault, Done, FAULT_VARIABLE, HANG_SECONDS, Job,
     hook_pid_path,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CHILD_BOOT_ATTEMPTS: u32 = 3;
@@ -221,7 +221,7 @@ async fn scenario(mode: Mode) {
     let url = scenario.url.clone();
     let selection = Selection::standard(Program::BootFaults, mode);
     let budget = std::env::temp_dir().join(format!(
-        "horsies-mod06-budget-{}-{}",
+        "perennial-mod06-budget-{}-{}",
         std::process::id(),
         mode.name()
     ));
@@ -415,7 +415,7 @@ async fn scenario_hook_exit(mode: Mode) {
         .expect("the scenario starts");
     let selection = Selection::standard(Program::BootFaults, mode);
     let budget = std::env::temp_dir().join(format!(
-        "horsies-mod06-hook-budget-{}-{}",
+        "perennial-mod06-hook-budget-{}-{}",
         std::process::id(),
         mode.name()
     ));
@@ -449,7 +449,7 @@ async fn scenario_loop_cause(mode: Mode) {
         .expect("the scenario starts");
     let selection = Selection::standard(Program::BootFaults, mode);
     let budget = std::env::temp_dir().join(format!(
-        "horsies-mod06-loop-budget-{}-{}",
+        "perennial-mod06-loop-budget-{}-{}",
         std::process::id(),
         mode.name()
     ));
@@ -497,7 +497,7 @@ scenario_per_mode!(
 // the core's log lines (the other scenarios of this file read its `Child boot attempt` lines), but the Rust client has
 // no child event loop failure hook: the loop fault ends the child through the start hook, and the worker log of that
 // fault holds no `Child boot attempt` line.
-horsies_e2e::scenario_per_mode_ignored!(
+perennial_e2e::scenario_per_mode_ignored!(
     scenario_loop_cause,
     ignore = "the Rust client has no child event loop failure hook: the loop fault ends the child through the start hook and the worker log holds no `Child boot attempt` line that names the loop cause",
     [

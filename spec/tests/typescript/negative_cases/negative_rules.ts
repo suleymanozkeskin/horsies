@@ -11,7 +11,7 @@ import {
   Duration,
   err,
   h,
-  Horsies,
+  Perennial,
   ignore,
   implement,
   Once,
@@ -41,7 +41,7 @@ import {
   type WorkflowResult,
   type WorkflowRunState,
   type RunRefOf,
-} from "horsies";
+} from "perennial-engine";
 
 import {
   Approval,
@@ -67,20 +67,20 @@ const ORDER: OrderInput = { orderId: "o-1", tenantId: "t-1", amountCents: 1 };
 type OrderRef = RunRefOf<typeof order>;
 type BatchRef = RunRefOf<typeof batch>;
 
-export async function ignoreNeedsAnAwaitedOutcome(app: Horsies): Promise<void> {
+export async function ignoreNeedsAnAwaitedOutcome(app: Perennial): Promise<void> {
   // @ts-expect-error NEG v10-1: `ignore` takes an outcome, so a promise that was not awaited is refused.
   ignore(app.send(notify, ORDER));
 }
 
 export async function repeatTakesNoUnknowableWrite(
-  app: Horsies,
+  app: Perennial,
   held: MaybeKeyedSent<RunRefOf<typeof notify>, OutcomeUnknowable, never>,
 ): Promise<void> {
   // @ts-expect-error NEG v10-2: only a lost reply is repeatable; the record of a held write that could tell is gone.
   void (await app.repeat(held));
 }
 
-export async function aBodyRepeatsNoRerun(app: Horsies, run: RunRefOf<typeof notify>, attempt: Attempt): Promise<void> {
+export async function aBodyRepeatsNoRerun(app: Perennial, run: RunRefOf<typeof notify>, attempt: Attempt): Promise<void> {
   const rerun = await app.rerun(run, { reason: "again" });
   if (rerun.kind === "MAYBE_RERUN") {
     // @ts-expect-error NEG v10-2b: a rerun is no call of `attempt.app`, so its `repeat` does not take a lost one.
@@ -110,17 +110,17 @@ export const asyncTaskWithStopRule = defineTask({
   onStopRequest: LEAVE_TO_BODY,
 });
 
-export async function replySignalToAGraphRun(app: Horsies, graphRun: BatchRef): Promise<void> {
+export async function replySignalToAGraphRun(app: Perennial, graphRun: BatchRef): Promise<void> {
   // @ts-expect-error NEG v10-5: a signal with a reply type goes to a durable function run, never to a graph run.
   void (await app.signal(graphRun, Approval, { approved: true }));
 }
 
-export async function moveGraphRunToAVersion(app: Horsies, graphRun: BatchRef): Promise<void> {
+export async function moveGraphRunToAVersion(app: Perennial, graphRun: BatchRef): Promise<void> {
   // @ts-expect-error NEG v10-6: a graph run cannot move to another version.
   void (await app.moveToVersion(graphRun, { version: 2, reason: "r" }));
 }
 
-export async function durableStepsAreAlwaysBuilt(app: Horsies, run: OrderRef): Promise<string> {
+export async function durableStepsAreAlwaysBuilt(app: Perennial, run: OrderRef): Promise<string> {
   const steps = await app.steps(run, { pageSize: 10 });
   if (steps.kind !== "NOT_READ") return steps.kind;
   switch (steps.reason.kind) {
@@ -139,7 +139,7 @@ export async function publishGivesNoOutcome(ctx: WorkflowContext, attempt: Attem
   return String(attempt.number);
 }
 
-export async function writtenStartIsNotHeld(app: Horsies, connection: CallerConnection): Promise<string> {
+export async function writtenStartIsNotHeld(app: Perennial, connection: CallerConnection): Promise<string> {
   const outcome = await app.inTransaction(connection, async (tx): Promise<string> => {
     const started = await tx.now.start(order, ORDER);
     switch (started.kind) {
@@ -160,13 +160,13 @@ export async function writtenStartIsNotHeld(app: Horsies, connection: CallerConn
   return outcome.kind;
 }
 
-export async function unkeyedSendTakesNoKey(app: Horsies): Promise<void> {
+export async function unkeyedSendTakesNoKey(app: Perennial): Promise<void> {
   // @ts-expect-error NEG v10-11: `send` takes no key in its options; a keyed call is `sendKeyed`.
   void (await app.send(notify, ORDER, { key: Once("k", { keep: Duration.days(1) }) }));
 }
 
 export function createdValueNeedsNarrowing(): string {
-  const created = Horsies.create(DEFINITIONS, { database: { url: "x" } });
+  const created = Perennial.create(DEFINITIONS, { database: { url: "x" } });
   // @ts-expect-error NEG v10-12: an `Ok` or an `Err` is read by `.value` only after `created.kind` narrows it.
   void created.value;
   // @ts-expect-error NEG v10-13: the `error` of an `Err` is read only after `created.kind` narrows it.
@@ -178,7 +178,7 @@ export async function taskBodyHasNoWait(attempt: Attempt, taskRun: RunRefOf<type
   void (await attempt.app.wait(taskRun, { maxWait: Duration.seconds(1) }));
 }
 
-export async function keyedSendNeedsAKey(app: Horsies): Promise<void> {
+export async function keyedSendNeedsAKey(app: Perennial): Promise<void> {
   // @ts-expect-error NEG v10-15: `sendKeyed` requires `key` in its options.
   void (await app.sendKeyed(notify, ORDER, {}));
 }
@@ -214,7 +214,7 @@ export function openTaskRunHasNoEnd(state: TaskRunFacts): RunEndKind {
 // @ts-expect-error NEG v10-19: an ended state holds its end only; a quarantine belongs to a quarantined state.
 export const endedWithQuarantine: WorkflowRunState = { kind: "ENDED", end: "FAILED", quarantine: QUARANTINE };
 
-export async function heldSendHasNoKeyConflict(app: Horsies, connection: CallerConnection): Promise<void> {
+export async function heldSendHasNoKeyConflict(app: Perennial, connection: CallerConnection): Promise<void> {
   const done = await app.inTransaction(connection, { database: "orders" }, async (tx) => tx.afterCommit.send(notify, ORDER));
   if (done.kind !== "COMMITTED" || done.value.kind !== "SEND_HELD") return;
   const answer = await app.heldAnswer(done.value.call);
@@ -227,14 +227,14 @@ export async function heldSendHasNoKeyConflict(app: Horsies, connection: CallerC
   }
 }
 
-export async function parsedCallNeedsNarrowing(app: Horsies, text: string): Promise<void> {
+export async function parsedCallNeedsNarrowing(app: Perennial, text: string): Promise<void> {
   const parsed = HeldCall.parse(text);
   if (parsed.kind !== "OK") return;
   // @ts-expect-error NEG v10-21: `heldAnswer` takes one held verb; switch on the `kind` of the parsed call first.
   ignore(await app.heldAnswer(parsed.value));
 }
 
-export async function dedupKeyedSignalHasNoUnkeyedMaybe(app: Horsies, run: OrderRef): Promise<boolean> {
+export async function dedupKeyedSignalHasNoUnkeyedMaybe(app: Perennial, run: OrderRef): Promise<boolean> {
   const sent = await app.signal(run, Ping, { at: 1 }, { dedupKey: "ping-1" });
   // @ts-expect-error NEG v10-22: a lost signal with a dedup key is `MAYBE_KEYED_SIGNALED`.
   return sent.kind === "MAYBE_SIGNALED";
@@ -330,13 +330,13 @@ export const retryNamesRunLimitFull = Retry.fixed({
   on: ["RUN_LIMIT_FULL", "UNHANDLED_EXCEPTION"],
 });
 
-export async function signalWaitReadOnADurableRun(app: Horsies, run: DurableRunRef<unknown, unknown, never>): Promise<void> {
+export async function signalWaitReadOnADurableRun(app: Perennial, run: DurableRunRef<unknown, unknown, never>): Promise<void> {
   // @ts-expect-error NEG v10-33: only a graph has signal wait nodes; a step read of a durable-function run takes no signal.
   void (await app.step(run, 1, Ping));
 }
 
 /** Positive control of v10-33: a signal wait node is read with the signal that it waits for. */
-export async function signalWaitRead(app: Horsies, run: GraphRunRef<unknown, unknown>): Promise<number | undefined> {
+export async function signalWaitRead(app: Perennial, run: GraphRunRef<unknown, unknown>): Promise<number | undefined> {
   const read = await app.step(run, "ping", Ping);
   return read.kind === "FOUND" && read.value.outcome?.kind === "COMPLETED" ? read.value.outcome.value.at : undefined;
 }
@@ -356,7 +356,7 @@ export function endOfASignalWait(g: GraphBuilder): GraphEnd<{ readonly at: numbe
   return g.end({ output: ping, completesWhen: AllOf([ping]) });
 }
 
-export async function signalsOfTheWrongMatchKeyForm(app: Horsies, ctx: WorkflowContext, run: DurableRunRef<unknown, unknown, never>): Promise<void> {
+export async function signalsOfTheWrongMatchKeyForm(app: Perennial, ctx: WorkflowContext, run: DurableRunRef<unknown, unknown, never>): Promise<void> {
   // @ts-expect-error NEG v10-36: a send of a signal that requires a match key gives one; with no key no wait takes the signal.
   ignore(await app.signal(run, KeyedPing, { at: 1 }));
   // @ts-expect-error NEG v10-37: a dedup key is no match key: the send of a signal that requires a match key gives both.
@@ -381,7 +381,7 @@ export function graphWaitOfTheWrongMatchKeyForm(g: GraphBuilder): void {
 /** Positive control of v10-36 to v10-43: each form with the declared match key, and the lost reply still follows the
  * dedup key. */
 export async function signalsOfTheDeclaredMatchKeyForm(
-  app: Horsies,
+  app: Perennial,
   ctx: WorkflowContext,
   g: GraphBuilder,
   run: DurableRunRef<unknown, unknown, never>,
@@ -401,15 +401,15 @@ export async function signalsOfTheDeclaredMatchKeyForm(
   g.signalWait("keyed", KeyedPing, { until: Duration.hours(1), matchKey: "o-1" });
 }
 
-export async function transactionHasNoVerbOfItsOwn(app: Horsies, connection: CallerConnection): Promise<void> {
+export async function transactionHasNoVerbOfItsOwn(app: Perennial, connection: CallerConnection): Promise<void> {
   const done = await app.inTransaction(connection, async (tx) => {
     // @ts-expect-error NEG v10-44: the transaction has no verb; `tx.now` writes a send and `tx.afterCommit` holds a keyed send.
     void tx.send;
     // @ts-expect-error NEG v10-45: a keyed start is held, so it is not in `tx.now`.
     void tx.now.startKeyed;
-    // @ts-expect-error NEG v10-48: an unkeyed start is written on the horsies database, so it is not in `tx.afterCommit`.
+    // @ts-expect-error NEG v10-48: an unkeyed start is written on the Perennial database, so it is not in `tx.afterCommit`.
     void tx.afterCommit.start;
-    // @ts-expect-error NEG v10-46: an unkeyed send is written on the horsies database, so it is not in `tx.afterCommit`.
+    // @ts-expect-error NEG v10-46: an unkeyed send is written on the Perennial database, so it is not in `tx.afterCommit`.
     void tx.afterCommit.send;
   });
   void done;
@@ -436,12 +436,12 @@ export async function passedUpErrorIsNotAnErrorOfTheRun(ctx: WorkflowContext, in
   return ok(charged.value.chargeId);
 }
 
-export async function passedUpTakesOnlyTheOutcomeOfAStep(app: Horsies): Promise<void> {
+export async function passedUpTakesOnlyTheOutcomeOfAStep(app: Perennial): Promise<void> {
   // @ts-expect-error NEG v10-51: the outcome of a send is no outcome of a step or a child.
   passedUp(await app.send(notify, ORDER));
 }
 
-export async function sendAndStartTakeNoListOfCandidates(app: Horsies): Promise<void> {
+export async function sendAndStartTakeNoListOfCandidates(app: Perennial): Promise<void> {
   // @ts-expect-error NEG v10-52: a send names one task, so it takes no `among`.
   void (await app.send(notify, ORDER, { among: [notify] }));
   // @ts-expect-error NEG v10-49: a start names one workflow, so it takes no `among`.

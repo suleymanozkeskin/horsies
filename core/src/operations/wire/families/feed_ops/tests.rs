@@ -523,7 +523,7 @@ async fn a_wire_live_check_of_a_clean_database_answers_only_the_findings_that_th
 async fn a_wire_live_check_answers_the_task_runs_of_a_dead_worker_as_a_live_problem() {
     let fixture = WireFixture::new().await;
     let _run = fixture.send_task_run("plain_task", b"{}").await;
-    sql::query("UPDATE horsies.horsies_workers SET dead_at = alive_at WHERE worker_id = $1")
+    sql::query("UPDATE perennial.perennial_workers SET dead_at = alive_at WHERE worker_id = $1")
         .bind(fixture.fx.ids.worker_id)
         .execute(&fixture.fx.pool)
         .await

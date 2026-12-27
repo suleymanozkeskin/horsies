@@ -1,6 +1,6 @@
 //! Structural guards over the return of the permits of a claim.
 //!
-//! A return of a permit locks a row of `horsies_queue_permit_stripes`, and the
+//! A return of a permit locks a row of `perennial_queue_permit_stripes`, and the
 //! lock stays up to the end of the transaction. Many writers lock a queue entry
 //! first and a stripe after it. A writer that holds a stripe while it waits for
 //! such an entry can wait for a writer that waits for its stripe. So a function
@@ -14,7 +14,7 @@
 //! `core/baseline/*.sql`. It follows a return to the `RETURN` that ends its
 //! branch, by the indentation of the lines. The lines of an `ELSE` after a return
 //! count as lines after it. The functions that return a permit are computed from
-//! the text: `horsies_return_permits_now`, and each function that calls one of
+//! the text: `perennial_return_permits_now`, and each function that calls one of
 //! them.
 //!
 //! The scan does not follow a transaction of several statements. Such a
@@ -35,29 +35,30 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use horsies_core::BASELINE_SQL_FILE_TEXTS;
+use perennial_core::BASELINE_SQL_FILE_TEXTS;
 use proc_macro2::{TokenStream, TokenTree};
 
 use crate::production_sources::{production_sources, without_test_items};
 
 /// The one function that writes the stripes of a returned permit.
-const RETURN_NOW: &str = "horsies_return_permits_now";
+const RETURN_NOW: &str = "perennial_return_permits_now";
 
 /// The functions that call [`RETURN_NOW`]: the entry of every return, and the
 /// return of what a transaction owes.
-const CALLERS_OF_RETURN_NOW: [&str; 2] = ["horsies_return_owed_permits", "horsies_return_permits"];
+const CALLERS_OF_RETURN_NOW: [&str; 2] =
+    ["perennial_return_owed_permits", "perennial_return_permits"];
 
 /// The begin of the names of the two settings: the one that makes the returns of
 /// a transaction owed, and the list of them.
-const SETTINGS: &str = "horsies.permit_returns";
+const SETTINGS: &str = "perennial.permit_returns";
 
 /// The one production source file of the core that names a setting, and that holds the list
 /// of the functions that can return a permit.
 const TRANSACTION_SOURCE: &str = "db/transaction.rs";
 
 /// The parts of a statement that can wait for a lock. A notice row
-/// (`horsies_owe_notice`, `horsies_owe_permit_notice`) and
-/// `horsies_commit_waits_for_replication` wait for none.
+/// (`perennial_owe_notice`, `perennial_owe_permit_notice`) and
+/// `perennial_commit_waits_for_replication` wait for none.
 const WAITS: [&str; 11] = [
     "insert into",
     "update ",
@@ -67,18 +68,18 @@ const WAITS: [&str; 11] = [
     "for share",
     "for key share",
     "pg_advisory_xact_lock",
-    "horsies_arm_wake_up(",
-    "horsies_next_wake_up_route(",
-    "horsies_run_limit_",
+    "perennial_arm_wake_up(",
+    "perennial_next_wake_up_route(",
+    "perennial_run_limit_",
 ];
 
 /// The first line of the statement that writes the change notices of a run.
-const CHANGE_NOTICES: &str = "insert into horsies_run_change_notices (";
+const CHANGE_NOTICES: &str = "insert into perennial_run_change_notices (";
 
 /// The first line of the delete of the wake-up in the `ELSE` branch beside a
 /// branch that returned the permits. The two branches never run together: the
 /// scan counts the lines of an `ELSE` as lines after the return.
-const DELETE_IN_THE_OTHER_BRANCH: &str = "delete from horsies_wake_up_queue";
+const DELETE_IN_THE_OTHER_BRANCH: &str = "delete from perennial_wake_up_queue";
 
 /// A function whose text has a wait after a return of a permit.
 struct KnownException {
@@ -95,7 +96,7 @@ struct KnownException {
 /// reads the text only, so they stay in this list.
 const KNOWN_EXCEPTIONS: [KnownException; 4] = [
     KnownException {
-        function: "horsies_begin_wake_up",
+        function: "perennial_begin_wake_up",
         waits_after_a_return: &[
             DELETE_IN_THE_OTHER_BRANCH,
             DELETE_IN_THE_OTHER_BRANCH,
@@ -108,24 +109,24 @@ const KNOWN_EXCEPTIONS: [KnownException; 4] = [
                  that owes its returns: the return is owed up to the commit command there",
     },
     KnownException {
-        function: "horsies_end_workflow_run",
+        function: "perennial_end_workflow_run",
         waits_after_a_return: &[
-            "update horsies_idempotency_keys k",
-            "perform horsies_run_limit_remove_waiter_locked(",
-            "perform horsies_run_limit_move_place_locked(",
-            "insert into horsies_workflow_run_inbox (",
-            "perform horsies_arm_wake_up(",
+            "update perennial_idempotency_keys k",
+            "perform perennial_run_limit_remove_waiter_locked(",
+            "perform perennial_run_limit_move_place_locked(",
+            "insert into perennial_workflow_run_inbox (",
+            "perform perennial_arm_wake_up(",
             CHANGE_NOTICES,
         ],
         reason: "the return is owed up to the commit command",
     },
     KnownException {
-        function: "horsies_quarantine_workflow_run",
+        function: "perennial_quarantine_workflow_run",
         waits_after_a_return: &[DELETE_IN_THE_OTHER_BRANCH, CHANGE_NOTICES],
         reason: "the return is owed up to the commit command",
     },
     KnownException {
-        function: "horsies_release_wake_up",
+        function: "perennial_release_wake_up",
         waits_after_a_return: &[DELETE_IN_THE_OTHER_BRANCH, CHANGE_NOTICES],
         reason: "the return is owed up to the commit command",
     },
@@ -145,7 +146,7 @@ fn plain(raw: &str) -> String {
         .map_or(raw, |at| &raw[..at])
         .trim()
         .to_ascii_lowercase()
-        .replace("horsies.horsies_", "horsies_")
+        .replace("perennial.perennial_", "perennial_")
 }
 
 /// Whether `line` calls one of `functions`.
@@ -251,11 +252,11 @@ fn a_function_returns_its_permits_as_its_last_lock() {
     let functions = baseline_functions();
     let returning = permit_returning(&functions);
     for writer in [
-        "horsies_end_task_run",
-        "horsies_end_task_run_batch",
-        "horsies_lease_expiry_pass",
-        "horsies_release_attempt_to_isolated_route",
-        "horsies_wake_up_claim_expiry_pass",
+        "perennial_end_task_run",
+        "perennial_end_task_run_batch",
+        "perennial_lease_expiry_pass",
+        "perennial_release_attempt_to_isolated_route",
+        "perennial_wake_up_claim_expiry_pass",
     ] {
         assert!(
             returning.contains(writer),
@@ -361,7 +362,7 @@ fn only_the_transaction_of_the_core_makes_a_return_owed() {
     assert_eq!(
         functions_with_a_line(&functions, |line| calls_one_of(line, &now)),
         entries,
-        "every other function returns through horsies_return_permits, so its return can be owed"
+        "every other function returns through perennial_return_permits, so its return can be owed"
     );
 }
 
@@ -369,7 +370,7 @@ fn only_the_transaction_of_the_core_makes_a_return_owed() {
 /// the file of such a module is not read.
 #[test]
 fn a_test_item_that_names_a_setting_is_not_found() {
-    let named = r#"fn begin() { send("SET LOCAL horsies.permit_returns = 'owed'"); }"#;
+    let named = r#"fn begin() { send("SET LOCAL perennial.permit_returns = 'owed'"); }"#;
     let read = |source: &str| {
         let tokens = TokenStream::from_str(source).expect("lex");
         without_test_items(tokens, Path::new("src/db/mod.rs"))
@@ -390,68 +391,68 @@ fn a_test_item_that_names_a_setting_is_not_found() {
 /// The functions that the examples below call.
 fn returning_in_the_examples() -> BTreeSet<&'static str> {
     BTreeSet::from([
-        "horsies_release_attempt",
-        "horsies_return_permits_of_entries",
-        "horsies_return_wake_up_permits",
+        "perennial_release_attempt",
+        "perennial_return_permits_of_entries",
+        "perennial_return_wake_up_permits",
     ])
 }
 
 /// The end of a function, with the entry of another run after the return.
-const WAIT_AFTER_THE_RETURN: &str = "horsies_example() RETURNS void
-AS $horsies$
+const WAIT_AFTER_THE_RETURN: &str = "perennial_example() RETURNS void
+AS $perennial$
 BEGIN
     IF v_has_permits THEN
-        PERFORM horsies_return_permits_of_entries(v_routes, v_queue_stripes, v_cluster_stripes);
+        PERFORM perennial_return_permits_of_entries(v_routes, v_queue_stripes, v_cluster_stripes);
     END IF;
-    PERFORM horsies.horsies_arm_wake_up(v_run);
+    PERFORM perennial.perennial_arm_wake_up(v_run);
 END;
-$horsies$;";
+$perennial$;";
 
 /// A pass that returns the permits of each entry by itself.
-const RETURN_IN_A_LOOP: &str = "horsies_example() RETURNS void
-AS $horsies$
+const RETURN_IN_A_LOOP: &str = "perennial_example() RETURNS void
+AS $perennial$
 BEGIN
     FOR v_rec IN
         SELECT 1
     LOOP
-        PERFORM horsies_return_wake_up_permits(v_route, v_queue_stripe, v_cluster_stripe);
+        PERFORM perennial_return_wake_up_permits(v_route, v_queue_stripe, v_cluster_stripe);
     END LOOP;
 END;
-$horsies$;";
+$perennial$;";
 
 /// A `RETURN` under a condition does not end the path from the return of the
 /// permit.
-const WAIT_AFTER_A_CONDITION: &str = "horsies_example() RETURNS text
-AS $horsies$
+const WAIT_AFTER_A_CONDITION: &str = "perennial_example() RETURNS text
+AS $perennial$
 BEGIN
-    v_outcome := horsies_release_attempt(p_task_run_id, p_worker_id, p_generation);
+    v_outcome := perennial_release_attempt(p_task_run_id, p_worker_id, p_generation);
     IF v_outcome <> 'RELEASED' THEN
         RETURN v_outcome;
     END IF;
-    INSERT INTO horsies_route_priorities (route_id, priority)
+    INSERT INTO perennial_route_priorities (route_id, priority)
     VALUES (v_route_id, v_priority);
     RETURN 'RELEASED';
 END;
-$horsies$;";
+$perennial$;";
 
 /// Two branches that each return the permits last, and a comment with the text
 /// of a wait.
-const RETURN_LAST: &str = "horsies_example() RETURNS text
-AS $horsies$
+const RETURN_LAST: &str = "perennial_example() RETURNS text
+AS $perennial$
 BEGIN
     IF v_ended THEN
-        DELETE FROM horsies_wake_up_queue WHERE workflow_run_id = v_run;
-        PERFORM horsies_return_wake_up_permits(v_route, v_queue_stripe, v_cluster_stripe);
+        DELETE FROM perennial_wake_up_queue WHERE workflow_run_id = v_run;
+        PERFORM perennial_return_wake_up_permits(v_route, v_queue_stripe, v_cluster_stripe);
         RETURN QUERY SELECT 1;
         RETURN;
     END IF;
-    UPDATE horsies_wake_up_queue SET state = 1 WHERE workflow_run_id = v_run;
-    PERFORM horsies_return_wake_up_permits(v_route, v_queue_stripe, v_cluster_stripe);
+    UPDATE perennial_wake_up_queue SET state = 1 WHERE workflow_run_id = v_run;
+    PERFORM perennial_return_wake_up_permits(v_route, v_queue_stripe, v_cluster_stripe);
     -- No UPDATE of an entry comes here.
-    PERFORM horsies_owe_notice('horsies_route_1', 'x');
+    PERFORM perennial_owe_notice('perennial_route_1', 'x');
     RETURN 'RELEASED';
 END;
-$horsies$;";
+$perennial$;";
 
 #[test]
 fn the_scan_finds_a_wait_after_a_return_and_a_return_in_a_loop() {
@@ -459,20 +460,20 @@ fn the_scan_finds_a_wait_after_a_return_and_a_return_in_a_loop() {
     assert_eq!(
         order_breaks(WAIT_AFTER_THE_RETURN, &returning),
         [OrderBreak::WaitAfterReturn(
-            "perform horsies_arm_wake_up(v_run);".to_owned()
+            "perform perennial_arm_wake_up(v_run);".to_owned()
         )]
     );
     assert_eq!(
         order_breaks(RETURN_IN_A_LOOP, &returning),
         [OrderBreak::ReturnInLoop(
-            "perform horsies_return_wake_up_permits(v_route, v_queue_stripe, v_cluster_stripe);"
+            "perform perennial_return_wake_up_permits(v_route, v_queue_stripe, v_cluster_stripe);"
                 .to_owned()
         )]
     );
     assert_eq!(
         order_breaks(WAIT_AFTER_A_CONDITION, &returning),
         [OrderBreak::WaitAfterReturn(
-            "insert into horsies_route_priorities (route_id, priority)".to_owned()
+            "insert into perennial_route_priorities (route_id, priority)".to_owned()
         )]
     );
     let kept = order_breaks(RETURN_LAST, &returning);
@@ -485,19 +486,19 @@ fn the_scan_finds_a_wait_after_a_return_and_a_return_in_a_loop() {
 fn the_scan_follows_the_calls_inside_the_baseline() {
     let function = |name: &str, body: &str| (name.to_owned(), format!("{name}()\n{body}"));
     let functions = [
-        function("horsies_outer", "    PERFORM horsies_inner(1);"),
+        function("perennial_outer", "    PERFORM perennial_inner(1);"),
         function(
-            "horsies_inner",
-            "    PERFORM horsies_return_permits_now(1);",
+            "perennial_inner",
+            "    PERFORM perennial_return_permits_now(1);",
         ),
-        function(RETURN_NOW, "    UPDATE horsies_queue_permit_stripes"),
+        function(RETURN_NOW, "    UPDATE perennial_queue_permit_stripes"),
         function(
-            "horsies_other",
-            "    -- horsies_return_permits_now(1) is not called.",
+            "perennial_other",
+            "    -- perennial_return_permits_now(1) is not called.",
         ),
     ];
     assert_eq!(
         permit_returning(&functions),
-        BTreeSet::from(["horsies_inner", "horsies_outer", RETURN_NOW])
+        BTreeSet::from(["perennial_inner", "perennial_outer", RETURN_NOW])
     );
 }

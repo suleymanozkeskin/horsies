@@ -26,7 +26,7 @@ const FOLDERS: string[] = [];
 const MODULE_TIMEOUT_MS = 120_000;
 
 function freshFolder(): string {
-  const folder = mkdtempSync(path.join(os.tmpdir(), "horsies-skill-examples-"));
+  const folder = mkdtempSync(path.join(os.tmpdir(), "perennial-skill-examples-"));
 
   FOLDERS.push(folder);
 

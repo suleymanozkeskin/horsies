@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 
 use crate::refusal::RunId;
 
-/// The rerun epoch of a task run: the value of `horsies_rerun_epoch` that the
+/// The rerun epoch of a task run: the value of `perennial_rerun_epoch` that the
 /// insert of a rerun took. A task run that is not a rerun has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RerunEpoch {

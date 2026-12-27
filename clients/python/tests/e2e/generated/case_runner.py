@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import Final
 
-import horsies
+import perennial
 import psycopg
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.generated.case import Case
@@ -106,12 +106,12 @@ CASE_DATABASE: Final = CaseDatabase()
 atexit.register(CASE_DATABASE.drop)
 
 
-async def _close(runtime: horsies.TestRuntime) -> None:
+async def _close(runtime: perennial.TestRuntime) -> None:
     """Closes the runtime of a case. A case can arm a crash point that its work never reaches, or replace one: the driver
     reports each point as armed and as fired, so the defect of the close about it is no failure of the case."""
     try:
         await runtime.close()
-    except horsies.HorsiesDefect as defect:
+    except perennial.PerennialDefect as defect:
         if 'armed a fault that never happened' not in defect.cause:
             raise
 
@@ -127,8 +127,8 @@ async def run_case(case: Case) -> CaseObserved | CaseNotObserved:
     try:
         url = CASE_DATABASE.prepare()
         os.environ[DATABASE_URL_VARIABLE] = url
-        created = await horsies.TestRuntime.create(pal.definitions, url=url)
-        if not isinstance(created, horsies.Ok):
+        created = await perennial.TestRuntime.create(pal.definitions, url=url)
+        if not isinstance(created, perennial.Ok):
             raise AssertionError(f'seed {case.seed}: the test runtime was refused: {created.error!r}')
         runtime = created.value
         created_at = time.monotonic()

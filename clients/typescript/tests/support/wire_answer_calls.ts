@@ -23,16 +23,16 @@ import {
   implement,
   ok,
   ignore,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import type {
   CallerConnection,
   HeldSend,
-  Horsies as HorsiesApp,
+  Perennial as PerennialApp,
   Repeatable,
   SignalAwaitingReply,
-} from "../../horsies/src/index.ts";
-import { createHorsiesApp } from "../../horsies/src/engine/app.ts";
-import type { NativeCoreClient, NativeWireReply } from "../../horsies/src/engine/bridge.ts";
+} from "../../perennial/src/index.ts";
+import { createPerennialApp } from "../../perennial/src/engine/app.ts";
+import type { NativeCoreClient, NativeWireReply } from "../../perennial/src/engine/bridge.ts";
 import {
   makeChangeToken,
   makeHeldCall,
@@ -42,8 +42,8 @@ import {
   makeTaskRunIdFromUuid,
   makeWorkerId,
   makeWorkflowRunIdFromUuid,
-} from "../../horsies/src/engine/ids.ts";
-import type { HeldVerb, HeldRunsOf } from "../../horsies/src/engine/ids.ts";
+} from "../../perennial/src/engine/ids.ts";
+import type { HeldVerb, HeldRunsOf } from "../../perennial/src/engine/ids.ts";
 
 const QUEUE = Queue("sample_queue", { priority: 1 });
 export const PRICE = definePublishedValue({ name: "sample_price", value: h.int() });
@@ -129,7 +129,7 @@ const REASON = { reason: "r" } as const;
 const STOP = { runningSteps: "STOP_RUNNING_STEPS", reason: "r" } as const;
 
 /** One call of the API over the app. */
-export type Call = (app: HorsiesApp) => Promise<unknown>;
+export type Call = (app: PerennialApp) => Promise<unknown>;
 
 /** The core client that answers every wire call with `reply`. */
 export function coreStandIn(reply: NativeWireReply): NativeCoreClient {
@@ -140,14 +140,14 @@ export function coreStandIn(reply: NativeWireReply): NativeCoreClient {
   return standIn as NativeCoreClient;
 }
 
-export function appOver(reply: NativeWireReply): HorsiesApp {
-  return createHorsiesApp(coreStandIn(reply), DEFINITIONS, {});
+export function appOver(reply: NativeWireReply): PerennialApp {
+  return createPerennialApp(coreStandIn(reply), DEFINITIONS, {});
 }
 
 /** The connection of a caller transaction: `BEGIN`, `COMMIT` and `ROLLBACK` work, and the stand-in runs nothing else. */
 const CONNECTION: CallerConnection = { query: async (text: string) => ({ command: text, rows: [], rowCount: 0 }) };
 
-/** The outcome of one call inside a caller transaction (`database` absent: on the horsies database). */
+/** The outcome of one call inside a caller transaction (`database` absent: on the Perennial database). */
 function inTransaction(body: (tx: any) => Promise<unknown>, database?: string): Call {
   return async (app) => {
     const outcomes: unknown[] = [];
@@ -166,10 +166,10 @@ function inTransaction(body: (tx: any) => Promise<unknown>, database?: string): 
   };
 }
 
-/** The calls that a transaction on the horsies database writes (`tx.now`); every other call is in `tx.afterCommit`. */
+/** The calls that a transaction on the Perennial database writes (`tx.now`); every other call is in `tx.afterCommit`. */
 const WRITTEN_CALL = /^(?:send|send_batch|start|start_batch|rerun\.task|rerun\.workflow)(?: \(|$)/u;
 
-/** Each call in a caller transaction on the horsies database, and in one on an app database. `calls`: the object of the
+/** Each call in a caller transaction on the Perennial database, and in one on an app database. `calls`: the object of the
  * transaction that has the call. The spec has one rerun for each kind of run in the first transaction, and one for both
  * kinds in the second one. */
 function inBothTransactions(calls: Readonly<Record<string, (calls: any) => Promise<unknown>>>): Readonly<Record<string, Call>> {
@@ -249,7 +249,7 @@ export async function sentQuestion(): Promise<SignalAwaitingReply<number>> {
 }
 
 /** Waits for the reply of a question. */
-async function waitForReply(app: HorsiesApp): Promise<unknown> {
+async function waitForReply(app: PerennialApp): Promise<unknown> {
   return app.waitReply(await sentQuestion(), { maxWait: WAIT });
 }
 

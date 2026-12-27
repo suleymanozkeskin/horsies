@@ -3,11 +3,11 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, CommandApplied, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution,
-    HorsiesError, NoError, PublishedReadAnswer, PublishedValue, Retry, RunStop, Signal,
-    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequestAnswer, Execution, NoError,
+    PerennialError, PublishedReadAnswer, PublishedValue, Retry, RunStop, Signal, StopRequestAnswer,
+    Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,9 +51,9 @@ pub struct Wake {
     pub note: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum StatusMissing {
-    #[horsies(code = "LISTENER_STATUS_MISSING")]
+    #[perennial(code = "LISTENER_STATUS_MISSING")]
     StatusMissing { label: String },
 }
 
@@ -80,7 +80,7 @@ macro_rules! define_checkpoint {
     (true, $execution:expr) => {
         pub struct Checkpoint;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for Checkpoint {
             const NAME: &'static str = "ctl06_checkpoint";
             type Input = Label;
@@ -106,7 +106,7 @@ macro_rules! define_checkpoint {
     (false, $execution:expr) => {
         pub struct Checkpoint;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for Checkpoint {
             const NAME: &'static str = "ctl06_checkpoint";
             type Input = Label;
@@ -164,7 +164,7 @@ macro_rules! fleet_program {
 
             pub struct Tidy;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Tidy {
                 const NAME: &'static str = "ctl06_tidy";
                 type Input = Label;
@@ -187,7 +187,7 @@ macro_rules! fleet_program {
 
             pub struct Hold;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Hold {
                 const NAME: &'static str = "ctl06_hold";
                 type Input = Label;
@@ -229,7 +229,7 @@ macro_rules! fleet_program {
 
             pub struct Sweeper;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Sweeper {
                 const NAME: &'static str = "ctl06_sweeper";
                 const VERSION: u16 = 1;
@@ -252,7 +252,7 @@ macro_rules! fleet_program {
 
             pub struct Listener;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Listener {
                 const NAME: &'static str = "ctl06_listener";
                 const VERSION: u16 = 1;
@@ -284,7 +284,7 @@ macro_rules! fleet_program {
 
             pub struct Idler;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Idler {
                 const NAME: &'static str = "ctl06_idler";
                 const VERSION: u16 = 1;
@@ -307,7 +307,7 @@ macro_rules! fleet_program {
 
             pub struct Supervisor;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Supervisor {
                 const NAME: &'static str = "ctl06_supervisor";
                 const VERSION: u16 = 1;
@@ -398,7 +398,7 @@ macro_rules! fleet_program {
                     match ctx
                         .cancel(
                             &listener_run,
-                            horsies::RunningSteps::StopRunningSteps,
+                            perennial::RunningSteps::StopRunningSteps,
                             "fleet: cancel the listener",
                         )
                         .await
@@ -512,26 +512,26 @@ pub type SupervisorRef = DurableRunRef<Label, Supervised, StatusMissing>;
 pub type MemberRef = DurableRunRef<Label, Done, NoError>;
 pub type TaskRef = TaskRunRef<Label, Done, NoError>;
 
-pub fn supervisor_ref(id: horsies::WorkflowRunId) -> SupervisorRef {
+pub fn supervisor_ref(id: perennial::WorkflowRunId) -> SupervisorRef {
     isolated_caller_queued::Supervisor::ref_of(id)
 }
 
-pub fn sweeper_ref(id: horsies::WorkflowRunId) -> MemberRef {
+pub fn sweeper_ref(id: perennial::WorkflowRunId) -> MemberRef {
     isolated_caller_queued::Sweeper::ref_of(id)
 }
 
-pub fn listener_ref(id: horsies::WorkflowRunId) -> MemberRef {
+pub fn listener_ref(id: perennial::WorkflowRunId) -> MemberRef {
     isolated_caller_queued::Listener::ref_of(id)
 }
 
-pub fn idler_ref(id: horsies::WorkflowRunId) -> MemberRef {
+pub fn idler_ref(id: perennial::WorkflowRunId) -> MemberRef {
     isolated_caller_queued::Idler::ref_of(id)
 }
 
-pub fn hold_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn hold_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated_caller_queued::Hold::ref_of(id)
 }
 
-pub fn checkpoint_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn checkpoint_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated_caller_queued::Checkpoint::ref_of(id)
 }

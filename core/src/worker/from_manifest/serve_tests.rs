@@ -369,7 +369,7 @@ async fn installed_outbox(app_pool: &CorePool, app: &TestDatabase, wake: RelayWa
     outbox
 }
 
-/// A worker does not start on the outbox of another horsies installation: its
+/// A worker does not start on the outbox of another Perennial installation: its
 /// relay would refuse and delete the calls of the owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_does_not_start_on_the_outbox_of_another_installation() {
@@ -382,7 +382,7 @@ async fn a_worker_does_not_start_on_the_outbox_of_another_installation() {
     let _owned = app
         .client()
         .execute(
-            "INSERT INTO public.horsies_app_outbox_owner (installation_id) \
+            "INSERT INTO public.perennial_app_outbox_owner (installation_id) \
              VALUES (gen_random_uuid())",
             &[],
         )
@@ -513,7 +513,7 @@ pub(super) async fn send_owed_notices(database: &TestDatabase) {
     let _sent = database
         .client()
         .query_one(
-            "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices($1)",
+            "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices($1)",
             &[&crate::broker::owed_notices::DRAIN_ROW_LIMIT],
         )
         .await
@@ -591,7 +591,7 @@ fn the_scheduler_of_the_manifest_is_planned_with_its_check_interval() {
         program: "/bin/true".into(),
         args: Vec::new(),
     };
-    let url = "postgresql://horsies@127.0.0.1:1/horsies";
+    let url = "postgresql://perennial@127.0.0.1:1/perennial";
     let mut document = worker_document_on(url, &command);
     let plan = super::boot::plan_of(&parsed(&document), &definitions(), &ServedApp::NoClient)
         .expect("a plan");
@@ -605,17 +605,17 @@ fn the_scheduler_of_the_manifest_is_planned_with_its_check_interval() {
     assert_eq!(config.check_interval_seconds, 7);
 }
 
-/// Installs a trigger on `horsies_attempt_queue` that fails the first claim
+/// Installs a trigger on `perennial_attempt_queue` that fails the first claim
 /// `UPDATE` with `serialization_failure` (40001) and allows later claims.
 async fn install_fail_first_claim_trigger(database: &TestDatabase) {
     database
         .client()
         .batch_execute(
-            "CREATE SEQUENCE horsies.test_claim_tries;
-             CREATE FUNCTION horsies.test_fail_first_claim() RETURNS trigger
+            "CREATE SEQUENCE perennial.test_claim_tries;
+             CREATE FUNCTION perennial.test_fail_first_claim() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF nextval('horsies.test_claim_tries') = 1 THEN
+                 IF nextval('perennial.test_claim_tries') = 1 THEN
                      RAISE EXCEPTION 'transient claim failure'
                          USING ERRCODE = 'serialization_failure';
                  END IF;
@@ -623,9 +623,9 @@ async fn install_fail_first_claim_trigger(database: &TestDatabase) {
              END
              $body$;
              CREATE TRIGGER test_fail_first_claim
-                 BEFORE UPDATE ON horsies.horsies_attempt_queue
+                 BEFORE UPDATE ON perennial.perennial_attempt_queue
                  FOR EACH ROW WHEN (OLD.state = 1 AND NEW.state = 2)
-                 EXECUTE FUNCTION horsies.test_fail_first_claim();",
+                 EXECUTE FUNCTION perennial.test_fail_first_claim();",
         )
         .await
         .expect("install claim failure trigger");
@@ -658,7 +658,7 @@ async fn a_claim_error_that_can_clear_is_logged_and_the_loop_claims_again() {
     assert_eq!(record.outcome, RunEndKind::Completed);
     let tries: i64 = database
         .client()
-        .query_one("SELECT last_value FROM horsies.test_claim_tries", &[])
+        .query_one("SELECT last_value FROM perennial.test_claim_tries", &[])
         .await
         .expect("read claim tries")
         .get(0);

@@ -17,7 +17,7 @@ these times pass in real time, not on the test clock.
 ```rust
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, Execution, NoError, SendOutcome, Task, TaskSpec, TestRuntime,
     TestSettings, WaitAnswer,
 };
@@ -30,7 +30,7 @@ pub struct Greeting {
 
 pub struct Greet;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Greet {
     const NAME: &'static str = "greet";
     type Input = Greeting;
@@ -48,7 +48,7 @@ impl Task for Greet {
 
 #[tokio::test]
 async fn greet_returns_a_greeting() -> Result<(), Box<dyn std::error::Error>> {
-    let database_url = std::env::var("HORSIES_TEST_DATABASE_URL")?;
+    let database_url = std::env::var("PERENNIAL_TEST_DATABASE_URL")?;
     let definitions = Definitions::new().task::<Greet>();
     TestRuntime::run(definitions, TestSettings::new(database_url), async |rt| {
         let run = match rt.app().send(Greet::call(Greeting { name: "Ada".to_owned() })).await {
@@ -78,17 +78,17 @@ async fn greet_returns_a_greeting() -> Result<(), Box<dyn std::error::Error>> {
 - `rt.crash_at(CrashPoint::ChildProcessDiesInBody)` makes the next pass that reaches the point die as a process crash would; a fresh worker recovers. At this point the body runs to its end first, then its child process dies: the attempt is lost, the effects of the body stay, and a retry makes them again. `CrashPoint::ChildProcessDiesInWakeUp` lets the child process of a wake-up die before the wake-up commits its end. The wake-up runs again, and the run is quarantined at the wake-up crash limit of the runtime. Other points include `AfterSendCommit`, `AfterClaimCommit`, `AfterBeginCommit`, `BeforeEndCommit`, `AfterEndCommit`, the wake-up commits, `AfterRecordedCallCommit`, `AfterSegmentCommit` and `AfterQuarantineCommit`. See `CrashPoint`.
 - `rt.lose_worker().await` loses the worker with its claims. The next step recovers as a new worker.
 - `rt.lose_next_reply(CallName::Send)` commits the next call and loses its reply. The library repairs it inside the call. `rt.lose_reply_until_give_up(CallName::Send)` loses every reply until `give_up_after` passes; the app sees the `Maybe` outcome.
-- A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, `TestRuntime::run` panics with a `HorsiesDefect` that names the fault. Such a test would pass and prove nothing. After a body that gave `Err`, that error stays the answer, and the fault is one line on standard error.
+- A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, `TestRuntime::run` panics with a `PerennialDefect` that names the fault. Such a test would pass and prove nothing. After a body that gave `Err`, that error stays the answer, and the fault is one line on standard error.
 - `rt.with_body::<Task, _, _>(stand_in)` replaces a task body in this runtime with a stand-in closure. `with_blocking_body`, `with_database_step_body` and `with_blocking_database_step_body` are the other forms.
 - A body that panics inside the scope does not close the runtime: its schema stays in the test database. A client that the body keeps past its end is a defect.
 
 ## Check Without a Database
 
-`horsies::check(&definitions)` is a pure function. It runs every static rule and gives `Result<CheckPassed, InvalidConfig>`. `PANIC_STRATEGY_IS_ABORT` and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` follow the panic strategy of the build that runs the check. A test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
+`perennial::check(&definitions)` is a pure function. It runs every static rule and gives `Result<CheckPassed, InvalidConfig>`. `PANIC_STRATEGY_IS_ABORT` and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` follow the panic strategy of the build that runs the check. A test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
 
 ```rust
 pub fn definitions_pass_the_check() -> Result<(), String> {
-    match horsies::check(&Definitions::new().task::<Greet>()) {
+    match perennial::check(&Definitions::new().task::<Greet>()) {
         Ok(passed) => {
             assert_eq!(passed.definitions, 1);
             assert!(passed.findings.is_empty());
@@ -110,7 +110,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 
 `app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckReport { problems, findings, .. }`. `app.ops().replay_test(max_runs).await` replays the open durable-function runs with no side effects and gives `ReplayClean`, `ReplayFoundProblems` or `ReplayIncomplete`. Run the replay test before a deploy.
 
-Outcomes that a body does not look at are not a check problem in Rust: the compiler refuses them. `#[horsies::task]` and `#[horsies::workflow]` deny `unused_must_use` on the body functions that they own; the body scan of `#[horsies::workflow]` runs at compile time. A missing `#[horsies::task]` fails with E0046 naming `TASK_ATTRIBUTE`; that error means the attribute is missing. See [Defining Tasks](/horsies/rust/tasks/defining-tasks/#define-a-task).
+Outcomes that a body does not look at are not a check problem in Rust: the compiler refuses them. `#[perennial::task]` and `#[perennial::workflow]` deny `unused_must_use` on the body functions that they own; the body scan of `#[perennial::workflow]` runs at compile time. A missing `#[perennial::task]` fails with E0046 naming `TASK_ATTRIBUTE`; that error means the attribute is missing. See [Defining Tasks](/perennial/rust/tasks/defining-tasks/#define-a-task).
 
 ## Call Directly
 

@@ -1,4 +1,4 @@
-"""Plain domain records for durable_order. No horsies name."""
+"""Plain domain records for durable_order. No Perennial name."""
 
 from dataclasses import dataclass
 from datetime import datetime

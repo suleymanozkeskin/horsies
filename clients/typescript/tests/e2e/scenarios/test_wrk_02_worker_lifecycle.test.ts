@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import { ExitWatch } from "./exit_watch.ts";
 import * as helpers from "./helpers.ts";
@@ -61,9 +61,9 @@ function checkFirstAttemptLost(
   // guarantee: L12
   assert.ok(invariants.isSameId(ended.worker, options.worker), `${options.subject}: lost on ${ended.worker.toText()}, the worker is ${options.worker.toText()}`);
   // guarantee: RR4
-  assert.equal(ended.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${options.subject}: ${JSON.stringify(ended)}`);
+  assert.equal(ended.end.kind, "ATTEMPT_ENDED_BY_ENGINE", `${options.subject}: ${JSON.stringify(ended)}`);
 
-  if (ended.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+  if (ended.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
     // guarantee: RR5
     assert.equal(ended.end.code, options.code, `${options.subject}: ${ended.end.code}, expected ${options.code}`);
   }

@@ -12,22 +12,22 @@ The repository holds a Grafana dashboard and a set of Prometheus alert rules for
 
 | File | Holds |
 |------|-------|
-| `deploy/grafana/horsies-dashboard.json` | The dashboard, uid `horsies-overview` |
-| `deploy/prometheus/horsies-alerts.yaml` | The alert rules, group `horsies` |
-| `deploy/prometheus/horsies-alerts.test.yaml` | The unit tests of the rules |
+| `deploy/grafana/perennial-dashboard.json` | The dashboard, uid `perennial-overview` |
+| `deploy/prometheus/perennial-alerts.yaml` | The alert rules, group `perennial` |
+| `deploy/prometheus/perennial-alerts.test.yaml` | The unit tests of the rules |
 
-A test of the repository (`core/src/telemetry/deploy_names_tests.rs`) checks that each metric name and each label in the three files resolves in the [Metric Reference](/horsies/observability/metric-reference/). A unit test of the Python client (`clients/python/tests/unit/test_deploy_files_against_catalog.py`) checks the label values of the dashboard queries, of the rule expressions, of the input series of the promtool file and of the labels that its cases expect.
+A test of the repository (`core/src/telemetry/deploy_names_tests.rs`) checks that each metric name and each label in the three files resolves in the [Metric Reference](/perennial/observability/metric-reference/). A unit test of the Python client (`clients/python/tests/unit/test_deploy_files_against_catalog.py`) checks the label values of the dashboard queries, of the rule expressions, of the input series of the promtool file and of the labels that its cases expect.
 
 ## The Dashboard
 
 - Grafana 12.2 or later: the file has `schemaVersion` 42.
 - Import it (Dashboards > New > Import), or provision it with a dashboard provider of type `file` whose `path` holds the file.
-- Select the Prometheus data source in the variable `Data source`. The variables `queue` and `task` take the queues of `horsies_task_queue_duration_seconds_count` and the tasks of `horsies_task_attempts_total`. "All" also matches the queues that have none yet.
+- Select the Prometheus data source in the variable `Data source`. The variables `queue` and `task` take the queues of `perennial_task_queue_duration_seconds_count` and the tasks of `perennial_task_attempts_total`. "All" also matches the queues that have none yet.
 
 | Row | Source | Panels |
 |-----|--------|--------|
-| Fleet | The [fleet metrics](/horsies/observability/fleet-collector/) | Live workers, unserved classes, oldest waiting task, failing fleet queries, workers with telemetry down, oldest waiting wake-up; oldest waiting task age; live tasks by status; fleet seats; workers by state; workflows; time since the last run of each schedule; fleet query time and failures |
-| Tasks | The [worker endpoints](/horsies/observability/metrics/) | Attempts by outcome; failed ratio; error codes of failed attempts; retries; run time; queue wait; slot wait and outcome write; attempts with an unknown end |
+| Fleet | The [fleet metrics](/perennial/observability/fleet-collector/) | Live workers, unserved classes, oldest waiting task, failing fleet queries, workers with telemetry down, oldest waiting wake-up; oldest waiting task age; live tasks by status; fleet seats; workers by state; workflows; time since the last run of each schedule; fleet query time and failures |
+| Tasks | The [worker endpoints](/perennial/observability/metrics/) | Attempts by outcome; failed ratio; error codes of failed attempts; retries; run time; queue wait; slot wait and outcome write; attempts with an unknown end |
 | Workers | The worker endpoints | Seats; child slots down; children replaced; child boot time; claim passes; released claims; memory; recovery; a table of the workers |
 | Telemetry | The worker endpoints | Notices dropped; samples dropped at the series bound; `on_notice` handler errors and drops; workflow wake-ups by seat end and wake-up time; relay commands, refused held calls and refused schedule fires; held ends |
 | Event feed | The worker endpoints | Feed events moved, by kind; groups moved; pending groups and the sequencer stall |
@@ -42,95 +42,95 @@ Load the rules in Prometheus:
 
 ```yaml
 rule_files:
-  - horsies-alerts.yaml
+  - perennial-alerts.yaml
 ```
 
 | Alert | Fires when | For | Severity |
 |-------|------------|-----|----------|
-| `HorsiesOldestWaitingTaskTooOld` | The oldest due `WAITING` task of a queue and execution class waits more than 300 s | 5m | warning |
-| `HorsiesTaskFailureRatioHigh` | More than 10% of the attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes, with at least 10 attempts | 5m | warning |
-| `HorsiesNoLiveWorker` | The fleet collector reports no live worker | 5m | critical |
-| `HorsiesUnservedClass` | A queue and execution class has a due `WAITING` task or a due wake-up, and no live worker can claim it | 5m | critical |
-| `HorsiesEventsDropped` | A worker dropped notices in the last 10 minutes | none | warning |
-| `HorsiesTelemetryDown` | Live workers have their metrics endpoint down | 5m | warning |
-| `HorsiesFleetQueryFailed` | The last run of a query of the fleet metrics failed or passed its time limit | 5m | warning |
-| `HorsiesWorkflowRunQuarantined` | A workflow run was quarantined in the last 10 minutes | none | warning |
-| `HorsiesScheduleFireRefused` | The scheduler refused a fire time in the last 10 minutes | none | warning |
-| `HorsiesHeldCallRefused` | A held call was refused at its apply in the last 10 minutes, with a code that is no normal race | none | warning |
-| `HorsiesHeldEndsRefused` | The held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
-| `HorsiesReaperPassFailing` | A reaper pass stopped at a failure in the last 10 minutes | none | warning |
-| `HorsiesSeriesDropped` | A metric of a worker holds its greatest number of series | none | warning |
-| `HorsiesFeedSequencerStalled` | The oldest pending feed group waits more than 60 s | 1m | critical |
-| `HorsiesWorkerBeatsFailing` | A beat of a worker failed in the last 5 minutes | none | warning |
-| `HorsiesListenerStopped` | The notice listener of a worker stopped | none | critical |
+| `PerennialOldestWaitingTaskTooOld` | The oldest due `WAITING` task of a queue and execution class waits more than 300 s | 5m | warning |
+| `PerennialTaskFailureRatioHigh` | More than 10% of the attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes, with at least 10 attempts | 5m | warning |
+| `PerennialNoLiveWorker` | The fleet collector reports no live worker | 5m | critical |
+| `PerennialUnservedClass` | A queue and execution class has a due `WAITING` task or a due wake-up, and no live worker can claim it | 5m | critical |
+| `PerennialEventsDropped` | A worker dropped notices in the last 10 minutes | none | warning |
+| `PerennialTelemetryDown` | Live workers have their metrics endpoint down | 5m | warning |
+| `PerennialFleetQueryFailed` | The last run of a query of the fleet metrics failed or passed its time limit | 5m | warning |
+| `PerennialWorkflowRunQuarantined` | A workflow run was quarantined in the last 10 minutes | none | warning |
+| `PerennialScheduleFireRefused` | The scheduler refused a fire time in the last 10 minutes | none | warning |
+| `PerennialHeldCallRefused` | A held call was refused at its apply in the last 10 minutes, with a code that is no normal race | none | warning |
+| `PerennialHeldEndsRefused` | The held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
+| `PerennialReaperPassFailing` | A reaper pass stopped at a failure in the last 10 minutes | none | warning |
+| `PerennialSeriesDropped` | A metric of a worker holds its greatest number of series | none | warning |
+| `PerennialFeedSequencerStalled` | The oldest pending feed group waits more than 60 s | 1m | critical |
+| `PerennialWorkerBeatsFailing` | A beat of a worker failed in the last 5 minutes | none | warning |
+| `PerennialListenerStopped` | The notice listener of a worker stopped | none | critical |
 
 ### What Each Alert Means
 
-**`HorsiesOldestWaitingTaskTooOld`**: a task of this queue and class is due, and no worker claimed it for more than 5 minutes. The workers that serve the class are full, too slow, or gone. Check their seats in use, and `HorsiesUnservedClass`.
+**`PerennialOldestWaitingTaskTooOld`**: a task of this queue and class is due, and no worker claimed it for more than 5 minutes. The workers that serve the class are full, too slow, or gone. Check their seats in use, and `PerennialUnservedClass`.
 
-**`HorsiesTaskFailureRatioHigh`**: more than 10% of at least 10 attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes. A cancelled attempt is not a failure. It counts among the attempts. `horsies_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE"}` by `error_code` shows the causes.
+**`PerennialTaskFailureRatioHigh`**: more than 10% of at least 10 attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes. A cancelled attempt is not a failure. It counts among the attempts. `perennial_task_attempts_total{outcome=~"FAILED|WORKER_FAILURE"}` by `error_code` shows the causes.
 
-**`HorsiesNoLiveWorker`**: the fleet collector writes 0 for each worker state when no worker is live, so the rule holds. No task is claimed until a worker starts. The web UI route still answers, so the database is reachable.
+**`PerennialNoLiveWorker`**: the fleet collector writes 0 for each worker state when no worker is live, so the rule holds. No task is claimed until a worker starts. The web UI route still answers, so the database is reachable.
 
-**`HorsiesUnservedClass`**: these tasks and wake-ups stay `WAITING` until a worker that serves the queue and the execution class starts.
+**`PerennialUnservedClass`**: these tasks and wake-ups stay `WAITING` until a worker that serves the queue and the execution class starts.
 
-**`HorsiesEventsDropped`**: the `cause` label tells why. `queue_full`: the handler child reads slower than the worker sends. `child_down`: the handler child is not running. `forwarder_queue_full`, `undecodable_group` and `name_read_failed`: the worker could not forward a notice group from a child. Task outcomes do not change. The `on_notice` handlers miss these notices. See [Lifecycle Events](/horsies/observability/events/).
+**`PerennialEventsDropped`**: the `cause` label tells why. `queue_full`: the handler child reads slower than the worker sends. `child_down`: the handler child is not running. `forwarder_queue_full`, `undecodable_group` and `name_read_failed`: the worker could not forward a notice group from a child. Task outcomes do not change. The `on_notice` handlers miss these notices. See [Lifecycle Events](/perennial/observability/events/).
 
-**`HorsiesTelemetryDown`**: the metrics endpoint of the worker does not serve. The workers still run their tasks.
+**`PerennialTelemetryDown`**: the metrics endpoint of the worker does not serve. The workers still run their tasks.
 
-**`HorsiesFleetQueryFailed`**: the gauges of the query have no series while it fails, so the alerts on them stay quiet. The log of the process of the web UI has the cause.
+**`PerennialFleetQueryFailed`**: the gauges of the query have no series while it fails, so the alerts on them stay quiet. The log of the process of the web UI has the cause.
 
-**`HorsiesHeldCallRefused`**: a call of `tx.after_commit`, or a row of an app outbox, was refused at its apply. The caller transaction committed, and the run is not made. The rule leaves out the codes of a normal race, such as `KEY_CONFLICT` and `RUN_LIMIT_FULL`; each other code is a mistake of a call or a deploy. `HeldCallRefusedEvent` of the feed names the call.
+**`PerennialHeldCallRefused`**: a call of `tx.after_commit`, or a row of an app outbox, was refused at its apply. The caller transaction committed, and the run is not made. The rule leaves out the codes of a normal race, such as `KEY_CONFLICT` and `RUN_LIMIT_FULL`; each other code is a mistake of a call or a deploy. `HeldCallRefusedEvent` of the feed names the call.
 
-**`HorsiesWorkflowRunQuarantined`**: a quarantined run waits for an operator. The history of the run names the reason. The `reason` label of the alert gives it too.
+**`PerennialWorkflowRunQuarantined`**: a quarantined run waits for an operator. The history of the run names the reason. The `reason` label of the alert gives it too.
 
-**`HorsiesScheduleFireRefused`**: the schedule moves on and never fires the refused slot again. The `cause` label tells what to fix.
+**`PerennialScheduleFireRefused`**: the schedule moves on and never fires the refused slot again. The `cause` label tells what to fix.
 
-**`HorsiesHeldEndsRefused`**: the worker stops by the liveness rule, and recovery writes the rows. Check the database and the size of the results.
+**`PerennialHeldEndsRefused`**: the worker stops by the liveness rule, and recovery writes the rows. Check the database and the size of the results.
 
-**`HorsiesReaperPassFailing`**: recovery of lost work waits until a pass finishes. The log of the worker has the cause.
+**`PerennialReaperPassFailing`**: recovery of lost work waits until a pass finishes. The log of the worker has the cause.
 
-**`HorsiesFeedSequencerStalled`**: no worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers.
+**`PerennialFeedSequencerStalled`**: no worker moves the pending feed groups into the feed, so every reader of the feed waits. Check that a worker runs and that the database answers.
 
-**`HorsiesSeriesDropped`**: a worker drops the samples of new series. Aggregate over the `task` label or declare fewer names.
+**`PerennialSeriesDropped`**: a worker drops the samples of new series. Aggregate over the `task` label or declare fewer names.
 
-**`HorsiesWorkerBeatsFailing`**: the worker stops itself when no beat commits for its self-stop time. Check the database and the network of the worker.
+**`PerennialWorkerBeatsFailing`**: the worker stops itself when no beat commits for its self-stop time. Check the database and the network of the worker.
 
-**`HorsiesListenerStopped`**: the worker stops with its claim wake listener. Check the database connection of the worker.
+**`PerennialListenerStopped`**: the worker stops with its claim wake listener. Check the database connection of the worker.
 
 ### Rules of the File
 
-- A counter whose labels are all closed sets has each series at 0 from the start of the worker, so its alert fires on the first event of a label set. A counter with a label whose names the app declares (a task name, a schedule name, a custom error code) starts a series at its first sample, and `increase()` does not count that first sample. So `HorsiesScheduleFireRefused` fires from the second refused fire of a schedule and cause in one worker process, and `HorsiesTaskFailureRatioHigh` does not count the first attempt of each label set in one worker process.
+- A counter whose labels are all closed sets has each series at 0 from the start of the worker, so its alert fires on the first event of a label set. A counter with a label whose names the app declares (a task name, a schedule name, a custom error code) starts a series at its first sample, and `increase()` does not count that first sample. So `PerennialScheduleFireRefused` fires from the second refused fire of a schedule and cause in one worker process, and `PerennialTaskFailureRatioHigh` does not count the first attempt of each label set in one worker process.
 - The fleet series are aggregated with `max`, so two web processes give one alert. The worker series are added up with `sum`.
 - The rules do not name your scrape jobs. A target that does not answer has `up == 0`. Add that rule with your job names.
 - The thresholds are examples that the operator tunes. No measurement sets them. Each one trades alert noise against detection time:
   - 300 s for the oldest waiting task, 5m `for`: a lower value pages on a short burst of work; a higher value pages later on a stuck queue.
   - 10% failed with at least 10 attempts in 10m: a lower ratio or count pages on small samples; a higher one misses a task that fails seldom.
   - 60 s for the feed sequencer stall, 1m `for`: a lower value pages on a normal pause of the sequencer; a higher one delays the page for a feed that does not move.
-  - The windows of the counter alerts set how long an alert stays firing after the last event: `[1h]` for `HorsiesSeriesDropped`, `[5m]` for `HorsiesWorkerBeatsFailing`, and 10 minutes for the others.
+  - The windows of the counter alerts set how long an alert stays firing after the last event: `[1h]` for `PerennialSeriesDropped`, `[5m]` for `PerennialWorkerBeatsFailing`, and 10 minutes for the others.
   - A change of a threshold changes only when the alert fires. It changes no task outcome.
 - To give a queue its own threshold, add a second rule for it, and remove the queue from the first rule:
 
 ```yaml
-- alert: HorsiesOldestWaitingTaskTooOld
-  expr: max by (queue, execution) (horsies_queue_oldest_waiting_age_seconds{queue!="reports"}) > 300
-  # for, labels and annotations as in horsies-alerts.yaml
-- alert: HorsiesOldestWaitingTaskTooOld
-  expr: max by (queue, execution) (horsies_queue_oldest_waiting_age_seconds{queue="reports"}) > 3600
-  # for, labels and annotations as in horsies-alerts.yaml
+- alert: PerennialOldestWaitingTaskTooOld
+  expr: max by (queue, execution) (perennial_queue_oldest_waiting_age_seconds{queue!="reports"}) > 300
+  # for, labels and annotations as in perennial-alerts.yaml
+- alert: PerennialOldestWaitingTaskTooOld
+  expr: max by (queue, execution) (perennial_queue_oldest_waiting_age_seconds{queue="reports"}) > 3600
+  # for, labels and annotations as in perennial-alerts.yaml
 ```
 
 ### Check the Rules
 
 ```bash
-promtool check rules deploy/prometheus/horsies-alerts.yaml
-promtool test rules deploy/prometheus/horsies-alerts.test.yaml
+promtool check rules deploy/prometheus/perennial-alerts.yaml
+promtool test rules deploy/prometheus/perennial-alerts.test.yaml
 ```
 
 The test file has a case for each alert. It has cases with no series, too.
 
 ## Things to Avoid
 
-**Don't alert on `horsies_queue_tasks{status="WAITING"}`.** The count stops at 100,000 per queue and class. Alert on the oldest waiting age, as `HorsiesOldestWaitingTaskTooOld` does.
+**Don't alert on `perennial_queue_tasks{status="WAITING"}`.** The count stops at 100,000 per queue and class. Alert on the oldest waiting age, as `PerennialOldestWaitingTaskTooOld` does.
 
 **Don't remove `max` from a fleet expression when you run two web processes.** Each one counts the whole fleet.

@@ -68,7 +68,7 @@ describe('the signals of a run', () => {
   });
 
   it('names the stored end request in words, and says when older signals are left out', () => {
-    const request: Signal = { ...waiting!, name: 'horsies.end_request' };
+    const request: Signal = { ...waiting!, name: 'perennial.end_request' };
     render(<Signals signals={[request]} truncated runEnded={false} />);
     expect(screen.getByText('end request')).toBeTruthy();
     expect(screen.getByText('the newest 1 signals')).toBeTruthy();
@@ -92,7 +92,7 @@ describe('what a run waits for', () => {
   it('says it in words, one for each kind of wait', () => {
     const words = [
       wait({ kind: 'SIGNAL_WAIT' }),
-      wait({ kind: 'WAIT_FOR_FIRST', signal_names: ['approval', 'horsies.end_request'] }),
+      wait({ kind: 'WAIT_FOR_FIRST', signal_names: ['approval', 'perennial.end_request'] }),
       wait({ kind: 'WAIT_FOR_ALL', signal_names: [] }),
       wait({ kind: 'STOP_STEPS', signal_names: [] }),
     ].map(openWaitText);

@@ -50,7 +50,7 @@ pub(crate) const CLAIM_OF_CALL_LOCKED_SQLSTATE: &str = "22H04";
 
 static HOLD_CLAIM_OF_ATTEMPT: TypedStatement = TypedStatement::new(
     "hold_claim_of_attempt",
-    "SELECT horsies.horsies_hold_claim_of_attempt($1, $2, $3, $4, $5)",
+    "SELECT perennial.perennial_hold_claim_of_attempt($1, $2, $3, $4, $5)",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
@@ -62,7 +62,7 @@ static HOLD_CLAIM_OF_ATTEMPT: TypedStatement = TypedStatement::new(
 
 static HOLD_CLAIM_OF_INLINE_STEP: TypedStatement = TypedStatement::new(
     "hold_claim_of_inline_step",
-    "SELECT horsies.horsies_hold_claim_of_inline_step($1, $2, $3, $4, $5)",
+    "SELECT perennial.perennial_hold_claim_of_inline_step($1, $2, $3, $4, $5)",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,

@@ -10,10 +10,10 @@
     clippy::unused_result_ok
 )]
 
-use horsies_core::catalog::CodeEnum;
-use horsies_core::operations::list::OPERATION_SCHEMAS;
-use horsies_core::operations::wire::schema::{OperationSchema, WireEntry};
-use horsies_core::operations::wire::ReachedFrom;
+use perennial_core::catalog::CodeEnum;
+use perennial_core::operations::list::OPERATION_SCHEMAS;
+use perennial_core::operations::wire::schema::{OperationSchema, WireEntry};
+use perennial_core::operations::wire::ReachedFrom;
 
 use crate::python_text::{pascal_case, string_literal, GENERATED_HEADER};
 use crate::wire_shape::{Direction, ShapeEmitter};
@@ -87,7 +87,7 @@ fn render_imports() -> String {
     text.push_str("from datetime import datetime, timedelta\n");
     text.push_str("from typing import Final, Literal, cast\n\n");
     text.push_str(
-        "from horsies._catalog.wire_common import (\n\
+        "from perennial._catalog.wire_common import (\n\
          \x20   OperationMeta,\n\
          \x20   WireDecodeError,\n\
          \x20   WireDecoder,\n\

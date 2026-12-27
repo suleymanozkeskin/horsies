@@ -5,27 +5,27 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AnyHeldCall, AppDatabase, CallName, Client, DurableFunction, DurableRunRef, HeldCallDefinition,
     HeldCallReason, HeldCallRefusalCode, HeldCallRun, KeyedSendOutcome, Once, OutboxInstallOutcome,
     RelayWake, SignalOutcome, StartOutcome, Task, WaitAnswer,
 };
-use horsies_test_support::database::TestDatabase;
-use horsies_test_support::poll;
-use horsies_test_worker::handlers::{
+use perennial_test_support::database::TestDatabase;
+use perennial_test_support::poll;
+use perennial_test_worker::handlers::{
     CALL_REFUSED_MARKER, PANICKING_HANDLER_MARKER, TASK_ENDED_MARKER, call_refused_line,
     task_ended_line,
 };
-use horsies_test_worker::harness::{Must, Suite, succeeded};
-use horsies_test_worker::instance::{APP_DATABASE_NAME, APP_DATABASE_URL_ENV, Instance, Profile};
-use horsies_test_worker::tasks::basic::{Simple, SimpleInput};
-use horsies_test_worker::tasks::definitions;
-use horsies_test_worker::tasks::workflow::{
+use perennial_test_worker::harness::{Must, Suite, succeeded};
+use perennial_test_worker::instance::{APP_DATABASE_NAME, APP_DATABASE_URL_ENV, Instance, Profile};
+use perennial_test_worker::tasks::basic::{Simple, SimpleInput};
+use perennial_test_worker::tasks::definitions;
+use perennial_test_worker::tasks::workflow::{
     ApprovalMsg, DurableApprovalInput, DurableApprovalWf, WF_APPROVAL, WfCode,
 };
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(15);
 const HANDLER_WAIT: Duration = Duration::from_secs(20);
 
@@ -178,7 +178,7 @@ async fn test_a_handler_receives_one_notice_of_each_refused_held_call_with_the_i
     let suite = Suite::start(BIN, Instance::Handlers).await;
     let app_database = TestDatabase::create().await;
     let producer = producer_of(&suite, &app_database);
-    // A worker without the app database installs the horsies schema, then the application installs the outbox table.
+    // A worker without the app database installs the Perennial schema, then the application installs the outbox table.
     let mut schema_worker = suite.worker(Profile::Isolated2).await;
     let installed = producer.ops().install_outbox(APP_DATABASE_NAME).await;
     assert!(
@@ -200,12 +200,12 @@ async fn test_a_handler_receives_one_notice_of_each_refused_held_call_with_the_i
 
     let mut expected = Vec::new();
     let mut caller = suite.client().await;
-    let mut transaction = caller.transaction().await.expect("begin on horsies");
+    let mut transaction = caller.transaction().await.expect("begin on Perennial");
     expected.extend(hold_refused_calls!(
         producer.transaction(&mut transaction),
         &ended
     ));
-    transaction.commit().await.expect("commit on horsies");
+    transaction.commit().await.expect("commit on Perennial");
     let mut app_caller = app_database.connect().await;
     let mut transaction = app_caller.transaction().await.expect("begin on the app");
     expected.extend(hold_refused_calls!(
