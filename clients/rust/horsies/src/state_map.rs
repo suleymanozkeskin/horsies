@@ -243,15 +243,16 @@ pub(crate) fn workflow_run_state_of(state: &PublicWorkflowRunState) -> WorkflowR
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// How a stored end reads: the value, the data of the declared error, or the end that gives `NotCompleted`.
-pub(crate) enum EndRead {
-    Value(DecodedValue),
+/// Borrows or moves the decoded bytes so wait and step reads never copy large payloads.
+pub(crate) enum EndRead<'a> {
+    Value(std::borrow::Cow<'a, [u8]>),
     Declared {
-        code: String,
-        data: DecodedValue,
+        code: std::borrow::Cow<'a, str>,
+        data: std::borrow::Cow<'a, [u8]>,
     },
     /// A declared error that the core stored with its code alone, because its data was over the stored value limit.
     DeclaredWithoutData {
-        code: String,
+        code: std::borrow::Cow<'a, str>,
     },
     Other(EndWire),
     /// A value of the end was erased (its key was destroyed).
@@ -260,12 +261,12 @@ pub(crate) enum EndRead {
     Unreadable(String),
 }
 
-fn returned_failed_outcome_end(
+fn returned_failed_outcome_end<'a>(
     _call: &str,
     message: Option<&str>,
     data: Option<&DecodedValue>,
     ended_at: crate::runs::Timestamp,
-) -> EndRead {
+) -> EndRead<'a> {
     match data {
         Some(DecodedValue::Erased(_)) => EndRead::Erased,
         Some(DecodedValue::Decoded(bytes)) => {
@@ -291,39 +292,52 @@ fn returned_failed_outcome_end(
     }
 }
 
-/// The end with the declared error `code` and its stored data. The core stores the code with no data when the data is
-/// over the stored value limit.
-pub(crate) fn declared_end(code: &str, data: Option<&DecodedValue>) -> EndRead {
+/// The end with the declared error `code` and its stored data, borrowing `data` without cloning.
+pub(crate) fn declared_end<'a>(code: &'a str, data: Option<&'a DecodedValue>) -> EndRead<'a> {
     match data {
         Some(DecodedValue::Erased(_)) => EndRead::Erased,
-        Some(data) => EndRead::Declared {
-            code: code.to_owned(),
-            data: data.clone(),
+        Some(DecodedValue::Decoded(bytes)) => EndRead::Declared {
+            code: std::borrow::Cow::Borrowed(code),
+            data: std::borrow::Cow::Borrowed(bytes.as_slice()),
         },
         None => EndRead::DeclaredWithoutData {
-            code: code.to_owned(),
+            code: std::borrow::Cow::Borrowed(code),
         },
     }
 }
 
-/// The end of a task run.
-pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
+/// Owned counterpart of [`declared_end`]: moves `code` and `data` without copying.
+pub(crate) fn declared_end_owned(code: String, data: Option<DecodedValue>) -> EndRead<'static> {
+    match data {
+        Some(DecodedValue::Erased(_)) => EndRead::Erased,
+        Some(DecodedValue::Decoded(bytes)) => EndRead::Declared {
+            code: std::borrow::Cow::Owned(code),
+            data: std::borrow::Cow::Owned(bytes),
+        },
+        None => EndRead::DeclaredWithoutData {
+            code: std::borrow::Cow::Owned(code),
+        },
+    }
+}
+
+/// The end of a task run, moving decoded payload bytes without copying.
+pub(crate) fn task_end_read(end: PublicTaskRunEnd) -> EndRead<'static> {
     use horsies_core::catalog::RunEndKind as Kind;
     match end.outcome {
-        Kind::Completed => match &end.result {
+        Kind::Completed => match end.result {
             Some(DecodedValue::Erased(_)) => EndRead::Erased,
-            Some(value) => EndRead::Value(value.clone()),
+            Some(DecodedValue::Decoded(bytes)) => EndRead::Value(std::borrow::Cow::Owned(bytes)),
             None => defect(
                 "wait".to_owned(),
                 "a completed task run holds no stored value".to_owned(),
             ),
         },
-        Kind::Failed => match &end.cause {
+        Kind::Failed => match end.cause {
             CoreEndCause::DeclaredError(code) => {
-                declared_end(code.code.as_str(), end.error_data.as_ref())
+                declared_end_owned(code.code.as_str().to_owned(), end.error_data)
             }
             CoreEndCause::BuiltIn(code) => {
-                let client_code = built_in_code_of_core(*code);
+                let client_code = built_in_code_of_core(code);
                 if client_code == BuiltInCode::FailedOutcomeReturned {
                     return returned_failed_outcome_end(
                         "wait",
@@ -334,7 +348,7 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
                 }
                 EndRead::Other(EndWire::BuiltInFailure {
                     cause: FailureCause::from(client_code),
-                    detail: end.error_message.clone(),
+                    detail: end.error_message,
                     ended_at: end.ended_at,
                 })
             }
@@ -346,9 +360,9 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
                 format!("a failed task run has the end cause {other:?}"),
             ),
         },
-        Kind::Cancelled => match &end.cause {
+        Kind::Cancelled => match end.cause {
             CoreEndCause::Cancel(cause) => EndRead::Other(EndWire::Cancelled {
-                cause: mirror::cancel_cause_of_core(*cause),
+                cause: mirror::cancel_cause_of_core(cause),
                 ended_at: end.ended_at,
             }),
             other @ (CoreEndCause::NoCause
@@ -360,9 +374,9 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
                 format!("a cancelled task run has the end cause {other:?}"),
             ),
         },
-        Kind::DeadlinePassed => match &end.cause {
+        Kind::DeadlinePassed => match end.cause {
             CoreEndCause::Deadline(cause) => EndRead::Other(EndWire::DeadlinePassed {
-                cause: mirror::deadline_cause_of_core(*cause),
+                cause: mirror::deadline_cause_of_core(cause),
                 ended_at: end.ended_at,
             }),
             other @ (CoreEndCause::NoCause
@@ -386,12 +400,12 @@ fn failure_cause_of(code: &StepFailureCode) -> FailureCause {
     }
 }
 
-/// The end of a workflow run.
-pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
+/// The end of a workflow run, moving decoded payload bytes without copying.
+pub(crate) fn workflow_end_read(end: PublicWorkflowRunEnd) -> EndRead<'static> {
     match end {
         PublicWorkflowRunEnd::Completed { value, .. } => match value {
             Some(DecodedValue::Erased(_)) => EndRead::Erased,
-            Some(value) => EndRead::Value(value.clone()),
+            Some(DecodedValue::Decoded(bytes)) => EndRead::Value(std::borrow::Cow::Owned(bytes)),
             None => defect(
                 "wait".to_owned(),
                 "a completed workflow run holds no stored value".to_owned(),
@@ -404,32 +418,27 @@ pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
             ended_at,
         } => {
             if code == "FAILED_OUTCOME_RETURNED" {
-                return returned_failed_outcome_end(
-                    "wait",
-                    message.as_deref(),
-                    data.as_ref(),
-                    *ended_at,
-                );
+                return returned_failed_outcome_end("wait", message.as_deref(), data.as_ref(), ended_at);
             }
-            declared_end(code, data.as_ref())
+            declared_end_owned(code, data)
         }
         PublicWorkflowRunEnd::SystemFailure {
             code,
             message,
             ended_at,
         } => EndRead::Other(EndWire::BuiltInFailure {
-            cause: failure_cause_of(code),
-            detail: message.clone(),
-            ended_at: *ended_at,
+            cause: failure_cause_of(&code),
+            detail: message,
+            ended_at,
         }),
         PublicWorkflowRunEnd::Cancelled { cause, ended_at } => EndRead::Other(EndWire::Cancelled {
-            cause: mirror::cancel_cause_of_core(*cause),
-            ended_at: *ended_at,
+            cause: mirror::cancel_cause_of_core(cause),
+            ended_at,
         }),
         PublicWorkflowRunEnd::DeadlinePassed { cause, ended_at } => {
             EndRead::Other(EndWire::DeadlinePassed {
-                cause: mirror::deadline_cause_of_core(*cause),
-                ended_at: *ended_at,
+                cause: mirror::deadline_cause_of_core(cause),
+                ended_at,
             })
         }
         PublicWorkflowRunEnd::EndJoinNotMet {
@@ -437,24 +446,26 @@ pub(crate) fn workflow_end_read(end: &PublicWorkflowRunEnd) -> EndRead {
             total,
             ended_at,
         } => EndRead::Other(EndWire::EndJoinNotMet {
-            not_completed: not_completed.clone(),
-            total: *total,
-            ended_at: *ended_at,
+            not_completed,
+            total,
+            ended_at,
         }),
         PublicWorkflowRunEnd::EndJoinNotMetErased { .. } => EndRead::Erased,
     }
 }
 
-/// The outcome of a stored end of a step, read for the step state: the same facts as an end.
-pub(crate) fn step_end_read(
-    outcome: &PublicStepOutcome,
+/// The outcome of a stored end of a step, borrowing decoded payload bytes without copying.
+pub(crate) fn step_end_read<'a>(
+    outcome: &'a PublicStepOutcome,
     ended_at: crate::runs::Timestamp,
-) -> EndRead {
+) -> EndRead<'a> {
     match outcome {
         PublicStepOutcome::Succeeded {
             value: DecodedValue::Erased(_),
         } => EndRead::Erased,
-        PublicStepOutcome::Succeeded { value } => EndRead::Value(value.clone()),
+        PublicStepOutcome::Succeeded {
+            value: DecodedValue::Decoded(bytes),
+        } => EndRead::Value(std::borrow::Cow::Borrowed(bytes.as_slice())),
         PublicStepOutcome::Failed {
             code,
             message,
@@ -506,8 +517,10 @@ pub(crate) fn step_end_read(
         }
         PublicStepOutcome::SignalConsumed { payload, .. } => match payload {
             Some(DecodedValue::Erased(_)) => EndRead::Erased,
-            Some(payload) => EndRead::Value(payload.clone()),
-            None => EndRead::Value(DecodedValue::Decoded(b"null".to_vec())),
+            Some(DecodedValue::Decoded(bytes)) => {
+                EndRead::Value(std::borrow::Cow::Borrowed(bytes.as_slice()))
+            }
+            None => EndRead::Value(std::borrow::Cow::Borrowed(b"null")),
         },
     }
 }
@@ -528,41 +541,34 @@ pub(crate) enum EndResult<T, E, N> {
 /// error that does not read as its type is [`EndResult::Unreadable`]: another version of the definition wrote it.
 pub(crate) fn end_result_of<T, E, N: EndReasonWire>(
     call: CallName,
-    end: EndRead,
+    end: EndRead<'_>,
     read_value: fn(&[u8]) -> Result<T, String>,
     read_error: fn(&str, &str) -> Result<E, StoredErrorUnread>,
 ) -> EndResult<T, E, N> {
     match end {
         EndRead::Erased => EndResult::Erased,
         EndRead::Unreadable(cause) => EndResult::Unreadable(cause),
-        EndRead::Value(DecodedValue::Decoded(bytes)) => match read_value(&bytes) {
+        EndRead::Value(bytes) => match read_value(&bytes) {
             Ok(value) => EndResult::Outcome(Ok(value)),
             Err(cause) => EndResult::Unreadable(format!(
                 "the stored value does not read as its type: {cause}"
             )),
         },
-        EndRead::Value(DecodedValue::Erased(_)) => EndResult::Erased,
-        EndRead::Declared {
-            code,
-            data: DecodedValue::Decoded(bytes),
-        } => match read_error(&code, &String::from_utf8_lossy(&bytes)) {
+        EndRead::Declared { code, data } => match read_error(&code, &String::from_utf8_lossy(&data))
+        {
             Ok(error) => EndResult::Outcome(Err(StepError::Failed(error))),
-            Err(StoredErrorUnread::CodeNotDeclared) => EndResult::UnknownErrorCode(code),
+            Err(StoredErrorUnread::CodeNotDeclared) => EndResult::UnknownErrorCode(code.into_owned()),
             Err(StoredErrorUnread::DataUnreadable(cause)) => EndResult::Unreadable(format!(
                 "the stored error `{code}` does not read as its type: {cause}"
             )),
         },
         // The code is read first: an error that the type does not declare is that fact, also with no data.
         EndRead::DeclaredWithoutData { code } => match read_error(&code, "null") {
-            Err(StoredErrorUnread::CodeNotDeclared) => EndResult::UnknownErrorCode(code),
+            Err(StoredErrorUnread::CodeNotDeclared) => EndResult::UnknownErrorCode(code.into_owned()),
             Ok(_) | Err(StoredErrorUnread::DataUnreadable(_)) => EndResult::Unreadable(format!(
                 "the declared error `{code}` is stored with no data: its data was over the stored value limit"
             )),
         },
-        EndRead::Declared {
-            data: DecodedValue::Erased(_),
-            ..
-        } => EndResult::Erased,
         EndRead::Other(wire) => match N::from_wire(wire) {
             Ok(reason) => EndResult::Outcome(Err(StepError::NotCompleted(NotCompleted {
                 reason: reason.read_by(call),
@@ -1041,5 +1047,75 @@ mod attempt_tests {
         let cause = attempt_error_data_of(&Some(DecodedValue::Decoded(vec![0xff, 0xfe])))
             .expect_err("the bytes start no UTF-8 sequence");
         assert!(cause.contains("no UTF-8 text"), "{cause}");
+    }
+
+    #[test]
+    fn end_reads_move_or_borrow_decoded_payload_bytes_without_copying() {
+        let now = chrono::Utc::now();
+
+        let task_bytes = vec![b'1'; 65_536];
+        let task_ptr = task_bytes.as_ptr() as usize;
+        let task_end = PublicTaskRunEnd {
+            task_run_id: uuid::Uuid::nil(),
+            origin: horsies_core::operations::reads::TaskRunOrigin::Send,
+            outcome: horsies_core::catalog::RunEndKind::Completed,
+            ended_by: horsies_core::catalog::EndedBy::Worker,
+            ended_at: now,
+            final_attempt: Some(1),
+            claims: Some(1),
+            worker_id: Some(1),
+            claimed_at: Some(now),
+            began_at: Some(now),
+            ended_how: None,
+            exit_kind: None,
+            exit_value: None,
+            cause: CoreEndCause::NoCause,
+            error_code: None,
+            error_message: None,
+            result: Some(DecodedValue::Decoded(task_bytes)),
+            error_data: None,
+        };
+        match task_end_read(task_end) {
+            EndRead::Value(bytes) => assert_eq!(bytes.as_ptr() as usize, task_ptr),
+            other => panic!("expected Value, got {:?}", std::mem::discriminant(&other)),
+        }
+
+        let wf_bytes = vec![b'2'; 65_536];
+        let wf_ptr = wf_bytes.as_ptr() as usize;
+        let wf_end = PublicWorkflowRunEnd::Completed {
+            value: Some(DecodedValue::Decoded(wf_bytes)),
+            ended_at: now,
+        };
+        match workflow_end_read(wf_end) {
+            EndRead::Value(bytes) => assert_eq!(bytes.as_ptr() as usize, wf_ptr),
+            other => panic!("expected Value, got {:?}", std::mem::discriminant(&other)),
+        }
+
+        let step_bytes = vec![b'3'; 65_536];
+        let step_ptr = step_bytes.as_ptr() as usize;
+        let step_outcome = PublicStepOutcome::Succeeded {
+            value: DecodedValue::Decoded(step_bytes),
+        };
+        match step_end_read(&step_outcome, now) {
+            EndRead::Value(bytes) => assert_eq!(bytes.as_ptr() as usize, step_ptr),
+            other => panic!("expected Value, got {:?}", std::mem::discriminant(&other)),
+        }
+    }
+
+    #[test]
+    fn opaque_ids_store_typed_core_values_inline_and_keep_opaque_text_forms() {
+        use crate::runs::{FeedPosition, TaskRunId, WorkerId, WorkflowRunId};
+        assert_eq!(std::mem::size_of::<TaskRunId>(), 16);
+        assert_eq!(std::mem::size_of::<WorkflowRunId>(), 16);
+        assert_eq!(std::mem::size_of::<WorkerId>(), 4);
+        assert_eq!(std::mem::size_of::<FeedPosition>(), 16);
+
+        let uuid = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0011);
+        let id = TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(uuid));
+        assert_eq!(id.to_core().uuid(), uuid);
+        let text = id.to_string();
+        assert!(text.starts_with("tr_"), "{text}");
+        assert_eq!(text.parse::<TaskRunId>().expect("round-trips"), id);
+        assert!(format!("{id:?}").contains(&text));
     }
 }
