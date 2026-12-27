@@ -24,18 +24,21 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::good_reads::GoodReads;
 use crate::broker::history_reads::{
-    read_task_run_end, read_task_run_end_checked, read_task_run_output_chunks,
-    read_task_run_published_value, CheckedEndRead, ExpectedTaskName, TaskReadError,
+    read_task_run_end, read_task_run_end_checked, retention_family_of_task_run_id, CheckedEndRead,
+    ExpectedTaskName, TaskReadError,
 };
-use crate::broker::output_chunks::{OutputChunkRow, ReadOutputChunksRequest};
+use crate::broker::output_chunks::{
+    read_output_chunks, OutputChunkRow, ReadOutputChunksRequest, ReadOutputOutcome,
+};
 use crate::broker::process_listener::{ProcessListener, RUN_CHANGE_CHANNEL, TASK_DONE_CHANNEL};
-use crate::broker::published_values::TaskPublishedValue;
+use crate::broker::published_values::{
+    read_published_value, ReadPublishedValueOutcome, TaskPublishedValue,
+};
 use crate::broker::wait_limit::WaitLimit;
 use crate::broker::wait_wakes::{NextRead, Rereads, WaitPace};
 use crate::catalog::{RunEndKind, TaskRunStateCode};
 use crate::core::history::reads::{
-    TaskAbsenceReason, TaskEndRead, TaskOutputRead, TaskPublishedValueRead, TaskReadOutcome,
-    TaskRunEndRecord,
+    TaskAbsenceReason, TaskEndRead, TaskReadOutcome, TaskRunEndRecord,
 };
 use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::db::CorePool;
@@ -266,7 +269,7 @@ pub async fn wait_task_run_end(
         known_class: options.known_retention_class_id,
         last_state: TaskRunStateCode::Waiting,
     };
-    let mut rereads = Rereads::of_run(listener, task_run_id, &[TASK_DONE_CHANNEL], pace);
+    let mut rereads: Option<Rereads<'_>> = None;
     // Each read checks a connection out and returns it before the next wait.
     loop {
         let probe = probe_end(pool, log, task_run_id, run.known_class, options, codec).await?;
@@ -274,7 +277,13 @@ pub async fn wait_task_run_end(
         if let Some(outcome) = run.after(probe) {
             return Ok(outcome);
         }
-        match rereads.next().await {
+        let next = rereads
+            .get_or_insert_with(|| {
+                Rereads::of_run(listener, task_run_id, &[TASK_DONE_CHANNEL], pace)
+            })
+            .next()
+            .await;
+        match next {
             NextRead::Due => {}
             NextRead::LimitPassed => {
                 return Ok(TaskWaitOutcome::TimedOut {
@@ -355,7 +364,13 @@ async fn probe_published_once(
     codec: Option<&dyn ValueCodec>,
     last_state: &mut TaskRunStateCode,
 ) -> Result<Option<TaskPublishedWaitOutcome>, TaskWaitError> {
-    match read_task_run_published_value(
+    if retention_family_of_task_run_id(task_run_id).is_none() {
+        return Ok(Some(TaskPublishedWaitOutcome::Absent {
+            task_run_id,
+            reason: TaskAbsenceReason::RunNotFound,
+        }));
+    }
+    match read_published_value(
         pool,
         log,
         task_run_id,
@@ -364,28 +379,15 @@ async fn probe_published_once(
         codec,
         options.codec_root_override,
     )
-    .await?
+    .await
+    .map_err(TaskReadError::from)?
     {
-        TaskReadOutcome::Found(TaskPublishedValueRead::Found(val))
-            if val.publish_count > after_publish_count =>
-        {
+        ReadPublishedValueOutcome::Found(val) if val.publish_count > after_publish_count => {
             return Ok(Some(TaskPublishedWaitOutcome::Published(val)));
         }
-        TaskReadOutcome::Absent {
-            task_run_id,
-            reason,
-        } => {
-            if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
-                && options.wait_while_may_still_commit)
-            {
-                return Ok(Some(TaskPublishedWaitOutcome::Absent {
-                    task_run_id,
-                    reason,
-                }));
-            }
-            return Ok(None);
-        }
-        TaskReadOutcome::Found(_) => {}
+        ReadPublishedValueOutcome::Found(_)
+        | ReadPublishedValueOutcome::NotPublishedYet
+        | ReadPublishedValueOutcome::MissingLeaf { .. } => {}
     }
 
     match read_task_run_end(
@@ -401,17 +403,17 @@ async fn probe_published_once(
         TaskReadOutcome::Found(TaskEndRead::Ended(record)) => {
             // Re-probe published value once after observing terminal end so a
             // publish committed immediately before end is never missed.
-            if let TaskReadOutcome::Found(TaskPublishedValueRead::Found(val)) =
-                read_task_run_published_value(
-                    pool,
-                    log,
-                    task_run_id,
-                    retention_class_id,
-                    value_name_id,
-                    codec,
-                    options.codec_root_override,
-                )
-                .await?
+            if let ReadPublishedValueOutcome::Found(val) = read_published_value(
+                pool,
+                log,
+                task_run_id,
+                retention_class_id,
+                value_name_id,
+                codec,
+                options.codec_root_override,
+            )
+            .await
+            .map_err(TaskReadError::from)?
             {
                 if val.publish_count > after_publish_count {
                     return Ok(Some(TaskPublishedWaitOutcome::Published(val)));
@@ -461,7 +463,8 @@ pub async fn wait_task_run_published(
 ) -> Result<TaskPublishedWaitOutcome, TaskWaitError> {
     // A publish owes `run_change` and an end owes `task_done`: the wait listens to both.
     let channels = [TASK_DONE_CHANNEL, RUN_CHANGE_CHANNEL];
-    let mut rereads = Rereads::of_run(listener, task_run_id, &channels, pace_of(options));
+    let pace = pace_of(options);
+    let mut rereads: Option<Rereads<'_>> = None;
     let mut last_state = TaskRunStateCode::Waiting;
     loop {
         let answer = probe_published_once(
@@ -480,7 +483,11 @@ pub async fn wait_task_run_published(
         if let Some(outcome) = answer {
             return Ok(outcome);
         }
-        match rereads.next().await {
+        let next = rereads
+            .get_or_insert_with(|| Rereads::of_run(listener, task_run_id, &channels, pace))
+            .next()
+            .await;
+        match next {
             NextRead::Due => {}
             NextRead::LimitPassed => {
                 return Ok(TaskPublishedWaitOutcome::TimedOut {
@@ -500,35 +507,28 @@ async fn probe_output_once(
     codec: Option<&dyn ValueCodec>,
     last_state: &mut TaskRunStateCode,
 ) -> Result<Option<TaskOutputWaitOutcome>, TaskWaitError> {
-    match read_task_run_output_chunks(pool, log, request, codec).await? {
-        TaskReadOutcome::Found(TaskOutputRead {
+    if retention_family_of_task_run_id(request.task_run_id).is_none() {
+        return Ok(Some(TaskOutputWaitOutcome::Absent {
+            task_run_id: request.task_run_id,
+            reason: TaskAbsenceReason::RunNotFound,
+        }));
+    }
+    match read_output_chunks(pool, log, request, codec)
+        .await
+        .map_err(TaskReadError::from)?
+    {
+        ReadOutputOutcome::Chunks {
             chunks,
             has_more,
             attempt_ended,
-            ..
-        }) => {
-            if !chunks.is_empty() || attempt_ended {
-                return Ok(Some(TaskOutputWaitOutcome::Chunks {
-                    chunks,
-                    has_more,
-                    attempt_ended,
-                }));
-            }
+        } if !chunks.is_empty() || attempt_ended => {
+            return Ok(Some(TaskOutputWaitOutcome::Chunks {
+                chunks,
+                has_more,
+                attempt_ended,
+            }));
         }
-        TaskReadOutcome::Absent {
-            task_run_id,
-            reason,
-        } => {
-            if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
-                && options.wait_while_may_still_commit)
-            {
-                return Ok(Some(TaskOutputWaitOutcome::Absent {
-                    task_run_id,
-                    reason,
-                }));
-            }
-            return Ok(None);
-        }
+        ReadOutputOutcome::Chunks { .. } | ReadOutputOutcome::MissingLeaf { .. } => {}
     }
 
     match read_task_run_end(
@@ -542,12 +542,13 @@ async fn probe_output_once(
     .await?
     {
         TaskReadOutcome::Found(TaskEndRead::Ended(end)) => {
-            if let TaskReadOutcome::Found(TaskOutputRead {
+            if let ReadOutputOutcome::Chunks {
                 chunks,
                 has_more,
                 attempt_ended,
-                ..
-            }) = read_task_run_output_chunks(pool, log, request, codec).await?
+            } = read_output_chunks(pool, log, request, codec)
+                .await
+                .map_err(TaskReadError::from)?
             {
                 if !chunks.is_empty() {
                     return Ok(Some(TaskOutputWaitOutcome::Chunks {
@@ -594,7 +595,8 @@ pub async fn wait_task_run_output(
 ) -> Result<TaskOutputWaitOutcome, TaskWaitError> {
     let task_run_id = request.task_run_id;
     let channels = [TASK_DONE_CHANNEL];
-    let mut rereads = Rereads::of_run(listener, task_run_id, &channels, pace_of(options));
+    let pace = pace_of(options);
+    let mut rereads: Option<Rereads<'_>> = None;
     let mut last_state = TaskRunStateCode::Waiting;
     loop {
         let answer = probe_output_once(pool, log, request, options, codec, &mut last_state).await?;
@@ -602,7 +604,11 @@ pub async fn wait_task_run_output(
         if let Some(outcome) = answer {
             return Ok(outcome);
         }
-        match rereads.next().await {
+        let next = rereads
+            .get_or_insert_with(|| Rereads::of_run(listener, task_run_id, &channels, pace))
+            .next()
+            .await;
+        match next {
             NextRead::Due => {}
             NextRead::LimitPassed => {
                 return Ok(TaskOutputWaitOutcome::TimedOut {
@@ -1215,6 +1221,65 @@ mod tests {
         assert!(
             unlistened,
             "the listener UNLISTENs the channel of the dropped wait"
+        );
+    }
+
+    /// An open poll of `wait_task_run_published` skips the redundant
+    /// `REPEATABLE READ` + `SAVEPOINT` existence-check transaction that
+    /// `read_task_run_published_value` used to run before `read_task_run_end`.
+    #[tokio::test]
+    async fn open_published_wait_poll_skips_redundant_existence_check() {
+        let fx = TaskSendFixture::new().await;
+        let run_id = send_waiting_task(&fx).await;
+        let options = TaskWaitOptions::default().with_timeout(Some(Duration::ZERO));
+        // Warm retention class caches on the pool first.
+        let _ = wait_task_run_published(
+            &fx.core,
+            None,
+            StatementLog::Off,
+            run_id,
+            fx.period_14d_class,
+            1,
+            0,
+            &options,
+            None,
+        )
+        .await
+        .expect("warm wait");
+
+        let capture = crate::test_support::LogCapture::new();
+        let before = fx.core.statements_sent();
+        let outcome = {
+            let _installed = capture.set_default();
+            wait_task_run_published(
+                &fx.core,
+                None,
+                StatementLog::Info,
+                run_id,
+                fx.period_14d_class,
+                1,
+                0,
+                &options,
+                None,
+            )
+            .await
+            .expect("open wait poll")
+        };
+        let sent = fx.core.statements_sent() - before;
+        assert!(matches!(outcome, TaskPublishedWaitOutcome::TimedOut { .. }));
+        let exists_checks = capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "horsies.sql")
+            .filter(|event| event.field("statement") == Some("history_reads_task_exists_leaf"))
+            .count();
+        assert_eq!(
+            exists_checks, 0,
+            "open published wait poll must not run a redundant task-exists snapshot before read_task_run_end"
+        );
+        assert!(
+            sent <= 4,
+            "open published wait poll must send <= 4 statements (was 9), sent {sent}"
         );
     }
 }

@@ -19,7 +19,6 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::task::Poll;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -118,7 +117,8 @@ impl<'a> ChannelWake<'a> {
 
 /// The reads of one wait on a run after its first read.
 pub(crate) struct Rereads<'a> {
-    channels: Vec<ChannelWake<'a>>,
+    channels: [ChannelWake<'a>; 2],
+    channel_count: usize,
     last_read_at: Instant,
     deadline: Option<Instant>,
     slice: Duration,
@@ -135,16 +135,23 @@ impl<'a> Rereads<'a> {
         channels: &[&'static str],
         pace: WaitPace,
     ) -> Self {
+        assert!(
+            channels.len() <= 2,
+            "Rereads supports at most 2 inline channels, got {}",
+            channels.len()
+        );
         let WaitPace {
             first_read_at,
             deadline,
             slice,
         } = pace;
+        let mut slots = [ChannelWake::Silent, ChannelWake::Silent];
+        for (slot, channel) in slots.iter_mut().zip(channels.iter()) {
+            *slot = ChannelWake::subscribe(listener, channel, run_id);
+        }
         Self {
-            channels: channels
-                .iter()
-                .map(|channel| ChannelWake::subscribe(listener, channel, run_id))
-                .collect(),
+            channels: slots,
+            channel_count: channels.len(),
             last_read_at: first_read_at,
             deadline,
             slice,
@@ -164,7 +171,7 @@ impl<'a> Rereads<'a> {
         };
         if !longest.is_zero() {
             tokio::select! {
-                () = any_asks_for_a_read(&mut self.channels) => {}
+                () = any_asks_for_a_read(&mut self.channels[..self.channel_count]) => {}
                 () = tokio::time::sleep(longest) => {}
             }
         }
@@ -174,21 +181,19 @@ impl<'a> Rereads<'a> {
 }
 
 /// Resolves when one of `channels` asks for a read; never when each is silent.
+/// Uses stack polling with zero heap allocations per wait tick.
 async fn any_asks_for_a_read(channels: &mut [ChannelWake<'_>]) {
-    let mut asks: Vec<_> = channels
-        .iter_mut()
-        .map(|channel| Box::pin(channel.asks_for_a_read()))
-        .collect();
-    std::future::poll_fn(|context| {
-        let asked = asks
-            .iter_mut()
-            .any(|channel| channel.as_mut().poll(context).is_ready());
-        match asked {
-            true => Poll::Ready(()),
-            false => Poll::Pending,
+    match channels {
+        [] => std::future::pending().await,
+        [one] => one.asks_for_a_read().await,
+        [first, second] => {
+            tokio::select! {
+                () = first.asks_for_a_read() => {}
+                () = second.asks_for_a_read() => {}
+            }
         }
-    })
-    .await;
+        _ => unreachable!("Rereads supports at most 2 inline channels"),
+    }
 }
 
 #[cfg(test)]
