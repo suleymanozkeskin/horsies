@@ -665,6 +665,9 @@ before you upgrade a 0.8 deployment.
 - **Web UI: an address for each run.** `<mount>/runs/<run id>` opens a run.
   The run id is the text that a client gives, for example
   `run.id.to_text()` in Python.
+- **Web UI: a relay without LISTEN.** The Workers page marks a worker whose
+  relay has no LISTEN for an app database, with the name of the database and
+  for how long.
 - **Metrics of open waits, signals and end hooks.** The web route has
   `horsies.workflow.open_waits` by `kind`. A worker has
   `horsies.workflow.signals` by `outcome` and

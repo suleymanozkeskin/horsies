@@ -297,11 +297,17 @@ mod tests {
     #[test]
     fn the_hook_cuts_a_long_panic_text_with_the_mark_inside_the_bound() {
         install_panic_hook();
-        let caught =
-            catch_body_panic(|| -> u8 { panic!("{}", "x".repeat(MAX_EXCEPTION_TEXT_BYTES + 1)) });
-        let record = caught.expect_err("the body panics");
-        assert_eq!(record.text.len(), MAX_EXCEPTION_TEXT_BYTES);
-        assert!(record.text.ends_with(EXCEPTION_CUT_MARK));
+        let long_panic = || -> u8 { panic!("{}", "x".repeat(MAX_EXCEPTION_TEXT_BYTES + 1)) };
+
+        // The record of the hook itself. The catch site cuts the payload text too, and
+        // drops a kept record whose text differs, with its backtrace.
+        let _payload = std::panic::catch_unwind(long_panic).expect_err("the body panics");
+        let kept = LAST_PANIC.take().expect("the hook keeps a record");
+        assert_eq!(kept.text.len(), MAX_EXCEPTION_TEXT_BYTES);
+        assert!(kept.text.ends_with(EXCEPTION_CUT_MARK));
+
+        let caught = catch_body_panic(long_panic).expect_err("the body panics");
+        assert_eq!(caught.text, kept.text);
     }
 
     #[test]
