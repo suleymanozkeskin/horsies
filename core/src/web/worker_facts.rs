@@ -157,6 +157,16 @@ pub(crate) struct SeatFacts {
     pub down: u32,
 }
 
+/// An app database whose relay should listen and has no LISTEN now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct AppDatabaseWithoutListenView {
+    /// The name that the app declares for the database.
+    pub name: String,
+    /// The start of the worker, or the loss of the connection.
+    #[serde(serialize_with = "utc")]
+    pub since: DateTime<Utc>,
+}
+
 /// What the worker's last snapshot says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct SnapshotFacts {
@@ -179,6 +189,7 @@ pub(crate) struct SnapshotFacts {
     pub children: Vec<ChildFacts>,
     pub tasks_without_body: Vec<String>,
     pub tasks_without_body_count: u32,
+    pub app_databases_without_listen: Vec<AppDatabaseWithoutListenView>,
 }
 
 /// One worker: its row, and its last snapshot when it wrote one.
@@ -212,10 +223,10 @@ pub(crate) enum DeadWorkers {
     Left,
 }
 
-fn snapshot_view(snapshot: &ops::SnapshotFacts) -> SnapshotFacts {
+fn snapshot_view(snapshot: ops::SnapshotFacts) -> SnapshotFacts {
     SnapshotFacts {
         snapshot_at: snapshot.snapshot_at,
-        hostname: snapshot.hostname.clone(),
+        hostname: snapshot.hostname,
         pid: snapshot.pid,
         memory_bytes: snapshot.memory_bytes,
         children_memory_bytes: snapshot.children_memory_bytes,
@@ -231,8 +242,8 @@ fn snapshot_view(snapshot: &ops::SnapshotFacts) -> SnapshotFacts {
             down: snapshot.seats.down,
         },
         telemetry: snapshot.telemetry.into(),
-        profile_name: snapshot.profile.clone(),
-        queues: snapshot.queues.clone(),
+        profile_name: snapshot.profile,
+        queues: snapshot.queues,
         child_process_count: snapshot.child_process_count,
         children: snapshot
             .child_processes
@@ -246,8 +257,16 @@ fn snapshot_view(snapshot: &ops::SnapshotFacts) -> SnapshotFacts {
                 drain: child.drain.into(),
             })
             .collect(),
-        tasks_without_body: snapshot.tasks_without_body.clone(),
+        tasks_without_body: snapshot.tasks_without_body,
         tasks_without_body_count: snapshot.tasks_without_body_count,
+        app_databases_without_listen: snapshot
+            .app_databases_without_listen
+            .into_iter()
+            .map(|database| AppDatabaseWithoutListenView {
+                name: database.name,
+                since: database.since,
+            })
+            .collect(),
     }
 }
 
@@ -261,34 +280,41 @@ fn is_listed(liveness: WorkerLiveness, dead: DeadWorkers) -> bool {
 
 /// The JSON form of the operations read, by worker id. Pure.
 pub(crate) fn worker_facts_view(
-    listed: &[ops::ListedWorker],
+    listed: Vec<ops::ListedWorker>,
     dead: DeadWorkers,
     database_time: DateTime<Utc>,
     database_round_trip: Duration,
 ) -> WorkerFactsRead {
-    let mut workers: Vec<WorkerFacts> = listed
-        .iter()
-        .map(|worker| (&worker.entry, WorkerStartView::from(&worker.start)))
-        .map(|(entry, start)| match entry {
+    let mut workers: Vec<WorkerFacts> = Vec::with_capacity(listed.len());
+    for ops::ListedWorker { entry, start } in listed {
+        let state = match &entry {
+            ops::WorkerEntry::Reported(worker) => worker.state,
+            ops::WorkerEntry::NotYetReported(worker) => worker.state,
+        };
+        let liveness = WorkerLiveness::from(state);
+        if !is_listed(liveness, dead) {
+            continue;
+        }
+        let start = WorkerStartView::from(&start);
+        workers.push(match entry {
             ops::WorkerEntry::Reported(worker) => WorkerFacts {
                 worker_id: worker.worker_id,
                 started_at: worker.started_at,
                 last_beat_at: worker.last_beat_at,
-                liveness: worker.state.into(),
+                liveness,
                 start,
-                snapshot: Some(snapshot_view(&worker.snapshot)),
+                snapshot: Some(snapshot_view(worker.snapshot)),
             },
             ops::WorkerEntry::NotYetReported(worker) => WorkerFacts {
                 worker_id: worker.worker_id,
                 started_at: worker.started_at,
                 last_beat_at: worker.last_beat_at,
-                liveness: worker.state.into(),
+                liveness,
                 start,
                 snapshot: None,
             },
-        })
-        .filter(|worker| is_listed(worker.liveness, dead))
-        .collect();
+        });
+    }
     workers.sort_by_key(|worker| worker.worker_id);
     WorkerFactsRead {
         workers,
@@ -351,19 +377,21 @@ mod tests {
     #[test]
     fn a_worker_with_no_snapshot_lists_without_one_and_the_dead_follow_the_flag() {
         let at = DateTime::from_timestamp(1_800_000_000, 0).expect("a time");
-        let read = [
-            ops::WorkerEntry::NotYetReported(unreported(
-                2,
-                ops::WorkerStateOfRow::DeclaredDead { dead_at: at },
-            )),
-            ops::WorkerEntry::NotYetReported(unreported(1, ops::WorkerStateOfRow::Live)),
-        ]
-        .map(listed);
-        let left = worker_facts_view(&read, DeadWorkers::Left, at, ROUND_TRIP);
+        let read = Vec::from(
+            [
+                ops::WorkerEntry::NotYetReported(unreported(
+                    2,
+                    ops::WorkerStateOfRow::DeclaredDead { dead_at: at },
+                )),
+                ops::WorkerEntry::NotYetReported(unreported(1, ops::WorkerStateOfRow::Live)),
+            ]
+            .map(listed),
+        );
+        let left = worker_facts_view(read.clone(), DeadWorkers::Left, at, ROUND_TRIP);
         assert_eq!(left.workers.len(), 1);
         assert_eq!(left.workers[0].worker_id, 1);
         assert!(left.workers[0].snapshot.is_none());
-        let included = worker_facts_view(&read, DeadWorkers::Included, at, ROUND_TRIP);
+        let included = worker_facts_view(read, DeadWorkers::Included, at, ROUND_TRIP);
         let ids: Vec<i32> = included.workers.iter().map(|w| w.worker_id).collect();
         assert_eq!(ids, vec![1, 2]);
     }
@@ -417,22 +445,21 @@ mod tests {
         }
     }
 
-    fn reported_read() -> [ops::ListedWorker; 1] {
-        [ops::WorkerEntry::Reported(ops::WorkerFacts {
+    fn reported_read() -> Vec<ops::ListedWorker> {
+        vec![listed(ops::WorkerEntry::Reported(ops::WorkerFacts {
             worker_id: 6,
             state: ops::WorkerStateOfRow::Live,
             started_at: at(0),
             last_beat_at: at(8),
             snapshot: snapshot(),
-        })]
-        .map(listed)
+        }))]
     }
 
     #[test]
     fn worker_list_ages_are_measured_to_the_read_time() {
         let read_at = at(20);
 
-        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, read_at, ROUND_TRIP);
+        let view = worker_facts_view(reported_read(), DeadWorkers::Left, read_at, ROUND_TRIP);
 
         let json = serde_json::to_value(&view).expect("json");
         assert_eq!(view.database_time, read_at);
@@ -451,7 +478,7 @@ mod tests {
 
     #[test]
     fn worker_list_carries_the_profile_of_each_worker() {
-        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20), ROUND_TRIP);
+        let view = worker_facts_view(reported_read(), DeadWorkers::Left, at(20), ROUND_TRIP);
 
         let json = serde_json::to_value(&view).expect("json");
         let snapshot = &json["workers"][0]["snapshot"];
@@ -473,7 +500,7 @@ mod tests {
         }
 
         let json = serde_json::to_value(worker_facts_view(
-            &read,
+            read,
             DeadWorkers::Left,
             at(20),
             ROUND_TRIP,
@@ -488,7 +515,7 @@ mod tests {
 
     #[test]
     fn worker_list_carries_the_slot_health() {
-        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20), ROUND_TRIP);
+        let view = worker_facts_view(reported_read(), DeadWorkers::Left, at(20), ROUND_TRIP);
 
         let json = serde_json::to_value(&view).expect("json");
         let snapshot = &json["workers"][0]["snapshot"];
@@ -508,6 +535,13 @@ mod tests {
             serde_json::json!(["lost_task"])
         );
         assert_eq!(snapshot["tasks_without_body_count"], 9);
+        assert_eq!(
+            snapshot["app_databases_without_listen"],
+            serde_json::json!([
+                {"name": "billing", "since": "2027-01-15T08:00:00Z"},
+                {"name": "crm", "since": "2027-01-15T08:00:00Z"},
+            ])
+        );
         assert_eq!(
             snapshot["children"],
             serde_json::json!([{

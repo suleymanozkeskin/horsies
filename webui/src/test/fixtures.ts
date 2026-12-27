@@ -371,6 +371,7 @@ export const workers: Worker[] = [
       ],
       tasks_without_body: [],
       tasks_without_body_count: 0,
+      app_databases_without_listen: [],
     },
   },
   {
@@ -392,7 +393,7 @@ export const healthChecks: Health['checks'] = [
   { name: 'PINNED_RANGES', status: 'PASSING', detail: 'no range is pinned' },
   { name: 'ENDING_RUNS', status: 'PASSING', detail: 'no run is ending' },
   { name: 'UNSERVED_ROUTES', status: 'PASSING', detail: 'live workers serve the 0 routes with due work' },
-  { name: 'APP_DATABASE_RELAYS', status: 'PASSING', detail: '1 workers have the LISTEN of each relay that listens' },
+  { name: 'APP_DATABASE_RELAYS', status: 'PASSING', detail: '1 live workers have the LISTEN of each relay that listens' },
 ];
 
 /** A health read with one refused held call of each kind but `DEPLOY`. */
