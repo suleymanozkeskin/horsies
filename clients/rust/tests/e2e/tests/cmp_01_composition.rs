@@ -209,8 +209,12 @@ async fn scenario(plan: Plan) {
         .get(first)
         .kill_tree()
         .expect("the kill of the first worker");
-    let gated_at_kill: BTreeSet<String> = gated_before_kill
+    // A free seat of the first worker can start one more pack body between the read above and the kill. The read
+    // after the kill holds every body that started in the killed tree.
+    let started_at_kill: BTreeSet<String> = invariants::ledger_starts(&url, Some("pack"))
+        .await
         .into_iter()
+        .filter(|start| killed_pids.contains(&start.pid))
         .map(|start| start.key)
         .collect();
 
@@ -472,13 +476,14 @@ async fn scenario(plan: Plan) {
             &format!("pack {key}"),
             !*damaged,
         );
-        let expected_lost = usize::from(gated_at_kill.contains(key));
+        let started = started_at_kill.contains(key);
+        // A claim of the killed worker whose body did not start yet is lost too, and its body starts once.
         // guarantee: G07p
-        assert_eq!(
-            lost, expected_lost,
-            "pack {key}: {lost} lost attempts, expected {expected_lost}: {facts:?}"
+        assert!(
+            lost == 1 || (lost == 0 && !started),
+            "pack {key}: {lost} lost attempts, body started before the kill: {started}: {facts:?}"
         );
-        let _previous = expected_starts.insert(body_key("pack", key), 1 + expected_lost);
+        let _previous = expected_starts.insert(body_key("pack", key), 1 + usize::from(started));
     }
     invariants::check_body_starts(&url, &expected_starts).await;
     invariants::check_tokens_grow(&url, "pack", &[]).await;
