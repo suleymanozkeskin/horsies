@@ -4985,8 +4985,8 @@ mod zero_copy_end_tests {
                 ..
             } => {
                 assert_eq!(error_code, "BOOM");
-                assert_eq!(error_message.expect("msg").as_ptr(), msg_ptr);
-                assert_eq!(error_data.expect("data").as_ptr(), plain_ptr);
+                assert_eq!(error_message.as_deref().expect("msg").as_ptr(), msg_ptr);
+                assert_eq!(error_data.as_deref().expect("data").as_ptr(), plain_ptr);
                 assert_eq!(stored_envelope.as_ptr(), envelope_ptr);
                 assert_eq!(ended_rank, 12);
             }
