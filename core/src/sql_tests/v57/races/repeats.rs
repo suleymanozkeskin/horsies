@@ -712,6 +712,37 @@ async fn failed_waiting_run_in(h: &GraphTestHarness, class: i16, input: Vec<u8>)
     batch.items[0].workflow_run_id
 }
 
+/// Deletes `run_id` from its leaf in `horsies_workflow_runs` and marks its
+/// range closed and purged, so a subsequent read reports
+/// `RunDroppedByRetention` without taking an `ACCESS EXCLUSIVE` lock on the
+/// parent class partition while a concurrent transaction inserts into another
+/// leaf of that class.
+async fn purge_workflow_run_as_retention(client: &Client, class: i16, run_id: Uuid) {
+    let leaf: String = client
+        .query_one(
+            "SELECT tableoid::regclass::text FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&run_id],
+        )
+        .await
+        .expect("the leaf of the source")
+        .get(0);
+    let changed = client
+        .execute(
+            "UPDATE horsies.horsies_partition_ranges \
+             SET state = 2, closed_at = now(), purged_at = now() \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+            &[&class, &run_id],
+        )
+        .await
+        .expect("retention marks the source range purged");
+    assert_eq!(changed, 1);
+    let deleted = client
+        .execute(&format!("DELETE FROM {leaf} WHERE id = $1"), &[&run_id])
+        .await
+        .expect("delete purged source row");
+    assert_eq!(deleted, 1);
+}
+
 async fn assert_workflow_rerun_repeat_after_source_drop(
     h: &GraphTestHarness,
     below: i16,
@@ -734,7 +765,7 @@ async fn assert_workflow_rerun_repeat_after_source_drop(
         LockWait::Advisory,
         copy(StartMode::Fresh),
         move |client| async move {
-            drop_run_leaf_as_retention(&client, "horsies_workflow_runs", below, source).await;
+            purge_workflow_run_as_retention(&client, below, source).await;
         },
         copy(StartMode::Repeat),
     )
@@ -753,6 +784,28 @@ async fn assert_workflow_rerun_repeat_after_source_drop(
             workflow_run_id: request.command_id,
             replayed: false,
         }
+    );
+    let fresh_request = WorkflowRerunRequest {
+        command_id: mint_task_id_at(db_now.timestamp_millis()).expect("fresh id"),
+        ..request
+    };
+    let after = rerun_workflow_run(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        None,
+        &fresh_request,
+        StartMode::Fresh,
+    )
+    .await;
+    assert!(
+        matches!(
+            after,
+            Err(WorkflowRerunError::Refused(
+                WorkflowRerunRefusal::SourceAbsent(WorkflowAbsenceReason::RunDroppedByRetention)
+            ))
+        ),
+        "the source was dropped by retention: {after:?}"
     );
 }
 
