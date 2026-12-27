@@ -77,7 +77,7 @@ async def _send(req: dict[str, Any]) -> dict[str, Any]:
             result.update(kind='NotSent', code=str(code.value), reason='DeployError')
         case horsies.NotSent(reason=reason):
             result.update(kind='NotSent', code=str(reason), reason=type(reason).__name__)
-        case horsies.MaybeSent(reason=reason, run=run):
+        case horsies.MaybeSent(reason=reason, run=run) | horsies.MaybeKeyedSent(reason=reason, run=run):
             result.update(
                 kind='MaybeSent',
                 task_id=db_uuid_of(run),

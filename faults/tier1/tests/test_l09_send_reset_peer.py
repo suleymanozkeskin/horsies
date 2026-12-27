@@ -261,8 +261,8 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         )
         proxy.disarm()
 
-        assert isinstance(res_9a_1, horsies.MaybeSent), (
-            f'Expected MaybeSent on downstream RST (9A), got {res_9a_1!r}'
+        assert isinstance(res_9a_1, horsies.MaybeKeyedSent), (
+            f'Expected MaybeKeyedSent on downstream RST (9A), got {res_9a_1!r}'
         )
         after_rst_9a = set(await list_task_ids_by_name(instance.app, task_name='fault_l9_echo_9a'))
         committed_before_rst_9a = len(after_rst_9a - before_9a) > 0
