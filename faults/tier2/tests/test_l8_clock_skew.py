@@ -85,6 +85,8 @@ TASK_TIMEOUT_S: Final = 45.0
 MARKER_TIMEOUT_S: Final = 45.0
 # Engine tuning: how much of each worker log a setup error holds. More shows an earlier boot step; the verdict is the same.
 LOG_TAIL_CHARS: Final = 4_000
+# The line of the worker that says its child processes serve (core/src/worker/executor/slots/start.rs).
+CHILDREN_READY_LINE: Final = 'worker child processes ready'
 LIBFAKETIME_PRELOAD: Final = '/usr/local/lib/libfaketime.so.1'
 L8_WORKER_LATEST_NAME: Final = 'l19_clock_latest'
 L8_WORKER_LATEST_TASK: Final = 'fault_l9_echo_9a'
@@ -421,7 +423,12 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                         hostname=hostname,
                         booted_after=workers_started_at,
                     )
-                    if len(rows) >= 2 and all(live for _wid, _beats, live in rows):
+                    # A row is written before the children start: a worker whose children cannot start has one too.
+                    serving = all(
+                        CHILDREN_READY_LINE in log.read_text(encoding='utf-8', errors='replace')
+                        for log in (scheduler_log, worker_log)
+                    )
+                    if len(rows) >= 2 and all(live for _wid, _beats, live in rows) and serving:
                         workers_ready = True
                         break
                 for proc, log_path in ((scheduler_proc, scheduler_log), (worker_proc, worker_log)):
@@ -431,7 +438,7 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                 await asyncio.sleep(0.25)
             if not workers_ready:
                 raise RuntimeError(
-                    'skewed workers did not register live worker rows\n'
+                    'skewed workers did not register live worker rows with ready children\n'
                     f"{_log_tails((('scheduler', scheduler_log), ('worker', worker_log)))}",
                 )
             await asyncio.to_thread(ensure_external_tables, faketime_db_url)

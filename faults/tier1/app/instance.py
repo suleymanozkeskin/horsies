@@ -138,7 +138,7 @@ def _redesigned_retry(
 ) -> horsies.Retry:
     if policy is None:
         return horsies.Retry.none()
-    codes = (horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,) if retry_on is None else retry_on
+    codes = horsies.PROCESS_LOSS_CODES if retry_on is None else retry_on
     return horsies.Retry.fixed(
         max_attempts=policy.max_attempts,
         delay=timedelta(seconds=1),

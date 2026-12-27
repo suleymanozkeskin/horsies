@@ -1558,6 +1558,46 @@ def test_each_long_fault_body_has_a_time_limit_above_its_length(timing_name: str
         assert task._timeout.total_seconds() > body_s, task.name
 
 
+@pytest.mark.parametrize('folder', ['system.slice/docker-abc.scope', 'docker/abc'])
+def test_the_cgroup_memory_read_runs_no_process_in_the_container(tmp_path: Path, folder: str) -> None:
+    from faults.tier1.harness.docker_ctl import CgroupMemorySnapshot, DockerCtl
+
+    cgroup = tmp_path / folder
+    cgroup.mkdir(parents=True)
+    files = {
+        'memory.max': '1073741824',
+        'memory.swap.max': '0',
+        'memory.oom.group': '0',
+        'memory.current': '333492224',
+        'memory.events': 'low 0\nhigh 0\nmax 12\noom 1\noom_kill 1\noom_group_kill 0',
+    }
+    for name, text in files.items():
+        (cgroup / name).write_text(text + '\n', encoding='utf-8')
+    ctl = DockerCtl.__new__(DockerCtl)
+    ctl.find_service = lambda service: 'abc'  # type: ignore[method-assign]
+    ctl._host_cgroup_root = tmp_path
+
+    def no_exec(*args: object, **kwargs: object) -> tuple[int, str]:
+        raise AssertionError('the read started a process in the container')
+
+    ctl.exec_run = no_exec  # type: ignore[method-assign]
+    snapshot = ctl.read_cgroup_memory('worker-oom')
+    assert isinstance(snapshot, CgroupMemorySnapshot)
+    assert (snapshot.memory_max_bytes, snapshot.oom_kill_events) == (1073741824, 1)
+
+
+def test_a_retryable_fault_task_retries_on_each_process_loss_code() -> None:
+    from faults.tier1.app import instance
+
+    retry = instance.fault_l17_locked._retry
+    assert set(horsies.PROCESS_LOSS_CODES) <= set(retry._on)
+
+    # The Rust and the TypeScript fault apps name the same list.
+    root = Path(__file__).resolve().parents[1] / 'clients'
+    assert '.on_built_in(PROCESS_LOSS_CODES)' in (root / 'rust/src/lib.rs').read_text(encoding='utf-8')
+    assert 'on: PROCESS_LOSS_CODES,' in (root / 'typescript/app.ts').read_text(encoding='utf-8')
+
+
 def test_a_timed_out_attempt_is_not_a_worker_failure() -> None:
     from types import SimpleNamespace
 
@@ -5904,9 +5944,10 @@ def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
         CgroupV2Absent,
     )
 
-    # Cgroup v1 host (exec exits 2 because /sys/fs/cgroup/memory.events is absent) -> CgroupV2Absent.
+    # A host tree with no memory.events for the container (cgroup v1) -> CgroupV2Absent.
     ctl = DockerCtl.__new__(DockerCtl)
-    ctl.exec_run = lambda service, cmd, timeout=30.0: (CGROUP_V2_ABSENT_EXIT_CODE, '')  # type: ignore[method-assign]
+    ctl.find_service = lambda service: 'abc'  # type: ignore[method-assign]
+    ctl._host_cgroup_root = Path('/nonexistent-cgroup-root')
     v1_read = ctl.read_cgroup_memory(L6_SERVICE)
     assert isinstance(v1_read, CgroupV2Absent)
     assert 'cgroup v1' in v1_read.reason

@@ -21,6 +21,7 @@ import {
   h,
   implement,
   ok,
+  PROCESS_LOSS_CODES,
 } from "../../../../clients/typescript/horsies/src/index.ts";
 import type { Attempt, Horsies as HorsiesApp, TaskResult } from "../../../../clients/typescript/horsies/src/index.ts";
 import { taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/engine/ids.ts";
@@ -258,7 +259,7 @@ type L48SeedFailure = h.infer<typeof L48SeedFailure>;
 const L2L5_RETRY = Retry.fixed({
   maxAttempts: 2,
   delay: Duration.seconds(1),
-  on: ["ATTEMPT_LOST_WITH_WORKER"],
+  on: PROCESS_LOSS_CODES,
 });
 
 export const faultHealthcheck = defineTask({
