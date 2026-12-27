@@ -127,7 +127,7 @@ _RETURNED_MAYBE_PROBE = """\
 from datetime import timedelta
 
 import horsies
-from horsies import AsyncAttempt, Execution, KeyConflict, MaybeSent, NotSent, Ok, Sent, TaskResult
+from horsies import AlreadySent, AsyncAttempt, Execution, KeyConflict, MaybeSent, NotSent, Ok, Sent, TaskResult
 from fixtures import KEY, In, Out, pay
 
 
@@ -173,7 +173,7 @@ def test_v29_a_task_body_that_returns_the_maybe_of_an_unkeyed_send_is_refused(tm
 
 def test_v30_a_task_body_that_returns_the_maybe_of_a_keyed_send_is_accepted(tmp_path: pathlib.Path) -> None:
     """The Maybe of a keyed send is safe to repeat (the same call again), so a task body may return it."""
-    errors = _pyright_errors_of_probe(tmp_path, _RETURNED_MAYBE_PROBE.format(send='send_keyed(pay, input, key=KEY)', sent='Sent() | KeyConflict()'))
+    errors = _pyright_errors_of_probe(tmp_path, _RETURNED_MAYBE_PROBE.format(send='send_keyed(pay, input, key=KEY)', sent='Sent() | AlreadySent() | KeyConflict()'))
     assert errors == []
 
 

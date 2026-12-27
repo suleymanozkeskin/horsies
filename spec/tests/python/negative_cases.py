@@ -85,7 +85,6 @@ from horsies import (
     StepHasRun,
     StepKeptRunning,
     StepOpen,
-    StepReleased,
     StepRun,
     StepRunNotMadeYet,
     StepSkipped,
