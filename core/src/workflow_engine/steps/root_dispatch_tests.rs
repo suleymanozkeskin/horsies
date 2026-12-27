@@ -984,3 +984,47 @@ async fn many_limited_roots_arrive_in_one_batch_statement() {
     );
     h.teardown().await;
 }
+
+/// A Stage 1 graph wake-up after build reads no `input` column, no lineage, and
+/// no `horsies_schedule_names` subquery on either the probe or the slice lock.
+#[tokio::test]
+async fn stage1_graph_wake_up_skips_run_input_and_schedule_subquery() {
+    let mut h = harness().await;
+    h.wake_up_options.max_starts_per_slice = 1;
+    let mut big_input = Vec::with_capacity(64 * 1024 + 16);
+    big_input.extend_from_slice(br#"{"pad":""#);
+    big_input.extend(std::iter::repeat_n(b'x', 64 * 1024));
+    big_input.extend_from_slice(br#""}"#);
+    let _run = h.start_graph(FEW_ROOTS, 1, &big_input).await;
+    // First wake-up runs Stage 2 build and starts 1 of 4 roots.
+    let _stage2 = logged_wake_up(&h, FEW_ROOTS).await;
+    // Second wake-up runs Stage 1 slice for the next root.
+    let stage1 = logged_wake_up(&h, FEW_ROOTS).await;
+    assert_eq!(
+        runs_of(&stage1, "graph_steps_probe_run_stage_on"),
+        1,
+        "Stage 1 probes scalar control columns once"
+    );
+    assert_eq!(
+        runs_of(&stage1, "graph_steps_load_build_run_on"),
+        0,
+        "Stage 1 must not load the Stage 2 build row"
+    );
+    let run_reads_with_input = stage1
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.field("statement"),
+                Some("graph_steps_probe_run_stage_on" | "graph_steps_load_run_leaf_in")
+            )
+        })
+        .filter(|event| {
+            event.message.contains("r.input") || event.message.contains("horsies_schedule_names")
+        })
+        .count();
+    assert_eq!(
+        run_reads_with_input, 0,
+        "Stage 1 run reads must omit r.input and horsies_schedule_names"
+    );
+    h.teardown().await;
+}
