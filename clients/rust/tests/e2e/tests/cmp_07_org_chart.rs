@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, DurableRunEndReason, EndHookNotStartedCause, EndHooksReadAnswer, Origin, PageRequest,
-    RunEndKind, RunFilter, RunId, StartOutcome, StepError, WaitError, WorkflowRunEvent,
-    WorkflowRunId,
+    Client, EndHookNotStartedCause, EndHooksReadAnswer, Origin, PageRequest, RunEndKind, RunFilter,
+    RunId, StartOutcome, StepError, WaitError, WorkflowRunEvent, WorkflowRunId,
+    sets::DurableRunEndReason,
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
@@ -135,7 +135,7 @@ async fn cmp_07_a_recursive_family_unwinds_typed_at_the_depth_limit_and_an_end_h
         .expect("the refused step");
     match refused.outcome {
         Some(Err(StepError::NotCompleted(not_completed))) => match not_completed.reason {
-            horsies::ChildStepEndReason::BuiltInFailure(failure) => assert_eq!(
+            horsies::sets::ChildStepEndReason::BuiltInFailure(failure) => assert_eq!(
                 failure.code.text(),
                 "CHILD_DEPTH_LIMIT_REACHED",
                 "the refused step"

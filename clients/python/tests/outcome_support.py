@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 import horsies
 
+import horsies.sets
+
 
 @dataclass(frozen=True)
 class SystemFailureText:
@@ -16,7 +18,7 @@ class SystemFailureText:
     detail: str
 
 
-def system_failure_text(ended: horsies.TaskWaitOutcome[object, object]) -> SystemFailureText:
+def system_failure_text(ended: horsies.sets.TaskWaitOutcome[object, object]) -> SystemFailureText:
     """The system failure that ended a task run. The test fails (`AssertionError`) when the run ended in another way
     or when the failure carries no text."""
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.BuiltInFailure), ended

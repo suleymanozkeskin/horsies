@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{Client, Graph, Reason, StartOutcome, StartReason, WaitAnswer, WaitError};
+use horsies::{Client, Graph, Reason, StartOutcome, WaitAnswer, WaitError, sets::StartReason};
 
 use crate::graph_fanout::app::{build_app, exit_with};
 use crate::graph_fanout::domain::BatchInput;

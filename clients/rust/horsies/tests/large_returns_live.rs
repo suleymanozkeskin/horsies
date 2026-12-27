@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use horsies::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Client, Config, Database, Definitions,
     Execution, HorsiesError, IsolatedProcesses, NoError, Retry, SendOutcome, SharedAsyncProcesses,
-    SharedProcessSpec, SharedThreadProcesses, Task, TaskCall, TaskRunEndReason, TaskRunOpenCode,
-    TaskRunRef, TaskRunState, TaskSpec, Value, WaitAnswer, WaitError, Worker, blocking,
+    SharedProcessSpec, SharedThreadProcesses, Task, TaskCall, TaskRunOpenCode, TaskRunRef,
+    TaskRunState, TaskSpec, Value, WaitAnswer, WaitError, Worker, blocking, sets::TaskRunEndReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::ser::SerializeStruct as _;

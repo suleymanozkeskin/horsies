@@ -17,7 +17,7 @@ use horsies::{
     Attempt, AttemptStop, ChildProcessStart, Client, Definitions, Execution, HorsiesError, NoError,
     SendOutcome, Task, TaskSpec, WaitAnswer,
 };
-use horsies_examples::{DemoFuture, config_with, isolated_worker, main_of};
+use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
 use serde::{Deserialize, Serialize};
 
 /// The state that task bodies read.

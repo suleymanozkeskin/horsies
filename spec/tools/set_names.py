@@ -2,7 +2,8 @@
 
 `problem_of(table, name)` says why a public type name is refused, or `None`. The rule is closed: a set name with a word
 outside the table is refused unless the table lists the name with a reason (`QueueCommandReason`). Run it alone to list
-the refused names of the three projections, and the listed names that no projection has: `python3 -I tools/set_names.py`.
+the refused names of the three projections, the exact sets that stand in the wrong module (`misplaced_names`), and the
+listed names that no projection has: `python3 -I tools/set_names.py`.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import re
 import sys
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,6 +27,8 @@ DECLARATION = {
 # The last words of a code set: the reason class, or the union of the classes of a call (TypeScript).
 CODE_SET_SUFFIX = r"(Transient|Deploy|Invalid|CallerCause|Faults|TransactionFailure)"
 CODE_SET = re.compile(rf"(\w+?){CODE_SET_SUFFIX}")
+# The code sets of the end of a run or a step.
+END_CODE_SET = re.compile(r"\w+End(Failure|Cancel|Deadline)")
 # The last word of every set name.
 SET_NAME = re.compile(rf"\w*(Outcome|Reason|Answer|{CODE_SET_SUFFIX})")
 SUFFIXES = {"python": (".py", ".pyi"), "typescript": (".ts",), "rust": (".rs",)}
@@ -34,14 +38,13 @@ PROJECTIONS = {"python": "python/horsies", "typescript": "typescript", "rust": "
 @dataclass(frozen=True)
 class SetNames:
     """The words of the names. `rank`: the place of each word in a name. `refused`: a word and the word in its place.
-    `sets_places`, `sets_profiles` and `sets_also`: what the module of the sets exports (`[sets_module]`). `outside` and
+    `sets_in_root` and `sets_also`: the exceptions of the module of the sets (`[sets_module]`). `outside` and
     `outside_code_sets`: the names, and the first words of the code sets, that the rule does not judge (`[[outside]]`)."""
 
     part_of: dict[str, str]
     rank: dict[str, int]
     refused: dict[str, str]
-    sets_places: frozenset[str]
-    sets_profiles: frozenset[str]
+    sets_in_root: frozenset[str]
     sets_also: frozenset[str]
     outside: frozenset[str]
     outside_code_sets: frozenset[str]
@@ -56,8 +59,7 @@ def load(path: Path = TABLE) -> SetNames:
             part_of[word] = part
             rank[word] = len(rank)
     module = data["sets_module"]
-    return SetNames(part_of, rank, dict(data["refused_word"]), frozenset(module["place"]), frozenset(module["profile"]),
-                    frozenset(module["also"]),
+    return SetNames(part_of, rank, dict(data["refused_word"]), frozenset(module["in_root"]), frozenset(module["also"]),
                     frozenset(name for group in data["outside"] for name in group["names"]),
                     frozenset(stem for group in data["outside"] for stem in group["code_sets"]))
 
@@ -130,22 +132,10 @@ def problem_of(table: SetNames, name: str) -> str | None:
 
 
 def is_in_sets_module(table: SetNames, name: str) -> bool:
-    """Whether the module of the sets exports the outcome, reason or answer set `name`. The code sets (`TxSendDeploy`)
-    follow their profile: `is_code_set_in_sets_module`."""
-    if name in table.sets_also:
-        return True
-    words = words_of(table, name)
-    if words is None or words[0] not in table.sets_places or any(word in table.refused for word in words):
+    """Whether the public type `name` is an exact set, which the module of the sets exports and the root does not. Pure."""
+    if name in table.sets_in_root:
         return False
-    parts = [table.part_of[word] for word in words]
-    return parts.count("verb") == 1 and parts.count("kind") == 1
-
-
-def is_code_set_in_sets_module(table: SetNames, name: str) -> bool:
-    """Whether `name` is a code set of a profile of the module: the profile in PascalCase and one more word or two
-    (`TxSendDeploy`, `TxSendTransactionFailure`)."""
-    return any(re.fullmatch("".join(part.capitalize() for part in profile.split("_")) + CODE_SET_SUFFIX, name)
-               for profile in table.sets_profiles)
+    return name in table.sets_also or SET_NAME.fullmatch(name) is not None or END_CODE_SET.fullmatch(name) is not None
 
 
 def type_names(language: str, path: Path) -> tuple[str, ...]:
@@ -169,6 +159,53 @@ def refused_names(language: str, path: Path) -> list[tuple[str, str]]:
     return [(name, problem) for name, problem in found if problem is not None]
 
 
+def names_in_sets_module(language: str) -> frozenset[str]:
+    """The names that the module of the sets exports in the projection of `language`."""
+    folder = API_DIR / PROJECTIONS[language]
+    match language:
+        case "python":
+            return frozenset(re.findall(r"\bas ([A-Z]\w*)", (folder / "sets.pyi").read_text(encoding="utf-8")))
+        case "typescript":
+            return frozenset(DECLARATION[language].findall((folder / "sets.d.ts").read_text(encoding="utf-8")))
+        case "rust":
+            source = next(folder.rglob("code_sets.rs")).read_text(encoding="utf-8")
+            module = re.search(r"^pub mod in_sets \{(.*?)^\}", source, re.M | re.S)
+            assert module is not None, "code_sets.rs has the module in_sets"
+            return frozenset(re.findall(r"\b[A-Z]\w*", module[1]))
+        case _:
+            raise ValueError(f"no projection of the language {language}")
+
+
+def misplaced(table: SetNames, declared: Iterable[str], in_sets: frozenset[str]) -> list[tuple[str, str]]:
+    """Each public type of `declared` that stands in the other module than `is_in_sets_module` says, with the problem. Pure."""
+    found: list[tuple[str, str]] = []
+    for name in declared:
+        match (is_in_sets_module(table, name), name in in_sets):
+            case (True, False):
+                found.append((name, "an exact set belongs in the module of the sets, and the root exports it"))
+            case (False, True):
+                found.append((name, "no exact set: it belongs in the root, and the module of the sets exports it"))
+            case _:
+                pass
+    return found
+
+
+def misplaced_names(language: str) -> list[tuple[str, str]]:
+    """The public types of the projection of `language` that stand in the wrong module. In Rust the outcomes and the
+    answers are enums that a program matches, so the root holds them: only the types of `code_sets.rs` are judged. The
+    TypeScript file `shared.d.ts` is not judged: no entry exports its types."""
+    folder = API_DIR / PROJECTIONS[language]
+    match language:
+        case "rust":
+            judged = [next(folder.rglob("code_sets.rs"))]
+        case "typescript":
+            judged = [folder / "horsies.d.ts", folder / "sets.d.ts"]
+        case _:
+            judged = [folder]
+    declared = [name for path in judged for name in type_names(language, path)]
+    return misplaced(load(), declared, names_in_sets_module(language))
+
+
 def unused_outside_entries() -> list[str]:
     """The entries of `[[outside]]` that no projection uses."""
     table = load()
@@ -184,6 +221,9 @@ def main() -> int:
         print(f"[[outside]] lists {entry}, and no client has it")
     for language, folder in PROJECTIONS.items():
         for name, problem in refused_names(language, API_DIR / folder):
+            count += 1
+            print(f"{language}: {name}: {problem}")
+        for name, problem in misplaced_names(language):
             count += 1
             print(f"{language}: {name}: {problem}")
     print(f"{count} refused set names")

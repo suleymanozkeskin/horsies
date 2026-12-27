@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use horsies::{BlockingTask, CancelScope, Task, TaskRunEndCancel, TaskRunState};
+use horsies::{BlockingTask, CancelScope, Task, TaskRunState, sets::TaskRunEndCancel};
 use horsies_test_worker::harness::{Must, Suite, cancelled, failed, succeeded};
 use horsies_test_worker::instance::{Instance, Profile};
 use horsies_test_worker::markers;

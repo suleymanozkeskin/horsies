@@ -21,7 +21,7 @@ from ._reasons import (
     RunDroppedByRetention, RunDroppedOutsideRetention, RunLimitFull, RunNotFound, RunOfAnotherDefinition, SignalBufferFull,
     SignalDedupKeyConflict, TransientError, ValueErased,
 )
-from ._transaction_codes import (
+from ._codes import (
     HeldAnswerDeploy, HeldAnswerInvalid, HeldAnswerTransient, OutboxCallCallerCause, OutboxCallDeploy,
     OutboxCallInvalid, TxRerunCallerCause, TxRerunDeploy, TxRerunInvalid, TxKeyedRerunCallerCause,
     TxKeyedRerunDeploy, TxKeyedRerunInvalid, TxBatchSendCallerCause, TxBatchSendDeploy, TxBatchSendInvalid,

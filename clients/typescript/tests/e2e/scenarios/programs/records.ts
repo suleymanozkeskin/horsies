@@ -37,12 +37,12 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
-  type NodeOutcome,
   type PlainDate,
   type PlainTime,
   type TaskDefinition,
   type Uuid,
 } from "../../../../horsies/src/index.ts";
+import type { NodeOutcome } from "../../../../horsies/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

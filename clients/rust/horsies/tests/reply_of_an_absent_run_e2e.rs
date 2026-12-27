@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use horsies::{
     CallName, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Reason,
-    ReplyWaitAnswer, ReplyWaitReason, RunStop, Signal, SignalOutcome, StartOutcome, TestRuntime,
-    TestRuntimeReason, TestSettings, WorkflowContext,
+    ReplyWaitAnswer, RunStop, Signal, SignalOutcome, StartOutcome, TestRuntime, TestSettings,
+    WorkflowContext,
+    sets::{ReplyWaitReason, TestRuntimeReason},
 };
 use horsies_test_support::database::TestDatabase;
 

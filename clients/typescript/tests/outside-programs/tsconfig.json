@@ -10,6 +10,7 @@
     "verbatimModuleSyntax": false,
     "paths": {
       "horsies": ["../../horsies/src/index.ts"],
+      "horsies/sets": ["../../horsies/src/sets.ts"],
       "pg": ["../node_modules/@types/pg/index.d.ts"],
       "postgres": ["../node_modules/postgres/types/index.d.ts"]
     }

@@ -10,6 +10,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
 const TSC_BIN = path.join(TS_ROOT, "tests/node_modules/.bin/tsc");
 const HORSIES_ENTRY = path.join(TS_ROOT, "horsies/src/index.ts");
+const HORSIES_SETS = path.join(TS_ROOT, "horsies/src/sets.ts");
 const NODE_TYPES_ROOT = path.join(TS_ROOT, "node_modules/@types");
 const SPEC_ROOT = path.resolve(TS_ROOT, "../../spec");
 const NEGATIVE_CASE_DIR = path.join(SPEC_ROOT, "tests/typescript/shape");
@@ -33,7 +34,7 @@ function runNegativeCase(file: string): { readonly status: number | null; readon
         module: "ESNext",
         moduleResolution: "bundler",
         allowImportingTsExtensions: true,
-        paths: { horsies: [HORSIES_ENTRY], pg: [PG_DECLARATIONS] },
+        paths: { horsies: [HORSIES_ENTRY], "horsies/sets": [HORSIES_SETS], pg: [PG_DECLARATIONS] },
         strict: true,
         noEmit: true,
         exactOptionalPropertyTypes: true,

@@ -88,7 +88,7 @@ pub fn router(app: &Client) -> Router {
 ## Options of the Page
 
 ```rust
-use horsies::{Client, InvalidCall, ParseInvalid, TraceLink, WebUi};
+use horsies::{Client, InvalidCall, TraceLink, WebUi, sets::ParseInvalid};
 
 pub fn branded_web_ui(app: &Client, template: &str) -> Result<WebUi, InvalidCall<ParseInvalid>> {
     let link: TraceLink = template.parse()?;

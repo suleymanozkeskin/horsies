@@ -10,8 +10,9 @@ use std::time::Duration;
 use horsies::{
     AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask, DatabaseStepSpec,
     DatabaseStepStop, DatabaseStepTask, Definitions, DurableFunction, DurableFunctionSpec,
-    Execution, HorsiesDefect, NoError, Retry, RunStop, StepEndReason, StepError, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
+    Execution, HorsiesDefect, NoError, Retry, RunStop, StepError, Task, TaskSpec, TestRuntime,
+    TestSettings, WaitAnswer, WorkflowContext, blocking,
+    sets::{StepEndReason, TestRuntimeReason},
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

@@ -13,6 +13,8 @@ from typing import Never
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e import large_return_programs as programs
 from tests.e2e.large_return_programs import RETURNS_AT_ONCE, ROWS_OF_EACH, ROWS_PAST_EVERY_BOUND, ROWS_PAST_THE_BLOCK_LIMIT, Rows
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker, _send_ready, _wait_for_live_worker
@@ -48,7 +50,7 @@ async def _attempts_of(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) ->
     return len(found.value)
 
 
-async def _end_beside_the_small_task(db_url: str, label_bytes: int) -> horsies.TaskWaitOutcome[list[programs.SlowRow], Never]:
+async def _end_beside_the_small_task(db_url: str, label_bytes: int) -> horsies.sets.TaskWaitOutcome[list[programs.SlowRow], Never]:
     """The end of a run whose value takes long to encode. The small task in the same child process completes in its first
     attempt, and the large run has one attempt too."""
     async with _running_worker(APP, db_url):

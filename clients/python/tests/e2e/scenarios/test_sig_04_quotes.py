@@ -10,6 +10,8 @@ from typing import Any, Final
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -46,8 +48,8 @@ async def wait_starts(url: str, body: str, key: str, count: int, *, what: str) -
 
 async def wait_reply[R](
     app: horsies.AsyncHorsies, sent: horsies.SignalAwaitingReply[R], *, bound: timedelta
-) -> horsies.ReplyWaitOutcome[R]:
-    async def read() -> horsies.ReplyWaitOutcome[R] | None:
+) -> horsies.sets.ReplyWaitOutcome[R]:
+    async def read() -> horsies.sets.ReplyWaitOutcome[R] | None:
         outcome = await app.wait_reply(sent, max_wait=timedelta(seconds=1))
         return None if isinstance(outcome, horsies.StillOpen) else outcome
 

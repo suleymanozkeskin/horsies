@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use horsies::{
-    Client, Reason, ReasonCode, RunEndKind, SendOutcome, SendReason, StartOutcome, StartReason,
-    StepError, TaskRunEndReason, WaitAnswer, WaitError,
+    Client, Reason, ReasonCode, RunEndKind, SendOutcome, StartOutcome, StepError, WaitAnswer,
+    WaitError,
+    sets::{SendReason, StartReason, TaskRunEndReason},
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, when_range_open};
 use horsies_e2e::invariants::{

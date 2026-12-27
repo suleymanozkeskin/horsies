@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from enum import Enum
 
 import horsies
-from horsies import NodeOutcome, PublishedValue, Queue, RunLimit, Signal, WhenFull
+from horsies import PublishedValue, Queue, RunLimit, Signal, WhenFull
+from horsies.sets import NodeOutcome
 
 # Queues (priority 1 is the highest). A definition that names no queue uses the default queue.
 PAYMENTS = Queue("payments", priority=1)

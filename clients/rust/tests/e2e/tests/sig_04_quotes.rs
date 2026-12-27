@@ -221,7 +221,7 @@ async fn scenario(mode: Mode) {
         KeyedSignalOutcome::NotSignaled(reason) => {
             // guarantee: P8-6
             assert!(
-                matches!(reason, horsies::SignalReason::SignalBufferFull(_)),
+                matches!(reason, horsies::sets::SignalReason::SignalBufferFull(_)),
                 "{reason:?}"
             )
         }
@@ -241,7 +241,7 @@ async fn scenario(mode: Mode) {
     assert!(
         matches!(
             &refused_again,
-            KeyedSignalOutcome::NotSignaled(horsies::SignalReason::SignalBufferFull(_))
+            KeyedSignalOutcome::NotSignaled(horsies::sets::SignalReason::SignalBufferFull(_))
         ),
         "a refused signal left its dedup key: {refused_again:?}"
     );
@@ -261,7 +261,7 @@ async fn scenario(mode: Mode) {
     match oversized {
         KeyedSignalOutcome::NotSignaled(reason) => {
             assert!(
-                matches!(reason, horsies::SignalReason::DeployError(_)),
+                matches!(reason, horsies::sets::SignalReason::DeployError(_)),
                 "{reason:?}"
             );
             assert_eq!(reason.code(), ReasonCode::ValueOverRegisteredLimit);

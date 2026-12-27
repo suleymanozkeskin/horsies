@@ -17,13 +17,15 @@ from enum import Enum
 from typing import Any, Final, cast, overload
 
 import horsies
+
+import horsies.sets
 from horsies._class_markers import error_code_of
 from tests.e2e.scenarios import ledger
 
 type HistoryEvents = list[tuple[datetime, horsies.WorkflowRunEvent]]
 type AttemptTuple = tuple[horsies.AttemptFacts, ...]
 type AnyDefinition = horsies.AnyTask | horsies.AnyWorkflow
-type WorkflowWaitOutcome = horsies.DurableWaitOutcome[object, object] | horsies.GraphWaitOutcome[object]
+type WorkflowWaitOutcome = horsies.sets.DurableWaitOutcome[object, object] | horsies.sets.GraphWaitOutcome[object]
 
 PAGE_SIZE: Final = 1_000
 """The largest page of a read (the API bound); a scenario's runs have far fewer events or steps."""
@@ -155,7 +157,7 @@ async def step_run_id(
     """The run that a step or a node made, or None while it has made none."""
     # SAFETY: the overloads of step_run_id tie the definition kind to the run form; app.step has one overload per pair and each returns the state whose facts carry the run
     read = cast(
-        'horsies.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
+        'horsies.sets.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, step, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the overloads of step_run_id tie the definition kind to the run form; app.step has one overload per pair and each returns the state whose facts carry the run
     )
     if not isinstance(read, horsies.Found):
@@ -921,7 +923,7 @@ def check_recorded_origin(
 
 async def check_end_reads(
     app: horsies.AsyncHorsies, run: horsies.AnyRunRef, end: horsies.RunEndKind, matches: Callable[[object], bool], *, subject: str
-) -> WorkflowWaitOutcome | horsies.TaskWaitOutcome[object, object]:
+) -> WorkflowWaitOutcome | horsies.sets.TaskWaitOutcome[object, object]:
     """outcome_everywhere, for a run whose outcome carries a reason that has no equality (a refusal, an end join, a
     cancel cause): `app.wait` gives an outcome that `matches` accepts, `app.state` reads the end, and a workflow run's
     history end event reads the same end. Gives the waited outcome. A graph run also checks its end order against its
@@ -1064,7 +1066,7 @@ async def step_was_completed(
     """True when the step or node ended with a `Completed` outcome; False when it has another outcome or none."""
     # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry outcomes
     read = cast(
-        'horsies.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
+        'horsies.sets.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, step, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry outcomes
     )
     assert isinstance(read, horsies.Found), f'{run.id} step {step}: {read}'

@@ -488,6 +488,13 @@ before you upgrade a 0.8 deployment.
   remove the old names from `Cargo.toml`.
 
 ### Added
+- **A module for the exact sets.** The types that name every outcome, reason
+  or answer of one call, and the codes of one reason, are in a module of
+  their own: `horsies.sets` (Python), `horsies/sets` (TypeScript) and
+  `horsies::sets` (Rust). `SendOutcome`, `SendReason` and `SendDeploy` are
+  examples. A program needs one only to give a type to a value that it passes
+  on. The outcomes that a program matches, such as `Sent` and `NotSent`, are
+  in the root. In Rust, the outcome and answer enums are in the root as well.
 - **TypeScript senders.** `Definitions` takes definitions too. A process that
   runs no body (an app with no `worker`) imports no code of the worker.
 - **ESLint rule `horsies/implement-return-type`.** It asks for the return type

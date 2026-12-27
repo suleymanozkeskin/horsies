@@ -15,6 +15,8 @@ import pydantic
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import Num, open_runtime, run_idle, table_count
 from tests.outcome_support import system_failure_text
 from tests.ss_support import uuid_of
@@ -83,7 +85,7 @@ async def _open(db_url: str) -> horsies.TestRuntime:
 
 async def _send_and_wait[In, T, E: horsies.Error](
     runtime: horsies.TestRuntime, task: horsies.Task[In, T, E], value: In
-) -> horsies.TaskWaitOutcome[T, E]:
+) -> horsies.sets.TaskWaitOutcome[T, E]:
     sent = await runtime.app.send(task, value)
     assert isinstance(sent, horsies.Sent), sent
     await run_idle(runtime)
@@ -275,7 +277,7 @@ async def _plain(attempt: horsies.AsyncAttempt, value: Plain) -> horsies.TaskRes
 
 async def _run_with_stored_input[In, T, E: horsies.Error](
     db_url: str, task: horsies.Task[In, T, E], sent_value: In, stored_json: str
-) -> horsies.TaskWaitOutcome[T, E]:
+) -> horsies.sets.TaskWaitOutcome[T, E]:
     runtime = await open_runtime(horsies.Definitions(tasks=(task,)), db_url)
     async with runtime:
         assert isinstance(await runtime.app.queues.pause('default', reason='hold'), horsies.Applied)
@@ -443,7 +445,7 @@ _BASES = _shape_task('pu_bases', horsies.TaskResult[list[VariantA]])
 _SHAPE_DEFINITIONS = horsies.Definitions(tasks=(_SHAPES, _SLOTTED, _STAMPED, _STAMPS, _BASES))
 
 
-async def _make(db_url: str, task: horsies.Task[Num, object, Never], number: int) -> horsies.TaskWaitOutcome[object, Never]:
+async def _make(db_url: str, task: horsies.Task[Num, object, Never], number: int) -> horsies.sets.TaskWaitOutcome[object, Never]:
     runtime = await open_runtime(_SHAPE_DEFINITIONS, db_url)
     async with runtime:
         return await _send_and_wait(runtime, task, Num(n=number))

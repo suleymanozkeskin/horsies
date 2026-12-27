@@ -81,6 +81,12 @@ def rule_set_names_have_one_word_order() -> list[str]:
     return problems
 
 
+def rule_an_exact_set_stands_in_the_module_of_the_sets() -> list[str]:
+    in_sets = frozenset({"KeyedSendOutcome", "Sent"})
+    have = [name for name, _ in set_names.misplaced(set_names.load(), ("KeyedSendOutcome", "TaskSendReason", "Sent", "NotSent"), in_sets)]
+    return [] if have == ["TaskSendReason", "Sent"] else [f"misplaced: {have}"]
+
+
 def rule_last_binding_wins() -> list[str]:
     loaded = package({
         "__init__.py": "from .first import *\nfrom .second import *\n",
@@ -190,6 +196,7 @@ class AnId:
 
 def main() -> int:
     rules = (rule_overload_implementation_is_not_public, rule_last_binding_wins, rule_set_names_have_one_word_order,
+             rule_an_exact_set_stands_in_the_module_of_the_sets,
              rule_property_and_field_are_one_attribute,
              rule_imports_run_before_the_importing_module, rule_public_name_is_the_binding_of_the_package_init,
              rule_reason_field_is_a_reason, rule_write_with_maybe_is_not_a_result, rule_run_is_never_a_raw_id)

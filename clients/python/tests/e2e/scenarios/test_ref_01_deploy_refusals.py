@@ -15,6 +15,8 @@ import psycopg
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app
 from tests.e2e.scenarios.helpers_a import live_worker_id
@@ -43,7 +45,7 @@ def _counts(url: str) -> dict[str, int]:
         return counts
 
 
-def _deploy_error(outcome: horsies.AnyOutcome, code: horsies.DeployCode, subject: str) -> None:
+def _deploy_error(outcome: horsies.sets.AnyOutcome, code: horsies.DeployCode, subject: str) -> None:
     assert isinstance(outcome, horsies.NotSent | horsies.NotStarted | horsies.NotApplied | horsies.NotRead | horsies.ScheduleNotCreated), (
         subject,
         outcome,

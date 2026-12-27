@@ -13,6 +13,8 @@ from typing import Any, Final, Never, cast
 import pytest
 
 import horsies
+
+import horsies.sets
 from horsies.core.codec import decode_bytes
 from horsies.core.durable import DurableContextEngine
 
@@ -50,8 +52,8 @@ _ENDS: Final = [
 ]
 
 
-type _RunEnd = horsies.ChildOutcome[int, _Declined] | horsies.NotCompleted[horsies.EndJoinNotMet]
-type _StepEnd = horsies.StepOutcome[int, _Declined] | horsies.NotCompleted[horsies.EndJoinNotMet]
+type _RunEnd = horsies.sets.ChildOutcome[int, _Declined] | horsies.NotCompleted[horsies.EndJoinNotMet]
+type _StepEnd = horsies.sets.StepOutcome[int, _Declined] | horsies.NotCompleted[horsies.EndJoinNotMet]
 
 
 @pytest.mark.parametrize(('end', 'kind'), _ENDS)

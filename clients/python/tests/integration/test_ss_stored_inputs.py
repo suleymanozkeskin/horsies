@@ -14,6 +14,8 @@ import pydantic
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import (
     FlowError,
     Num,
@@ -45,7 +47,7 @@ class Pair:
 
 @dataclass(frozen=True)
 class OutcomeOf:
-    first: horsies.NodeOutcome[int, FlowError]
+    first: horsies.sets.NodeOutcome[int, FlowError]
 
 
 class Plan(pydantic.BaseModel):

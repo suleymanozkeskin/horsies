@@ -9,11 +9,12 @@
 //! its gate before the parent returns. The gated bodies end at the first stop request.
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, ChildAtParentEnd, DefinitionRef, Definitions,
-    DurableChildEndReason, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, EndHook, Execution, Graph, GraphBuilder, GraphChildEndReason, GraphEnd,
-    GraphRunRef, GraphSpec, NoError, RunStop, StepEnd, StepEndHookInput, StopRequestAnswer, Task,
-    TaskRunRef, TaskSpec, Worker, WorkflowContext, wait_first,
+    AllOf, Attempt, AttemptStop, ChildAtParentEnd, DefinitionRef, Definitions, DurableFunction,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, Graph,
+    GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop, StepEnd, StepEndHookInput,
+    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    sets::{DurableChildEndReason, GraphChildEndReason},
+    wait_first,
 };
 use serde::{Deserialize, Serialize};
 

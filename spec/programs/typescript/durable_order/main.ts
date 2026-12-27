@@ -8,9 +8,9 @@ import {
   type Database,
   type DurableRunRef,
   type Reason,
-  type WorkflowRunEndReason,
   type Worker,
 } from "horsies";
+import type { WorkflowRunEndReason } from "horsies/sets";
 
 import { exitProcess, printLine, readSetting } from "./clients";
 import type { OrderInput, ShipmentRecord } from "./domain";

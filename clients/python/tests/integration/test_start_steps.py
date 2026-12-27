@@ -9,6 +9,8 @@ from typing import Any, cast
 import pytest
 
 import horsies
+
+import horsies.sets
 from tests.flow_support import FlowError, Num, open_runtime, run_idle, run_state_of, task_run_count
 from tests.task_support import WEEK, shared_task
 
@@ -26,7 +28,7 @@ async def halve(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult
     return horsies.Err(FlowError(why=f'odd:{value.n}')) if value.n % 2 else horsies.Ok(value.n // 2)
 
 
-def _text_of(outcome: horsies.StepOutcome[int, FlowError]) -> str:
+def _text_of(outcome: horsies.sets.StepOutcome[int, FlowError]) -> str:
     match outcome:
         case horsies.Completed(value):
             return str(value)

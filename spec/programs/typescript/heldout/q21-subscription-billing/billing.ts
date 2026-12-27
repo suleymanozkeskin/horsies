@@ -25,8 +25,6 @@ import type {
   NewSegment,
   NewSegmentWithOpenSteps,
   Reason,
-  RecordedValueInvalid,
-  SignalOrStartOutcome as HorsiesSignalOrStartOutcome,
   TaskResult,
   TaskRunState,
   WorkflowContext,
@@ -34,6 +32,7 @@ import type {
   WorkflowRunState,
   RunRefOf,
 } from "horsies";
+import type { RecordedValueInvalid, SignalOrStartOutcome as HorsiesSignalOrStartOutcome } from "horsies/sets";
 import type { BillingGatewayClient, TaxServiceClient } from "./clients.js";
 
 /** The state of a run as text: its state code (the kind of a paused or ended run), and the end of an ended run. */

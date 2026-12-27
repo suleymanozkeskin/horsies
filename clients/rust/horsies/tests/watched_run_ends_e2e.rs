@@ -10,8 +10,8 @@ use horsies::{
     AllOf, AttemptStop, BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError,
     NoError, RunDeadline, RunEndAnswer, RunRef, RunStop, RunningSteps, StartOutcome, StepError,
-    Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WaitError,
-    WorkflowContext,
+    Task, TaskSpec, TestRuntime, TestSettings, WaitAnswer, WaitError, WorkflowContext,
+    sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

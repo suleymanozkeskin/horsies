@@ -13,7 +13,7 @@ use horsies::{
     Attempt, AttemptStop, CallerConnection, CallerStatementError, CallerTransaction, CancelScope,
     CommandOutcome, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Retry,
     RunDeadline, RunStop, RunningSteps, SendOutcome, StartOutcome, Task, TaskSpec, TestRuntime,
-    TestRuntimeReason, TestSettings, WorkflowContext,
+    TestSettings, WorkflowContext, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use tokio::sync::Notify;

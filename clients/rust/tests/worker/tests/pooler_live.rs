@@ -6,7 +6,10 @@ use std::collections::BTreeSet;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use horsies::{Graph, SendDeploy, SendOutcome, SendReason, Task};
+use horsies::{
+    Graph, SendOutcome, Task,
+    sets::{SendDeploy, SendReason},
+};
 use horsies_test_support::database::{
     TRANSACTION_POOL_URL_VARIABLE, TestDatabase, Topology, connect, url_with_query_parameter,
 };

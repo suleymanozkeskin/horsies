@@ -19,6 +19,8 @@ from datetime import timedelta
 from typing import Any, Final, cast
 
 import horsies
+
+import horsies.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import Mode, facts_of, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gate_name, gated_task, stop_requested
@@ -178,7 +180,7 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                 case horsies.TimeReached():
                     raise RuntimeError(f'{value.label}: no Evidence within the bound')
             # SAFETY: `wait_all` on pending steps returns the tuple of their outcomes; the line above checks the wait result
-            outcomes = cast('tuple[horsies.StepOutcome[object, object], ...]', ctx.wait_all(assessing, verifying))
+            outcomes = cast('tuple[horsies.sets.StepOutcome[object, object], ...]', ctx.wait_all(assessing, verifying))
             for outcome in outcomes:
                 if isinstance(outcome, horsies.NotCompleted):
                     return outcome

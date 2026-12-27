@@ -9,7 +9,7 @@ use std::time::Duration;
 use horsies::sets::{TxSendCallerCause, TxSendReason};
 use horsies::{
     Attempt, AttemptStop, CallerStatementCause, Definitions, Execution, NoError, Reason, Retention,
-    Retry, RetryCondition, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
+    Retry, RetryCondition, Task, TaskSpec, TestRuntime, TestSettings, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use sqlx::Connection;

@@ -14,6 +14,8 @@ from typing import Annotated, Any, cast, Generic, Literal, Never, NewType, NotRe
 import pytest
 
 import horsies
+
+import horsies.sets
 from horsies import (
     AsyncAttempt,
     Completed,
@@ -34,7 +36,6 @@ from horsies import (
     GraphRunRef,
     HorsiesDefect,
     InvalidCallCode,
-    NodeOutcome,
     NodeSkipped,
     Ok,
     ChildProcessIncidentId,
@@ -53,6 +54,7 @@ from horsies import (
     WorkflowRunId,
     DurableRunRef,
 )
+from horsies.sets import NodeOutcome
 from horsies.core import codec as codec_module
 from horsies.core.client_checks.union_forms import shared_json_forms
 from horsies.core.codec import (
@@ -1283,7 +1285,7 @@ def test_codec_hook_input_without_ended_at_is_a_defect(hook: str) -> None:
 
 def test_a_node_that_has_not_ended_decodes_as_node_not_ended_and_names_the_node() -> None:
     """The core writes `{"kind": "not_ended", "node_id": ...}` for a member that an any-of join left unended."""
-    tp = horsies.NodeOutcome[int, Never]
+    tp = horsies.sets.NodeOutcome[int, Never]
     decoded = _dec_parsed({'kind': 'not_ended', 'node_id': 'slow'}, tp)
     assert decoded == horsies.NodeNotEnded(node='slow')
     assert _dec_parsed({'kind': 'ok', 'value': 3}, tp) == Completed(3)
@@ -1338,7 +1340,7 @@ def test_a_union_of_the_author_with_the_kind_of_a_node_outcome_decodes_as_the_un
 
 
 def test_a_node_outcome_with_an_error_code_that_no_member_declares_is_refused() -> None:
-    result = decode_parsed({'kind': 'err', 'code': 'OF_AN_EARLIER_BUILD', 'data': {}}, horsies.NodeOutcome[int, _PaymentDeclined])
+    result = decode_parsed({'kind': 'err', 'code': 'OF_AN_EARLIER_BUILD', 'data': {}}, horsies.sets.NodeOutcome[int, _PaymentDeclined])
     assert isinstance(result, Err), result
     assert 'OF_AN_EARLIER_BUILD' in result.error.message, result
 
@@ -1393,7 +1395,7 @@ def test_a_returned_failed_outcome_keeps_the_microseconds_of_its_end(ended_at: d
 
 
 def test_a_not_ended_node_with_no_node_name_is_refused_as_a_missing_member() -> None:
-    result = decode_parsed({'kind': 'not_ended'}, horsies.NodeOutcome[int, Never])
+    result = decode_parsed({'kind': 'not_ended'}, horsies.sets.NodeOutcome[int, Never])
     assert isinstance(result, Err) and isinstance(result.error, MemberMissing), result
 
 
@@ -1508,7 +1510,7 @@ def test_codec_refuses_a_returned_cause_text_nested_beyond_the_interpreter_limit
 
 
 def test_codec_refuses_to_encode_a_returned_cause_nested_beyond_the_stored_json_bound() -> None:
-    cause: horsies.ReturnedOutcome = horsies.FailedOutcome(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='innermost')
+    cause: horsies.sets.ReturnedOutcome = horsies.FailedOutcome(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='innermost')
     for _ in range(MAX_STORED_JSON_DEPTH + 100):
         cause = horsies.FailedOutcomeWithCause(detail='nested', cause=cause)
     returned = NotCompleted(

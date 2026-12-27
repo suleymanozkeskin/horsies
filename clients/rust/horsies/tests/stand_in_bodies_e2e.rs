@@ -13,7 +13,7 @@ use horsies::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, HorsiesError, NoError, RerunOutcome, Retry, RunDeadline,
     RunStop, SendOutcome, StartOutcome, StopRequestAnswer, Task, TaskRunRef, TaskSpec, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
+    TestSettings, WaitAnswer, WorkflowContext, blocking, sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};

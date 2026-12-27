@@ -20,6 +20,8 @@ from typing import Final, Never
 from zoneinfo import ZoneInfo
 
 import horsies
+
+import horsies.sets
 from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
@@ -99,7 +101,7 @@ class Go(horsies.Signal):
 
 async def _send_unlisted(
     ctx_like: horsies.AsyncWorkflowContext, task: horsies.Task[Label, Done, Never], value: Label
-) -> horsies.RecordedSendOutcome[horsies.TaskRunRef[Label, Done, Never]]:
+) -> horsies.sets.RecordedSendOutcome[horsies.TaskRunRef[Label, Done, Never]]:
     return await ctx_like.send(task, value)
 
 
@@ -108,13 +110,13 @@ async def _run_step_with_unlisted_hook(
     task: horsies.Task[Label, Done, Never],
     value: Label,
     hook_task: horsies.Task[Label, Done, Never],
-) -> horsies.StepOutcome[Done, Never]:
+) -> horsies.sets.StepOutcome[Done, Never]:
     return await ctx_like.run_step(task, value, end_hooks=(horsies.EndHook.task(hook_task),))
 
 
 async def _new_unlisted_segment(
     ctx_like: horsies.AsyncWorkflowContext, workflow: horsies.DurableFunction[Label, Done, Never], value: Label
-) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps] | horsies.Err[horsies.InvalidCall[horsies.RecordedValueInvalid]]:
+) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps] | horsies.Err[horsies.InvalidCall[horsies.sets.RecordedValueInvalid]]:
     return ctx_like.new_segment(workflow, value)
 
 

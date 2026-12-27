@@ -96,7 +96,7 @@ fn ended_while_held<T: std::fmt::Debug>(outcome: T) {
 }
 
 fn assert_completed(
-    outcome: Result<Probe, horsies::StepError<NoError, horsies::StepEndReason>>,
+    outcome: Result<Probe, horsies::StepError<NoError, horsies::sets::StepEndReason>>,
     region: &str,
 ) {
     match outcome {

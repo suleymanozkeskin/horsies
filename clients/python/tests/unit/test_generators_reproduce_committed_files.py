@@ -15,7 +15,7 @@ SPEC_STUBS = SPEC_ROOT / 'python' / 'horsies'
 SPEC_GENERATORS = tuple(sorted(path.relative_to(SPEC_ROOT).as_posix() for path in SPEC_ROOT.rglob('gen_*.py')))
 TOOLS = PYTHON_ROOT / 'tools'
 GENERATED_FILES = (
-    '_reasons.py', '_outcomes.py', '_codes.py', '_transaction_codes.py', '_transaction_outcomes.py', '_app_calls.py',
+    '_reasons.py', '_outcomes.py', '_codes.py', '_transaction_outcomes.py', '_app_calls.py',
     '_blocking_calls.py', '_context_calls.py',
 )
 

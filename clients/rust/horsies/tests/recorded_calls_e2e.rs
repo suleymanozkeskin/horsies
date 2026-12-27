@@ -11,8 +11,8 @@ use horsies::{
     AttemptStop, BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec,
     Execution, KeyedSendOutcome, KeyedSent, NoError, Once, PublishedReadAnswer, PublishedValue,
     Queue, ReplyAnswer, RunEndAnswer, RunStop, RunningSteps, Signal, SignaledOrStarted, Task,
-    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
-    WorkflowRunId,
+    TaskSpec, TestRuntime, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
+    sets::TestRuntimeReason,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -219,7 +219,7 @@ impl DurableFunction for Greeter {
         let reply = ctx.wait(ChangeOf::reply(&started.sent), DAY).await;
         let reply_b = ctx.wait(ChangeOf::reply(&open.sent), DAY).await;
         let text = |answer: BoundedWaitAnswer<
-            Result<ReplyAnswer<String>, horsies::ChangeOfReplyReason>,
+            Result<ReplyAnswer<String>, horsies::sets::ChangeOfReplyReason>,
         >| {
             match answer {
                 BoundedWaitAnswer::Member(Ok(ReplyAnswer::Replied(reply))) => reply,

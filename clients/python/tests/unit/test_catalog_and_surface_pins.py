@@ -100,8 +100,9 @@ def test_public_surface_exact_match() -> None:
     """Every public name of the v10 stubs is exported by `horsies` or by `horsies.sets`, with zero missing and zero extra
     names in the root."""
     expected = _extract_spec_exported_names() - set(sets.__all__)
-    assert len(expected) > 800
-    actual = set(horsies.__all__) - {'__version__'}
+    assert len(expected) > 540
+    # `sets` is the module of the exact sets, which the root exports beside its names.
+    actual = set(horsies.__all__) - {'__version__', 'sets'}
     assert expected - actual == set(), f'missing names: {sorted(expected - actual)}'
     assert actual - expected == set(), f'extra names: {sorted(actual - expected)}'
     for name in sorted(expected):

@@ -19,9 +19,9 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type GraphDefinition,
-  type NodeOutcome,
   type TaskDefinition,
 } from "../../../../horsies/src/index.ts";
+import type { NodeOutcome } from "../../../../horsies/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

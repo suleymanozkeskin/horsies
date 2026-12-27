@@ -7,9 +7,11 @@ use std::time::Duration;
 
 use horsies::{
     Client, Config, Database, FeedEvent, Origin, PageRequest, RunEndKind, RunFilter, RunId,
-    RunSummary, SendDeploy, SendOutcome, SendReason, SignalDelivery, SignalOutcome, StartDeploy,
-    StartOutcome, StartReason, StepKind, VersionMoveDeploy, VersionMoveOutcome, VersionMoveReason,
-    WaitAnswer, WorkflowRunEvent, WorkflowRunId,
+    RunSummary, SendOutcome, SignalDelivery, SignalOutcome, StartOutcome, StepKind,
+    VersionMoveOutcome, WaitAnswer, WorkflowRunEvent, WorkflowRunId,
+    sets::{
+        SendDeploy, SendReason, StartDeploy, StartReason, VersionMoveDeploy, VersionMoveReason,
+    },
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};

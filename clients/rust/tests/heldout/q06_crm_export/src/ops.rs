@@ -1,7 +1,7 @@
 use horsies::{
     CancelScope, Client, CommandApplied, CommandOutcome, PageRequest, Reason, RunEndKind,
-    RunFilter, RunSummary, Task, TaskCancelReason, TaskRunId, TaskRunOpenCode, TaskRunQueue,
-    TaskRunState,
+    RunFilter, RunSummary, Task, TaskRunId, TaskRunOpenCode, TaskRunQueue, TaskRunState,
+    sets::TaskCancelReason,
 };
 
 use super::domain::{
