@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use crate::code_sets::*;
 use crate::definitions::{
-    ChildCall, DatabaseStepCall, DurableFunction, EndHook, ErrorOfRun, HorsiesError, InlineStepCall,
-    NoError, Once, Patch, PublishedValue, SignalCall, StartCall, StepCall, TaskCall, TimeBound, Value,
+    ChildCall, DatabaseStepCall, DurableFunction, EndHook, ErrorOfRun, HorsiesError,
+    InlineStepCall, NoError, Once, Patch, PublishedValue, SignalCall, StartCall, StepCall,
+    TaskCall, TimeBound, Value,
 };
 use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
