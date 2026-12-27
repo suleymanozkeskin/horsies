@@ -1741,6 +1741,85 @@ class L38VerdictReason(str, Enum):
     HELD_END_NOT_PENDING_AFTER_KILL = 'held_end_not_pending_after_kill'
 
 
+L38_CLOCK_TOLERANCE_S: Final = 0.05
+"""The rounding between two readings of the database clock."""
+
+
+@dataclass(frozen=True, slots=True)
+class L38DeclaredDead:
+    """A reaper declared the worker dead at `at_epoch` (database clock)."""
+
+    at_epoch: float
+
+
+@dataclass(frozen=True, slots=True)
+class L38NotDeclaredDead:
+    """No reaper declared the worker dead during the row."""
+
+
+type L38Death = L38DeclaredDead | L38NotDeclaredDead
+
+
+@dataclass(frozen=True, slots=True)
+class L38WaitingWakeUp:
+    """No worker held the wake-up at the kill: each live worker may claim it at once."""
+
+
+@dataclass(frozen=True, slots=True)
+class L38ClaimedWakeUp:
+    """The killed worker had claimed the wake-up and not begun it. Another worker can take it when the killed one is
+    declared dead, or at `lease_ends_epoch`: `claim_lease` after the later of the claim and the last beat."""
+
+    lease_ends_epoch: float
+    death: L38Death
+
+
+@dataclass(frozen=True, slots=True)
+class L38BegunWakeUp:
+    """The killed worker had begun the wake-up: its child can still run. Another worker can take it only the settle
+    span after the declared death."""
+
+    settle_span_s: float
+    death: L38Death
+
+
+type L38WakeUpAtKill = L38WaitingWakeUp | L38ClaimedWakeUp | L38BegunWakeUp
+
+
+@dataclass(frozen=True, slots=True)
+class L38HeldAdvance:
+    """One held workflow run: the state of its wake-up at the kill, and when its held node completed."""
+
+    at_kill: L38WakeUpAtKill
+    advanced_epoch: float
+
+
+def l38_advance_is_in_time(advance: L38HeldAdvance) -> bool:
+    """Whether the engine rules allow the advance at this time. Pure. That it came after the kill is judged apart."""
+    match advance.at_kill:
+        case L38WaitingWakeUp():
+            return True
+        case L38ClaimedWakeUp(lease_ends_epoch=lease_ends, death=death):
+            match death:
+                case L38DeclaredDead(at_epoch=at_epoch):
+                    free_from = min(lease_ends, at_epoch)
+                case L38NotDeclaredDead():
+                    free_from = lease_ends
+                case _ as unreachable:
+                    assert_never(unreachable)
+            return advance.advanced_epoch >= free_from - L38_CLOCK_TOLERANCE_S
+        case L38BegunWakeUp(settle_span_s=settle_span_s, death=death):
+            match death:
+                case L38DeclaredDead(at_epoch=at_epoch):
+                    return advance.advanced_epoch >= at_epoch + settle_span_s - L38_CLOCK_TOLERANCE_S
+                case L38NotDeclaredDead():
+                    return False
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 @dataclass(frozen=True, slots=True)
 class L38Observation:
     workflow_count: int
@@ -1754,7 +1833,8 @@ class L38Observation:
     output_mismatch_count: int
     failed_task_count: int
     held_step_a_single_attempt: bool
-    held_phase2_completed_after_kill_and_grace: bool
+    held_phase2_completed_after_kill: bool
+    held_advances: tuple[L38HeldAdvance, ...]
     held_dependents_enqueued_after_kill: bool
     reaper_running_after: bool
 
@@ -1798,7 +1878,8 @@ def decide_l38_verdict(obs: L38Observation) -> VerdictDecision:
         and obs.observed_total_tasks == obs.expected_total_tasks
         and obs.failed_task_count == 0
         and obs.held_step_a_single_attempt
-        and obs.held_phase2_completed_after_kill_and_grace
+        and obs.held_phase2_completed_after_kill
+        and all(l38_advance_is_in_time(advance) for advance in obs.held_advances)
         and obs.held_dependents_enqueued_after_kill
         and obs.reaper_running_after
     )

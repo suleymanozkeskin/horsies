@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Final
@@ -608,6 +609,53 @@ def read_attempt_records(db_url: str, task_ids: Sequence[str]) -> list[str]:
     return [str(row[0])[:ATTEMPT_RECORD_TEXT_LIMIT] for row in rows]
 
 
+@dataclass(frozen=True, slots=True)
+class WakeUpEntry:
+    """The wake-up of one workflow run as the database holds it. The times are epoch seconds of the database clock."""
+
+    claimed_by: int | None
+    begun: bool
+    lease_ends_epoch: float | None
+
+
+def read_wake_up_entry(db_url: str, workflow_id: str) -> WakeUpEntry | None:
+    """The wake-up entry of the run `workflow_id`, or None when the queue holds none.
+
+    A claimed entry is begun when the run row holds a running wake-up of the same claim generation.
+    """
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        row = conn.execute(
+            """
+            SELECT q.worker_id,
+                   COALESCE(r.wake_up_state = 2 AND r.wake_up_generation = q.claim_generation, false),
+                   EXTRACT(EPOCH FROM greatest(q.claimed_at, w.alive_at) + w.claim_lease)::double precision
+            FROM horsies.horsies_wake_up_queue q
+            JOIN horsies.horsies_workflow_runs r
+              ON r.id = q.workflow_run_id AND r.retention_class_id = q.retention_class_id
+            LEFT JOIN horsies.horsies_workers w ON w.worker_id = q.worker_id
+            WHERE q.workflow_run_id = %s::uuid
+            """,
+            (_db_uuid_text(workflow_id),),
+        ).fetchone()
+    if row is None:
+        return None
+    return WakeUpEntry(
+        claimed_by=None if row[0] is None else int(row[0]),
+        begun=bool(row[1]),
+        lease_ends_epoch=None if row[2] is None else float(row[2]),
+    )
+
+
+def read_worker_dead_at(db_url: str, worker_id: int) -> float | None:
+    """When a reaper declared the worker dead (epoch seconds, database clock), or None."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        row = conn.execute(
+            'SELECT EXTRACT(EPOCH FROM dead_at)::double precision FROM horsies.horsies_workers WHERE worker_id = %s',
+            (worker_id,),
+        ).fetchone()
+    return None if row is None or row[0] is None else float(row[0])
+
+
 def fetch_phase2_pending_count(db_url: str, workflow_ids: Sequence[str]) -> int:
     """Count pending wake-up queue rows for ``workflow_ids`` in ``horsies_wake_up_queue``."""
     if not workflow_ids:
@@ -942,6 +990,20 @@ class ConnectionExhaustionSnapshot:
     worker_backends_remaining: int
 
 
+WORKER_SESSION_QUERY_LIMIT: Final = 500
+"""Engine tuning: the most characters of a statement that a report keeps for a worker session."""
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerSession:
+    """One session of the worker that held a slot when the harness wanted all of them, as `pg_stat_activity` shows it."""
+
+    application_name: str
+    state: str
+    backend_start: str
+    query: str
+
+
 def _with_application_name(db_url: str, app_name: str) -> str:
     base, sep, qs = db_url.partition('?')
     parts = [
@@ -976,7 +1038,16 @@ def _extract_exhaustion_sqlstate(exc: BaseException) -> tuple[str | None, str]:
 class ConnectionExhaustionHog:
     """Saturates PostgreSQL ``max_connections`` while retaining one control connection."""
 
-    def __init__(self, db_url: str, *, hog_app_name: str = HOG_APP_NAME) -> None:
+    def __init__(
+        self,
+        db_url: str,
+        *,
+        set_worker_proxies: Callable[[bool], None],
+        hog_app_name: str = HOG_APP_NAME,
+    ) -> None:
+        """`set_worker_proxies(False)` closes the only way of the worker to the server; `True` opens it."""
+        self._set_worker_proxies = set_worker_proxies
+        self._worker_sessions_that_stayed: list[WorkerSession] = []
         self._db_url = db_url
         self._hog_url = _with_application_name(db_url, hog_app_name)
         self._control_conn: psycopg.Connection[Any] | None = None
@@ -1062,6 +1133,35 @@ class ConnectionExhaustionHog:
         self._ensure_control()
         return self._fill_until_53300()
 
+    @property
+    def worker_sessions_that_stayed(self) -> tuple[WorkerSession, ...]:
+        """Each worker session that was still there after the eviction rounds of a call."""
+        return tuple(self._worker_sessions_that_stayed)
+
+    @contextmanager
+    def _worker_path_closed(self) -> Iterator[None]:
+        """No new worker session can start while the slots change hands; the way opens again, also after an error."""
+        try:
+            self._set_worker_proxies(False)
+            yield
+        finally:
+            self._set_worker_proxies(True)
+
+    def _record_worker_sessions(self, worker_app_names: Sequence[str]) -> None:
+        with self._ensure_control().cursor() as cur:
+            cur.execute(
+                """
+                SELECT application_name, COALESCE(state, 'not reported'), COALESCE(backend_start::text, 'not reported'),
+                       COALESCE(left(query, %s), '')
+                FROM pg_stat_activity
+                WHERE application_name = ANY(%s)
+                """,
+                (WORKER_SESSION_QUERY_LIMIT, list(worker_app_names)),
+            )
+            self._worker_sessions_that_stayed.extend(
+                WorkerSession(str(row[0]), str(row[1]), str(row[2]), str(row[3])) for row in cur.fetchall()
+            )
+
     def top_up_evicting_worker(self, *, worker_app_names: Sequence[str]) -> int:
         """Claim freed slots and evict any worker backend that reconnected, until none remain.
 
@@ -1070,25 +1170,30 @@ class ConnectionExhaustionHog:
         ctrl = self._ensure_control()
         names = list(worker_app_names)
         self._fill_until_53300()
-        remaining = 0
-        for _ in range(HOG_EVICT_ROUNDS):
-            if names:
-                with ctrl.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT pg_terminate_backend(pid)
-                        FROM pg_stat_activity
-                        WHERE application_name = ANY(%s)
-                          AND pid <> pg_backend_pid()
-                        """,
-                        (names,),
-                    )
-                    cur.fetchall()
-            time.sleep(HOG_EVICT_SETTLE_S)
-            self._fill_until_53300()
-            _, remaining = self.active_counts(names)
-            if remaining == 0:
-                return 0
+        _, remaining = self.active_counts(names)
+        if remaining == 0:
+            return 0
+        with self._worker_path_closed():
+            for _ in range(HOG_EVICT_ROUNDS):
+                if names:
+                    with ctrl.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT pg_terminate_backend(pid)
+                            FROM pg_stat_activity
+                            WHERE application_name = ANY(%s)
+                              AND pid <> pg_backend_pid()
+                            """,
+                            (names,),
+                        )
+                        cur.fetchall()
+                time.sleep(HOG_EVICT_SETTLE_S)
+                self._fill_until_53300()
+                _, remaining = self.active_counts(names)
+                if remaining == 0:
+                    break
+        if remaining:
+            self._record_worker_sessions(names)
         return remaining
 
     def active_counts(self, worker_app_names: Sequence[str]) -> tuple[int, int]:
@@ -1113,28 +1218,31 @@ class ConnectionExhaustionHog:
         ctrl = self._ensure_control()
         sqlstate, match_source = self._fill_until_53300()
         names = list(worker_app_names)
-        for _ in range(HOG_EVICT_ROUNDS):
-            if names:
-                with ctrl.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT pg_terminate_backend(pid)
-                        FROM pg_stat_activity
-                        WHERE application_name = ANY(%s)
-                          AND pid <> pg_backend_pid()
-                        """,
-                        (names,),
-                    )
-                    cur.fetchall()
-            time.sleep(HOG_EVICT_SETTLE_S)
-            fill_state, fill_src = self._fill_until_53300()
-            if fill_state is not None:
-                sqlstate, match_source = fill_state, fill_src
-            _, worker_rem = self.active_counts(names)
-            if worker_rem == 0 and sqlstate == PG_TOO_MANY_CONNECTIONS_SQLSTATE:
-                break
+        with self._worker_path_closed():
+            for _ in range(HOG_EVICT_ROUNDS):
+                if names:
+                    with ctrl.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT pg_terminate_backend(pid)
+                            FROM pg_stat_activity
+                            WHERE application_name = ANY(%s)
+                              AND pid <> pg_backend_pid()
+                            """,
+                            (names,),
+                        )
+                        cur.fetchall()
+                time.sleep(HOG_EVICT_SETTLE_S)
+                fill_state, fill_src = self._fill_until_53300()
+                if fill_state is not None:
+                    sqlstate, match_source = fill_state, fill_src
+                _, worker_rem = self.active_counts(names)
+                if worker_rem == 0 and sqlstate == PG_TOO_MANY_CONNECTIONS_SQLSTATE:
+                    break
         probe_state, probe_src = self.probe_exhausted_sqlstate()
         total, worker_rem = self.active_counts(names)
+        if worker_rem:
+            self._record_worker_sessions(names)
         if probe_state is not None:
             final_state, final_src = probe_state, probe_src
         else:
