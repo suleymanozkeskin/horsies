@@ -17,7 +17,9 @@
 //!   writes the `(route_id, priority)` pairs of the retries before it locks a
 //!   queue row;
 //! - an item whose retention leaf is missing answers
-//!   `EndTaskRunItemOutcome::MissingLeaf`, and the other items are written;
+//!   `EndTaskRunItemOutcome::LeafNotMade` (maintenance covers its window) or
+//!   `EndTaskRunItemOutcome::LeafGone` (maintenance does not cover its window),
+//!   and the other items are written;
 //! - the items in ascending `task_run_id` order;
 //! - a commit that waits for the standbys when an item is `AlreadyApplied`;
 //! - post-commit [`NoticePump`] wake when notices were owed.
@@ -532,9 +534,16 @@ pub enum EndTaskRunItemOutcome {
     SourceStateConflict { ended_at: Option<DateTime<Utc>> },
     /// No attempt entry, superseded attempt, end row, or task run exists.
     TaskAbsent,
-    /// Required retention partition leaf does not exist; sibling items in the
+    /// Required retention partition leaf does not exist yet, and partition
+    /// maintenance covers its window: the caller can try again after
+    /// maintenance creates the leaf. Sibling items in the batch were
+    /// unaffected.
+    LeafNotMade { leaf_name: String },
+    /// Required retention partition leaf is gone from a window that partition
+    /// maintenance does not cover (its upper date is at or before today, or its
+    /// range is closed-purged, detaching, or dropped). Sibling items in the
     /// batch were unaffected.
-    MissingLeaf { leaf_name: String },
+    LeafGone { leaf_name: String },
 }
 
 impl EndTaskRunItemOutcome {
@@ -564,7 +573,7 @@ impl EndTaskRunItemOutcome {
                 Some(*ended_at)
             }
             Self::LostClaim { ended_at } | Self::SourceStateConflict { ended_at } => *ended_at,
-            Self::TaskAbsent | Self::MissingLeaf { .. } => None,
+            Self::TaskAbsent | Self::LeafNotMade { .. } | Self::LeafGone { .. } => None,
         }
     }
 }
@@ -2302,12 +2311,15 @@ mod tests {
     /// Drops every leaf of the end table that belongs to retention class
     /// `retention_class_id`, so an end of that class finds no leaf.
     pub(super) async fn drop_end_leaves_of_class(fx: &TaskSendFixture, retention_class_id: i16) {
+        let exact = format!("horsies_task_run_ends_c{retention_class_id}");
         let pattern = format!("horsies\\_task\\_run\\_ends\\_c{retention_class_id}\\_%");
         let leaves: Vec<String> = sql::query_scalar(
             "SELECT c.relname::text FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' AND c.relkind = 'r' AND c.relname LIKE $1",
+             WHERE n.nspname = 'horsies' AND c.relkind = 'r' \
+               AND (c.relname = $1 OR c.relname LIKE $2)",
         )
+        .bind(exact)
         .bind(pattern)
         .fetch_all(&fx.pool)
         .await
@@ -2339,10 +2351,11 @@ mod tests {
         .unwrap()
     }
 
-    /// An item whose retention leaf is missing answers `MissingLeaf` alone:
-    /// the siblings of its batch commit, and its own live entry stays
-    /// untouched (still begun, no end row, no attempt moved), so the end
-    /// can be sent again once the leaf exists.
+    /// An item whose retention leaf is missing in a window covered by
+    /// maintenance answers `LeafNotMade` alone: the siblings of its batch
+    /// commit, and its own live entry stays untouched (still begun, no end
+    /// row, no attempt moved), so the end can be sent again once maintenance
+    /// creates the leaf.
     #[tokio::test]
     async fn an_item_with_a_missing_retention_leaf_answers_missing_leaf_while_its_siblings_commit()
     {
@@ -2379,7 +2392,7 @@ mod tests {
         assert!(
             matches!(
                 outcomes[1],
-                EndTaskRunItemOutcome::MissingLeaf { leaf_name }
+                EndTaskRunItemOutcome::LeafNotMade { leaf_name }
                     if leaf_name.starts_with("horsies_task_run_ends_c")
             ),
             "{:?}",
@@ -2396,6 +2409,167 @@ mod tests {
         assert_eq!(live_state_of(&fx, good_b.task_run_id).await, None);
         assert_eq!(end_rows_of(&fx, good_a.task_run_id).await, 1);
         assert_eq!(end_rows_of(&fx, good_b.task_run_id).await, 1);
+    }
+
+    /// An item whose retention leaf is gone from an uncovered window answers
+    /// `LeafGone` alone while its siblings commit and its live entry stays
+    /// untouched. Covers every range state and window boundary that
+    /// maintenance distinguishes: covered (`Open`, `Pinned`, `Closed` without
+    /// purge, no range row in today's window, and `Forever` class) answers
+    /// `LeafNotMade`; uncovered (`Closed` with purge, `Detaching`, `Dropped`,
+    /// and any window with `upper_date <= today`) answers `LeafGone`.
+    #[tokio::test]
+    async fn an_item_with_an_uncovered_missing_leaf_answers_leaf_gone_while_its_siblings_commit() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let good = send_and_begin(&fx, "good-sibling", 1, None, None).await;
+        let gone = send_and_begin_in_class(&fx, fx.period_30d_class, "gone", 1, None, None).await;
+        let forever =
+            send_and_begin_in_class(&fx, fx.forever_class, "forever-missing", 1, None, None).await;
+        drop_end_leaves_of_class(&fx, fx.period_30d_class).await;
+        drop_end_leaves_of_class(&fx, fx.forever_class).await;
+
+        let range_id: i32 = sql::query_scalar(
+            "SELECT range_id FROM horsies.horsies_partition_ranges \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+        )
+        .bind(fx.period_30d_class)
+        .bind(gone.task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("range row exists");
+
+        // Forever class missing leaf is always covered -> LeafNotMade.
+        let forever_out = end_task_run(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &EndTaskRunItem::worker_completed(forever, fx.forever_class, None),
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("forever batch");
+        assert!(
+            matches!(forever_out, EndTaskRunItemOutcome::LeafNotMade { .. }),
+            "{forever_out:?}"
+        );
+
+        let end_gone = || EndTaskRunItem::worker_completed(gone, fx.period_30d_class, None);
+        // Today's window across every range state.
+        for (sql_update, expect_gone) in [
+            (
+                "UPDATE horsies.horsies_partition_ranges \
+                 SET state = 5, closed_at = NULL, purged_at = horsies.horsies_now(), dropped_at = NULL \
+                 WHERE range_id = $1",
+                false,
+            ),
+            (
+                "UPDATE horsies.horsies_partition_ranges \
+                 SET state = 2, closed_at = horsies.horsies_now(), purged_at = NULL, dropped_at = NULL \
+                 WHERE range_id = $1",
+                false,
+            ),
+            (
+                "UPDATE horsies.horsies_partition_ranges \
+                 SET state = 2, closed_at = horsies.horsies_now(), purged_at = horsies.horsies_now(), dropped_at = NULL \
+                 WHERE range_id = $1",
+                true,
+            ),
+            (
+                "UPDATE horsies.horsies_partition_ranges \
+                 SET state = 3, closed_at = horsies.horsies_now(), purged_at = NULL, dropped_at = NULL \
+                 WHERE range_id = $1",
+                true,
+            ),
+            (
+                "UPDATE horsies.horsies_partition_ranges \
+                 SET state = 4, closed_at = horsies.horsies_now(), purged_at = NULL, dropped_at = horsies.horsies_now() \
+                 WHERE range_id = $1",
+                true,
+            ),
+        ] {
+            sql::query(sql_update)
+                .bind(range_id)
+                .execute(&fx.pool)
+                .await
+                .expect("update range state");
+            let out = end_task_run(
+                &fx.core,
+                StatementLog::Off,
+                None,
+                &end_gone(),
+                EndBatchOptions::default(),
+                None,
+            )
+            .await
+            .expect("single item end");
+            assert_eq!(
+                matches!(out, EndTaskRunItemOutcome::LeafGone { .. }),
+                expect_gone,
+                "update={sql_update} out={out:?}"
+            );
+            assert_eq!(
+                matches!(out, EndTaskRunItemOutcome::LeafNotMade { .. }),
+                !expect_gone,
+                "update={sql_update} out={out:?}"
+            );
+        }
+
+        // Delete range row in today's window -> covered (LeafNotMade); advance clock past upper_date -> LeafGone.
+        sql::query("DELETE FROM horsies.horsies_partition_ranges WHERE range_id = $1")
+            .bind(range_id)
+            .execute(&fx.pool)
+            .await
+            .expect("delete range row");
+        let before_advance = end_task_run(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &end_gone(),
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("end before advance");
+        assert!(
+            matches!(before_advance, EndTaskRunItemOutcome::LeafNotMade { .. }),
+            "{before_advance:?}"
+        );
+
+        let _now = fx.advance_clock(Duration::from_secs(3 * 86_400)).await;
+        let items = [
+            EndTaskRunItem::worker_completed(good, fx.period_14d_class, None),
+            end_gone(),
+        ];
+        let batch = end_task_run_batch(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &items,
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("sibling commits while uncovered item answers LeafGone");
+        assert!(
+            matches!(batch.results[0].1, EndTaskRunItemOutcome::Applied { .. }),
+            "{:?}",
+            batch.results[0]
+        );
+        assert!(
+            matches!(
+                &batch.results[1].1,
+                EndTaskRunItemOutcome::LeafGone { leaf_name }
+                    if leaf_name.starts_with("horsies_task_run_ends_c")
+            ),
+            "{:?}",
+            batch.results[1]
+        );
+        assert_eq!(live_state_of(&fx, good.task_run_id).await, None);
+        assert_eq!(end_rows_of(&fx, good.task_run_id).await, 1);
+        assert_eq!(live_state_of(&fx, gone.task_run_id).await, Some(3));
+        assert_eq!(end_rows_of(&fx, gone.task_run_id).await, 0);
     }
 
     /// Whether some backend of this database waits for a lock.

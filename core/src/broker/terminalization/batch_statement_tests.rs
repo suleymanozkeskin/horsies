@@ -419,7 +419,9 @@ async fn a_retry_whose_superseded_leaf_is_missing_answers_the_leaf_and_moves_no_
     .expect("the batch answers");
     assert_eq!(
         ended.results[0].1,
-        EndTaskRunItemOutcome::MissingLeaf { leaf_name: leaf }
+        EndTaskRunItemOutcome::LeafNotMade {
+            leaf_name: leaf.clone()
+        }
     );
     assert!(!ended.emitted_notices);
     let (state, attempt): (i16, i16) = client
@@ -431,6 +433,55 @@ async fn a_retry_whose_superseded_leaf_is_missing_answers_the_leaf_and_moves_no_
         .map(|row| (row.get(0), row.get(1)))
         .expect("the entry");
     assert_eq!((state, attempt), (3, 1), "still begun, no attempt moved");
+
+    // Advance clock past the window: the same dropped leaf is now uncovered -> LeafGone.
+    let _now = fx.advance_clock(Duration::from_secs(3 * 86_400)).await;
+    let gone = end_task_run_batch(
+        &fx.core,
+        LOG,
+        None,
+        &[retried(fence, class)],
+        EndBatchOptions::default(),
+        None,
+    )
+    .await
+    .expect("the batch answers");
+    assert_eq!(
+        gone.results[0].1,
+        EndTaskRunItemOutcome::LeafGone { leaf_name: leaf }
+    );
+    assert!(!gone.emitted_notices);
+
+    // Single-item wrapper `horsies_end_task_run` raises `23514` (`check_violation`)
+    // for a missing leaf regardless of whether the batch answered LEAF_NOT_MADE or LEAF_GONE.
+    let err = client
+        .query_one(
+            "SELECT write_status FROM horsies.horsies_end_task_run( \
+                 p_task_run_id => $1, \
+                 p_retention_class_id => $2, \
+                 p_ended_by => 1::smallint, \
+                 p_outcome => 2::smallint, \
+                 p_worker_id => $3, \
+                 p_claim_generation => $4, \
+                 p_attempt => 1::smallint, \
+                 p_ended_how => 2::smallint, \
+                 p_error_code => 'USER_ERR', \
+                 p_retry => true, \
+                 p_retry_delay => interval '1 second')",
+            &[
+                &fence.task_run_id,
+                &class,
+                &fence.worker_id,
+                &fence.claim_generation,
+            ],
+        )
+        .await
+        .expect_err("wrapper raises on LEAF_GONE");
+    assert_eq!(
+        err.code(),
+        Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+        "{err:?}"
+    );
 }
 
 /// The wait is a function call in the statement: the test puts a function in

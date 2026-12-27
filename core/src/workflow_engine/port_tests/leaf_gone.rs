@@ -1035,3 +1035,70 @@ async fn a_payload_published_with_no_published_values_leaf_answers_that_the_run_
     assert_run_absent(&outcome);
     h.teardown().await;
 }
+
+// ---------------------------------------------------------------------------
+// The drain of a graph run when a queued task run's ends leaf is missing
+// ---------------------------------------------------------------------------
+
+/// The run is cancelled while its queued task has not begun. The window of its
+/// `horsies_task_run_ends` leaf is no longer covered by maintenance and the
+/// leaf is gone: the drain rolls back and answers that the run is absent
+/// instead of waiting for its inbox with no end.
+#[tokio::test]
+async fn a_graph_drain_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_absent() {
+    let h = harness_of(needs_one_task).await;
+    h.install_test_clock().await;
+    let run = built_run(&h).await;
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    h.command_applies(run, cancel).await;
+    h.advance_clock(3 * 86_400).await;
+
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
+
+    assert_run_absent(&outcome);
+    h.teardown().await;
+}
+
+/// The run is cancelled while its queued task has not begun, and today's
+/// `horsies_task_run_ends` leaf is missing in a window that maintenance covers:
+/// the drain re-arms with a due time instead of answering absent or waiting
+/// forever for its inbox, and ends the run cancelled once maintenance creates
+/// the leaf.
+#[tokio::test]
+async fn a_graph_drain_whose_task_run_ends_leaf_is_not_made_yet_re_arms_and_ends_after_maintenance()
+{
+    use crate::broker::partition_maintenance::ensure_partition_coverage;
+    use crate::core::history::commands::CoverageOptions;
+
+    let h = harness_of(needs_one_task).await;
+    h.install_test_clock().await;
+    let run = built_run(&h).await;
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    h.command_applies(run, cancel).await;
+
+    let outcome = wake_up_without(&h, run, TASK_RUN_ENDS).await;
+    assert!(
+        matches!(outcome, Ok(GraphWakeUpOutcome::ReArmed { .. })),
+        "drain must re-arm for a covered missing leaf: {outcome:?}"
+    );
+
+    let _report =
+        ensure_partition_coverage(&h.pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("maintenance recreates today end leaf");
+    h.advance_clock(60).await;
+
+    let ended = h
+        .pump_one_wake_up(None)
+        .await
+        .expect("drain after maintenance");
+    assert!(
+        matches!(ended, (_, GraphWakeUpOutcome::Cancelled { .. })),
+        "run must end cancelled after maintenance: {ended:?}"
+    );
+    h.teardown().await;
+}

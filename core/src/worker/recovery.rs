@@ -497,7 +497,8 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                         EndTaskRunItemOutcome::LostClaim { .. }
                         | EndTaskRunItemOutcome::SourceStateConflict { .. }
                         | EndTaskRunItemOutcome::TaskAbsent
-                        | EndTaskRunItemOutcome::MissingLeaf { .. } => {}
+                        | EndTaskRunItemOutcome::LeafNotMade { .. }
+                        | EndTaskRunItemOutcome::LeafGone { .. } => {}
                     }
                 }
             }
