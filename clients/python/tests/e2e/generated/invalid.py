@@ -612,26 +612,49 @@ class StartedNotQuarantined:
 StartObserved = StartedQuarantined | StartRefused | StartedNotQuarantined
 
 
-async def observe_start(graph: Graph, other_targets_without: frozenset[str], url: str) -> StartObserved:
-    """Starts a run of `graph` on the valid palette in the database at `url` and steps the engine until it has no more work.
-    A start that is neither `Started` nor `NotStarted`, and a state that cannot be read, are defects of the test and rise."""
-    pal = palette_starting(other_targets_without)
-    os.environ[ledger.DATABASE_URL_VARIABLE] = url
-    created = await horsies.TestRuntime.create(pal.definitions, url=url)
-    assert isinstance(created, horsies.Ok), f'the valid palette was refused: {created!r}'
-    runtime = created.value
-    try:
-        started = await runtime.app.start(pal.workflows.graph, run_input(graph))
-        match started:
-            case horsies.NotStarted(reason=horsies.DeployError(code=code)):
-                return StartRefused(code.value)
-            case horsies.Started():
-                await _step_until_idle(runtime)
-                return await _state_of(runtime, started.run)
-            case _:
-                raise AssertionError(f'app.start gave {started!r}')
-    finally:
-        await runtime.close()
+class StartRuntime:
+    """The test runtime that starts the runs of mutated graphs in the database at `url`, one run after the other.
+
+    It holds one runtime at a time: the one of the palette that the last start asked for. A run that the engine quarantined
+    has no more work, so it changes nothing for the next run. `created` counts the runtimes that it made."""
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+        self._open: tuple[frozenset[str], Palette, horsies.TestRuntime] | None = None
+        self.created = 0
+
+    async def of(self, other_targets_without: frozenset[str]) -> tuple[Palette, horsies.TestRuntime]:
+        """The palette whose graph version does not list `other_targets_without`, and its runtime."""
+        if self._open is not None and self._open[0] == other_targets_without:
+            return self._open[1], self._open[2]
+        await self.close()
+        pal = palette_starting(other_targets_without)
+        os.environ[ledger.DATABASE_URL_VARIABLE] = self._url
+        created = await horsies.TestRuntime.create(pal.definitions, url=self._url)
+        assert isinstance(created, horsies.Ok), f'the valid palette was refused: {created!r}'
+        self._open = (other_targets_without, pal, created.value)
+        self.created += 1
+        return pal, created.value
+
+    async def close(self) -> None:
+        closing, self._open = self._open, None
+        if closing is not None:
+            await closing[2].close()
+
+
+async def observe_start(graph: Graph, other_targets_without: frozenset[str], runtimes: StartRuntime) -> StartObserved:
+    """Starts a run of `graph` on the valid palette and steps the engine until it has no more work. A start that is neither
+    `Started` nor `NotStarted`, and a state that cannot be read, are defects of the test and rise."""
+    pal, runtime = await runtimes.of(other_targets_without)
+    started = await runtime.app.start(pal.workflows.graph, run_input(graph))
+    match started:
+        case horsies.NotStarted(reason=horsies.DeployError(code=code)):
+            return StartRefused(code.value)
+        case horsies.Started():
+            await _step_until_idle(runtime)
+            return await _state_of(runtime, started.run)
+        case _:
+            raise AssertionError(f'app.start gave {started!r}')
 
 
 async def _step_until_idle(runtime: horsies.TestRuntime) -> None:
