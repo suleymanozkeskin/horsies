@@ -167,7 +167,11 @@ before you upgrade a 0.8 deployment.
   with `TASK_STUCK`, in place of `TASK_TIMEOUT`. When the body returned, and
   the send of its result made no progress, the code is
   `TASK_STUCK_AFTER_RETURN`: `TIMEOUT_CODES` does not hold it, so a policy
-  that wants a retry names it. `WORKER_SERIALIZATION_ERROR`
+  that wants a retry names it. In TypeScript, the start of a thread seat
+  counts no time against the timeout of a run. A start above 30 seconds ends
+  the attempt with `ATTEMPT_LOST_SEAT_START_TIMED_OUT`, and a seat that cannot
+  start ends it with `ATTEMPT_LOST_SEAT_START_FAILED`. `PROCESS_LOSS_CODES`
+  holds both. `WORKER_SERIALIZATION_ERROR`
   is split by cause. A stored input that cannot be read ends with
   `STORED_INPUT_UNREADABLE`, and any other unreadable part of the record with
   `TASK_RUN_RECORD_UNREADABLE`. A result that cannot be stored ends with
@@ -503,7 +507,9 @@ before you upgrade a 0.8 deployment.
   its sends and waits give a match key (`MatchKey.REQUIRED`).
   `app.signal_or_start` signals the open run of a key or starts it. Its dedup
   key is optional: with one, the same call again repairs a lost reply, and
-  without one `app.repeat` does. A signal to an ended run is refused with
+  without one `app.repeat` does. It compares no input with the open run and
+  gives no `KeyConflict`: the open run gets the signal. A signal to an ended
+  run is refused with
   `RUN_ALREADY_ENDED`.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
@@ -577,7 +583,10 @@ before you upgrade a 0.8 deployment.
   example `attempt.run_id` in a body.
 - **Schedules as data.** `app.schedules.create`, `change` and `remove` own
   schedules in the database; `pause`, `resume`, `fire`, `state` and `fires`
-  work on every schedule. A fire that the database refuses is recorded once
+  work on every schedule. A `change` writes also the values that the schedule
+  holds already: `change` and `remove` never answer `AlreadyInTargetState`, as
+  `pause` and `resume` can. In Rust they give a `ScheduleChangeOutcome`. A
+  fire that the database refuses is recorded once
   with its cause, and the schedule moves on.
 - **`value_codec`.** A `ValueCodec` with `encode` and `decode` encrypts or
   compresses stored values. A value whose key was destroyed reads as
