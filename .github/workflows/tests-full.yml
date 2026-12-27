@@ -303,16 +303,11 @@ jobs:
   # and must end alike. Each client has a job of its own. The Python one also runs
   # the tests of the generator.
   python-generated:
-    name: python-generated (${{ matrix.part }} of 2)
     needs: wheel
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2]
     services:
       postgres:
         image: postgres:18
@@ -355,13 +350,12 @@ jobs:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: .github/scripts/scenario-server.sh
 
-      - name: Run the tests of the generator and the Python cases of this part
+      - name: Run the tests of the generator and the Python cases
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
-          PART: ${{ matrix.part }}
         run: |
           ulimit -c 0
-          .github/scripts/python-generated.sh "$PART" 2
+          .github/scripts/python-generated.sh
 
   # The Python environment has the checker, which judges the cases of each client.
   typescript-generated:
