@@ -85,7 +85,11 @@ before you upgrade a 0.8 deployment.
   has no schema `horsies`, or an empty one. It does not read or change the
   tables of 0.8, and there is no migration of 0.8 data. A producer installs no
   schema; in 0.8.2 each app did at its first operation, unless `SchemaMode`
-  said another thing. Migration: let the 0.8 runs end or cancel them, stop the
+  said another thing. The first start of a worker on a new database makes the
+  partitions of its records: a small program needs about 1,400 round trips for
+  it, and about 400 for each later start. So the first start takes long when
+  the database is far away: 1,400 round trips one after another at 33 ms each
+  are about 45 seconds (calculated, not measured). Migration: let the 0.8 runs end or cancel them, stop the
   0.8 processes, then start the 0.9.0 workers before the producers. Use a new
   database when you want to drop the old tables at once.
 - **The search path of horsies connections.** A connection that horsies keeps

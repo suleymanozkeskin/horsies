@@ -87,6 +87,7 @@ A schema that serves only newer builds refuses a worker of an older build with `
 - The first worker creates the schema `horsies`. Its role needs the right `CREATE` on the database. Or an administrator creates an empty schema `horsies` in which this role can create objects. The worker then installs into that schema.
 - A worker creates, attaches, detaches and drops partitions while it runs. PostgreSQL gives these rights to the owner of a table. So connect all workers with the role that installed the schema.
 - A statement that the server refuses for a missing right gives a `DeployError` with the code `DATABASE_PERMISSION_DENIED`.
+- An error with the statement name `create_and_attach_period_leaf` or `create_and_attach_class_partition` comes from the creation of a partition. The rest of the error names the cause that the server gave, for example a missing right.
 
 ## Next Steps
 
