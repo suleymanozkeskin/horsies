@@ -258,7 +258,7 @@ async fn load_ending_run_in(
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<Option<EndingRun>>, BrokerError> {
     let sql = durable_run_select(run_leaf, "result_or_error", " FOR UPDATE");
-    let read = query_unnamed_in(
+    let rows = match query_unnamed_in(
         tx,
         log,
         LOAD_ENDING_RUN,
@@ -266,8 +266,9 @@ async fn load_ending_run_in(
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&location.workflow_run_id, &location.retention_class_id],
         deadline,
-    );
-    let rows = match read.await {
+    )
+    .await
+    {
         Ok(rows) => rows,
         Err(err) if is_undefined_table(&err) => return Ok(LeafAnswer::LeafGone),
         Err(err) => return Err(BrokerError::from(err)),
