@@ -680,7 +680,11 @@ class Horsies(NoWaitApp):
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
     def with_give_up_after(self, give_up_after: timedelta) -> Horsies:
-        """The same app with `give_up_after` as the bound of its calls (zero is one try), in place of the bound of the app.
+        """The same app with another `give_up_after`: how long its calls repeat a lost or failed database call (zero is one
+        try). It does not limit the whole call. A try that has started is not cut, and each of its steps can take 30
+        seconds, or `acquire_timeout` when that is longer, for its wait for a connection and its statements together, and
+        then 10 seconds for the cancel of a statement.
+
         It shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
         bound does not change it.
 

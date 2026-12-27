@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 
+use crate::operations::reads::refusals::ABSENT_RUN_CODES;
 use crate::operations::reads::*;
 use crate::operations::CoreOperation;
 use crate::refusal::RefusalCode;
@@ -103,12 +104,12 @@ fn every_read_of_a_run_holds_the_four_absences_and_the_other_definition() {
 }
 
 #[test]
-fn the_reply_wait_holds_the_two_drops_but_no_other_absence() {
+fn the_reply_wait_holds_the_four_absences_and_names_no_definition() {
     let held = codes_of(WaitReply::REFUSALS);
-    assert!(held.contains(&RefusalCode::RunDroppedByRetention));
-    assert!(held.contains(&RefusalCode::RunDroppedOutsideRetention));
-    assert!(!held.contains(&RefusalCode::RunNotFound));
-    assert!(!held.contains(&RefusalCode::RunNotFoundMayStillCommit));
+    for code in ABSENT_RUN_CODES {
+        assert!(held.contains(&code), "{code:?}");
+    }
+    assert!(!held.contains(&RefusalCode::RunOfAnotherDefinition));
     assert!(held.contains(&RefusalCode::ValueErased));
     assert!(held.contains(&RefusalCode::DurationOutOfRange));
 }

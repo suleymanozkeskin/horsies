@@ -42,8 +42,11 @@ TIMED_OUT = 124
 NO_TEST_PASSED = 125
 """The exit code that the output shows for a file whose program ended well and passed no test: `bun test` and `cargo test`
 end with 0 when a file holds none. No program of a suite ends with this code."""
-PASSED = re.compile(r'^(?:test result: ok\. | |=+ (?:.*, )?)(\d+) pass(?:ed)?\b', re.MULTILINE)
-"""The count of the passed tests: `test result: ok. 3 passed; ...` (Rust), ` 3 pass` (Bun), `=== 3 passed in 2.51s ===` (pytest)."""
+PASSED = re.compile(
+    r'^(?:test result: ok\. (\d+) passed;| (\d+) pass$|(?:=+ )?(?:\d+ \w+, )*(\d+) passed(?:, \d+ \w+)* in \d)', re.MULTILINE
+)
+"""The count of the passed tests, one group for each program: `test result: ok. 3 passed; ...` (Rust), ` 3 pass` (Bun), and
+`3 passed in 2.51s` (pytest; without `-q` the line stands between `=` characters)."""
 TAIL_LINES = 80
 """The lines of the log of a red file that the output shows; the whole log is in the folder of the logs."""
 TYPESCRIPT_LIVE_ELSEWHERE = frozenset({'pooler_smoke_live', 'spec_programs_live'})
@@ -108,7 +111,7 @@ def rust_files() -> list[ScenarioFile]:
 
 def passed_tests(output: str) -> int:
     """How many tests the program of a file passed, by its output."""
-    return sum(int(count) for count in PASSED.findall(output))
+    return sum(int(count) for counts in PASSED.findall(output) for count in counts if count)
 
 
 def run_file(file: ScenarioFile, slot: int, prefix: str, logs: pathlib.Path) -> Ended:

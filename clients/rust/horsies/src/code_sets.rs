@@ -18736,8 +18736,10 @@ impl FromAnyRefusal for TokenChangeWaitReason {
 /// The reasons of `app.wait_reply:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReplyWaitReason {
+    RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
     RunDroppedOutsideRetention(RunDroppedOutsideRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     ValueErased(ValueErased),
     InvalidCall(InvalidCall<ReplyWaitInvalid>),
     DeployError(DeployError<ReplyWaitDeploy>),
@@ -18745,8 +18747,10 @@ pub enum ReplyWaitReason {
 }
 
 reason_set!(ReplyWaitReason {
+    RunNotFound,
     RunDroppedByRetention,
     RunDroppedOutsideRetention,
+    RunNotFoundMayStillCommit,
     ValueErased,
     InvalidCall,
     DeployError,
@@ -18756,11 +18760,15 @@ reason_set!(ReplyWaitReason {
 impl FromAnyRefusal for ReplyWaitReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
+            AnyRefusal::RunNotFound(found) => Ok(ReplyWaitReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ReplyWaitReason::RunDroppedByRetention(found))
             }
             AnyRefusal::RunDroppedOutsideRetention(found) => {
                 Ok(ReplyWaitReason::RunDroppedOutsideRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(ReplyWaitReason::RunNotFoundMayStillCommit(found))
             }
             AnyRefusal::ValueErased(found) => Ok(ReplyWaitReason::ValueErased(found)),
             AnyRefusal::InvalidCall(found) => found
@@ -18798,7 +18806,6 @@ impl FromAnyRefusal for ReplyWaitReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::BatchItemRefused(_)
             | AnyRefusal::BatchItemKeyConflict(_)
-            | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -18812,7 +18819,6 @@ impl FromAnyRefusal for ReplyWaitReason {
             | AnyRefusal::WorkerNotFound(_)
             | AnyRefusal::WorkerAlreadyDeclaredDead(_)
             | AnyRefusal::RunLimitFull(_)
-            | AnyRefusal::RunNotFoundMayStillCommit(_)
             | AnyRefusal::CommandNotAllowedInState(_)
             | AnyRefusal::CancelRefusedTaskRunning(_)
             | AnyRefusal::SignalBufferFull(_)
@@ -24025,25 +24031,33 @@ impl FromAnyRefusal for ChangeOfPublishedReason {
 /// The reasons of `change_of.reply:NotRead`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChangeOfReplyReason {
+    RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
     RunDroppedOutsideRetention(RunDroppedOutsideRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     ValueErased(ValueErased),
 }
 
 reason_set!(ChangeOfReplyReason {
+    RunNotFound,
     RunDroppedByRetention,
     RunDroppedOutsideRetention,
+    RunNotFoundMayStillCommit,
     ValueErased
 });
 
 impl FromAnyRefusal for ChangeOfReplyReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
+            AnyRefusal::RunNotFound(found) => Ok(ChangeOfReplyReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
                 Ok(ChangeOfReplyReason::RunDroppedByRetention(found))
             }
             AnyRefusal::RunDroppedOutsideRetention(found) => {
                 Ok(ChangeOfReplyReason::RunDroppedOutsideRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(ChangeOfReplyReason::RunNotFoundMayStillCommit(found))
             }
             AnyRefusal::ValueErased(found) => Ok(ChangeOfReplyReason::ValueErased(found)),
             other @ (AnyRefusal::TransientError(_)
@@ -24072,7 +24086,6 @@ impl FromAnyRefusal for ChangeOfReplyReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::BatchItemRefused(_)
             | AnyRefusal::BatchItemKeyConflict(_)
-            | AnyRefusal::RunNotFound(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
@@ -24086,7 +24099,6 @@ impl FromAnyRefusal for ChangeOfReplyReason {
             | AnyRefusal::WorkerNotFound(_)
             | AnyRefusal::WorkerAlreadyDeclaredDead(_)
             | AnyRefusal::RunLimitFull(_)
-            | AnyRefusal::RunNotFoundMayStillCommit(_)
             | AnyRefusal::CommandNotAllowedInState(_)
             | AnyRefusal::CancelRefusedTaskRunning(_)
             | AnyRefusal::SignalBufferFull(_)

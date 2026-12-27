@@ -1434,7 +1434,9 @@ type TokenChangeWaitOutcome = (
     | NotRead[TransientError[TokenChangeWaitTransient]]
 )
 type ReplyWaitOutcome[V] = (
-    Replied[V] | ReplyNotComing | StillOpen[WorkflowRunStateCode] | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention] | NotRead[ValueErased]
+    Replied[V] | ReplyNotComing | StillOpen[WorkflowRunStateCode]
+    | NotRead[RunNotFound] | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention]
+    | NotRead[RunNotFoundMayStillCommit] | NotRead[ValueErased]
     | NotRead[InvalidCall[ReplyWaitInvalid]] | NotRead[DeployError[ReplyWaitDeploy]]
     | NotRead[TransientError[ReplyWaitTransient]]
 )
@@ -1670,7 +1672,10 @@ type PublishedChange[V] = (
     Seen[V] | NotRead[TokenOfAnotherRun] | NotRead[WaitTargetRunsInsideWakeUp] | NotRead[ValueErased] | _ReadTarget
     | NotRead[InvalidCall[RecordedPublishedReadInvalid]]
 )
-type ReplyChange[V] = Replied[V] | ReplyNotComing | NotRead[RunDroppedByRetention] | NotRead[RunDroppedOutsideRetention] | NotRead[ValueErased]
+type ReplyChange[V] = (
+    Replied[V] | ReplyNotComing | NotRead[RunNotFound] | NotRead[RunDroppedByRetention]
+    | NotRead[RunDroppedOutsideRetention] | NotRead[RunNotFoundMayStillCommit] | NotRead[ValueErased]
+)
 
 # --- What a body returns
 

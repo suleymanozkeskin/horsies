@@ -75,7 +75,7 @@ The npm package ships one skill folder named `horsies`.
 - Wire Types -- The h schemas that give a task its input and output types, how each type is stored, and what a refused value looks like. -> /horsies/typescript/tasks/wire-types/
 - Defining Tasks -- Define a task with defineTask, give it a body with implement, choose its execution kind, queue and retention, list it in Definitions, and read the facts of an attempt. -> /horsies/typescript/tasks/defining-tasks/
 - Errors Reference -- Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons. -> /horsies/typescript/tasks/errors/
-- Sending Tasks -- Send a task run with send, sendKeyed, sendBatch and sendBatchKeyed; set delay, deadline, priority and a key; read each outcome; repair a lost reply. -> /horsies/typescript/tasks/sending-tasks/
+- Sending Tasks -- Send a task run with send, sendKeyed, sendBatch and sendBatchKeyed; set delay, start bound, priority and a key; read each outcome; repair a lost reply. -> /horsies/typescript/tasks/sending-tasks/
 - Retrieving Results -- Wait for the end of a task run, read its state, input and attempts, follow its published values and live output, and handle each answer. -> /horsies/typescript/tasks/retrieving-results/
 - Retry Policy -- Choose which failures start a new attempt of a task run, how long the delay is, and how to make a retried body safe. -> /horsies/typescript/tasks/retry-policy/
 - Cancellation -- Cancel a task run with app.cancel, choose its scope, and write a body that sees a stop request. Covers the three ways a running body stops and the outcomes of the call. -> /horsies/typescript/tasks/cancellation/

@@ -504,7 +504,9 @@ before you upgrade a 0.8 deployment.
   `app.signal_or_start` signals the open run of a key or starts it. Its dedup
   key is optional: with one, the same call again repairs a lost reply, and
   without one `app.repeat` does. A signal to an ended run is refused with
-  `RUN_ALREADY_ENDED`.
+  `RUN_ALREADY_ENDED`. `app.wait_reply` reads the reply, or says why none
+  comes. For a run that is not in the database it answers like every other
+  read, for example with `RUN_NOT_FOUND`.
 - **Published values and live output.** A body publishes named values and
   writes output chunks of 1 to 65,536 bytes while it runs. `app.published`,
   `app.wait_published` and `app.wait_output` read them. These writes give no
@@ -693,6 +695,9 @@ before you upgrade a 0.8 deployment.
   refusal of the fault that comes first in its text, in all three clients.
 
 ### Fixed
+- **A database URL with several hosts.** When the first host is lost without a
+  word, workers reach the next host. Before, no heartbeat of a worker reached
+  it, so every worker stopped.
 - **Python and TypeScript: log records at the end of a process.** A record that
   was logged while the log forwarder ended could be lost. It is written to
   stderr or to your sink.

@@ -387,6 +387,7 @@ impl DatabaseStepTask for CountSku {
   After a lost reply (`MaybeSignaledOrStarted`) call `app.repeat(maybe)`. With the optional `.dedup_key(text)`, make the same call again instead: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`.
 - A reply: the body calls `ctx.reply(&received, value)` once. A second reply is a defect. The sender calls `app.wait_reply(&signaled, max_wait)`.
   A signal with a reply goes only to a durable function.
+  The answer is `Ok` with `ReplyWaitAnswer::Replied(value)`, `ReplyNotComing(..)` (the run ended and will not reply) or `StillOpen(..)`, or `Err(reason)`. A receiving run that is not in the database gives the reason `RunNotFound`, `RunNotFoundMayStillCommit`, `RunDroppedByRetention` or `RunDroppedOutsideRetention`.
 - A match key routes a signal to the wait with the same key. Declare it: `const PAID: Signal<Paid, Infallible, MatchKeyRequired> = Signal::new("paid", 5).match_key_required()`. Each send and each wait then gives the key: `PAID.with_match_key(payload, "order-1")`, `PAID.arrival_matching("order-1")`. A signal with no such declaration has `with` and `arrival()` only. A call of the other form does not compile.
 - A body that accepts the end request (`EndRequest::arrival()` as a member) returns `Err(requested.end_run_cancelled())`: the run ends cancelled.
 

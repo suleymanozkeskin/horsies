@@ -238,9 +238,9 @@ The sender reads the answer with `app.waitReply(sent, { maxWait })`:
 | `REPLIED` | The run replied. `value` is the reply. |
 | `REPLY_NOT_COMING` | The run ended and will not reply. `cause` is `SIGNAL_NOT_CONSUMED` (no wait took the signal) or `CONSUMED_WITH_NO_REPLY` (a wait took it and the run ended without a reply). |
 | `STILL_OPEN` | `maxWait` passed. |
-| `NOT_READ` | The wait could not read. |
+| `NOT_READ` | The wait could not read. A receiving run that is not in the database gives the reasons of every read of an absent run: `RUN_NOT_FOUND`, `RUN_NOT_FOUND_MAY_STILL_COMMIT`, `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`. |
 
-A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as the member of `wait`, or as a member of `waitFirst` or `waitAll`. List the receiving durable function in `otherTargets`: `horsies check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as the member of `wait`, or as a member of `waitFirst` or `waitAll`. An absent receiving run gives the same four reasons there. List the receiving durable function in `otherTargets`: `horsies check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start or Signal
 

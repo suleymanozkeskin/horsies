@@ -3348,7 +3348,7 @@ export type TokenPublishedWaitReason =
   | ValueErased
   | TokenPublishedWaitFaults;
 export type OutputWaitReason = TargetNotReadable | ValueErased | OutputWaitFaults;
-export type ReplyWaitReason = RunDroppedByRetention | RunDroppedOutsideRetention | ValueErased | ReplyWaitFaults;
+export type ReplyWaitReason = RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | ValueErased | ReplyWaitFaults;
 export type RunForKeyReason = RunForKeyFaults;
 /** `app.workflowRun`: the run of the id is not readable, or the read failed. */
 export type WorkflowRunReadReason = RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
@@ -3972,7 +3972,8 @@ export interface TaskDefinition<I, O, E> {
   readonly kind: "TASK";
   readonly name: string;
   ref(id: TaskRunId): TaskRunRef<I, O, E>;
-  /** Reads a stored lost send of this task (`MaybeSent.toText()`), typed for `app.repeat`. */
+  /** Reads a stored lost send of this task with no key (`MaybeSent.toText()`), typed for `app.repeat`. Refuses the text
+   * of a keyed send with `TEXT_OF_ANOTHER_KIND`. */
   parseLostSend(
     text: string,
   ): Ok<MaybeSent<TaskRunRef<I, O, E>, LostReply<"ONLY_AS_REPEAT">>> | Err<InvalidCall<ParseLostInvalid>>;
@@ -3995,7 +3996,8 @@ export interface DurableFunctionDefinition<I, O, E> {
   readonly name: string;
   readonly version: number;
   ref(id: WorkflowRunId): DurableRunRef<I, O, E>;
-  /** Reads a stored lost start of this workflow, typed for `app.repeat`. */
+  /** Reads a stored lost start of this workflow with no key, typed for `app.repeat`. Refuses the text of a keyed start
+   * with `TEXT_OF_ANOTHER_KIND`. */
   parseLostStart(
     text: string,
   ): Ok<MaybeStarted<DurableRunRef<I, O, E>, LostReply<"ONLY_AS_REPEAT">>> | Err<InvalidCall<ParseLostInvalid>>;
@@ -4011,7 +4013,8 @@ export interface GraphDefinition<I, O> {
   readonly name: string;
   readonly version: number;
   ref(id: WorkflowRunId): GraphRunRef<I, O>;
-  /** Reads a stored lost start of this graph, typed for `app.repeat`. */
+  /** Reads a stored lost start of this graph with no key, typed for `app.repeat`. Refuses the text of a keyed start with
+   * `TEXT_OF_ANOTHER_KIND`. */
   parseLostStart(
     text: string,
   ): Ok<MaybeStarted<GraphRunRef<I, O>, LostReply<"ONLY_AS_REPEAT">>> | Err<InvalidCall<ParseLostInvalid>>;
@@ -4428,7 +4431,7 @@ export declare const ChangeOf: {
   /** Waits for the reply to a signal sent with a reply type. */
   reply<R>(
     sent: SignalAwaitingReply<R>,
-  ): WaitMember<Replied<R> | ReplyNotComing | NotRead<RunDroppedByRetention | RunDroppedOutsideRetention | ValueErased>, "ChangeOf">;
+  ): WaitMember<Replied<R> | ReplyNotComing | NotRead<RunNotFound | RunDroppedByRetention | RunDroppedOutsideRetention | RunNotFoundMayStillCommit | ValueErased>, "ChangeOf">;
 };
 
 // =====================================================================================================================
@@ -6381,8 +6384,12 @@ export interface Horsies extends WriteCalls<"APP">, RunCommands<"APP"> {
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
    * `SchemaVersions` as `subject.target`). */
   serve(): Promise<Ok<WorkerStopped> | Err<ServeFaults>>;
-  /** The same app with `giveUpAfter` as the bound of its calls (zero is one try), in place of the bound of the app. It
-   * shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
+  /** The same app with another `giveUpAfter`: how long its calls repeat a lost or failed database call (zero is one
+   * try). It does not limit the whole call. A try that has started is not cut, and each of its steps can take 30
+   * seconds, or `acquireTimeout` when that is longer, for its wait for a connection and its statements together, and
+   * then 10 seconds for the cancel of a statement.
+   *
+   * It shares the connections: `close()` on either closes both. A call in a caller's transaction is not repeated, so the
    * bound does not change it. Two bounds are defects (`HorsiesDefect`), as the call has no refusal for them: a negative
    * bound and a bound with a part below a microsecond. */
   withGiveUpAfter(giveUpAfter: Duration): Horsies;
@@ -6496,8 +6503,9 @@ export interface TestRuntime {
 export declare const TestRuntime: {
   /** Makes a fresh horsies schema in the test database at `url` and registers `definitions` on a worker in this
    * process: it needs no worker profile and runs every execution kind. `wakeUpCrashLimit`: 1 to 1,000, default 3.
-   * `giveUpAfter` (0 or more, default 5 s; zero is one try): the bound of the app's calls. Refuses a database with a
-   * production schema (`TEST_DATABASE_IS_PRODUCTION`) and one that another live runtime holds (`TEST_DATABASE_IN_USE`). */
+   * `giveUpAfter` (0 or more, default 5 s; zero is one try): how long the app's calls repeat a lost or failed database
+   * call. Refuses a database with a production schema (`TEST_DATABASE_IS_PRODUCTION`) and one that another live
+   * runtime holds (`TEST_DATABASE_IN_USE`). */
   create(
     definitions: Definitions,
     options: {
