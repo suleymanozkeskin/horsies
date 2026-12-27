@@ -299,40 +299,40 @@ fn a_fire_with_a_broken_issuer_or_a_class_with_no_leaf_is_an_error_that_names_it
 
 #[test]
 fn br04_fired_run_state_happy_path_makes_zero_heap_allocs() {
-    use crate::test_support::alloc_counter::count_allocs_of_this_thread;
+    use crate::test_support::allocator::alloc_count_of_this_thread;
 
     let run = fire_id(5, 1);
     let ended_at = at(6);
-    let ((), allocs) = count_allocs_of_this_thread(|| {
-        for _ in 0..100 {
-            assert_eq!(
-                fired_task_run_state(run, Some(3), None, None).expect("open task"),
-                FiredRunState::Open {
-                    state_code: TaskRunStateCode::Running,
-                }
-            );
-            assert_eq!(
-                fired_task_run_state(run, None, Some(1), Some(ended_at)).expect("ended task"),
-                FiredRunState::Ended {
-                    end_kind: crate::catalog::RunEndKind::Completed,
-                    ended_at,
-                }
-            );
-            assert_eq!(
-                fired_workflow_run_state(run, 1, None).expect("open workflow"),
-                FiredRunState::Open {
-                    state_code: WorkflowRunStateCode::Active,
-                }
-            );
-            assert_eq!(
-                fired_workflow_run_state(run, 2, Some(ended_at)).expect("ended workflow"),
-                FiredRunState::Ended {
-                    end_kind: crate::catalog::RunEndKind::Completed,
-                    ended_at,
-                }
-            );
-        }
-    });
+    let before = alloc_count_of_this_thread();
+    for _ in 0..100 {
+        assert_eq!(
+            fired_task_run_state(run, Some(3), None, None).expect("open task"),
+            FiredRunState::Open {
+                state_code: TaskRunStateCode::Running,
+            }
+        );
+        assert_eq!(
+            fired_task_run_state(run, None, Some(1), Some(ended_at)).expect("ended task"),
+            FiredRunState::Ended {
+                end_kind: crate::catalog::RunEndKind::Completed,
+                ended_at,
+            }
+        );
+        assert_eq!(
+            fired_workflow_run_state(run, 1, None).expect("open workflow"),
+            FiredRunState::Open {
+                state_code: WorkflowRunStateCode::Active,
+            }
+        );
+        assert_eq!(
+            fired_workflow_run_state(run, 2, Some(ended_at)).expect("ended workflow"),
+            FiredRunState::Ended {
+                end_kind: crate::catalog::RunEndKind::Completed,
+                ended_at,
+            }
+        );
+    }
+    let allocs = alloc_count_of_this_thread() - before;
     assert_eq!(
         allocs, 0,
         "happy-path fired_task_run_state / fired_workflow_run_state must make 0 heap allocs"
