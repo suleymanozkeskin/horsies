@@ -379,7 +379,7 @@ impl<R> Signaled<R> {
     }
 }
 
-/// A signal may have committed. `reason.retry()`: `SameCallAgain` with a dedup key, `OnlyAsRepeat` without.
+/// A signal with no dedup key may have committed: only `repeat` repairs it.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct MaybeSignaled<R, M = LostReply> {

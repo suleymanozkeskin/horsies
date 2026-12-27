@@ -818,9 +818,9 @@ pub enum WhyUnknown {
 ///
 /// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key),
 /// [`RepairByReadingTheState`] (`SameCallReadsTheState`: a command, a schedule create, a schedule fire) or [`RepairBySameCall`]
-/// (`SameCallAgain`: a keyed write, a signal with a dedup key, a feed write). Only a maybe with
-/// `LostReply<RepairByRepeat>` can be [`Repeatable`](crate::Repeatable); each maybe type states its repair.
-// The marker `K` types repeat per maybe kind; a keyed maybe has no repeat.
+/// (`SameCallAgain`: a keyed write, a signal with a dedup key, a feed write). Each maybe type states its repair, and
+/// whether it is [`Repeatable`](crate::Repeatable).
+// The marker `K`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct LostReply<K = RepairByRepeat> {
