@@ -9,7 +9,9 @@ name: Copy Images
 # the other two events only when this file is on the default branch.
 #
 # The images of the list: postgres 16, 17 and 18, pgbouncer v1.24.1-p1,
-# bun 1.4.4-debian and 1.4.4-alpine. Last change of a digest: 2026-12-27.
+# bun 1.4.4-debian and 1.4.4-alpine, node 26.13.1-trixie-slim and
+# 26.13.1-alpine3.23, python 3.13-slim-trixie and 3.13-alpine. Last change of a
+# digest: 2026-12-27.
 on:
   workflow_dispatch:
   schedule:

@@ -11,7 +11,7 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[1] / 'workflows' / 'tests.yml'
 CONDITION = re.compile(r"^contains\('([a-z ]+)', inputs\.scope \|\| 'full'\)(?: && .+)?$")
-LANDING = frozenset({'rust-fmt', 'rust-lint', 'contract-check', 'generated-files'})
+LANDING = frozenset({'rust-fmt', 'rust-lint', 'contract-check', 'generated-files', 'webui'})
 COMPILE = frozenset({'rust-fmt', 'rust-lint', 'outside-crates', 'core-tests-build'})
 JOBS_OF_SCOPE = {
     'landing': LANDING,

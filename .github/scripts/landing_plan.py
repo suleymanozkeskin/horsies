@@ -59,10 +59,12 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
         'clients/typescript/', 'spec/typescript/', 'spec/model/', 'spec/programs/', 'website/src/content/docs/typescript/',
         'crossclient/', 'faults/tier1/clients/typescript/',
     ),
+    # The page and its committed build, which the core embeds.
+    'webui': ('webui/', 'core/webui-dist/'),
 }
 # Known paths that none of the checks reads: named tests show a change of them, or the full run does.
 READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
-    'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'faults/', 'webui/',
+    'CONTRIBUTING.md', 'DOCUMENTATION_STANDARD.md', 'README.md', 'ci/', 'faults/',
 )
 
 # The core tests that compare a generated or recorded file with the code. They run with every change of Rust code.
@@ -193,6 +195,7 @@ def outputs_of(checks: dict[str, str], tests: NamedTests) -> dict[str, str]:
         'run_generated': str('generated' in checks).lower(),
         'landing_python': str('python' in checks or bool(tests.python)).lower(),
         'landing_typescript': str('typescript' in checks or bool(tests.typescript)).lower(),
+        'run_webui': str('webui' in checks).lower(),
         'core_tests': ' '.join(core),
         'rust_client_filters': ' '.join(tests.rust_client_filters),
         'rust_client_modules': ' '.join(f'{file}::' for file in tests.rust_client_files if file not in programs),
