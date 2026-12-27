@@ -53,7 +53,7 @@ The newest registration of a worker sets each cap. A lower cap ends no run: no n
 
 ## Pause and Resume
 
-`app.queues.pause(name, reason=...)` stops new claims from a queue. Running attempts go on. Sends still succeed, and the runs wait. `app.queues.resume(name, reason=...)` ends the pause. A run with a deadline can pass its deadline while its queue is paused: it ends as `DEADLINE_PASSED` with the cause `DEADLINE_PASSED_WHILE_QUEUE_PAUSED`.
+`app.queues.pause(name, reason=...)` stops new claims from a queue. Running attempts go on. Sends still succeed, and the runs wait. `app.queues.resume(name, reason=...)` ends the pause. A run can pass its start bound or its deadline while its queue is paused: it ends as `DEADLINE_PASSED` with the cause `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` (a task run) or `WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED` (a workflow run).
 
 ## Which Queues a Worker Serves
 
