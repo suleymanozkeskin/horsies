@@ -9,6 +9,7 @@ A name in `--tests` is one of these, with spaces or line ends between them:
   (tests/client_integration.rs stands for the program with all files that have none of their own)
 - a pytest file or node id:                 clients/python/tests/unit/test_codec.py::test_round_trip
 - a test file of the TypeScript client:     clients/typescript/tests/integration/lost_call_parse.test.ts
+- a test file or node id of the CI scripts: .github/scripts/test_run_scopes.py, ci/test_select_tests.py
 or the one word `none`, for a change that no test can show, such as a text.
 
 A filter must have a test in the source of its crate that runs. A name that the source does not decide, as of a test that a
@@ -82,6 +83,7 @@ class NamedTests:
     rust_client_files: tuple[str, ...]
     python: tuple[str, ...]
     typescript: tuple[str, ...]
+    ci_scripts: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,12 +119,13 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
     if not names:
         return NameRefused('', 'a landing run names its tests, or says `none`')
     if tuple(names) == ('none',):
-        return NamedTests((), (), (), (), ())
+        return NamedTests((), (), (), (), (), ())
     core: list[str] = []
     client_filters: list[str] = []
     client_files: list[str] = []
     python: list[str] = []
     typescript: list[str] = []
+    ci_scripts: list[str] = []
     for name in names:
         file = name.partition('::')[0]
         if file.endswith(('.test.ts', '.py', '.rs')):
@@ -132,6 +135,8 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
                 typescript.append(name.removeprefix('clients/typescript/'))
             elif file.startswith('clients/python/tests/') and file.endswith('.py'):
                 python.append(name)
+            elif re.fullmatch(r'(?:\.github/scripts|ci)/test_\w+\.py', file):
+                ci_scripts.append(name)
             elif re.fullmatch(r'clients/rust/horsies/tests/\w+\.rs', name):
                 client_files.append(Path(name).stem)
             elif re.fullmatch(r'core/tests/\w+\.rs', file):
@@ -144,7 +149,7 @@ def named_tests(names: Sequence[str], repository: Path) -> NamedTests | NameRefu
             core.append(name)
         else:
             return NameRefused(name, 'it is no test name')
-    return NamedTests(tuple(core), tuple(client_filters), tuple(client_files), tuple(python), tuple(typescript))
+    return NamedTests(tuple(core), tuple(client_filters), tuple(client_files), tuple(python), tuple(typescript), tuple(ci_scripts))
 
 
 def filters_of(filters: Sequence[str], repository: Path, root_file: str) -> FiltersChecked | NameRefused:
@@ -197,6 +202,7 @@ def outputs_of(checks: dict[str, str], tests: NamedTests) -> dict[str, str]:
         'rust_client_programs': ' '.join(f'--test {file}' for file in tests.rust_client_files if file in programs),
         'python_tests': ' '.join(tests.python),
         'typescript_tests': ' '.join(tests.typescript),
+        'ci_script_tests': ' '.join(tests.ci_scripts),
     }
 
 
@@ -234,7 +240,7 @@ def main() -> int:
     for check in CHECKS:
         print(f'- {check}: ' + (f'runs, because of {checks[check]}' if check in checks else 'does not run'))
     outputs = outputs_of(checks, tests)
-    for name in ('core_tests', 'rust_client_filters', 'rust_client_modules', 'rust_client_programs', 'python_tests', 'typescript_tests'):
+    for name in ('core_tests', 'rust_client_filters', 'rust_client_modules', 'rust_client_programs', 'python_tests', 'typescript_tests', 'ci_script_tests'):
         if outputs[name]:
             print(f'- {name}: {outputs[name]}')
     for name in filters.undecided:

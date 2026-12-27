@@ -247,6 +247,7 @@ jobs:
           .github/scripts/test_lock_files_agree.py
           .github/scripts/test_run_scopes.py
           .github/scripts/test_landing_plan.py
+          .github/scripts/test_steps_fail_through_a_pipe.py
           .github/scripts/test_rust_test_names.py
           .github/scripts/test_sync_model_scripts.py
           ci/test_select_tests.py
@@ -626,6 +627,7 @@ jobs:
       rust_client_modules: ${{ steps.landing.outputs.rust_client_modules }}
       rust_client_programs: ${{ steps.landing.outputs.rust_client_programs }}
       python_tests: ${{ steps.landing.outputs.python_tests }}
+      ci_script_tests: ${{ steps.landing.outputs.ci_script_tests }}
       typescript_tests: ${{ steps.landing.outputs.typescript_tests }}
     steps:
       - name: Name the scope of this run
@@ -651,6 +653,8 @@ jobs:
         env:
           BASE: ${{ inputs.landing_base }}
           TESTS: ${{ inputs.tests }}
+        # `bash` sets pipefail, and the default shell does not: a refused plan must end the run, and not start one with no test.
+        shell: bash
         run: python3 -I .github/scripts/landing_plan.py --base "origin/$BASE" --tests "$TESTS" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The TypeScript client loads an addon that is built from the core. This
@@ -1637,6 +1641,43 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
+  # The named tests of the CI scripts. They need the Python tools of the repository, and no server and no build.
+  landing-ci-scripts:
+    needs: scope
+    if: inputs.scope == 'landing' && needs.scope.outputs.ci_script_tests != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Install the dependencies
+        run: uv sync --dev --no-install-project
+
+      - name: Run the named tests
+        env:
+          TESTS: ${{ needs.scope.outputs.ci_script_tests }}
+        run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . $TESTS -v --tb=short
+
+      - name: Cancel the run, because this job is red
+        if: ${{ failure() && !inputs.report_every_job }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ github.job }}
+        # A run of a fork has no right to cancel; it goes on.
+        run: |
+          echo "::error::the job $JOB is red, so the run ends here"
+          gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
+
   landing-python:
     needs: scope
     if: inputs.scope == 'landing' && needs.scope.outputs.landing_python == 'true'
@@ -1875,6 +1916,8 @@ jobs:
         run: scripts/write_generated_files.sh
 
       - name: Make the patch
+        # For pipefail, as the step that plans a landing run.
+        shell: bash
         run: |
           git add --all
           git diff --cached --binary > generated-files.patch
