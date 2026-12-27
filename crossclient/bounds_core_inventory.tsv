@@ -772,6 +772,8 @@ core/src/test_support/queue_plans.rs	WAITING_ENTRIES	i32	5_000	no
 core/src/test_support/reply_relay.rs	FRAME_HEAD	usize	5	no
 core/src/test_support/reply_relay.rs	READ_BYTES	usize	8 * 1024	no
 core/src/test_support/route_doorbells.rs	NOTICE_BOUND	Duration	Duration::from_secs(30)	no
+core/src/test_support/silent_server.rs	DROPPED_AFTER	Duration	Duration::from_millis(500)	no
+core/src/test_support/silent_server.rs	WAITING_CONNECTIONS	u32	1	no
 core/src/test_support/sql.rs	DEFAULT_ACQUIRE_TIMEOUT	Duration	Duration::from_secs(30)	no
 core/src/test_support/sql.rs	DEFAULT_MAX_CONNECTIONS	u32	10	no
 core/src/test_support/sql.rs	LISTENER_QUEUE_CAPACITY	usize	1024	no

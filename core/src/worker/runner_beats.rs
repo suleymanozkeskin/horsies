@@ -58,8 +58,15 @@ use crate::worker::runner_beats::suspend::{SuspendObservation, SuspendWatch};
 use crate::worker::runner_beats::wall_clock::{WallClockSeen, WallClockWatch};
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
-/// Connect and checkout timeout for the dedicated worker beat pool.
-pub const BEAT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The time that a beat needs to open its connections again: the longest first
+/// checkout of its pools, which connect side by side. Pure.
+fn beat_connect_bound(args: &BeatWriterArgs) -> Duration {
+    let main = args.pool.connect_plan().first_checkout_bound();
+    match &args.session_pool {
+        Some(session) => main.max(session.connect_plan().first_checkout_bound()),
+        None => main,
+    }
+}
 
 const WRITER_THREAD_NAME: &str = "horsies-worker-beats";
 const WATCHDOG_THREAD_NAME: &str = "horsies-liveness-watchdog";
@@ -108,22 +115,8 @@ fn worker_beat_pool_on(
     } else {
         StatementProtocol::PreparedPerConnection
     };
-    let plan = PoolPlan {
-        role: PoolRole::RunnerHeartbeat,
-        sizing: PoolSizing::new(1, Reserve::NoReserve).map_err(|cause| {
-            PoolSettingsError::Sizing {
-                role: PoolRole::RunnerHeartbeat,
-                cause,
-            }
-        })?,
-        checkout_wait: BEAT_CONNECT_TIMEOUT,
-        idle_ping: IdlePing::Off,
-        max_age: ConnectionAge::Unlimited,
-        protocol,
-    };
     let settings = parse_connection_url(url, environment)
-        .map_err(|cause| PoolSettingsError::of_url(PoolRole::RunnerHeartbeat, cause))?
-        .with_connect_timeout(BEAT_CONNECT_TIMEOUT);
+        .map_err(|cause| PoolSettingsError::of_url(PoolRole::RunnerHeartbeat, cause))?;
     let connect = ConnectPlan::load(
         &settings,
         environment,
@@ -134,6 +127,21 @@ fn worker_beat_pool_on(
         role: PoolRole::RunnerHeartbeat,
         cause,
     })?;
+    let plan = PoolPlan {
+        role: PoolRole::RunnerHeartbeat,
+        sizing: PoolSizing::new(1, Reserve::NoReserve).map_err(|cause| {
+            PoolSettingsError::Sizing {
+                role: PoolRole::RunnerHeartbeat,
+                cause,
+            }
+        })?,
+        // Each beat after a loss opens a new connection, so each has the time to
+        // dial every host of the URL.
+        checkout_wait: connect.first_checkout_bound(),
+        idle_ping: IdlePing::Off,
+        max_age: ConnectionAge::Unlimited,
+        protocol,
+    };
     Ok(CorePool::on_checkout_runtime(plan, Arc::new(connect)))
 }
 
@@ -687,7 +695,10 @@ async fn run_beat_writer_loop(args: BeatWriterArgs) {
         // commit can never repeat a counter value.
         let beat_count = args.liveness.next_beat_count();
         let beat_sent_at = Instant::now();
-        let deadline = WorkDeadline::runner_beat(args.timing.beat_interval);
+        let deadline = WorkDeadline::runner_beat_with_connect(
+            args.timing.beat_interval,
+            beat_connect_bound(&args),
+        );
 
         let outcome = tokio::select! {
             biased;
@@ -794,30 +805,41 @@ impl std::fmt::Display for BeatPathError {
 }
 
 /// Writes one beat on the main pool and, when the worker has a separate
-/// session URL, checks the session path of the same beat.
+/// session URL, checks the session path of the same beat at the same time: after
+/// the loss of a host both paths wait for it, and one after the other they could
+/// use up the self-stop time.
 async fn write_beat_on_paths(
     args: &BeatWriterArgs,
     beat_count: i64,
     deadline: WorkDeadline,
 ) -> Result<BeatOutcome, BeatPathError> {
-    let outcome = write_worker_beat(
+    let main = write_worker_beat(
         &args.pool,
         args.statement_log,
         args.worker_id,
         beat_count,
         deadline,
-    )
-    .await
-    .map_err(BeatPathError::Main)?;
-    if let Some(session_pool) = &args.session_pool {
-        let bound = SESSION_PATH_CHECK.bind().finish();
-        args.statement_log.log(&SESSION_PATH_CHECK);
-        let _answer = session_pool
-            .query(CheckoutClass::Reserved, &bound, deadline)
-            .await
-            .map_err(BeatPathError::Session)?;
-    }
+    );
+    let (written, checked) = tokio::join!(main, check_session_path(args, deadline));
+    let outcome = written.map_err(BeatPathError::Main)?;
+    checked.map_err(BeatPathError::Session)?;
     Ok(outcome)
+}
+
+/// Asks the session path for an answer. A worker with one URL has none to ask.
+async fn check_session_path(
+    args: &BeatWriterArgs,
+    deadline: WorkDeadline,
+) -> Result<(), StatementFailure> {
+    let Some(session_pool) = &args.session_pool else {
+        return Ok(());
+    };
+    let bound = SESSION_PATH_CHECK.bind().finish();
+    args.statement_log.log(&SESSION_PATH_CHECK);
+    let _answer = session_pool
+        .query(CheckoutClass::Reserved, &bound, deadline)
+        .await?;
+    Ok(())
 }
 
 /// The schema stop of the beat writer: the claim gate closes, the watchdog
@@ -1221,5 +1243,74 @@ mod tests {
         assert!(asked(), "the wall clock jumped");
         beat_at_a_wall_clock_jump(&mut args);
         assert!(!asked(), "one jump asks for one beat");
+    }
+
+    /// The beat pool keeps a `connect_timeout` set by the URL and sizes its
+    /// checkout wait above `ConnectPlan::attempt_bound` (`connect_timeout *
+    /// host_count`) so a silently lost host 1 never cuts off the dial to host 2.
+    #[test]
+    fn worker_beat_pool_keeps_url_connect_timeout_and_sizes_checkout_wait_for_all_hosts() {
+        let env = ConnectionEnvironment::isolated();
+
+        let two_hosts_default = PostgresConfig::from_database_url(
+            "postgresql://postgres@host-a:5432,host-b:5432/horsies?sslmode=disable",
+        );
+        let pool_default = worker_beat_pool(&two_hosts_default, &env).expect("beat pool opens");
+        assert_eq!(
+            pool_default
+                .connect_plan()
+                .first_attempt()
+                .get_connect_timeout(),
+            Some(&crate::db::DEFAULT_CONNECT_TIMEOUT),
+            "unset connect_timeout uses DEFAULT_CONNECT_TIMEOUT"
+        );
+        assert_eq!(
+            pool_default.connect_plan().attempt_bound(),
+            Duration::from_secs(20)
+        );
+        assert!(
+            pool_default.plan().checkout_wait > pool_default.connect_plan().attempt_bound(),
+            "checkout_wait ({:?}) must exceed 2-host attempt_bound ({:?})",
+            pool_default.plan().checkout_wait,
+            pool_default.connect_plan().attempt_bound()
+        );
+
+        let two_hosts_url_timeout = PostgresConfig::from_database_url(
+            "postgresql://postgres@host-a:5432,host-b:5432/horsies?connect_timeout=3&sslmode=disable",
+        );
+        let pool_url = worker_beat_pool(&two_hosts_url_timeout, &env).expect("beat pool opens");
+        assert_eq!(
+            pool_url
+                .connect_plan()
+                .first_attempt()
+                .get_connect_timeout(),
+            Some(&Duration::from_secs(3)),
+            "beat pool must not override a connect_timeout set in the URL"
+        );
+        assert_eq!(
+            pool_url.connect_plan().attempt_bound(),
+            Duration::from_secs(6)
+        );
+        assert!(
+            pool_url.plan().checkout_wait > pool_url.connect_plan().attempt_bound(),
+            "checkout_wait ({:?}) must exceed 2-host URL attempt_bound ({:?})",
+            pool_url.plan().checkout_wait,
+            pool_url.connect_plan().attempt_bound()
+        );
+
+        let three_hosts = PostgresConfig::from_database_url(
+            "postgresql://postgres@host-a:5432,host-b:5432,host-c:5432/horsies?connect_timeout=4&sslmode=disable",
+        );
+        let pool_three = worker_beat_pool(&three_hosts, &env).expect("beat pool opens");
+        assert_eq!(
+            pool_three.connect_plan().attempt_bound(),
+            Duration::from_secs(12)
+        );
+        assert!(
+            pool_three.plan().checkout_wait > pool_three.connect_plan().attempt_bound(),
+            "checkout_wait ({:?}) must exceed 3-host attempt_bound ({:?})",
+            pool_three.plan().checkout_wait,
+            pool_three.connect_plan().attempt_bound()
+        );
     }
 }
