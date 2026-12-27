@@ -1320,7 +1320,7 @@ mod tests {
             PermitReturns::OwedUntilCommit,
         );
         let idle = IdleBoundAtBegin::SetForEachTransaction(ServerIdleLimit::NoLimit);
-        let deadline = WorkDeadline::after(Duration::from_secs(10));
+        let deadline = WorkDeadline::runner_beat(Duration::from_secs(10));
 
         let before = alloc_count_of_this_thread();
         let text = cmd.text(idle, deadline);

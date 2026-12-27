@@ -392,7 +392,7 @@ fn inline_end_of(task_name: &str, raw: RawTaskResult) -> Result<Vec<u8>, InlineS
 /// outcome, an output that does not encode) stays the code of the step. The
 /// retry policy of the step decides from the code.
 fn failed_end_of(error: TaskError) -> InlineStepBodyError {
-    let error_data = error.data.map(JsonText::into_bytes);
+    let error_data = error.data.map(crate::core::codec::JsonText::into_bytes);
     match error.error_code {
         TaskErrorCode::Custom(code) => InlineStepBodyError::Declared {
             error_code: code.as_str().to_owned(),
@@ -470,7 +470,8 @@ mod end_of_a_task_body_tests {
         let payload = format!("\"{}\"", "a".repeat(65_536));
         let json = crate::core::codec::JsonText::parse(&payload).expect("valid json");
         let original_ptr = json.get().as_ptr();
-        let mut error = TaskError::from_built_in_code(BuiltInCode::UnhandledException, "boom");
+        let mut error =
+            TaskError::from_built_in_code(crate::catalog::BuiltInCode::UnhandledException, "boom");
         error.data = Some(json);
 
         let InlineStepBodyError::BuiltIn {

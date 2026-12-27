@@ -1178,7 +1178,8 @@ fn push_slots(stripes: &LockedPoolStripes, cap: usize, out: &mut Vec<i16>) -> us
         if left == 0 {
             break;
         }
-        let take = free.min(left);
+        let free_slots = usize::try_from(free.max(0)).unwrap_or(0);
+        let take = free_slots.min(left);
         out.resize(out.len() + take, stripe);
         left -= take;
     }
@@ -1466,11 +1467,12 @@ mod take_perf_tests {
                 LockedPoolStripes {
                     stripes: vec![(0, 4), (1, 4)],
                     total_free: 8,
+                    free_in_pool: 8,
                 },
             );
-            locked.queue_pool_ids.insert(q, i32::from(q));
+            locked.queue_pool_ids.insert(q, q);
         }
-        let limit = ClaimLimit::new(8).expect("valid claim limit");
+        let limit = ClaimLimit::from_constant(8);
 
         let before = alloc_count_of_this_thread();
         let bindings = bindings_of(&eligible, &locked, limit, Vec::new());

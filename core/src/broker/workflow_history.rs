@@ -242,7 +242,7 @@ impl Keyset {
     /// Static SQL clause for `(at, id)` starting at `$4`. Pure.
     const fn clause(&self, source: HistorySource) -> &'static str {
         match (self, source) {
-            (Self::Start, _) => "",
+            (Self::Start, _) | (_, HistorySource::RunRow) => "",
             (Self::AfterTime(_), HistorySource::StoredEvent) => " AND e.at > $4",
             (Self::FromTime(_), HistorySource::StoredEvent) => " AND e.at >= $4",
             (Self::AfterRow(..), HistorySource::StoredEvent) => " AND (e.at, e.seq) > ($4, $5)",

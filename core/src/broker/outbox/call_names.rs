@@ -1027,7 +1027,7 @@ mod call_names_alloc_tests {
             task_run_id: Uuid::from_u128(1),
             task_name: "demo.task".to_owned(),
             queue_override: None,
-            priority_override: None,
+            priority: None,
             retention: OutboxRetention::Days(7),
             encoded_input: vec![b'a'; 65_536],
             sent_at: Utc::now(),
