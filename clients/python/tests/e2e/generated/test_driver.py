@@ -31,7 +31,7 @@ from tests.e2e.generated.case import (
     OnFailContinue,
     WaitFirst,
 )
-from tests.e2e.generated.case_runner import CaseNotObserved, CaseObserved, run_case
+from tests.e2e.generated.case_runner import CASE_DATABASE, CaseNotObserved, CaseObserved, run_case
 from tests.e2e.generated.checks import format_report, judge
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.observe import observation_text
@@ -119,6 +119,78 @@ async def test_one_seed_gives_one_observation_when_no_two_siblings_race(seed: in
     assert not _has_siblings(case), 'a case with siblings races: the order of their begins is the engine pick'
     first, second = await _observed(case), await _observed(case)
     assert observation_text(first.observation) == observation_text(second.observation)
+
+
+@pytest.mark.asyncio
+async def test_two_cases_use_one_database_and_the_second_finds_nothing_of_the_first() -> None:
+    first = _durable_case((RunStep(kind='queued', work=_work('r.s0'), on_fail=OnFailContinue()),))
+    second = _durable_case((RunStep(kind='queued', work=_work('r.s1'), on_fail=OnFailContinue()),))
+    await _observed(first)
+    created = CASE_DATABASE.created
+    observed = await _observed(second)
+    assert CASE_DATABASE.created == created
+    assert set(observed.observation['runs']) == {'r'}
+    assert [e['path'] for e in observed.observation['ledger']['effects']] == ['r.s1']
+    assert [s['path'] for s in observed.observation['ledger']['starts']] == ['r.s1']
+
+
+@pytest.mark.asyncio
+async def test_a_case_that_raised_gives_its_database_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def drive_that_raises(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> driver.DriveResult:
+        raise RuntimeError('planted')
+
+    created = CASE_DATABASE.created
+    with monkeypatch.context() as planted:
+        planted.setattr(case_runner, 'drive', drive_that_raises)
+        with pytest.raises(RuntimeError, match='planted'):
+            await run_case(_durable_case(()))
+    held = CASE_DATABASE.created
+    await _observed(_durable_case(()))
+    assert CASE_DATABASE.created == held + 1
+    assert held - created <= 1
+
+
+async def _clock_moves_of(case: Case, monkeypatch: pytest.MonkeyPatch) -> tuple[list[timedelta], int, CaseObserved]:
+    """The advances of the test clock and the engine steps that a run of `case` really makes, and its observation."""
+    advances: list[timedelta] = []
+    stepped = 0
+    advance, run_next = horsies.TestClock.advance, horsies.TestRuntime.run_next
+
+    async def counted_advance(clock: horsies.TestClock, by: timedelta) -> object:
+        advances.append(by)
+        return await advance(clock, by)
+
+    async def counted_step(runtime: horsies.TestRuntime) -> object:
+        nonlocal stepped
+        stepped += 1
+        return await run_next(runtime)
+
+    with monkeypatch.context() as counted:
+        counted.setattr(horsies.TestClock, 'advance', counted_advance)
+        counted.setattr(horsies.TestRuntime, 'run_next', counted_step)
+        observed = await _observed(case)
+    return advances, stepped, observed
+
+
+@pytest.mark.asyncio
+async def test_a_window_with_nothing_due_takes_two_advances_and_counts_every_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    case = _durable_case((RunStep(kind='queued', work=_work('r.s0'), on_fail=OnFailContinue()),))
+    advances, stepped, observed = await _clock_moves_of(case, monkeypatch)
+    assert advances == [driver.SETTLE_STEP, 13 * driver.SETTLE_STEP]
+    [window] = observed.driven.windows
+    assert window.advances == 14
+    assert observed.driven.steps == stepped + 12
+
+
+@pytest.mark.asyncio
+async def test_a_fault_that_is_due_in_a_step_with_nothing_due_keeps_its_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = (RunStep(kind='queued', work=_work('r.s0'), on_fail=OnFailContinue()),)
+    _, _, plain = await _clock_moves_of(_durable_case(body), monkeypatch)
+    late = plain.driven.steps - 2
+    advances, _, observed = await _clock_moves_of(_durable_case(body, faults=(Fault(late, 'AFTER_END_COMMIT'),)), monkeypatch)
+    assert observed.driven.faults[0].armed_at_step == late
+    assert observed.driven.steps == plain.driven.steps
+    assert sum(advances, timedelta(0)) == 14 * driver.SETTLE_STEP
 
 
 def _has_siblings(case: Case) -> bool:
