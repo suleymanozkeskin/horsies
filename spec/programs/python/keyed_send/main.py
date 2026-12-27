@@ -14,7 +14,7 @@ from horsies import (
     FailedOutcomeReturned,
     KeyConflict,
     KeyedSendOutcome,
-    MaybeSent,
+    MaybeKeyedSent,
     NotCompleted,
     NotRead,
     NotSent,
@@ -46,7 +46,7 @@ def run_of_send(outcome: KeyedSendOutcome[ReportRun], key_text: str, step: str) 
             raise SystemExit(f"{step}: key conflict for {key_text}: already used by run {first_run.id.to_text()}")
         case NotSent(reason):
             raise SystemExit(f"{step} refused ({reason.code}, retry {reason.retry}): {reason.detail}")
-        case MaybeSent() as maybe:
+        case MaybeKeyedSent() as maybe:
             raise SystemExit(f"{step} reply lost ({maybe.reason.code}): run {maybe.run.id.to_text()} may exist")
 
 
@@ -56,7 +56,7 @@ async def send_report(app: AsyncHorsies, request: ReportInput) -> ReportRun:
     key = Once(key_text, keep=timedelta(days=1))
     first = await app.send_keyed(generate_report, request, key=key)
     match first:
-        case MaybeSent():
+        case MaybeKeyedSent():
             repair = await app.send_keyed(generate_report, request, key=key)
             return run_of_send(repair, key_text, "repair")
         case _:

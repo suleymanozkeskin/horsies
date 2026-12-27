@@ -32,5 +32,6 @@ pub mod blocking_calls;
 pub mod context_calls;
 pub mod definition_calls;
 pub mod fixtures;
+pub mod keyed_repeat_calls;
 pub mod negative;
 pub mod testing_calls;

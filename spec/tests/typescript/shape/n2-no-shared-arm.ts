@@ -7,10 +7,10 @@
 //   NOT_SENT cannot read the reason of a failure.
 // - TS2322 "Type 'KeyConflict<...>' is not assignable to type 'Reason'": the shared reason type holds no outcome.
 // - TS2379 (TS2345 under `exactOptionalPropertyTypes`: the outcome mark is an optional property) "Argument of type
-//   '... | KeyConflict<...> | ...' is not assignable to parameter of type 'NotSent<...> | MaybeSent<...>'": the failure
+//   '... | KeyConflict<...> | ...' is not assignable to parameter of type 'NotSent<...> | MaybeKeyedSent<...>'": the failure
 //   outcomes of a send hold no answer.
 
-import { Duration, Once, type MaybeSent, type NotSent, type Reason } from "horsies";
+import { Duration, Once, type MaybeKeyedSent, type NotSent, type Reason } from "horsies";
 import type { Refusal } from "horsies"; // expect: TS2305
 
 import { app, replyFor, reserveStock, type Order, type Reply } from "./fixture";
@@ -18,7 +18,7 @@ import { app, replyFor, reserveStock, type Order, type Reply } from "./fixture";
 /** The v9 form of a general arm: one helper for every refusal. */
 export type LegacyGeneralArm = (refusal: Refusal) => Reply;
 
-declare function replyForFailure(failure: NotSent | MaybeSent): Reply;
+declare function replyForFailure(failure: NotSent | MaybeKeyedSent): Reply;
 
 export async function oneArmForConflictAndFailure(order: Order): Promise<Reply> {
   const key = Once(`reserve-${order.orderId}`, { keep: Duration.days(1) });
@@ -29,7 +29,7 @@ export async function oneArmForConflictAndFailure(order: Order): Promise<Reply> 
       return { status: 202, body: { run_id: sent.run.id.toText() } };
     case "KEY_CONFLICT":
     case "NOT_SENT":
-    case "MAYBE_SENT":
+    case "MAYBE_KEYED_SENT":
       return replyFor(sent.reason); // expect: TS2339
     default:
       return sent satisfies never;

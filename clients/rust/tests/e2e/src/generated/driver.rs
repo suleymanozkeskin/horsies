@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use horsies::{
-    Client, CommandOutcome, CrashPoint, KeyedSendOutcome, KeyedStartOutcome, NextItem, Once,
-    Reason, RunRef, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, TestRuntime,
-    VersionMoveOutcome, WorkerEntry, WorkerStateCode,
+    Client, CommandOutcome, CrashPoint, KeyedSendOutcome, KeyedSignalOutcome, KeyedStartOutcome,
+    NextItem, Once, Reason, RunRef, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome,
+    TestRuntime, VersionMoveOutcome, WorkerEntry, WorkerStateCode,
 };
 use serde_json::Value;
 
@@ -474,7 +474,7 @@ fn keyed_start_answer<R: RunRef>(
         KeyedStartOutcome::AlreadyStarted(already) => {
             Ok((already.run.id().to_string(), "replayed".to_owned()))
         }
-        KeyedStartOutcome::MaybeStarted(maybe) => {
+        KeyedStartOutcome::MaybeKeyedStarted(maybe) => {
             Ok((maybe.run.id().to_string(), "maybe_started".to_owned()))
         }
         other => Err(DriveFailure::engine(
@@ -508,7 +508,7 @@ async fn start_root_send(
     let (run_id, answer) = match runtime.app().send_keyed(call, key).await {
         KeyedSendOutcome::Sent(sent) => (sent.run.id().to_string(), "sent"),
         KeyedSendOutcome::AlreadySent(already) => (already.run.id().to_string(), "replayed"),
-        KeyedSendOutcome::MaybeSent(_) => return Ok(Some("maybe_started".to_owned())),
+        KeyedSendOutcome::MaybeKeyedSent(_) => return Ok(Some("maybe_started".to_owned())),
         other => {
             return Err(DriveFailure::engine("app.send_keyed", format!("{other:?}")));
         }
@@ -561,22 +561,32 @@ async fn signal_word<W: horsies::WorkflowRef>(
         (_, Some(key)) => KEYED_GEN_ASK.with_match_key(value, key.clone()),
     };
     if let Some(key) = dedup_key {
-        let answer = app.signal(run, call.dedup_key(key.clone())).await;
-        return signal_answer(answer);
+        return match app.signal(run, call.dedup_key(key.clone())).await {
+            KeyedSignalOutcome::Signaled(signaled) => signal_answer(Ok(signaled.delivery)),
+            KeyedSignalOutcome::NotSignaled(reason) => signal_answer(Err(reason)),
+            KeyedSignalOutcome::MaybeKeyedSignaled(_) => Err(DriveFailure::engine(
+                "app.signal",
+                "the signal answered MaybeKeyedSignaled",
+            )),
+        };
     }
-    let answer = app.signal(run, call).await;
-    signal_answer(answer)
+    match app.signal(run, call).await {
+        SignalOutcome::Signaled(signaled) => signal_answer(Ok(signaled.delivery)),
+        SignalOutcome::NotSignaled(reason) => signal_answer(Err(reason)),
+        SignalOutcome::MaybeSignaled(_) => Err(DriveFailure::engine(
+            "app.signal",
+            "the signal answered MaybeSignaled",
+        )),
+    }
 }
 
-fn signal_answer<M>(
-    answer: SignalOutcome<std::convert::Infallible, horsies::SignalReason, M>,
+/// The word of the model for a signal that was written, or was not, and the name of its outcome.
+fn signal_answer(
+    answer: Result<SignalDelivery, horsies::SignalReason>,
 ) -> Result<(String, String), DriveFailure> {
     match answer {
-        SignalOutcome::Signaled(signaled) => Ok((
-            delivery_word(signaled.delivery).to_owned(),
-            "Signaled".to_owned(),
-        )),
-        SignalOutcome::NotSignaled(reason) => {
+        Ok(delivery) => Ok((delivery_word(delivery).to_owned(), "Signaled".to_owned())),
+        Err(reason) => {
             let code = reason.code().text();
             let word = match code {
                 "SIGNAL_BUFFER_FULL" => "buffer_full",
@@ -587,10 +597,6 @@ fn signal_answer<M>(
             };
             Ok((word.to_owned(), "NotSignaled".to_owned()))
         }
-        SignalOutcome::MaybeSignaled(_) => Err(DriveFailure::engine(
-            "app.signal",
-            "the signal answered MaybeSignaled",
-        )),
     }
 }
 
@@ -792,7 +798,7 @@ fn repeat_keyed_answer<R: RunRef>(outcome: KeyedStartOutcome<R>) -> (&'static st
     match outcome {
         KeyedStartOutcome::AlreadyStarted(_) => ("replayed", "AlreadyStarted"),
         KeyedStartOutcome::KeyConflict(_) => ("key_conflict", "KeyConflict"),
-        KeyedStartOutcome::MaybeStarted(_) => ("maybe_started", "MaybeStarted"),
+        KeyedStartOutcome::MaybeKeyedStarted(_) => ("maybe_started", "MaybeKeyedStarted"),
         KeyedStartOutcome::Started(_) => ("not_sent", "Started"),
         KeyedStartOutcome::NotStarted(_) => ("not_sent", "NotStarted"),
     }

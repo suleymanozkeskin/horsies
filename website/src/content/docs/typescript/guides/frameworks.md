@@ -97,7 +97,7 @@ function statusOfRefusal(retry: "AFTER_CALL_CHANGE" | "AFTER_DEPLOYMENT_CHANGE" 
 
 async function startInvoice(orderId: string): Promise<Response> {
   let sent = await sendInvoice(orderId);
-  if (sent.kind === "MAYBE_SENT") {
+  if (sent.kind === "MAYBE_KEYED_SENT") {
     // The reply was lost. The call has a key, so the same call again is safe.
     sent = await sendInvoice(orderId);
   }
@@ -112,7 +112,7 @@ async function startInvoice(orderId: string): Promise<Response> {
       return Response.json({ error: "KEY_CONFLICT" }, { status: 409 });
     case "NOT_SENT":
       return Response.json({ error: sent.reason.code }, { status: statusOfRefusal(sent.reason.retry) });
-    case "MAYBE_SENT":
+    case "MAYBE_KEYED_SENT":
       return Response.json({ error: sent.reason.code }, { status: 503 });
     default:
       return sent satisfies never;
@@ -205,7 +205,7 @@ A client of an HTTP route retries. A proxy retries. A lost reply of the database
 |---------|--------|
 | `SENT` | 202 with the run id. |
 | `NOT_SENT` | Look at `reason.retry`. `AFTER_CALL_CHANGE`: the request is wrong, answer 400. `LATER`: the same request can work later, answer 503. `AFTER_DEPLOYMENT_CHANGE` and `AFTER_TARGET_STATE_CHANGE`: answer 500. |
-| `MAYBE_SENT` | The reply was lost. The send has a key, so call the same call again once, as the route does. |
+| `MAYBE_KEYED_SENT` | The reply was lost. The send has a key, so call the same call again once, as the route does. |
 | `KEY_CONFLICT` | 409. |
 
 `GET /runs/:id` waits with `maxWait` of zero. A wait of zero reads the current answer once and gives `STILL_OPEN` when the run is open. A route must not wait for a task: answer 202 and let the client ask again, or push the answer by your own means.

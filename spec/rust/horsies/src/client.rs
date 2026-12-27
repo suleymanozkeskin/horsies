@@ -24,9 +24,9 @@ use crate::outcomes::{
     PublishedReadAnswer, PublishedWaitAnswer, Repeatable, ReplayAnswer, ReplyWaitAnswer,
     RequestEndOutcome, RerunHeld, RerunOnCommit, RerunOutcome, RunForKeyAnswer,
     ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome, SendBatchHeld, SendHeld,
-    SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, SignalOutcome,
-    Signaled, StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome,
-    WaitAnswer, WaitError, WorkerStopped,
+    SendOutcome, SentOnCommit, SignalHeld, SignalOrStartHeld, SignalOrStartOutcome, Signaled,
+    StartBatchHeld, StartHeld, StartOutcome, StartedOnCommit, VersionMoveOutcome, WaitAnswer,
+    WaitError, WorkerStopped,
 };
 use crate::reasons::*;
 use crate::runs::{
@@ -1860,7 +1860,7 @@ impl Client {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
+    ) -> K::Outcome<R, SignalReason> {
         unimplemented!("API design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. After a lost reply,

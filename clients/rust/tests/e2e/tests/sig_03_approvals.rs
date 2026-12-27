@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use horsies::{
-    AttemptFacts, CommandOutcome, Reason, RunEndKind, RunningSteps, SendOutcome, SignalDelivery,
-    SignalOutcome, SignalReason, StartOutcome, StepError, StepFacts, StepKind, StepStateCode,
-    WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
+    AttemptFacts, CommandOutcome, KeyedSignalOutcome, Reason, RunEndKind, RunningSteps,
+    SendOutcome, SignalDelivery, SignalOutcome, SignalReason, StartOutcome, StepError, StepFacts,
+    StepKind, StepStateCode, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
@@ -81,7 +81,7 @@ async fn scenario(mode: Mode) {
         )
         .await;
     match sent {
-        SignalOutcome::Signaled(signaled) => {
+        KeyedSignalOutcome::Signaled(signaled) => {
             // guarantee: G05p
             assert_eq!(signaled.delivery, SignalDelivery::Buffered)
         }
@@ -96,7 +96,7 @@ async fn scenario(mode: Mode) {
         )
         .await;
     match again {
-        SignalOutcome::Signaled(signaled) => {
+        KeyedSignalOutcome::Signaled(signaled) => {
             // guarantee: G01p
             assert_eq!(signaled.delivery, SignalDelivery::Duplicate)
         }

@@ -359,7 +359,7 @@ The body has two parts:
 
 The calls that start a run, and their options, are in [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#starts).
 
-A workflow definition (a graph or a durable function) has `parseLostStart(text)`. It reads a stored lost start (`maybe.toText()` of a `MAYBE_STARTED` outcome), typed for `app.repeat`. The text holds the input: treat it as private data.
+A workflow definition (a graph or a durable function) has `parseLostStart(text)`. It reads a stored lost start (`maybe.toText()` of a `MAYBE_STARTED` outcome), typed for `app.repeat`. `parseLostKeyedStart(text)` reads the text of a `MAYBE_KEYED_STARTED` outcome. The text holds the input: treat it as private data.
 
 ## Nodes
 

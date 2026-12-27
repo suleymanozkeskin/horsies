@@ -12,8 +12,8 @@ use chrono_tz::Tz;
 use horsies::{
     Attempt, AttemptStop, CallName, CancelScope, Config, CrashPoint, Database, Definitions,
     DurableFunction, DurableFunctionSpec, DurableRunRef, Execution, HorsiesDefect,
-    KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, RerunOutcome,
-    Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule,
+    KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, Reason,
+    RerunOutcome, Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule,
     SchedulePattern, ScheduleSet, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TestRuntime,
     TestRuntimeReason, TestSettings, WaitAnswer, WhenFull, WorkflowContext,
 };
@@ -645,7 +645,7 @@ async fn lose_a_keyed_rerun_and_call_again<R: RunRef + PartialEq>(rt: &TestRunti
         .rerun_keyed(source, key.clone(), "again")
         .await
     {
-        KeyedRerunOutcome::MaybeRerun(lost) => lost,
+        KeyedRerunOutcome::MaybeKeyedRerun(lost) => lost,
         other => panic!("expected a lost rerun of {source:?}, got {other:?}"),
     };
     match rt.app().rerun_keyed(source, key, "again").await {
@@ -653,6 +653,11 @@ async fn lose_a_keyed_rerun_and_call_again<R: RunRef + PartialEq>(rt: &TestRunti
             assert_eq!(again.run, lost.run);
         }
         other => panic!("the same call again for {source:?}: {other:?}"),
+    }
+    let run = lost.run.clone();
+    match rt.app().repeat(lost).await {
+        KeyedRerunOutcome::Rerun(again) => assert_eq!(again.run, run),
+        other => panic!("the repeat for {source:?}: {other:?}"),
     }
     rt.lose_next_reply(CallName::Rerun);
     let key = Once::keep("lost-once", day);
@@ -662,36 +667,165 @@ async fn lose_a_keyed_rerun_and_call_again<R: RunRef + PartialEq>(rt: &TestRunti
     }
 }
 
+/// A send of `x` with `key` whose reply is lost.
+async fn lost_keyed_send(
+    rt: &TestRuntime,
+    x: i64,
+    key: &Once,
+) -> horsies::MaybeKeyedSent<horsies::TaskRunRef<i64, i64, NoError>> {
+    rt.lose_reply_until_give_up(CallName::Send);
+    match rt.app().send_keyed(DoubleTask::call(x), key.clone()).await {
+        horsies::KeyedSendOutcome::MaybeKeyedSent(lost) => lost,
+        other => panic!("expected a lost keyed send, got {other:?}"),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_text_of_a_lost_send_with_a_key_is_refused_by_every_parse_call() {
+async fn a_typed_parse_call_reads_a_text_of_its_own_kind_and_refuses_the_other_with_a_key_or_with_none()
+ {
     let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         defs(),
         TestSettings::new(database.url().to_owned()).give_up_after(Duration::from_millis(300)),
         async |rt| {
-            let (task, _workflow) = cancelled_runs(rt).await;
-            rt.lose_reply_until_give_up(CallName::Rerun);
-            let unkeyed = match rt.app().rerun(&task, "again").await {
-                RerunOutcome::MaybeRerun(lost) => lost.to_text(),
-                other => panic!("expected a lost rerun, got {other:?}"),
+            let key = Once::keep("keyed-lost-text", Duration::from_secs(3600));
+            let keyed = lost_keyed_send(rt, 3, &key).await.to_text();
+            rt.run_until_idle(100).await.expect("run_until_idle");
+            rt.lose_reply_until_give_up(CallName::Send);
+            let unkeyed = match rt.app().send(DoubleTask::call(3)).await {
+                horsies::SendOutcome::MaybeSent(lost) => lost.to_text(),
+                other => panic!("expected a lost send, got {other:?}"),
             };
-            assert!(unkeyed.parse::<horsies::LostCall>().is_ok());
-            let mut keyed =
-                horsies_core::text_forms::task_rerun::OutcomeUnknownTaskRerun::parse(&unkeyed)
-                    .expect("the unkeyed rerun text parses");
-            keyed.request.once = Some(
-                horsies_core::operations::wire::families::sends::values::SendOnce {
-                    key: "keyed-lost-text".to_owned(),
-                    keep_micros: Some(3_600_000_000),
-                },
-            );
-            let text = keyed.to_text().expect("the keyed text encodes");
-            let typed = DoubleTask::parse_lost_send(&text).expect_err("the call had a key");
-            assert_eq!(typed.code, horsies::ParseLostInvalid::TextOfAnotherKind);
-            let encoded = text
-                .parse::<horsies::LostCall>()
-                .expect_err("the call had a key");
-            assert_eq!(encoded.code, horsies::ParseInvalid::TextOfAnotherKind);
+
+            let refused = DoubleTask::parse_lost_send(&keyed).expect_err("the send had a key");
+            assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            let refused =
+                DoubleTask::parse_lost_keyed_send(&unkeyed).expect_err("the send had no key");
+            assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            let read = DoubleTask::parse_lost_keyed_send(&keyed).expect("a keyed send reads back");
+            assert_eq!(read.reason.retry(), horsies::RetryCondition::SameCallAgain);
+            assert_eq!(read.to_text(), keyed);
+            assert!(matches!(
+                keyed.parse::<horsies::LostCall>(),
+                Ok(horsies::LostCall::KeyedSend(_))
+            ));
+            assert!(matches!(
+                unkeyed.parse::<horsies::LostCall>(),
+                Ok(horsies::LostCall::Send(_))
+            ));
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_repeat_of_a_keyed_send_names_the_run_that_has_its_key_or_the_conflict_with_it() {
+    let key = Once::keep("repeat-of-a-keyed-send", Duration::from_secs(3600));
+    let other_db = TestDatabase::create().await;
+    let other_key = key.clone();
+    let another_input: horsies::MaybeKeyedSent<horsies::TaskRunRef<i64, i64, NoError>> =
+        TestRuntime::run(
+            defs(),
+            TestSettings::new(other_db.url().to_owned()).give_up_after(Duration::from_millis(300)),
+            async |rt| Ok::<_, TestRuntimeReason>(lost_keyed_send(rt, 4, &other_key).await),
+        )
+        .await
+        .expect("other scope");
+
+    let database = TestDatabase::create().await;
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url().to_owned()).give_up_after(Duration::from_millis(300)),
+        async |rt| {
+            let first = match rt.app().send_keyed(DoubleTask::call(3), key.clone()).await {
+                horsies::KeyedSendOutcome::Sent(sent) => sent.run,
+                other => panic!("the first send: {other:?}"),
+            };
+
+            let equal = lost_keyed_send(rt, 3, &key).await;
+            let parsed = DoubleTask::parse_lost_keyed_send(&equal.to_text()).expect("reads back");
+            for maybe in [equal, parsed] {
+                match rt.app().repeat(maybe).await {
+                    horsies::KeyedSendOutcome::AlreadySent(already) => {
+                        assert_eq!(already.run, first);
+                    }
+                    other => panic!("the repeat of an equal send: {other:?}"),
+                }
+            }
+
+            let parsed_conflict =
+                DoubleTask::parse_lost_keyed_send(&another_input.to_text()).expect("reads back");
+            // Inside the 5-minute clock-skew window, a conflicting repeat stays MaybeKeyedSent with KeyConflict.
+            let early = match rt.app().repeat(another_input.clone()).await {
+                horsies::KeyedSendOutcome::MaybeKeyedSent(maybe) => maybe,
+                other => panic!("early conflict repeat must stay unknown: {other:?}"),
+            };
+            match &early.reason {
+                horsies::MaybeKeyedReason::LostReply(lost_reply) => assert!(
+                    matches!(
+                        lost_reply.why(),
+                        horsies::WhyUnknown::RepeatRefusedFirstMayArrive {
+                            refusal: horsies::RepeatRefusalCode::KeyConflict,
+                            ..
+                        }
+                    ),
+                    "unexpected why: {:?}",
+                    lost_reply.why()
+                ),
+                other => panic!("expected LostReply, got {other:?}"),
+            }
+
+            // Past the 5-minute clock-skew window, the first copy can no longer arrive: KeyConflict is final.
+            rt.clock()
+                .advance(Duration::from_secs(360))
+                .await
+                .expect("advance past clock skew");
+            for maybe in [another_input, parsed_conflict] {
+                match rt.app().repeat(maybe).await {
+                    horsies::KeyedSendOutcome::KeyConflict(conflict) => {
+                        assert_eq!(conflict.run, first);
+                    }
+                    other => panic!("the repeat of a send with another input: {other:?}"),
+                }
+            }
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_repeat_of_a_keyed_start_names_the_run_that_has_its_key() {
+    let database = TestDatabase::create().await;
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url().to_owned()).give_up_after(Duration::from_millis(300)),
+        async |rt| {
+            let key = Once::keep("repeat-of-a-keyed-start", Duration::from_secs(3600));
+            let first = match rt.app().start_keyed(SimpleWf::call(3), key.clone()).await {
+                horsies::KeyedStartOutcome::Started(started) => started.run,
+                other => panic!("the first start: {other:?}"),
+            };
+            rt.lose_reply_until_give_up(CallName::Start);
+            let lost = match rt.app().start_keyed(SimpleWf::call(3), key).await {
+                horsies::KeyedStartOutcome::MaybeKeyedStarted(lost) => lost,
+                other => panic!("expected a lost keyed start, got {other:?}"),
+            };
+            let text = lost.to_text();
+            let refused = SimpleWf::parse_lost_start(&text).expect_err("the start had a key");
+            assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            let parsed = SimpleWf::parse_lost_keyed_start(&text).expect("reads back");
+            for maybe in [lost, parsed] {
+                match rt.app().repeat(maybe).await {
+                    horsies::KeyedStartOutcome::AlreadyStarted(already) => {
+                        assert_eq!(already.run, first);
+                    }
+                    other => panic!("the repeat of an equal start: {other:?}"),
+                }
+            }
             Ok(())
         },
     )

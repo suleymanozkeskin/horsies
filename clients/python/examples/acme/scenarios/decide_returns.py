@@ -14,7 +14,7 @@ from horsies import (
     DurableFunction,
     Error,
     Found,
-    MaybeSignaled,
+    MaybeKeyedSignaled,
     NotPublishedYet,
     NotRead,
     NotSignaled,
@@ -69,7 +69,7 @@ def _send_decision[In, T, E: Error](
     run = workflow.ref(run_id)
     dedup_key = f'decide:{run_id.to_text()}'
     outcome = app.signal(run, decision, dedup_key=dedup_key)
-    if isinstance(outcome, MaybeSignaled):
+    if isinstance(outcome, MaybeKeyedSignaled):
         # The dedup key makes the same call safe.
         outcome = app.signal(run, decision, dedup_key=dedup_key)
     match outcome:
@@ -77,7 +77,7 @@ def _send_decision[In, T, E: Error](
             return f'decision sent: {sent.delivery.value}'
         case NotSignaled(reason):
             return f'decision refused: {reason.code}'
-        case MaybeSignaled(reason):
+        case MaybeKeyedSignaled(reason):
             return f'reply lost twice, run this again: {reason.code}'
 
 

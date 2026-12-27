@@ -398,7 +398,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 }),
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
-                    KeyedSendOutcome::MaybeSent(MaybeSent {
+                    KeyedSendOutcome::MaybeKeyedSent(MaybeKeyedSent {
                         run: one(self.template, self.definition, &ids, "held_answer").await,
                         reason: unknowable,
                     })
@@ -464,7 +464,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Reason(reason) => KeyedBatchSendOutcome::NotSent(reason),
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
-                    KeyedBatchSendOutcome::MaybeBatchSent(MaybeBatchSent {
+                    KeyedBatchSendOutcome::MaybeKeyedBatchSent(MaybeKeyedBatchSent {
                         runs: many(self.template, self.definition, &ids).await,
                         reason: unknowable,
                     })
@@ -523,7 +523,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 }),
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
-                    KeyedStartOutcome::MaybeStarted(MaybeStarted {
+                    KeyedStartOutcome::MaybeKeyedStarted(MaybeKeyedStarted {
                         run: one(self.template, self.definition, &ids, "held_answer").await,
                         reason: unknowable,
                     })
@@ -591,7 +591,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 Failure::Reason(reason) => KeyedBatchStartOutcome::NotStarted(reason),
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
-                    KeyedBatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted {
+                    KeyedBatchStartOutcome::MaybeKeyedBatchStarted(MaybeKeyedBatchStarted {
                         runs: many(self.template, self.definition, &ids).await,
                         reason: unknowable,
                     })
@@ -694,7 +694,7 @@ impl<R: HeldRun> Decode<'_, R> {
                 }),
                 Failure::Unknowable(unknowable) => {
                     let ids = unknowable_runs(&unknowable, self.pre_assigned);
-                    KeyedRerunOutcome::MaybeRerun(MaybeRerun {
+                    KeyedRerunOutcome::MaybeKeyedRerun(MaybeKeyedRerun {
                         run: one(self.template, self.definition, &ids, "held_answer").await,
                         reason: unknowable,
                     })

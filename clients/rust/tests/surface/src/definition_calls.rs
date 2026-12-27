@@ -206,6 +206,16 @@ fn lost_call_text(lost: &LostCall) -> String {
         LostCall::RerunTask(lost) => lost.to_text(),
         LostCall::RerunDurable(lost) => lost.to_text(),
         LostCall::RerunGraph(lost) => lost.to_text(),
+        LostCall::KeyedSend(lost) => lost.to_text(),
+        LostCall::KeyedSendBatch(lost) => lost.to_text(),
+        LostCall::KeyedStartDurable(lost) => lost.to_text(),
+        LostCall::KeyedStartGraph(lost) => lost.to_text(),
+        LostCall::KeyedStartBatchDurable(lost) => lost.to_text(),
+        LostCall::KeyedStartBatchGraph(lost) => lost.to_text(),
+        LostCall::KeyedSignal(lost) => lost.to_text(),
+        LostCall::KeyedRerunTask(lost) => lost.to_text(),
+        LostCall::KeyedRerunDurable(lost) => lost.to_text(),
+        LostCall::KeyedRerunGraph(lost) => lost.to_text(),
     }
 }
 

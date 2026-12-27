@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandOutcome, Origin, Reason, ReasonCode, ReplyNotComingCause, ReplyWaitAnswer,
-    RunEndKind, RunningSteps, SignalOutcome, Signaled, WorkflowRunEvent, WorkflowRunState,
+    Client, CommandOutcome, KeyedSignalOutcome, Origin, Reason, ReasonCode, ReplyNotComingCause,
+    ReplyWaitAnswer, RunEndKind, RunningSteps, SignalOutcome, Signaled, WorkflowRunEvent,
+    WorkflowRunState,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_for_workers, wait_until};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_for_end};
@@ -217,7 +218,7 @@ async fn scenario(mode: Mode) {
         )
         .await;
     match refused {
-        SignalOutcome::NotSignaled(reason) => {
+        KeyedSignalOutcome::NotSignaled(reason) => {
             // guarantee: P8-6
             assert!(
                 matches!(reason, horsies::SignalReason::SignalBufferFull(_)),
@@ -240,7 +241,7 @@ async fn scenario(mode: Mode) {
     assert!(
         matches!(
             &refused_again,
-            SignalOutcome::NotSignaled(horsies::SignalReason::SignalBufferFull(_))
+            KeyedSignalOutcome::NotSignaled(horsies::SignalReason::SignalBufferFull(_))
         ),
         "a refused signal left its dedup key: {refused_again:?}"
     );
@@ -258,7 +259,7 @@ async fn scenario(mode: Mode) {
         )
         .await;
     match oversized {
-        SignalOutcome::NotSignaled(reason) => {
+        KeyedSignalOutcome::NotSignaled(reason) => {
             assert!(
                 matches!(reason, horsies::SignalReason::DeployError(_)),
                 "{reason:?}"

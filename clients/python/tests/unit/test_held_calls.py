@@ -309,6 +309,18 @@ def test_a_record_that_retention_swept_gives_the_maybe_outcome_with_the_pre_assi
     assert isinstance(signal, horsies.MaybeSignaled)
 
 
+@pytest.mark.parametrize(
+    ('verb', 'maybe'),
+    [
+        (HeldVerb.TASK_SEND_KEYED, horsies.MaybeKeyedSent),
+        (HeldVerb.TASK_SEND_BATCH_KEYED, horsies.MaybeKeyedBatchSent),
+    ],
+)
+def test_a_keyed_record_that_retention_swept_gives_the_keyed_maybe_outcome(verb: HeldVerb, maybe: type) -> None:
+    unknowable = horsies.OutcomeUnknowable(run_ids=(), subject=_SUBJECT, detail='swept')
+    assert isinstance(_apply(verb).refused(unknowable), maybe)
+
+
 def test_a_record_that_retention_swept_names_the_runs_of_the_refusal_before_the_pre_assigned_ones() -> None:
     unknowable = horsies.OutcomeUnknowable(
         run_ids=(TaskRunId(_RUN_B),), subject=_SUBJECT, detail='swept'

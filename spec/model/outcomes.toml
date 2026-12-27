@@ -51,6 +51,14 @@ params = ["R", "Reason"]
 fields = { run = "R", reason = "LostReply or OutcomeUnknowable" }
 meaning = "The send may have committed. run is the run it has if it exists. to_text() stores it for app.repeat."
 
+[outcome.MaybeKeyedSent]
+keyed_form_of = "MaybeSent"
+verb = "send"
+fact = "maybe"
+params = ["R", "Reason"]
+fields = { run = "R", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The keyed send may have committed. run is the run that this call made if it committed; the key can name another run. The same call again repairs it, and so does app.repeat; to_text() stores it."
+
 [outcome.KeyConflict]
 verb = "send, start, rerun, signal_or_start"
 fact = "other"
@@ -78,6 +86,14 @@ fact = "maybe"
 params = ["R", "Reason"]
 fields = { runs = "list of R, in input order", reason = "LostReply or OutcomeUnknowable" }
 meaning = "The batch may have committed. runs are the runs it has if it exists. A batch has its own Maybe name, so app.repeat tells it from a single send by type."
+
+[outcome.MaybeKeyedBatchSent]
+keyed_form_of = "MaybeBatchSent"
+verb = "send_batch"
+fact = "maybe"
+params = ["R", "Reason"]
+fields = { runs = "list of R, in input order", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The keyed batch may have committed. runs are the runs that this call made if it committed; a key can name another run. The same call again repairs it, and so does app.repeat; to_text() stores it."
 
 [outcome.Started]
 verb = "start"
@@ -107,6 +123,14 @@ params = ["R", "Reason"]
 fields = { run = "R", reason = "LostReply or OutcomeUnknowable" }
 meaning = "The start may have committed. run is the run it has if it exists."
 
+[outcome.MaybeKeyedStarted]
+keyed_form_of = "MaybeStarted"
+verb = "start"
+fact = "maybe"
+params = ["R", "Reason"]
+fields = { run = "R", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The keyed start may have committed. run is the run that this call made if it committed; the key can name another run. The same call again repairs it, and so does app.repeat; to_text() stores it."
+
 [outcome.BatchStarted]
 verb = "start_batch"
 fact = "happened"
@@ -128,6 +152,14 @@ params = ["R", "Reason"]
 fields = { runs = "list of R, in input order", reason = "LostReply or OutcomeUnknowable" }
 meaning = "The batch may have committed."
 
+[outcome.MaybeKeyedBatchStarted]
+keyed_form_of = "MaybeBatchStarted"
+verb = "start_batch"
+fact = "maybe"
+params = ["R", "Reason"]
+fields = { runs = "list of R, in input order", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The keyed batch may have committed. runs are the runs that this call made if it committed; a key can name another run. The same call again repairs it, and so does app.repeat; to_text() stores it."
+
 [outcome.Signaled]
 verb = "signal"
 fact = "happened"
@@ -148,6 +180,14 @@ fact = "maybe"
 params = ["S", "Reason"]
 fields = { reason = "LostReply or OutcomeUnknowable" }
 meaning = "The signal may have committed."
+
+[outcome.MaybeKeyedSignaled]
+keyed_form_of = "MaybeSignaled"
+verb = "signal"
+fact = "maybe"
+params = ["S", "Reason"]
+fields = { reason = "LostReply or OutcomeUnknowable" }
+meaning = "The signal with a dedup key may have committed. The same call again repairs it, and so does app.repeat; to_text() stores it."
 
 [outcome.SignaledOpenRun]
 verb = "signal_or_start"
@@ -204,6 +244,14 @@ fact = "maybe"
 params = ["R", "Reason"]
 fields = { run = "R", reason = "LostReply or OutcomeUnknowable" }
 meaning = "The rerun may have committed."
+
+[outcome.MaybeKeyedRerun]
+keyed_form_of = "MaybeRerun"
+verb = "rerun"
+fact = "maybe"
+params = ["R", "Reason"]
+fields = { run = "R", reason = "LostReply or OutcomeUnknowable" }
+meaning = "The keyed rerun may have committed. run is the run that this call made if it committed; the key can name another run. The same call again repairs it, and so does app.repeat; to_text() stores it."
 
 [outcome.SentOnCommit]
 verb = "send (caller transaction)"

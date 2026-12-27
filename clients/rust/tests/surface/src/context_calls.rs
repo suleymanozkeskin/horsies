@@ -84,7 +84,7 @@ pub async fn no_wait_new_runs(attempt: &Attempt, order: Order) -> Result<(), Att
         KeyedSendOutcome::NotSent(reason) => {
             reasons!(reason, NoWaitKeyedSendReason::{InvalidCall, RunLimitFull, AttemptLostClaim, DeployError, TransientError})
         }
-        KeyedSendOutcome::MaybeSent(maybe) => return Err(maybe.into()),
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => return Err(maybe.into()),
     }
     match app.send_batch(vec![Charge::call(order.clone())]).await {
         BatchSendOutcome::BatchSent(sent) => read(sent.answers),

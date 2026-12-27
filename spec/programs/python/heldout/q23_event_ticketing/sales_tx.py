@@ -16,6 +16,7 @@ from horsies import (
     InvalidConfig,
     IsolatedProcesses,
     KeyConflict,
+    MaybeKeyedSent,
     MaybeSent,
     NoRunForKey,
     NotRead,
@@ -161,7 +162,7 @@ async def reconcile_sale_after_failover(
                 return SaleFound(sale_id=sale_id, run_id=run.id.to_text(), replayed=True)
             case KeyConflict(run=existing):
                 return SaleFound(sale_id=sale_id, run_id=existing.id.to_text(), replayed=True)
-            case MaybeSent():
+            case MaybeKeyedSent():
                 return await _find_sale_by_key(app, sale_id)  # the first call may or may not have committed
             case CallNotCommittedYet():
                 return SalePending(sale_id=sale_id, note="transaction still open")

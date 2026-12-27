@@ -276,7 +276,7 @@ export async function keyedSend(app: Horsies): Promise<string> {
   switch (r.kind) {
     case "SENT":
     case "NOT_SENT":
-    case "MAYBE_SENT":
+    case "MAYBE_KEYED_SENT":
       return r.kind;
     default:
       // @ts-expect-error NEG 6: a send with a key must handle KEY_CONFLICT.

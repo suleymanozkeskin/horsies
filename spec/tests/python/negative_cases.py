@@ -50,6 +50,7 @@ from horsies import (
     KeyedRunOpen,
     KeyedSendItem,
     LostReplyCallAgain,
+    MaybeKeyedSent,
     MaybeSent,
     MaybeSignaled,
     MaybeSignaledOrStarted,
@@ -114,7 +115,7 @@ async def n1a_missing_key_conflict(app: AsyncHorsies, data: In) -> None:
     match await app.send_keyed(pay, data, key=KEY):  # pyright: ignore[reportMatchNotExhaustive]  # NEG N1a: a match that leaves out KeyConflict
         case Sent() | AlreadySent():
             pass
-        case NotSent() | MaybeSent():
+        case NotSent() | MaybeKeyedSent():
             pass
 
 
@@ -156,7 +157,7 @@ async def n2b_reason_arm_takes_no_outcome(app: AsyncHorsies, data: In) -> None:
             pass
         case Reason():  # pyright: ignore[reportUnnecessaryComparison]  # NEG N2b: no outcome is a Reason, so a `case Reason()` arm never matches
             pass
-        case KeyConflict() | NotSent() | MaybeSent():
+        case KeyConflict() | NotSent() | MaybeKeyedSent():
             pass
 
 
@@ -222,12 +223,8 @@ def v3_ignore_takes_outcomes() -> None:
     ignore(3)  # pyright: ignore[reportArgumentType]  # NEG V3: ignore() takes an outcome or a declared error
 
 
-async def v4_repeat_takes_no_keyed_maybe(app: AsyncHorsies, data: In) -> None:
-    match await app.send_keyed(pay, data, key=KEY):
-        case MaybeSent() as maybe:
-            ignore(await app.repeat(maybe))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V4: a keyed lost send is repaired by the same call again, never by repeat
-        case _:
-            pass
+async def v4_repeat_takes_no_unknowable_write(app: AsyncHorsies, held: MaybeKeyedSent[TaskRunRef[In, Out, PayError], horsies.OutcomeUnknowable]) -> None:
+    ignore(await app.repeat(held))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V4: only a lost reply is repeatable; the record of a held write that could tell is gone
 
 
 async def v5_move_to_version_on_graph_run(app: AsyncHorsies, run: GraphRunRef[In, Out]) -> None:
@@ -349,8 +346,8 @@ async def v22_held_send_never_answers_key_conflict(
             pass
 
 
-async def v23_dedup_keyed_signal_has_no_repeat(app: AsyncHorsies, maybe: MaybeSignaled[SignalSent, LostReplyCallAgain]) -> None:
-    ignore(await app.repeat(maybe))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V23: a signal with a dedup key is repaired by the same call again, never by repeat
+async def v23_dedup_keyed_signal_has_no_unkeyed_maybe(app: AsyncHorsies, maybe: MaybeSignaled[SignalSent, LostReplyCallAgain]) -> None:
+    ignore(await app.repeat(maybe))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V23: a lost signal with a dedup key is MaybeKeyedSignaled; no call gives a MaybeSignaled with that reply
 
 
 def v24_workflow_state_has_no_quarantine_field(state: WorkflowRunFacts) -> None:
@@ -422,7 +419,7 @@ async def v30_task_returns_keyed_maybe(attempt: AsyncAttempt, input: In) -> Task
             return Ok(Out(id="sent"))
         case NotSent() as not_sent:
             return not_sent
-        case MaybeSent() as maybe:
+        case MaybeKeyedSent() as maybe:
             return maybe
 
 

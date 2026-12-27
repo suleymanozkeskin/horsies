@@ -41,7 +41,7 @@ describe("the wait for the reply of an absent run", () => {
         const started = assertKind(await rt.app.start(receiver, { n: 1 }), "STARTED");
         const signaled = assertKind(await rt.app.signal(started.run, question, { value: 1 }), "SIGNALED");
 
-        assertKind(await rt.app.waitReply(signaled.sent, READ_ONCE), "STILL_OPEN");
+        assert.equal((await rt.app.waitReply(signaled.sent, READ_ONCE)).kind, "STILL_OPEN");
 
         const absent = assertKind(await other.app.waitReply(signaled.sent, READ_ONCE), "NOT_READ");
 

@@ -259,7 +259,8 @@ A graph takes only signals with no reply.
 |---------|---------|
 | `Signaled(sent)` | The signal committed. `sent.delivery` is `DELIVERED` (a wait took it), `BUFFERED` (stored until a wait takes it), or `DUPLICATE` (an earlier signal has the same dedup key, signal, match key and payload; nothing was written). |
 | `NotSignaled(reason)` | Nothing was written. `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names another signal, match key or payload), and the reasons of every call. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`. |
-| `MaybeSignaled(reason)` | The reply was lost. With a `dedup_key`, `retry` is `SAME_CALL_AGAIN`. Without one, it is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. |
+| `MaybeSignaled(reason)` | The reply of a signal with no `dedup_key` was lost. `retry` is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. |
+| `MaybeKeyedSignaled(reason)` | The reply of a signal with a `dedup_key` was lost. `retry` is `SAME_CALL_AGAIN`: make the same call again, or call `app.repeat(maybe)`. |
 
 A signal with a reply type goes only to a durable function. `Signaled(sent)` then carries a `SignalAwaitingReply[R]`.
 

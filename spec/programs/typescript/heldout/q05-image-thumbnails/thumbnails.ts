@@ -329,7 +329,7 @@ export async function processUploadAndWait(
     case "ALREADY_STARTED":
       runRef = started.run;
       break;
-    case "MAYBE_STARTED": {
+    case "MAYBE_KEYED_STARTED": {
       // A keyed start is repaired by the same call again.
       const again = await app.startKeyed(generateThumbnails, upload, { key });
       switch (again.kind) {
@@ -340,7 +340,7 @@ export async function processUploadAndWait(
         case "KEY_CONFLICT":
           return { kind: "FAILED", runId: "", reason: keyConflictReason(again.run.id.toText()) };
         case "NOT_STARTED":
-        case "MAYBE_STARTED":
+        case "MAYBE_KEYED_STARTED":
           return { kind: "FAILED", runId: "", reason: formatReason(again.reason) };
         default:
           return assertNever(again);

@@ -2392,7 +2392,7 @@ pub async fn run_ctl(client: &Client, args: &[String]) -> Result<Value, String> 
                 KeyedSendOutcome::NotSent(reason) => {
                     Err(format!("send-echo-keyed refused: {reason:?}"))
                 }
-                KeyedSendOutcome::MaybeSent(maybe) => {
+                KeyedSendOutcome::MaybeKeyedSent(maybe) => {
                     Err(format!("send-echo-keyed uncertain: {}", maybe.reason))
                 }
             }

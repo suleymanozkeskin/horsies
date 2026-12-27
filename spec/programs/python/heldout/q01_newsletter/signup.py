@@ -7,7 +7,7 @@ from horsies import (
     Err,
     InvalidConfig,
     KeyConflict,
-    MaybeSent,
+    MaybeKeyedSent,
     NotSent,
     Ok,
     Once,
@@ -79,6 +79,6 @@ async def signup_subscriber(
                 return SignupQueued(run_id=existing.id.to_text(), already_signed_up=True)
             case NotSent(reason):
                 return answer_for_not_sent(reason)
-            case MaybeSent():
+            case MaybeKeyedSent():
                 continue  # the key makes the same call again safe
     return SignupRetryLater(reason="the reply of the send was lost twice; retry signup")

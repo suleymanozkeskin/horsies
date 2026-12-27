@@ -68,7 +68,7 @@ pub async fn place_order(app: &Client, order: Order) -> String {
             return format!("key names another request: {}", conflict.run.id());
         }
         KeyedSendOutcome::NotSent(reason) => return format!("not sent: {}", reason.code()),
-        KeyedSendOutcome::MaybeSent(maybe) => {
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => {
             return format!("call send_keyed again with the same call: {}", maybe.reason);
         }
     };
@@ -83,7 +83,7 @@ pub async fn place_order(app: &Client, order: Order) -> String {
 ```
 
 - `SendOutcome::Sent(sent)` holds the typed `TaskRunRef` in `sent.run`. `SendOutcome::NotSent(reason)` writes nothing; `reason.code()` names the cause and `reason.retry()` says when a second call can work. `SendOutcome::MaybeSent(maybe)` means the reply was lost: call `app.repeat(maybe)`, never `send` again.
-- A keyed send gives `KeyedSendOutcome`: `Sent(sent)` for a new run, `AlreadySent(already)` for the run of an earlier, equal send, `KeyConflict(conflict)`, `NotSent(reason)` or `MaybeSent(maybe)`. `Once::keep(key, keep)` keeps the key for `keep` after the run ends; `Once::forever(key)` keeps it with no end.
+- A keyed send gives `KeyedSendOutcome`: `Sent(sent)` for a new run, `AlreadySent(already)` for the run of an earlier, equal send, `KeyConflict(conflict)`, `NotSent(reason)` or `MaybeKeyedSent(maybe)`. `Once::keep(key, keep)` keeps the key for `keep` after the run ends; `Once::forever(key)` keeps it with no end.
 - A write outcome is `#[must_use]`. `?` does not compile on it on purpose.
 - `WaitAnswer::Completed(value)` is the result. `WaitAnswer::StillOpen(open)` means the maximum wait passed and the run is open. `WaitError::Failed(error)` holds the declared error as itself; `WaitError::NotCompleted(failure)` holds a `TaskRunEndReason`; `WaitError::NotRead(reason)` is a failed read.
 

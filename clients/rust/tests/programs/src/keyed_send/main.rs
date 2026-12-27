@@ -37,7 +37,7 @@ pub async fn request_report(
             return Err(format!("report not sent: {reason}"));
         }
         // The key makes the same send again safe (retry SameCallAgain); the caller sends again.
-        KeyedSendOutcome::MaybeSent(maybe) => {
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => {
             return Err(format!(
                 "report run {} not confirmed yet ({}); send again",
                 maybe.run.id(),

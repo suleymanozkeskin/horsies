@@ -207,7 +207,7 @@ describe("frozen v10 programs on the test runtime", () => {
         const input2 = { reportId: "r-2", format: "CSV" as const };
         let lost = await rt.app.sendKeyed(tasksMod.generateReport, input2, { key: key2 });
 
-        if (lost.kind === "MAYBE_SENT") {
+        if (lost.kind === "MAYBE_KEYED_SENT") {
           assert.equal(lost.reason.retry, "SAME_CALL_AGAIN");
           lost = await rt.app.sendKeyed(tasksMod.generateReport, input2, { key: key2 });
         }

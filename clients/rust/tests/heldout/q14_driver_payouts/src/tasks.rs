@@ -75,7 +75,7 @@ async fn send_driver_payout(
         .send_keyed(PayDriver::call(input.clone()), key.clone())
         .await;
     match first {
-        KeyedSendOutcome::MaybeSent(_) => {
+        KeyedSendOutcome::MaybeKeyedSent(_) => {
             app.send_keyed(PayDriver::call(input.clone()), key.clone())
                 .await
         }
@@ -112,7 +112,7 @@ async fn dispatch_driver(
         // `FailedOutcomeReturned` and the retry policy runs the body again. A send with no key could not return its
         // Maybe: the compiler refuses it.
         KeyedSendOutcome::NotSent(reason) => Err(reason.into()),
-        KeyedSendOutcome::MaybeSent(maybe) => Err(maybe.into()),
+        KeyedSendOutcome::MaybeKeyedSent(maybe) => Err(maybe.into()),
     }
 }
 

@@ -105,7 +105,7 @@ async fn a_keyed_send_whose_reply_is_lost_makes_one_run() -> TestResult {
             {
                 KeyedSendOutcome::Sent(sent) => sent,
                 // The key makes the same send again safe: it repairs the lost reply.
-                KeyedSendOutcome::MaybeSent(_) => {
+                KeyedSendOutcome::MaybeKeyedSent(_) => {
                     match rt
                         .app()
                         .send_keyed(

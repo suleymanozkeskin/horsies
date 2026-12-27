@@ -181,7 +181,7 @@ pub async fn approve_order(app: &Client) -> Result<Receipt, String> {
 
 `app.start(call)` answers `StartOutcome::Started(started)`, `NotStarted(reason)` or `MaybeStarted(maybe)`. The
 `StartOutcome` rules are the `SendOutcome` rules of a task: a lost reply is repaired with `app.repeat(maybe)` (an
-unkeyed start of a graph or a durable function) or by the same call again (a keyed start). List every workflow in `Definitions` with
+unkeyed start of a graph or a durable function) or by the same call again (a keyed start, `KeyedStartOutcome::MaybeKeyedStarted`). List every workflow in `Definitions` with
 `.graph::<FulfilOrder>()` or `.durable_function::<OrderFlow>()`; a worker that serves it needs
 `.workflows(WorkflowPolicy::new(..))`.
 

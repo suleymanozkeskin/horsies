@@ -34,29 +34,34 @@ from ._outcomes import (
     HeldSignalOrStart, HeldStart, HistoryReadOutcome, InputReadOutcome, KeyedBatchSendOutcome,
     KeyedBatchStartOutcome, KeyedSendOutcome, KeyedStartOutcome, KeyedTaskRerunOutcome, KeyedWorkflowRerunOutcome,
     LimitReadOutcome, LimitRunsReadOutcome, LimitSetMaxOpenOutcome, ListRunsOutcome, LiveCheckOutcome,
-    MaybeBatchSent, MaybeBatchStarted, MaybeRerun, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted, MaybeStarted,
-    NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome, NoWaitDedupSignalOrStartOutcome,
-    NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome, NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome,
-    NoWaitKeyedStartOutcome, NoWaitRepeatBatchSendOutcome, NoWaitRepeatBatchStartOutcome, NoWaitRepeatSendOutcome,
-    NoWaitRepeatSignalOrStartOutcome, NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome, NoWaitRequestEndOutcome,
-    NoWaitSendOutcome, NoWaitSignalOrStartOutcome, NoWaitSignalOutcome, NoWaitStartOutcome,
-    NoWaitTaskCancelOutcome, NoWaitUnblockOutcome, NoWaitVersionMoveOutcome, NoWaitWorkflowCommandOutcome, Ok,
-    OutboxInstallOutcome, OutputWaitOutcome, PublishedReadOutcome, PublishedWaitOutcome, QueueCommandOutcome,
-    QueueReadOutcome, RecordedKeyedSendOutcome, RecordedKeyedStartOutcome, RecordedPublishedReadOutcome,
-    RecordedRequestEndOutcome, RecordedSendOutcome, RecordedSignalOrStartOutcome, RecordedSignalOutcome,
-    RecordedStartOutcome, RecordedStateReadOutcome, RecordedTaskCancelOutcome, RecordedUnblockOutcome,
-    RecordedVersionMoveOutcome, RecordedWorkflowCommandOutcome, RegisteredWorkflowOutcome, RepeatBatchSendOutcome,
-    RepeatBatchStartOutcome, RepeatSendOutcome, RepeatSignalOrStartOutcome, RepeatSignalOutcome,
-    RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome, ReplayTestOutcome, ReplyWaitOutcome,
-    RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome, ScheduleFireOutcome,
-    ScheduleFiresReadOutcome, SchedulePauseOutcome, ScheduleReadOutcome, ScheduleRemoveOutcome, SendOutcome,
-    SignalOrStartOutcome, SignalOutcome, StartOutcome, StateReadOutcome, StepOutcome, StopRequested,
-    TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, TokenChangeWaitOutcome, TokenPublishedWaitOutcome,
-    UnblockOutcome, VersionMoveOutcome, WorkerDrainOutcome, WorkflowCommandOutcome, WorkflowRerunOutcome,
-    WorkflowRunReadOutcome,
+    MaybeBatchSent, MaybeBatchStarted, MaybeKeyedBatchSent, MaybeKeyedBatchStarted, MaybeKeyedRerun,
+    MaybeKeyedSent, MaybeKeyedSignaled, MaybeKeyedStarted, MaybeRerun, MaybeSent, MaybeSignaled,
+    MaybeSignaledOrStarted, MaybeStarted, NoStopRequest, NoWaitBatchSendOutcome, NoWaitBatchStartOutcome,
+    NoWaitDedupSignalOrStartOutcome, NoWaitDedupSignalOutcome, NoWaitKeyedBatchSendOutcome,
+    NoWaitKeyedBatchStartOutcome, NoWaitKeyedSendOutcome, NoWaitKeyedStartOutcome, NoWaitRepeatBatchSendOutcome,
+    NoWaitRepeatBatchStartOutcome, NoWaitRepeatKeyedBatchSendOutcome, NoWaitRepeatKeyedBatchStartOutcome,
+    NoWaitRepeatKeyedSendOutcome, NoWaitRepeatKeyedSignalOutcome, NoWaitRepeatKeyedStartOutcome,
+    NoWaitRepeatSendOutcome, NoWaitRepeatSignalOrStartOutcome, NoWaitRepeatSignalOutcome, NoWaitRepeatStartOutcome,
+    NoWaitRequestEndOutcome, NoWaitSendOutcome, NoWaitSignalOrStartOutcome, NoWaitSignalOutcome,
+    NoWaitStartOutcome, NoWaitTaskCancelOutcome, NoWaitUnblockOutcome, NoWaitVersionMoveOutcome,
+    NoWaitWorkflowCommandOutcome, Ok, OutboxInstallOutcome, OutputWaitOutcome, PublishedReadOutcome,
+    PublishedWaitOutcome, QueueCommandOutcome, QueueReadOutcome, RecordedKeyedSendOutcome,
+    RecordedKeyedStartOutcome, RecordedPublishedReadOutcome, RecordedRequestEndOutcome, RecordedSendOutcome,
+    RecordedSignalOrStartOutcome, RecordedSignalOutcome, RecordedStartOutcome, RecordedStateReadOutcome,
+    RecordedTaskCancelOutcome, RecordedUnblockOutcome, RecordedVersionMoveOutcome, RecordedWorkflowCommandOutcome,
+    RegisteredWorkflowOutcome, RepeatBatchSendOutcome, RepeatBatchStartOutcome, RepeatKeyedBatchSendOutcome,
+    RepeatKeyedBatchStartOutcome, RepeatKeyedSendOutcome, RepeatKeyedSignalOutcome, RepeatKeyedStartOutcome,
+    RepeatKeyedTaskRerunOutcome, RepeatKeyedWorkflowRerunOutcome, RepeatSendOutcome, RepeatSignalOrStartOutcome,
+    RepeatSignalOutcome, RepeatStartOutcome, RepeatTaskRerunOutcome, RepeatWorkflowRerunOutcome, ReplayTestOutcome,
+    ReplyWaitOutcome, RequestEndOutcome, RunForKeyOutcome, ScheduleChangeOutcome, ScheduleCreateOutcome,
+    ScheduleFireOutcome, ScheduleFiresReadOutcome, SchedulePauseOutcome, ScheduleReadOutcome,
+    ScheduleRemoveOutcome, SendOutcome, SignalOrStartOutcome, SignalOutcome, StartOutcome, StateReadOutcome,
+    StepOutcome, StopRequested, TaskCancelOutcome, TaskRerunOutcome, TaskWaitOutcome, TokenChangeWaitOutcome,
+    TokenPublishedWaitOutcome, UnblockOutcome, VersionMoveOutcome, WorkerDrainOutcome, WorkflowCommandOutcome,
+    WorkflowRerunOutcome, WorkflowRunReadOutcome,
 )
 from ._reasons import (
-    DeployError, InvalidCall, LostReplyOnlyAsRepeat, NewSegmentWithOpenSteps, TransientError,
+    DeployError, InvalidCall, LostReplyCallAgain, LostReplyOnlyAsRepeat, NewSegmentWithOpenSteps, TransientError,
 )
 from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
@@ -576,23 +581,44 @@ class NoWaitApp:
         self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]
     ) -> NoWaitRepeatSendOutcome[R]:
         """Repairs a lost write that had no key, with the same run id: the first call if it committed, else the same
-        request now. A lost write with a key is repaired by the same call again."""
+        request now. A lost write with a key is repaired by the same call again too, and its repeat can name the run
+        of an equal call."""
+    @overload
+    def repeat[R](
+        self, maybe: MaybeKeyedSent[R, LostReplyCallAgain]
+    ) -> NoWaitRepeatKeyedSendOutcome[R]: ...
     @overload
     def repeat[R](
         self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat]
     ) -> NoWaitRepeatBatchSendOutcome[R]: ...
     @overload
     def repeat[R](
+        self, maybe: MaybeKeyedBatchSent[R, LostReplyCallAgain]
+    ) -> NoWaitRepeatKeyedBatchSendOutcome[R]: ...
+    @overload
+    def repeat[R](
         self, maybe: MaybeStarted[R, LostReplyOnlyAsRepeat]
     ) -> NoWaitRepeatStartOutcome[R]: ...
+    @overload
+    def repeat[R](
+        self, maybe: MaybeKeyedStarted[R, LostReplyCallAgain]
+    ) -> NoWaitRepeatKeyedStartOutcome[R]: ...
     @overload
     def repeat[R](
         self, maybe: MaybeBatchStarted[R, LostReplyOnlyAsRepeat]
     ) -> NoWaitRepeatBatchStartOutcome[R]: ...
     @overload
+    def repeat[R](
+        self, maybe: MaybeKeyedBatchStarted[R, LostReplyCallAgain]
+    ) -> NoWaitRepeatKeyedBatchStartOutcome[R]: ...
+    @overload
     def repeat[S](
         self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]
     ) -> NoWaitRepeatSignalOutcome[S]: ...
+    @overload
+    def repeat[S](
+        self, maybe: MaybeKeyedSignaled[S, LostReplyCallAgain]
+    ) -> NoWaitRepeatKeyedSignalOutcome[S]: ...
     @overload
     def repeat[R, S](
         self, maybe: MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]
@@ -814,20 +840,40 @@ class Horsies(NoWaitApp):
     ) -> RepeatSendOutcome[R]: ...
     @overload
     def repeat[R](
+        self, maybe: MaybeKeyedSent[R, LostReplyCallAgain]
+    ) -> RepeatKeyedSendOutcome[R]: ...
+    @overload
+    def repeat[R](
         self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat]
     ) -> RepeatBatchSendOutcome[R]: ...
+    @overload
+    def repeat[R](
+        self, maybe: MaybeKeyedBatchSent[R, LostReplyCallAgain]
+    ) -> RepeatKeyedBatchSendOutcome[R]: ...
     @overload
     def repeat[R](
         self, maybe: MaybeStarted[R, LostReplyOnlyAsRepeat]
     ) -> RepeatStartOutcome[R]: ...
     @overload
     def repeat[R](
+        self, maybe: MaybeKeyedStarted[R, LostReplyCallAgain]
+    ) -> RepeatKeyedStartOutcome[R]: ...
+    @overload
+    def repeat[R](
         self, maybe: MaybeBatchStarted[R, LostReplyOnlyAsRepeat]
     ) -> RepeatBatchStartOutcome[R]: ...
+    @overload
+    def repeat[R](
+        self, maybe: MaybeKeyedBatchStarted[R, LostReplyCallAgain]
+    ) -> RepeatKeyedBatchStartOutcome[R]: ...
     @overload
     def repeat[S](
         self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]
     ) -> RepeatSignalOutcome[S]: ...
+    @overload
+    def repeat[S](
+        self, maybe: MaybeKeyedSignaled[S, LostReplyCallAgain]
+    ) -> RepeatKeyedSignalOutcome[S]: ...
     @overload
     def repeat[R, S](
         self, maybe: MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]
@@ -838,12 +884,24 @@ class Horsies(NoWaitApp):
     ) -> RepeatTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
     @overload
     def repeat[In, T, E](
+        self, maybe: MaybeKeyedRerun[TaskRunRef[In, T, E], LostReplyCallAgain]
+    ) -> RepeatKeyedTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
+    @overload
+    def repeat[In, T, E](
         self, maybe: MaybeRerun[DurableRunRef[In, T, E], LostReplyOnlyAsRepeat],
     ) -> RepeatWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    def repeat[In, T, E](
+        self, maybe: MaybeKeyedRerun[DurableRunRef[In, T, E], LostReplyCallAgain],
+    ) -> RepeatKeyedWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
     @overload
     def repeat[In, T](
         self, maybe: MaybeRerun[GraphRunRef[In, T], LostReplyOnlyAsRepeat]
     ) -> RepeatWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
+    @overload
+    def repeat[In, T](
+        self, maybe: MaybeKeyedRerun[GraphRunRef[In, T], LostReplyCallAgain]
+    ) -> RepeatKeyedWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
     @overload
     def run_for_key[In, T, E](self, definition: Task[In, T, E], key: str) -> RunForKeyOutcome[TaskRunRef[In, T, E]]: ...
     @overload

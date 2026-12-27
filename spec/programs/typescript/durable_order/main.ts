@@ -84,7 +84,7 @@ function sendPayment(app: Horsies, run: OrderRun, order: OrderInput, paymentId: 
 async function runOrderFlow(app: Horsies, order: OrderInput, paymentId: string): Promise<ExitOutcome> {
   // Start the order with an idempotency key. A lost reply is repaired once, by the same call again.
   let started = await startOrder(app, order);
-  if (started.kind === "MAYBE_STARTED") {
+  if (started.kind === "MAYBE_KEYED_STARTED") {
     started = await startOrder(app, order);
   }
   let run;
@@ -100,7 +100,7 @@ async function runOrderFlow(app: Horsies, order: OrderInput, paymentId: string):
       return { ok: false, message: `order key conflict: already names run ${started.run.id.toText()}` };
     case "NOT_STARTED":
       return refusal("order start refused", started.reason);
-    case "MAYBE_STARTED":
+    case "MAYBE_KEYED_STARTED":
       return refusal(`order start reply lost again; run ${started.run.id.toText()} may exist`, started.reason);
     default:
       return started satisfies never;
@@ -108,7 +108,7 @@ async function runOrderFlow(app: Horsies, order: OrderInput, paymentId: string):
 
   // Send the payment confirmation signal. A lost reply is repaired once, by the same call again.
   let signaled = await sendPayment(app, run, order, paymentId);
-  if (signaled.kind === "MAYBE_SIGNALED") {
+  if (signaled.kind === "MAYBE_KEYED_SIGNALED") {
     signaled = await sendPayment(app, run, order, paymentId);
   }
   let awaitingReply;
@@ -118,7 +118,7 @@ async function runOrderFlow(app: Horsies, order: OrderInput, paymentId: string):
       break;
     case "NOT_SIGNALED":
       return refusal("payment signal refused", signaled.reason);
-    case "MAYBE_SIGNALED":
+    case "MAYBE_KEYED_SIGNALED":
       return refusal("payment signal reply lost again", signaled.reason);
     default:
       return signaled satisfies never;

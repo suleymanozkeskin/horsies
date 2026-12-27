@@ -91,6 +91,12 @@ pub const RESERVED_DECLARED_ERROR_CODES: &[&str] = &[
     "MAYBE_BATCH_STARTED",
     "MAYBE_COMMITTED",
     "MAYBE_FIRED",
+    "MAYBE_KEYED_BATCH_SENT",
+    "MAYBE_KEYED_BATCH_STARTED",
+    "MAYBE_KEYED_RERUN",
+    "MAYBE_KEYED_SENT",
+    "MAYBE_KEYED_SIGNALED",
+    "MAYBE_KEYED_STARTED",
     "MAYBE_READER_REGISTERED",
     "MAYBE_READER_REMOVED",
     "MAYBE_RERUN",
@@ -452,6 +458,7 @@ mod tests {
             "ALREADY_RERUN",
             "KEYED_BATCH_SENT",
             "KEYED_BATCH_STARTED",
+            "MAYBE_KEYED_SENT",
             "ATTEMPT_LOST_CLAIM",
         ] {
             assert_eq!(

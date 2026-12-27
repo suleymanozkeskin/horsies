@@ -15,8 +15,8 @@ from horsies import (
     FailedOutcomeReturned,
     KeyConflict,
     KeyedStartOutcome,
-    MaybeSignaled,
-    MaybeStarted,
+    MaybeKeyedSignaled,
+    MaybeKeyedStarted,
     NotCompleted,
     NotRead,
     NotSignaled,
@@ -58,7 +58,7 @@ def run_of_start(outcome: KeyedStartOutcome[OrderRun]) -> OrderRun:
             raise SystemExit(f"order key conflict: already used by run {first_run.id.to_text()}")
         case NotStarted(reason):
             raise SystemExit(f"start refused ({reason_text(reason)})")
-        case MaybeStarted() as maybe:
+        case MaybeKeyedStarted() as maybe:
             raise SystemExit(f"start reply lost again ({maybe.reason.code}): run {maybe.run.id.to_text()} may exist")
 
 
@@ -68,7 +68,7 @@ async def start_order(app: AsyncHorsies, order: OrderInput) -> OrderRun:
     key = Once(f"order-{order.order_id}", keep=timedelta(days=7))
     first = await app.start_keyed(process_order, order, key=key)
     match first:
-        case MaybeStarted():
+        case MaybeKeyedStarted():
             return run_of_start(await app.start_keyed(process_order, order, key=key))
         case _:
             return run_of_start(first)
@@ -85,7 +85,7 @@ def sent_of_signal(
             raise SystemExit(f"order run not found: {run.id.to_text()}")
         case NotSignaled(reason):
             raise SystemExit(f"signal refused ({reason_text(reason)})")
-        case MaybeSignaled(reason):
+        case MaybeKeyedSignaled(reason):
             raise SystemExit(f"signal reply lost again ({reason.code})")
 
 
@@ -97,7 +97,7 @@ async def confirm_payment(
     dedup_key = f"payment-{order.order_id}-{payment_id}"
     first = await app.signal(run, signal, match_key=order.order_id, dedup_key=dedup_key)
     match first:
-        case MaybeSignaled():
+        case MaybeKeyedSignaled():
             repair = await app.signal(run, signal, match_key=order.order_id, dedup_key=dedup_key)
             return sent_of_signal(repair, run)
         case _:
