@@ -299,10 +299,14 @@ fn a_fire_with_a_broken_issuer_or_a_class_with_no_leaf_is_an_error_that_names_it
 
 #[test]
 fn br04_fired_run_state_happy_path_makes_zero_heap_allocs() {
+    use crate::catalog::{RunEndKind, WorkflowRunState};
     use crate::test_support::allocator::alloc_count_of_this_thread;
 
     let run = fire_id(5, 1);
     let ended_at = at(6);
+    let active_wf = WorkflowRunState::Active.to_db_code();
+    let completed_wf = WorkflowRunState::Completed.to_db_code();
+    let completed_end = RunEndKind::Completed.to_db_code();
     let before = alloc_count_of_this_thread();
     for _ in 0..100 {
         assert_eq!(
@@ -312,22 +316,23 @@ fn br04_fired_run_state_happy_path_makes_zero_heap_allocs() {
             }
         );
         assert_eq!(
-            fired_task_run_state(run, None, Some(1), Some(ended_at)).expect("ended task"),
+            fired_task_run_state(run, None, Some(completed_end), Some(ended_at))
+                .expect("ended task"),
             FiredRunState::Ended {
-                end_kind: crate::catalog::RunEndKind::Completed,
+                end_kind: RunEndKind::Completed,
                 ended_at,
             }
         );
         assert_eq!(
-            fired_workflow_run_state(run, 1, None).expect("open workflow"),
+            fired_workflow_run_state(run, active_wf, None).expect("open workflow"),
             FiredRunState::Open {
                 state_code: WorkflowRunStateCode::Active,
             }
         );
         assert_eq!(
-            fired_workflow_run_state(run, 2, Some(ended_at)).expect("ended workflow"),
+            fired_workflow_run_state(run, completed_wf, Some(ended_at)).expect("ended workflow"),
             FiredRunState::Ended {
-                end_kind: crate::catalog::RunEndKind::Completed,
+                end_kind: RunEndKind::Completed,
                 ended_at,
             }
         );
