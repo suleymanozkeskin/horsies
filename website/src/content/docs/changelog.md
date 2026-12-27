@@ -49,7 +49,9 @@ before you upgrade a 0.8 deployment.
   lost (`MaybeSent`). In 0.8.2 both were `ENQUEUE_FAILED`. A `Maybe...`
   outcome is repaired, never repeated blind. A reason has a closed code and a `retry` value that says what must
   change before a second try can work. A keyed call that lost its reply is
-  safe to make again (`SAME_CALL_AGAIN`). An unkeyed send, start, signal or
+  safe to make again (`SAME_CALL_AGAIN`), and `app.repeat(maybe)` is safe
+  too. Its outcome has a name of its own (`MaybeKeyedSent`,
+  `MaybeKeyedStarted`, `MaybeKeyedRerun`). An unkeyed send, start, signal or
   rerun is repaired only by `app.repeat(maybe)`, which keeps the run id
   (`ONLY_AS_REPEAT`). A command, a schedule write and a schedule fire set a
   state: the same call again is safe, and its answer shows whether the first
@@ -131,8 +133,9 @@ before you upgrade a 0.8 deployment.
   of 24 hours by default. The same call again gives `AlreadySent(run)` and
   writes nothing: 0.8.2 gave the same answer as for the first send. Another
   input or option under the key gives `KeyConflict(run)`. Keyed starts and
-  reruns give `AlreadyStarted` and `AlreadyRerun`. Migration: match
-  `AlreadySent` beside `Sent`.
+  reruns give `AlreadyStarted` and `AlreadyRerun`. A lost reply gives
+  `MaybeKeyedSent`. Migration: match `AlreadySent` beside `Sent`, and
+  `MaybeKeyedSent` in place of `MaybeSent`.
 - **A wait goes on while a workflow run is paused.** `app.wait(run)` gives
   `StillOpen` with the state `PAUSED` only when `max_wait` has passed. In
   0.8.2 `handle.get()` on a paused workflow answered at once, with
