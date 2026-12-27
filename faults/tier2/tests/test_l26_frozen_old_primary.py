@@ -114,6 +114,7 @@ from faults.tier2.harness.verdicts import (
     describe_l26_held_ends_during_pause,
     summarize_l26_held_ends_during_pause,
 )
+from faults.tier2.harness.replication import WorkerLivenessRow
 from faults.tier2.tests.conftest import (
     CLEANUP_OPERATIONAL_ERRORS,
     STANDBY_UPSTREAM,
@@ -282,6 +283,23 @@ async def summarize_inflight_workflow_outcome(
         duplicate_node_runs=duplicate_node_runs,
         output_exact=output_exact,
     )
+
+
+
+async def _probes_and_regain[P, R](
+    probes: Awaitable[P],
+    wait_regain: Callable[[], Awaitable[R]],
+    *,
+    since_mono: float,
+) -> tuple[P, R, float]:
+    """Run the probes and the wait for the regain beside each other. The time is the one at which the regain was seen."""
+
+    async def _timed() -> tuple[R, float]:
+        regained = await wait_regain()
+        return regained, round(time.monotonic() - since_mono, 3)
+
+    probed, (regained, elapsed_s) = await asyncio.gather(probes, _timed())
+    return probed, regained, elapsed_s
 
 
 @pytest.mark.fault_row('L26')
@@ -695,8 +713,32 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 )
                 actual_worker_outage_s = round(time.monotonic() - t_pause_mono, 3)
 
+                # The workers regain their locks while the frozen statement still waits, so the regain is read beside
+                # it. A read after the statement gives the time of the statement, which is longer than a fast regain.
+                regain_timeout_s = bounds.regain_bound_s + REGAIN_WAIT_EXTRA_S
+
+                async def _wait_both_locks() -> tuple[WorkerLivenessRow, WorkerLivenessRow]:
+                    return await asyncio.gather(
+                        tier2_env.wait_worker_liveness_held(
+                            worker_id,
+                            db_url=tier2_env.standby_direct_db_url,
+                            min_generation=(pre_worker_generation or 0) + 1,
+                            timeout_s=regain_timeout_s,
+                        ),
+                        tier2_env.wait_worker_liveness_held(
+                            reaper_id,
+                            db_url=tier2_env.standby_direct_db_url,
+                            min_generation=(pre_reaper_generation or 0) + 1,
+                            timeout_s=regain_timeout_s,
+                        ),
+                    )
+
                 # Wait for Probe 1 and Probe 2 to complete on producer-pg before repointing it.
-                probe1_out, probe2_out = await probe_task
+                (probe1_out, probe2_out), (w_post, r_post), liveness_regain_elapsed_s = await _probes_and_regain(
+                    probe_task,
+                    _wait_both_locks,
+                    since_mono=t_pause_mono,
+                )
                 frozen_stmt_elapsed_s = probe1_out.elapsed_s
                 frozen_stmt_timed_out = probe1_out.timed_out
                 frozen_stmt_succeeded = probe1_out.succeeded
@@ -721,22 +763,6 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 )
                 proxies_repointed_verified = worker_repointed and prod_repointed
 
-                # Verify worker & reaper regain liveness locks with strictly newer generations
-                # before waiting on post-repoint task execution.
-                regain_timeout_s = bounds.regain_bound_s + REGAIN_WAIT_EXTRA_S
-                w_post = await tier2_env.wait_worker_liveness_held(
-                    worker_id,
-                    db_url=tier2_env.standby_direct_db_url,
-                    min_generation=(pre_worker_generation or 0) + 1,
-                    timeout_s=regain_timeout_s,
-                )
-                r_post = await tier2_env.wait_worker_liveness_held(
-                    reaper_id,
-                    db_url=tier2_env.standby_direct_db_url,
-                    min_generation=(pre_reaper_generation or 0) + 1,
-                    timeout_s=regain_timeout_s,
-                )
-                liveness_regain_elapsed_s = round(time.monotonic() - t_pause_mono, 3)
                 post_worker_lock_held = w_post.lock_held
                 post_reaper_lock_held = r_post.lock_held
                 post_worker_generation = w_post.generation

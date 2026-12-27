@@ -20,6 +20,7 @@ import psycopg
 import pytest
 import horsies
 
+from faults.tier1.app.config import ProfileTiming
 from faults.tier2.app.l19_scheduler_instance import build_l19_definitions
 
 from faults.runner.manifest import Ok, Requirement, RunnerKind, load_manifest
@@ -143,14 +144,14 @@ def test_derive_l19_bounds_and_drain_timeout() -> None:
     assert L19_SCHEDULE_INTERVAL_S == 5
 
     fast = derive_l19_clock_forward_bounds(FAST_TIMING)
-    assert fast.running_stale_s == 50.0
+    assert fast.lost_attempt_end_span_s == 38.0
     assert fast.step_jump_s == 90
-    assert fast.min_proven_jump_s == 60.0
+    assert fast.min_proven_jump_s == 43.0
 
     default = derive_l19_clock_forward_bounds(DEFAULT_TIMING)
-    assert default.running_stale_s == 300.0
-    assert default.step_jump_s == 360
-    assert default.min_proven_jump_s == 310.0
+    assert default.lost_attempt_end_span_s == 230.0
+    assert default.step_jump_s == 240
+    assert default.min_proven_jump_s == 235.0
 
     # Drain timeout scales with backlog rows and WORKER_ISOLATED_COUNT (4 seats).
     assert derive_l19_schedule_drain_timeout_s(0) == 33.0
@@ -581,3 +582,19 @@ def test_l19_scheduler_app_and_test_module_validate_against_real_horsies() -> No
     import faults.tier2.tests.test_l19_db_clock_forward as l19_test_mod
 
     assert callable(l19_test_mod.test_l19_db_clock_forward)
+
+
+@pytest.mark.parametrize('timing', [FAST_TIMING, DEFAULT_TIMING], ids=['fast', 'default-bounds'])
+def test_l19_jump_is_above_the_lost_attempt_span_and_below_the_client_clock_bound(timing: ProfileTiming) -> None:
+    # MAX_CLIENT_CLOCK_SKEW_SECS of the engine: a send of a client further off is refused.
+    client_clock_bound_s = 300.0
+    bounds = derive_l19_clock_forward_bounds(timing)
+    assert timing.lost_attempt_end_span_s < bounds.min_proven_jump_s <= bounds.step_jump_s < client_clock_bound_s
+
+
+def test_l19_held_tasks_have_a_time_limit_above_the_hold() -> None:
+    from faults.tier1.app import instance
+
+    for task in (instance.fault_l18_kill_at_once, instance.fault_l18_kill_after_grace):
+        # The bodies hold at most `hold_timeout_s`, 300 s by default.
+        assert task._timeout.total_seconds() > 300.0, task.name

@@ -431,6 +431,7 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
     reaper_alive_zero_restarts = False
     scheduler_alive_zero_restarts = False
     followup_task_completed_exact = False
+    followup_send_answer: str | None = None
     followup_started_on_jumped_clock = False
 
     pre_latest_runs = 0
@@ -594,7 +595,7 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
 
         if not setup_failed:
             tier2_env.mark_fault_injected(
-                f'L19 libfaketime DB clock forward (+{bounds.step_jump_s}s > stale={bounds.running_stale_s:g}s)',
+                f'L19 libfaketime DB clock forward (+{bounds.step_jump_s}s > lost_attempt_end_span={bounds.lost_attempt_end_span_s:g}s)',
             )
             try:
                 await asyncio.sleep(FAST_POST_BEAT_SETTLE_S)
@@ -712,6 +713,7 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
             try:
                 followup_label = f'{run_id}_post_jump_echo'
                 followup_sent = await send_task(fault_echo, label=followup_label)
+                followup_send_answer = repr(followup_sent)[:500]
                 if is_ok(followup_sent):
                     followup_handle = followup_sent.ok_value
                     expected_task_ids.append(str(followup_handle.task_id))
@@ -965,6 +967,7 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
     dec_sched = decide_l19_schedule_slot_verdict(schedule_obs)
     duration_s = round(time.monotonic() - started, 2)
     shared_metrics: dict[str, Any] = {
+        'followup_send_answer': followup_send_answer,
         'profile': timing.name,
         'jump': {
             'faketime_pg_no_restart': faketime_pg_no_restart,

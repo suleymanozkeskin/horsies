@@ -2050,6 +2050,7 @@ def _read_pg_clock_epoch_direct() -> float | None:
 
 @app.task(
     name='fault_l18_kill_at_once',
+    timeout_ms=LONG_BODY_TIMEOUT_MS,
     execution=Execution.ISOLATED,
 )
 def fault_l18_kill_at_once(
@@ -2115,6 +2116,7 @@ def fault_l18_kill_at_once(
 
 @app.task(
     name='fault_l18_kill_after_grace',
+    timeout_ms=LONG_BODY_TIMEOUT_MS,
     execution=Execution.ISOLATED,
     cancel_grace_ms=L18_TASK_CANCEL_GRACE_MS,
     retry_policy=RetryPolicy.fixed(

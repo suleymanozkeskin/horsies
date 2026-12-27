@@ -1586,6 +1586,14 @@ def test_the_cgroup_memory_read_runs_no_process_in_the_container(tmp_path: Path,
     assert (snapshot.memory_max_bytes, snapshot.oom_kill_events) == (1073741824, 1)
 
 
+def test_the_l05_beat_series_holds_the_time_of_each_beat() -> None:
+    from faults.tier1.tests.test_l05_worker_sigstop_zombie import _beat_series_from_state
+
+    state = {'beat_count': 8, 'alive_at_epoch': 1090.0}
+    series = _beat_series_from_state(state, baseline_count=5, case_ids=('a',), seen={6: 1030.0, 7: 1060.0})
+    assert series == {'a': [1030.0, 1060.0, 1090.0]}
+
+
 def test_a_retryable_fault_task_retries_on_each_process_loss_code() -> None:
     from faults.tier1.app import instance
 
@@ -7153,6 +7161,7 @@ def test_l5_evaluate_single_subcase_and_attempt1_history_immutability(
         parent_sample_stopped=ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T'),
         child_initial_samples={spec.case_id: ProcStatSample(state=ChildProcState.RUNNING, raw_code='S')},
         beats_after_sigstop={spec.case_id: [1001.5, 1002.5, 1003.5]},
+        seen_beats={},
         setup_attempts=1,
     )
     t_att1 = datetime.fromtimestamp(1001.0, tz=timezone.utc)
@@ -7268,7 +7277,7 @@ def test_l5_before_first_beat_retry_loop_setup_failed_and_cleanup(
             beat_baseline_count=0,
         )
 
-    async def _fake_beats(_url: str, *, hostname: str, baseline_count: int) -> dict[str, list[float]]:
+    async def _fake_beats(_url: str, *, hostname: str, baseline_count: int, seen: Any) -> dict[str, list[float]]:
         return next(beat_responses)
 
     async def _fake_wait_detail(_app: Any, _handle: Any, *, timeout_s: float) -> tuple[None, None]:

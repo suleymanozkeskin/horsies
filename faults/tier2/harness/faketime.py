@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import http.client
+import json
 import os
 import struct
+import sys
 import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import psycopg
 
@@ -418,3 +421,44 @@ def fetch_schedule_slot_rows(
         )
         for row in raw_rows
     )
+
+
+LIBFAKETIME_PRELOAD: Final = '/usr/local/lib/libfaketime.so.1'
+SKEW_SEND_TIMEOUT_S: Final = 90.0
+"""Engine tuning: the most time of one producer process, from its start to its answer."""
+
+
+def faketime_env(offset_s: int) -> dict[str, str]:
+    env = dict(os.environ)
+    env['LD_PRELOAD'] = LIBFAKETIME_PRELOAD
+    env['FAKETIME'] = f'+{offset_s}s' if offset_s >= 0 else f'{offset_s}s'
+    env['FAKETIME_DONT_FAKE_MONOTONIC'] = '1'
+    env['FAKETIME_NO_CACHE'] = '1'
+    return env
+
+
+async def skew_send(offset_s: int, request: dict[str, Any]) -> dict[str, Any]:
+    env = faketime_env(offset_s)
+    env['SKEW_REQUEST'] = json.dumps(request)
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        '-m',
+        'faults.tier2.harness.skew_producer',
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=SKEW_SEND_TIMEOUT_S)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError('skew producer timed out')
+    text = stdout.decode('utf-8', 'replace')
+    err = stderr.decode('utf-8', 'replace')
+    lines = [line for line in text.splitlines() if line.strip()]
+    if proc.returncode != 0 or not lines:
+        raise RuntimeError(
+            f'skew producer failed rc={proc.returncode} stdout={text[-400:]!r} stderr={err[-400:]!r}',
+        )
+    return json.loads(lines[-1])

@@ -2382,9 +2382,11 @@ def decide_l28_unpeered_verdict(obs: L28UnpeeredObservation) -> Tier2VerdictDeci
 # L19: libfaketime DB clock forward jump past running_stale_threshold_ms
 # --------------------------------------------------------------------------- #
 
-L19_CLOCK_JUMP_FAST_MARGIN_S: Final = 40
-L19_CLOCK_JUMP_DEFAULT_MARGIN_S: Final = 60
-L19_MIN_PROVEN_JUMP_MARGIN_S: Final = 10.0
+# The jump is this much longer than the span after which the attempts of a lost worker end. With default bounds it must also
+# stay below the 300 s by which a client may differ from the database clock, or the follow-up send is refused.
+L19_CLOCK_JUMP_FAST_MARGIN_S: Final = 52
+L19_CLOCK_JUMP_DEFAULT_MARGIN_S: Final = 10
+L19_MIN_PROVEN_JUMP_MARGIN_S: Final = 5.0
 L19_MAX_JUMP_WALL_S: Final = 5.0
 L19_SCHEDULE_MIN_PRE_JUMP_RUNS: Final = 2
 L19_SCHEDULE_MIN_POST_JUMP_SLOTS: Final = 2
@@ -2410,7 +2412,7 @@ def derive_l19_schedule_drain_timeout_s(
 class L19ClockForwardBounds:
     """Profile-derived clock jump bounds for L19."""
 
-    running_stale_s: float
+    lost_attempt_end_span_s: float
     step_jump_s: int
     min_proven_jump_s: float
     max_jump_wall_s: float
@@ -2418,17 +2420,17 @@ class L19ClockForwardBounds:
 
 def derive_l19_clock_forward_bounds(timing: ProfileTiming) -> L19ClockForwardBounds:
     """Derive L19 DB clock-jump bounds strictly from named constants. Pure."""
-    running_stale_s = timing.running_stale_s
+    lost_attempt_end_span_s = timing.lost_attempt_end_span_s
     jump_margin_s = (
         L19_CLOCK_JUMP_FAST_MARGIN_S
         if timing.name == 'fast'
         else L19_CLOCK_JUMP_DEFAULT_MARGIN_S
     )
-    step_jump_s = int(round(running_stale_s)) + jump_margin_s
-    min_proven_jump_s = round(running_stale_s + L19_MIN_PROVEN_JUMP_MARGIN_S, 3)
+    step_jump_s = int(round(lost_attempt_end_span_s)) + jump_margin_s
+    min_proven_jump_s = round(lost_attempt_end_span_s + L19_MIN_PROVEN_JUMP_MARGIN_S, 3)
 
     return L19ClockForwardBounds(
-        running_stale_s=running_stale_s,
+        lost_attempt_end_span_s=lost_attempt_end_span_s,
         step_jump_s=step_jump_s,
         min_proven_jump_s=min_proven_jump_s,
         max_jump_wall_s=L19_MAX_JUMP_WALL_S,
@@ -2718,7 +2720,7 @@ def decide_l19_redesigned_claim_loss_verdict(
     proof = (
         f'pg_jump={obs.jump.pg_jump_observed_s}s(wall={obs.jump.jump_wall_elapsed_s}s,'
         f'steps={obs.jump.step_count},offset=+{obs.jump.total_offset_s}s,'
-        f'stale={obs.bounds.running_stale_s:g}s), '
+        f'lost_attempt_end_span={obs.bounds.lost_attempt_end_span_s:g}s), '
         f'recovery_delta=(lease_expired={obs.recovery_claim_lease_expired_delta},'
         f'worker_declared_dead={obs.recovery_worker_declared_dead_delta},'
         f'dead_claim_released={obs.recovery_dead_claim_released_delta}), '

@@ -758,3 +758,24 @@ def test_summarize_inflight_workflow_outcome_with_real_horsies_models() -> None:
     assert partial.completed is False
     assert partial.completed_nodes == 1
     assert partial.duplicate_node_runs == 1
+
+
+def test_l26_regain_is_timed_when_it_happens_and_not_after_the_frozen_statement() -> None:
+    import asyncio
+    import time
+
+    from faults.tier2.tests.test_l26_frozen_old_primary import _probes_and_regain
+
+    async def _run() -> tuple[str, str, float]:
+        async def _frozen_probe() -> str:
+            await asyncio.sleep(0.5)
+            return 'probe ended'
+
+        async def _regain() -> str:
+            return 'locks held'
+
+        return await _probes_and_regain(_frozen_probe(), _regain, since_mono=time.monotonic())
+
+    probed, regained, elapsed_s = asyncio.run(_run())
+    assert (probed, regained) == ('probe ended', 'locks held')
+    assert elapsed_s < 0.4, elapsed_s
