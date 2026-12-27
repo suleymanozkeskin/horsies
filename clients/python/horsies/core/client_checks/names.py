@@ -15,12 +15,14 @@ from __future__ import annotations
 import ast
 import builtins
 import dataclasses
+import dis
 import inspect
 import os
 import types
+import weakref
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from typing import TypeIs, cast
+from typing import Final, TypeIs, cast
 
 
 def dotted_name(node: ast.AST) -> str | None:
@@ -67,11 +69,25 @@ def names_bound_once(function_tree: ast.AST) -> frozenset[str]:
     return frozenset(name for name, places in Counter(_bindings_in(function_tree)).items() if places == 1)
 
 
+_GLOBAL_NAMES_BY_CODE: Final[weakref.WeakKeyDictionary[types.CodeType, frozenset[str]]] = weakref.WeakKeyDictionary()
+"""The answers of `_global_names_of`. An entry goes with its code object."""
+
+
+def _global_names_of(code: types.CodeType) -> frozenset[str]:
+    """The names that `code` itself loads as a global or a builtin; those of a nested body are not among them. It reads the
+    bytecode of a code object once: the bytecode never changes."""
+    known = _GLOBAL_NAMES_BY_CODE.get(code)
+    if known is None:
+        known = frozenset(step.argval for step in dis.get_instructions(code) if step.opname == 'LOAD_GLOBAL')
+        _GLOBAL_NAMES_BY_CODE[code] = known
+    return known
+
+
 def resolve_name(name: str, fn: Callable[..., object]) -> object:
     """The object that `name` means in `fn`: a closure name, a global or a builtin. `None` when there is none.
 
-    A builtin counts only when the code of `fn` itself loads the name. `inspect.getclosurevars` tells that, and it reads
-    the whole bytecode of `fn`, so only a name that can be a builtin asks for it.
+    The rule is the one of `inspect.getclosurevars`, which reads the whole bytecode of `fn` at each call. Only a builtin
+    needs the bytecode here: it counts when the code of `fn` itself loads the name.
     """
     function: object = fn.__func__ if isinstance(fn, types.MethodType) else fn
     if not isinstance(function, types.FunctionType):
@@ -92,7 +108,9 @@ def resolve_name(name: str, fn: Callable[..., object]) -> object:
     builtin_names = module_names.get('__builtins__', builtins.__dict__)
     if isinstance(builtin_names, types.ModuleType):
         builtin_names = builtin_names.__dict__
-    return inspect.getclosurevars(function).builtins.get(name) if name in builtin_names else None
+    if name not in builtin_names or name not in _global_names_of(function.__code__):
+        return None
+    return builtin_names[name]
 
 
 def is_of_type[Kind](value: object, kind: type[Kind]) -> TypeIs[Kind]:

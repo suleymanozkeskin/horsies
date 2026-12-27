@@ -52,9 +52,12 @@ export type InstallEntry = {
   readonly image?: string;
 };
 
-/** The Node image of a variant, such as `node:26.13.1-alpine3.23`. Pure. */
+/**
+ * The Node image of a variant, such as `public.ecr.aws/docker/library/node:26.13.1-alpine3.23`: the mirror of the Docker
+ * official images, because Docker Hub can refuse a pull of a GitHub runner. Pure.
+ */
 export function nodeImage(versions: RuntimeVersions, variant: string): string {
-  return `node:${versions.node}-${variant}`;
+  return `public.ecr.aws/docker/library/node:${versions.node}-${variant}`;
 }
 
 /** The Bun image of a variant, such as `oven/bun:1.4.4-alpine`. Pure. */

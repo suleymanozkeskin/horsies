@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import inspect
-from collections.abc import Callable
+import dis
+import types
+from collections.abc import Callable, Iterator
 
 import pytest
 from horsies.core.client_checks.names import resolve_name
@@ -76,19 +77,26 @@ def test_a_callable_without_python_code_has_no_names() -> None:
     assert resolve_name('MODULE_VALUE', len) is None
 
 
-def test_only_a_name_that_can_be_a_builtin_reads_the_bytecode(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_bytecode_of_a_body_is_read_once_and_only_for_a_builtin(monkeypatch: pytest.MonkeyPatch) -> None:
     reads: list[object] = []
-    read = inspect.getclosurevars
+    read = dis.get_instructions
 
-    def counted(body: Callable[..., object]) -> inspect.ClosureVars:
-        reads.append(body)
-        return read(body)
+    def counted(code: types.CodeType) -> Iterator[dis.Instruction]:
+        reads.append(code)
+        return read(code)
 
-    monkeypatch.setattr(inspect, 'getclosurevars', counted)
-    body, _ = _with_a_closure()
-    resolve_name('held', body)
-    resolve_name('MODULE_VALUE', _reads_names)
-    resolve_name('no_such_name', _reads_names)
+    def body() -> object:
+        return MODULE_VALUE, len, max
+
+    monkeypatch.setattr(dis, 'get_instructions', counted)
+    assert resolve_name('MODULE_VALUE', body) is MODULE_VALUE
+    assert resolve_name('no_such_name', body) is None
     assert reads == []
-    resolve_name('len', _reads_names)
-    assert reads == [_reads_names]
+    assert (resolve_name('len', body), resolve_name('max', body), resolve_name('len', body)) == (len, max, len)
+    assert reads == [body.__code__]
+
+
+def test_a_global_that_later_hides_a_builtin_is_the_answer_from_then_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert resolve_name('len', _reads_names) is len
+    monkeypatch.setitem(_reads_names.__globals__, 'len', max)
+    assert resolve_name('len', _reads_names) is max
