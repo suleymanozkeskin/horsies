@@ -214,7 +214,8 @@ impl AttemptWorker {
             EndTaskRunItemOutcome::LostClaim { .. } => TaskAnswer::LostClaim,
             EndTaskRunItemOutcome::SourceStateConflict { .. } => TaskAnswer::StateConflict,
             other @ (EndTaskRunItemOutcome::TaskAbsent
-            | EndTaskRunItemOutcome::MissingLeaf { .. }) => panic!("the end gives {other:?}"),
+            | EndTaskRunItemOutcome::LeafNotMade { .. }
+            | EndTaskRunItemOutcome::LeafGone { .. }) => panic!("the end gives {other:?}"),
         }
     }
 

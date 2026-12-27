@@ -50,6 +50,7 @@ use crate::catalog::{AttemptEndedBy, CancelCause, EndingTaskPolicy};
 use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::core::value_codec::CodecRoot;
 use crate::db::Transaction;
+use crate::worker::claim_pass::UNHOSTED_OR_CODEC_RELEASE_DELAY;
 use crate::workflow_engine::child_cascade::{
     children_held_by_the_parent_in, ChildCommand, ParentRun,
 };
@@ -67,12 +68,24 @@ enum DrainRest {
     Nothing,
     /// The part had no room, or no limit key lock, for the rest.
     OpenWork,
+    /// A task run's end leaf is not made yet: maintenance creates it and the
+    /// run tries again after a delay.
+    WaitForLeaf,
+}
+
+/// Whether the cancellation batch of open task runs left any task run whose
+/// end leaf is not made yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CancelTaskRunsRest {
+    Done,
+    WaitForLeaf,
 }
 
 /// Drains the run, which is in its ending, and decides what comes next: the end of
 /// the run when no step is open, the next slice at once when the drain left
-/// something, and else the next item of its inbox. [`LeafAnswer::LeafGone`]: the end of
-/// the run needs the leaf of the outcomes, which is gone.
+/// something, a delayed retry when a task run's end leaf is not made yet, and
+/// else the next item of its inbox. [`LeafAnswer::LeafGone`]: the end of the run
+/// needs the leaf of the outcomes, or a queued task run's end leaf is gone.
 ///
 /// Errors: a statement failed, or a stored fact of the run broke its contract.
 pub(super) async fn drain_in(
@@ -85,14 +98,23 @@ pub(super) async fn drain_in(
     Box::pin(cancel_open_waits_in(tx, ctx, state)).await?;
     let mut room = PhaseRoom::of(ctx.start.deadline);
     let stop = stop_open_task_runs_in(tx, ctx, state, task_policy, &mut room);
-    if Box::pin(stop).await? == DrainRest::OpenWork {
-        return Ok(LeafAnswer::Answered(SliceDecision::GoOn));
-    }
+    let task_rest = match Box::pin(stop).await? {
+        LeafAnswer::Answered(DrainRest::OpenWork) => {
+            return Ok(LeafAnswer::Answered(SliceDecision::GoOn));
+        }
+        LeafAnswer::Answered(rest @ (DrainRest::Nothing | DrainRest::WaitForLeaf)) => rest,
+        LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
+    };
     let release = release_children_in(tx, ctx, state, &mut room);
     if Box::pin(release).await? == DrainRest::OpenWork {
         return Ok(LeafAnswer::Answered(SliceDecision::GoOn));
     }
     send_cancel_to_children(ctx, state, task_policy)?;
+    if task_rest == DrainRest::WaitForLeaf {
+        return Ok(LeafAnswer::Answered(SliceDecision::GoOnAt(
+            ctx.start.db_now + UNHOSTED_OR_CODEC_RELEASE_DELAY,
+        )));
+    }
     if state.steps.run.open_steps > 0 {
         return Ok(LeafAnswer::Answered(SliceDecision::WaitForInbox));
     }
@@ -206,7 +228,7 @@ async fn stop_open_task_runs_in(
     state: &mut SliceState,
     task_policy: EndingTaskPolicy,
     room: &mut PhaseRoom,
-) -> Result<DrainRest, BrokerError> {
+) -> Result<LeafAnswer<DrainRest>, BrokerError> {
     let open = Box::pin(read_open_task_runs_in(tx, ctx, state)).await?;
     let locked: Vec<(i32, Uuid)> = open
         .not_begun
@@ -225,18 +247,22 @@ async fn stop_open_task_runs_in(
         }
         to_cancel.extend_from_slice(batch);
     }
-    let rest = match to_cancel.len() == open.not_begun.len() {
-        true => DrainRest::Nothing,
-        false => DrainRest::OpenWork,
+    let cancelled = match Box::pin(cancel_task_runs_in(tx, ctx, state, &to_cancel)).await? {
+        LeafAnswer::Answered(rest) => rest,
+        LeafAnswer::LeafGone => return Ok(LeafAnswer::LeafGone),
     };
-    Box::pin(cancel_task_runs_in(tx, ctx, state, &to_cancel)).await?;
+    let rest = match (to_cancel.len() == open.not_begun.len(), cancelled) {
+        (false, _) => DrainRest::OpenWork,
+        (true, CancelTaskRunsRest::WaitForLeaf) => DrainRest::WaitForLeaf,
+        (true, CancelTaskRunsRest::Done) => DrainRest::Nothing,
+    };
     match task_policy {
         EndingTaskPolicy::IncludeRunning => {
             Box::pin(ask_to_stop_in(tx, ctx, state, &open.running)).await?;
         }
         EndingTaskPolicy::WaitingOrClaimedOnly => {}
     }
-    Ok(rest)
+    Ok(LeafAnswer::Answered(rest))
 }
 
 /// The end of the task run `task_run_id` that the ending of its run cancels before
@@ -263,15 +289,18 @@ fn cancelled_by_the_ending(ctx: &SliceContext<'_>, task_run_id: Uuid) -> EndTask
 /// one that the cancel ended. Such an end writes an inbox item for its run: the
 /// slice deletes these items, because it knows the ends.
 ///
+/// [`LeafAnswer::LeafGone`]: an item's end leaf is gone from an uncovered window, so
+/// the caller rolls back and answers that the run is absent.
+///
 /// Errors: a statement failed.
 async fn cancel_task_runs_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
     to_cancel: &[(i32, Uuid)],
-) -> Result<(), BrokerError> {
+) -> Result<LeafAnswer<CancelTaskRunsRest>, BrokerError> {
     if to_cancel.is_empty() {
-        return Ok(());
+        return Ok(LeafAnswer::Answered(CancelTaskRunsRest::Done));
     }
     let (log, deadline) = (ctx.start.log, ctx.start.deadline);
     let step_of: BTreeMap<Uuid, i32> = to_cancel
@@ -291,15 +320,23 @@ async fn cancel_task_runs_in(
         state.emitted_notices = true;
     }
     let mut cancelled: Vec<i32> = Vec::with_capacity(to_cancel.len());
+    let mut rest = CancelTaskRunsRest::Done;
     for (task_run, outcome) in ended.results {
-        if !matches!(outcome, EndTaskRunItemOutcome::Applied { .. }) {
-            continue;
-        }
-        if let Some(step_seq) = step_of.get(&task_run) {
-            state
-                .steps
-                .end_unpropagated(*step_seq, StepEnd::Cancelled, ctx.start.db_now);
-            cancelled.push(*step_seq);
+        match outcome {
+            EndTaskRunItemOutcome::Applied { .. } => {
+                if let Some(step_seq) = step_of.get(&task_run) {
+                    state
+                        .steps
+                        .end_unpropagated(*step_seq, StepEnd::Cancelled, ctx.start.db_now);
+                    cancelled.push(*step_seq);
+                }
+            }
+            EndTaskRunItemOutcome::LeafGone { .. } => return Ok(LeafAnswer::LeafGone),
+            EndTaskRunItemOutcome::LeafNotMade { .. } => rest = CancelTaskRunsRest::WaitForLeaf,
+            EndTaskRunItemOutcome::AlreadyApplied { .. }
+            | EndTaskRunItemOutcome::LostClaim { .. }
+            | EndTaskRunItemOutcome::SourceStateConflict { .. }
+            | EndTaskRunItemOutcome::TaskAbsent => {}
         }
     }
     if !cancelled.is_empty() {
@@ -310,7 +347,7 @@ async fn cancel_task_runs_in(
             .finish();
         let _deleted: u64 = execute_in(tx, log, &delete, deadline).await?;
     }
-    Ok(())
+    Ok(LeafAnswer::Answered(rest))
 }
 
 /// Asks the running attempts of the task runs `running` to stop, with a notice for

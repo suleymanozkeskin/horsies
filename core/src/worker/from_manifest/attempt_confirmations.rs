@@ -186,10 +186,14 @@ fn left_by_begin(
             );
             BeginLeft::Settled(match write {
                 // Nothing was written: the entry stays begun.
-                HeldEndWrite::Written(EndTaskRunItemOutcome::MissingLeaf { .. })
-                | HeldEndWrite::ReplacementWritten(EndTaskRunItemOutcome::MissingLeaf { .. }) => {
-                    Settlement::WriteFailed
-                }
+                HeldEndWrite::Written(
+                    EndTaskRunItemOutcome::LeafNotMade { .. }
+                    | EndTaskRunItemOutcome::LeafGone { .. },
+                )
+                | HeldEndWrite::ReplacementWritten(
+                    EndTaskRunItemOutcome::LeafNotMade { .. }
+                    | EndTaskRunItemOutcome::LeafGone { .. },
+                ) => Settlement::WriteFailed,
                 // The entry holds a stop request, so the run ends cancelled, also by an end
                 // that took the place of the reported one.
                 HeldEndWrite::Written(_) | HeldEndWrite::ReplacementWritten(_) => {

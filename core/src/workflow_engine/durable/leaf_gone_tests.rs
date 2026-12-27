@@ -1490,3 +1490,206 @@ async fn a_dry_replay_whose_events_leaf_is_gone_answers_that_the_run_is_gone() {
     assert_replay_is_of_a_run_that_is_gone(&h.pool, options, location).await;
     h.teardown().await;
 }
+
+// ---------------------------------------------------------------------------
+// Durable drain and stop_steps when a queued task run's ends leaf is missing
+// ---------------------------------------------------------------------------
+
+/// A harness with a durable run of [`WAITS`] that started one queued task `t.a`
+/// and was cancelled (so its next wake-up drains that queued task).
+async fn harness_with_cancelled_durable_queued_task() -> (GraphTestHarness, Uuid) {
+    let config = HarnessConfig::default().with_workflow(durable_spec(WAITS));
+    let h = GraphTestHarness::new(config).await;
+    h.install_test_clock().await;
+    let run = h.start_graph(WAITS, 1, b"{}").await;
+    let waits = h
+        .durable_turn_of(WAITS, |ctx| {
+            Box::pin(async move {
+                let _ended = ctx
+                    .run_task(DurableTaskRequest::new("t.a", b"{}".to_vec()))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        })
+        .await;
+    assert!(
+        matches!(waits.outcome, DurableTurnOutcome::Suspend { .. }),
+        "the function waits for its task: {:?}",
+        waits.outcome
+    );
+    h.command_applies(run, CANCEL).await;
+    (h, run)
+}
+
+/// The durable drain cancels a queued task whose `horsies_task_run_ends` leaf
+/// is gone from an uncovered window: it rolls back and answers `RunAbsent`.
+#[tokio::test]
+async fn a_durable_drain_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_absent() {
+    let (h, run) = harness_with_cancelled_durable_queued_task().await;
+    h.advance_clock(3 * 86_400).await;
+    let begun = h.begin_next_wake_up_of(WAITS).await;
+    drop_leaf(h.db.client(), run, TASK_RUN_ENDS).await;
+    let options = DurableRunOptions::for_test_url(h.db.url());
+    let pool = Arc::clone(&h.pool);
+
+    let outcome = Box::pin(run_durable_wake_up(
+        pool,
+        StatementLog::Off,
+        &begun,
+        &options,
+        runs_no_code,
+    ))
+    .await
+    .map(|report| report.outcome);
+
+    assert_run_absent(&outcome);
+    h.teardown().await;
+}
+
+/// The durable drain cancels a queued task whose `horsies_task_run_ends` leaf
+/// is missing in today's covered window: it suspends with a due time instead of
+/// stalling forever on its inbox, and finishes cancelling once maintenance
+/// recreates the leaf.
+#[tokio::test]
+async fn a_durable_drain_whose_task_run_ends_leaf_is_not_made_yet_suspends_and_ends_after_maintenance(
+) {
+    use crate::broker::partition_maintenance::ensure_partition_coverage;
+    use crate::core::history::commands::CoverageOptions;
+
+    let (h, run) = harness_with_cancelled_durable_queued_task().await;
+    let begun = h.begin_next_wake_up_of(WAITS).await;
+    drop_leaf(h.db.client(), run, TASK_RUN_ENDS).await;
+    let options = DurableRunOptions::for_test_url(h.db.url());
+    let pool = Arc::clone(&h.pool);
+
+    let deferred = Box::pin(run_durable_wake_up(
+        pool,
+        StatementLog::Off,
+        &begun,
+        &options,
+        runs_no_code,
+    ))
+    .await
+    .expect("drain defers when leaf is not made yet");
+    assert!(
+        matches!(
+            deferred.outcome,
+            DurableTurnOutcome::Suspend {
+                next_due_at: Some(_),
+                ..
+            }
+        ),
+        "drain must suspend with a due time: {:?}",
+        deferred.outcome
+    );
+
+    let _report =
+        ensure_partition_coverage(&h.pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("maintenance recreates today end leaf");
+    h.advance_clock(60).await;
+
+    let ended = h.durable_turn_of(WAITS, runs_no_code).await;
+    assert!(
+        matches!(ended.outcome, DurableTurnOutcome::Cancelled { .. }),
+        "run must end cancelled after maintenance: {:?}",
+        ended.outcome
+    );
+    h.teardown().await;
+}
+
+/// `ctx.stop_steps` stops a queued task whose `horsies_task_run_ends` leaf is
+/// gone from an uncovered window: it rolls back and answers `RunAbsent`.
+#[tokio::test]
+async fn a_durable_stop_steps_whose_task_run_ends_leaf_is_gone_answers_that_the_run_is_absent() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let dropper = fx.db.connect().await;
+
+    let outcome = turn(&fx, &long_wake_up(&fx), move |ctx| {
+        Box::pin(async move {
+            let step = ctx.start_task(echo()).await?;
+            dropper
+                .execute(
+                    "SELECT horsies.horsies_test_clock_advance(interval '3 days')",
+                    &[],
+                )
+                .await
+                .expect("advance clock past window");
+            drop_leaf(&dropper, run, TASK_RUN_ENDS).await;
+            ctx.stop_steps(&[step]).await?;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    })
+    .await;
+
+    assert_run_absent(&outcome);
+}
+
+/// `ctx.stop_steps` stops a queued task whose `horsies_task_run_ends` leaf is
+/// missing in today's covered window: it defers via
+/// `DeferredCallCause::TaskRunEndLeafMissing` (suspending with a due time) and
+/// succeeds on replay once maintenance recreates the leaf.
+#[tokio::test]
+async fn a_durable_stop_steps_whose_task_run_ends_leaf_is_not_made_yet_defers_and_succeeds_after_maintenance(
+) {
+    use crate::broker::partition_maintenance::ensure_partition_coverage;
+    use crate::core::history::commands::CoverageOptions;
+
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let dropper = fx.db.connect().await;
+
+    let deferred = turn(&fx, &long_wake_up(&fx), move |ctx| {
+        Box::pin(async move {
+            let step = ctx.start_task(echo()).await?;
+            drop_leaf(&dropper, run, TASK_RUN_ENDS).await;
+            ctx.stop_steps(&[step]).await?;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    })
+    .await
+    .expect("stop_steps defers when leaf is not made yet");
+    assert!(
+        matches!(
+            deferred,
+            DurableTurnOutcome::Suspend {
+                next_due_at: Some(_),
+                ..
+            }
+        ),
+        "stop_steps must suspend with due time: {deferred:?}"
+    );
+
+    let _report =
+        ensure_partition_coverage(&fx.pool, StatementLog::Off, &CoverageOptions::default())
+            .await
+            .expect("maintenance recreates today end leaf");
+    fx.db
+        .client()
+        .execute(
+            "SELECT horsies.horsies_test_clock_advance(interval '60 seconds')",
+            &[],
+        )
+        .await
+        .expect("advance clock past defer delay");
+
+    let completed = turn(&fx, &long_wake_up(&fx), |ctx| {
+        Box::pin(async move {
+            let step = ctx.start_task(echo()).await?;
+            ctx.stop_steps(&[step]).await?;
+            let ended = ctx.await_step(step)?;
+            assert!(
+                matches!(ended, DurableStepOutcome::Cancelled { .. }),
+                "expected cancelled step after maintenance, got {ended:?}"
+            );
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    })
+    .await
+    .expect("replay succeeds after maintenance");
+    assert!(
+        matches!(completed, DurableTurnOutcome::Completed { .. }),
+        "expected Completed after maintenance, got {completed:?}"
+    );
+}

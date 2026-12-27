@@ -105,7 +105,7 @@ pub(super) async fn yield_at_once(
 
 /// Suspends the wake-up: the run is due [`CALL_AGAIN_DELAY`] after the
 /// database time.
-async fn suspend_to_call_again(
+pub(super) async fn suspend_to_call_again(
     pool: &CorePool,
     log: StatementLog,
     begun: &BegunWakeUp,

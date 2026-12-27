@@ -805,7 +805,9 @@ fn map_item_outcome(outcome: &EndTaskRunItemOutcome, completed_requested: bool) 
         EndTaskRunItemOutcome::LostClaim { .. }
         | EndTaskRunItemOutcome::SourceStateConflict { .. }
         | EndTaskRunItemOutcome::TaskAbsent => Settlement::NotHeld,
-        EndTaskRunItemOutcome::MissingLeaf { .. } => Settlement::WriteFailed,
+        EndTaskRunItemOutcome::LeafNotMade { .. } | EndTaskRunItemOutcome::LeafGone { .. } => {
+            Settlement::WriteFailed
+        }
     }
 }
 
@@ -919,5 +921,27 @@ mod unit_tests {
             }
             other => panic!("expected Failed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn maps_leaf_not_made_and_leaf_gone_to_write_failed() {
+        assert_eq!(
+            map_item_outcome(
+                &EndTaskRunItemOutcome::LeafNotMade {
+                    leaf_name: "horsies_task_run_ends_c1_20260101".to_owned(),
+                },
+                true,
+            ),
+            Settlement::WriteFailed
+        );
+        assert_eq!(
+            map_item_outcome(
+                &EndTaskRunItemOutcome::LeafGone {
+                    leaf_name: "horsies_task_run_ends_c1_20200101".to_owned(),
+                },
+                false,
+            ),
+            Settlement::WriteFailed
+        );
     }
 }
