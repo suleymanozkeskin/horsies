@@ -135,6 +135,27 @@ code spawns and does not wait for is outside that promise.
 ![Worker A sends an UPDATE with token 1 and freezes while the request is on its way. Attempt 1 is declared lost, and worker B writes the row with token 2. Three seconds later the old request arrives, and PostgreSQL answers UPDATE 0: the row keeps token 2 and has one write.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/fencing.png)
 
 
+### Doom, with every second on record
+
+![A recording of the Doom arena. One page shows your match beside the matches of six bots, the two recorders and the two PostgreSQL servers. kill -9 ends one recorder, then the other one, then the PostgreSQL primary. Your game goes on each time, and the matches that waited catch up. At the end, the kills in the database and the kills in a replay of every match are the same number.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/doom-arena.gif)
+
+You play Doom beside six bots, and your game never waits for Perennial. A
+durable function per match plays the same input on its own copy of the
+game, checks that both copies agree, and writes each second as one row in
+PostgreSQL.
+
+Then `kill -9` ends one of the two workers that record, then the other
+one, then the PostgreSQL primary. A match that a killed worker held waits
+for the takeover; the others go on with the worker that is left. When no
+worker is left, the seconds wait in the database until one is back.
+
+At the end, one SQL query counts the kills, and a replay of every match
+counts them again. The numbers are equal, with no second lost and none
+recorded twice.
+
+<sub>Freedoom game data, doomgeneric engine.</sub>
+
+
 ### Contracts, failure model & verification
 
 ![The network goes down after PostgreSQL committed the run of a send and before the reply arrives. After 5 seconds the app gets MaybeSent with the run id, calls app.repeat, and gets Sent with the same run id. The tables hold one run and one charge.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/lost-reply.png)
