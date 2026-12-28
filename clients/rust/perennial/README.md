@@ -17,7 +17,7 @@ The crate runs on `perennial-core`, the engine of three clients: the Python pack
 - The core refuses a database that another client installed. It keeps its tables in the PostgreSQL schema `perennial`. It does not read the tables of a release before 0.9.0, and it does not change them.
 - Supported PostgreSQL versions: 16 to 18. The install refuses an older server with `DATABASE_SERVER_VERSION_UNSUPPORTED` and writes nothing.
 
-`perennial`, `perennial-derive`, `perennial-core`, `perennial-core-derive`, the Python package and the npm package carry one version number.
+`perennial-engine`, `perennial-derive`, `perennial-core`, `perennial-core-derive`, the Python package and the npm package carry one version number.
 
 ## Quick Start
 
@@ -27,7 +27,7 @@ cargo add serde --features derive
 cargo add tokio --features rt-multi-thread,macros
 ```
 
-Then pin the minor line in `Cargo.toml`: `perennial = "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](https://suleymanozkeskin.github.io/perennial/operations/versions-and-breaking-changes/).
+Then pin the minor line in `Cargo.toml`: `perennial-engine = "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](https://suleymanozkeskin.github.io/perennial/operations/versions-and-breaking-changes/).
 
 A task is a type with `#[perennial::task]` on `impl Task`. `Definitions` lists it. `Config` and `Client::create` make the app:
 

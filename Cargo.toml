@@ -31,7 +31,7 @@ exclude = [
 ]
 
 # The one version of the published crates (`perennial-core`, `perennial-core-derive`, `perennial-check-rules`,
-# `perennial`, `perennial-derive`). Each of them reads it with `version.workspace = true`. The `version` of a path
+# `perennial-engine`, `perennial-derive`). Each of them reads it with `version.workspace = true`. The `version` of a path
 # dependency between them is the same text; `clients/python/tests/unit/test_release_metadata.py` checks that every
 # version agrees.
 [workspace.package]

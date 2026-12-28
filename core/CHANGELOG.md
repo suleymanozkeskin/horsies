@@ -1,7 +1,7 @@
 # Changelog
 
-From 0.8.0, `perennial-core`, `perennial-core-derive`, `perennial-macros`, the
-`perennial` crate and the Python package carry one version and one
+From 0.8.0, `perennial-core`, `perennial-core-derive`, `perennial-derive`, the
+`perennial-engine` crate and the Python package carry one version and one
 changelog: the
 [`CHANGELOG.md`](https://github.com/suleymanozkeskin/perennial/blob/main/CHANGELOG.md)
 at the root of the repository. Its section of a release, from `[0.8.0]`

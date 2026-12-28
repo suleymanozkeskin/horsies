@@ -1,12 +1,12 @@
 # Changelog
 
-From 0.8.0, the `perennial` crate, `perennial-macros`, `perennial-core`,
+From 0.8.0, the `perennial-engine` crate, `perennial-derive`, `perennial-core`,
 `perennial-core-derive` and the Python package carry one version and one
 changelog: the
 [`CHANGELOG.md`](https://github.com/suleymanozkeskin/perennial/blob/main/CHANGELOG.md)
 at the root of the repository. Its section of a release, from `[0.8.0]`
 on, lists the changes of that release, also the changes of the Rust API.
-In `[0.8.0]`, they are in the part "Rust client (crate `perennial`)".
+In `[0.8.0]`, they are in the part "Rust client (crate `horsies`)".
 
 The entries below are the last releases of horsies-rust, `0.1.0-alpha.26`
 to `0.1.0-alpha.36`, before the crate moved onto `horsies-core`. They

@@ -4,7 +4,7 @@
 //! (`ErrorClassValues`), the schema of its manifest types
 //! (`ManifestSchema`), and the wire codec and schema of its event
 //! types (`EventSchema`). The task and workflow macros of the Rust client
-//! are in `perennial-macros`.
+//! are in `perennial-derive`.
 
 use proc_macro::TokenStream;
 use syn::{parse_macro_input, DeriveInput};
