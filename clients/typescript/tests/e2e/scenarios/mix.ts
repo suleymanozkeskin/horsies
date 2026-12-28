@@ -15,6 +15,7 @@ import {
   whenRangeOpen,
   type WorkerProcess,
 } from "./harness.ts";
+import { taskStatusWithin } from "./helpers.ts";
 import { DEATH_SPAN_MS } from "./programs/common.ts";
 import { microsOf, microsText, type Micros } from "./time.ts";
 
@@ -182,7 +183,11 @@ export async function waitNotEnded(app: H.Perennial, run: invariants.AnyWorkflow
 /** The common path of the cancel event and the deadline event of MIX-01 and MIX-02: each `(gate, effect)` of
  * `finished` opens and its effect is applied, then the run is stopped (an operator cancel, or its own deadline, which
  * the caller gave at the start) while the thread body stands at `threadGate`. The run is then ending and has not
- * ended; then the gate opens. Gives the time of the ENDING state change and the end of the run. */
+ * ended, and the stop request reached `threadRun`; then the gate opens. Gives the time of the ENDING state change and
+ * the end of the run.
+ *
+ * The next wake-up of the run writes the stop request, after the command wrote ENDING. A body that returns between the
+ * two completes its step. */
 export async function stopRunWhileThreadBodyRuns(
   app: H.Perennial,
   url: string,
@@ -191,6 +196,7 @@ export async function stopRunWhileThreadBodyRuns(
   options: {
     readonly byCancel: boolean;
     readonly finished: readonly (readonly [string, string])[];
+    readonly threadRun: invariants.AnyTaskRunRef;
     readonly threadGate: string;
     readonly threadEffect: string;
   },
@@ -215,7 +221,9 @@ export async function stopRunWhileThreadBodyRuns(
   }
 
   const endingAt = await waitStateChange(app, root, "ENDING", cause);
+  const stopping = await taskStatusWithin(app, options.threadRun, "CANCELLING", { bound: STEP_BOUND });
 
+  assert.ok(stopping.kind === "OPEN" && stopping.code === "CANCELLING", JSON.stringify(stopping));
   await waitNotEnded(app, root);
 
   const applied = (await ledger.effects(url)).some((effect) => effect.effect === options.threadEffect);

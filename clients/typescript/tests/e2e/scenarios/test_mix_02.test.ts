@@ -348,9 +348,13 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
         await helpersH.liveWorkerId(app, worker.pid);
         const { root, runs } = await booksAtTheirGates(url, app, period);
 
+        const loadRun = runs["load"];
+
+        assert.ok(loadRun !== undefined, "missing load run");
         const { endingAt, end } = await mix.stopRunWhileThreadBodyRuns(app, url, root, period, {
           byCancel: true,
           finished: [[EXTRACT_GATE, "extract"], [TRANSFORM_GATE, "transform"]],
+          threadRun: loadRun,
           threadGate: LOAD_GATE,
           threadEffect: "load",
         });
@@ -368,9 +372,6 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
 
         await invariants.checkEndReads(app, root, "CANCELLED", cancelledByOperator, { subject: root.id.toText() });
         assert.ok(cancelledByOperator(end), JSON.stringify(end));
-        const loadRun = runs["load"];
-
-        assert.ok(loadRun !== undefined, "missing load run");
         await mix.checkThreadStepEndedBetween(app, url, root, loadRun, "load", period, endingAt);
         await checkUnstartedReconcile(app, url, root, period);
         await invariants.checkEffectsOnce(url, {
@@ -398,9 +399,13 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
         await helpersH.liveWorkerId(app, worker.pid);
         const { root, runs } = await booksAtTheirGates(url, app, period, { deadline: BOOKS_DEADLINE });
 
+        const loadRun = runs["load"];
+
+        assert.ok(loadRun !== undefined, "missing load run");
         const { endingAt, end } = await mix.stopRunWhileThreadBodyRuns(app, url, root, period, {
           byCancel: false,
           finished: [[EXTRACT_GATE, "extract"], [TRANSFORM_GATE, "transform"]],
+          threadRun: loadRun,
           threadGate: LOAD_GATE,
           threadEffect: "load",
         });
@@ -418,9 +423,6 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
 
         await invariants.checkEndReads(app, root, "DEADLINE_PASSED", deadlinePassed, { subject: root.id.toText() });
         assert.ok(deadlinePassed(end), JSON.stringify(end));
-        const loadRun = runs["load"];
-
-        assert.ok(loadRun !== undefined, "missing load run");
         await mix.checkThreadStepEndedBetween(app, url, root, loadRun, "load", period, endingAt);
         await checkUnstartedReconcile(app, url, root, period);
         await invariants.checkEffectsOnce(url, {

@@ -344,6 +344,7 @@ async fn mix_02_a_cancel_while_the_thread_node_runs_ends_the_graph_after_the_thr
         period,
         true,
         &[(EXTRACT_GATE, "extract"), (TRANSFORM_GATE, "transform")],
+        &runs.load,
         LOAD_GATE,
         "load",
     )
@@ -398,6 +399,7 @@ async fn mix_02_a_deadline_while_the_thread_node_runs_ends_the_graph_after_the_t
         period,
         false,
         &[(EXTRACT_GATE, "extract"), (TRANSFORM_GATE, "transform")],
+        &runs.load,
         LOAD_GATE,
         "load",
     )
