@@ -22,6 +22,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-mark: var(--mark);
 
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
@@ -228,7 +229,7 @@
 }
 
 /* The backdrop: fixed behind the app and static. ::before paints the mesh,
-   `.app-backdrop-floor` draws the logo's grid floor in perspective, and
+   `.app-backdrop-floor` draws a grid floor in perspective, and
    ::after lays a film grain over both, so the glass reads as frosted and the
    gradients do not band. */
 .app-backdrop {
@@ -278,29 +279,11 @@
     );
 }
 
-.dark .app-backdrop::before {
-  background:
-    radial-gradient(
-      56% 40% at 50% -6% in oklab,
-      var(--mesh-halo),
-      transparent 70%
-    ),
-    radial-gradient(
-      86% 30% at 50% 104% in oklab,
-      var(--mesh-floor-glow),
-      transparent 72%
-    ),
-    radial-gradient(
-      40% 40% at 0% 40% in oklab,
-      var(--mesh-side),
-      transparent 70%
-    ),
-    linear-gradient(
-      180deg in oklab,
-      var(--mesh-base-1) 0%,
-      var(--mesh-base-2) 55%,
-      var(--mesh-base-3) 100%
-    );
+/* The dark ground is flat: only the background color of `.app-backdrop`. */
+.dark .app-backdrop::before,
+.dark .app-backdrop::after,
+.dark .app-backdrop-floor {
+  display: none;
 }
 
 /* The mask only reads alpha, so its color is not a palette color. */

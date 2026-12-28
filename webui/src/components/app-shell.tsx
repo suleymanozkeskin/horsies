@@ -16,7 +16,8 @@ import type { ReactNode } from 'react';
 import { AlertTriangle, Database, ShieldOff } from 'lucide-react';
 import { Link, Outlet } from '@tanstack/react-router';
 
-import logoUrl from '@/assets/perennial-logo.svg';
+import markSvg from '@/assets/perennial-mark.svg?raw';
+import wordmarkSvg from '@/assets/perennial-wordmark.svg?raw';
 import { ErrorState } from '@/components/views/error-state';
 import { errorText } from '@/components/views/shared';
 import { ThemeToggle } from '@/components/theme-toggle';
@@ -109,7 +110,7 @@ function LiveMark(): ReactNode {
   );
 }
 
-/** The static backdrop behind every screen: mesh, grid floor and grain. */
+/** The static backdrop behind every screen. Light: mesh, grid floor and grain; dark: one flat color. */
 function Backdrop(): ReactNode {
   return (
     <div className="app-backdrop" aria-hidden>
@@ -141,18 +142,23 @@ function FullScreen({
   );
 }
 
+/** A picture of the mark, from an SVG file of `assets/`. It stands inline, so
+ * that its cells (`currentColor`) take the color `--mark` of the theme. */
+function MarkPicture({ svg, className }: { svg: string; className: string }): ReactNode {
+  return <span aria-hidden className={`text-mark ${className}`} dangerouslySetInnerHTML={{ __html: svg }} />;
+}
+
 /** The top bar: three capsules on the backdrop. */
 function TopBar({ version }: { version: string }): ReactNode {
   return (
     <header className="fixed inset-x-(--shell-gap) top-0 z-40 flex h-(--shell-header) items-center gap-2.5 max-sm:gap-1.5 max-sm:overflow-x-auto max-sm:[scrollbar-width:none]">
       <Link
         to="/"
-        className="liquid-glass inline-flex h-(--capsule-height) shrink-0 items-center gap-2 rounded-full py-1 pr-4 pl-1 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-sm:pr-1"
+        aria-label="Perennial"
+        className="liquid-glass inline-flex h-(--capsule-height) shrink-0 items-center rounded-full px-4 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring max-sm:px-1"
       >
-        <img src={logoUrl} alt="" className="size-8" />
-        <span className="font-mono text-sm font-semibold max-sm:sr-only">
-          perennial
-        </span>
+        <MarkPicture svg={wordmarkSvg} className="max-sm:hidden" />
+        <MarkPicture svg={markSvg} className="sm:hidden" />
       </Link>
       <nav aria-label="Pages">
         <Capsule>

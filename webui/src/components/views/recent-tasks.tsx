@@ -286,6 +286,9 @@ function ErrorCode({ code, family }: { code: string; family: ErrorFamily }): Rea
   );
 }
 
+/** The table of the runs. The task column has no width of its own: it gets what
+ * the other columns leave. The minimum width of the table keeps 12rem for it,
+ * and a narrower page scrolls the table sideways in the container of `Table`. */
 function Rows({
   answer,
   sort,
@@ -307,7 +310,7 @@ function Rows({
   const families = new Map(answer.errors.map(({ code, family }) => [code, family]));
   const head = { sort, onSort };
   return (
-    <Table className="table-fixed [&_td]:h-8 [&_td]:px-2 [&_td]:py-1 [&_th]:h-9 [&_th]:px-2">
+    <Table className={cn('table-fixed [&_td]:h-8 [&_td]:px-2 [&_td]:py-1 [&_th]:h-9 [&_th]:px-2', selected === null ? 'min-w-270' : 'min-w-232')}>
       <TableHeader>
         <TableRow>
           <SortHead label="state" hint="Sort by the state." by="STATUS" width="w-28" {...head} />

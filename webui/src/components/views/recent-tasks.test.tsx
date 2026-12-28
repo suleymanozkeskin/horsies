@@ -67,6 +67,21 @@ describe('the newest task runs', () => {
     expect(screen.getByRole('group', { name: 'ended' })).toBeTruthy();
   });
 
+  it('keeps a minimum width in a container that scrolls, with and without a selected run', async () => {
+    stubServer({ [SUMMARY]: answer, [`/tasks/${RUN_ID}`]: taskDetail });
+    renderPage('/tasks');
+    const table = () => screen.getByRole('columnheader', { name: 'task' }).closest('table')!;
+
+    await screen.findByText('1 of 1');
+    expect(table().className).toContain('min-w-270');
+    expect(table().parentElement!.className).toContain('overflow-auto');
+
+    fireEvent.click(screen.getByText('default'));
+    await screen.findByLabelText('Task run detail');
+    expect(table().className).toContain('min-w-232');
+    expect(table().parentElement!.className).toContain('overflow-auto');
+  });
+
   it('names the command of a worker while the database has no run and no worker', async () => {
     stubServer({ [SUMMARY]: noRecentTasks, '/workers': { ...workerFacts, workers: [] } });
     renderPage('/tasks');
