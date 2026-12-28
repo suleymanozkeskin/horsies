@@ -1,3 +1,5 @@
+![Perennial](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/hero.png)
+
 # Perennial
 
 Calling Perennial "a durable execution engine on PostgreSQL" or "a task
