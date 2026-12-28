@@ -1,12 +1,12 @@
-"""A graph that an end hook starts: `horsies.check` builds it on a sample of the hook input and follows its child graphs."""
+"""A graph that an end hook starts: `perennial.check` builds it on a sample of the hook input and follows its child graphs."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AllOf,
     AsyncAttempt,
     AsyncWorkflowContext,
@@ -36,10 +36,10 @@ class _Order:
     id: str
 
 
-@horsies.task('charge', execution=Execution.SHARED, timeout=timedelta(seconds=30), retry=Retry.none(), retention=_RETENTION)
+@perennial.task('charge', execution=Execution.SHARED, timeout=timedelta(seconds=30), retry=Retry.none(), retention=_RETENTION)
 async def _charge(attempt: AsyncAttempt, order: _Order) -> TaskResult[int]:
     _ = attempt
-    return horsies.Ok(len(order.id))
+    return perennial.Ok(len(order.id))
 
 
 # How a run of `hooked_flow` ended, as the check input of the graph that its end hook starts.
@@ -52,7 +52,7 @@ _ENDED_STEP: StepEndHookInput[_Order, int, object] = StepEndHookInput[_Order, in
 def test_a_graph_that_an_end_hook_starts_is_built_on_its_check_input() -> None:
     """One graph starts at the end of a run, the other one at the end of a step."""
 
-    @horsies.graph(
+    @perennial.graph(
         'after_run',
         version=1,
         execution=Execution.SHARED,
@@ -64,7 +64,7 @@ def test_a_graph_that_an_end_hook_starts_is_built_on_its_check_input() -> None:
         charge = g.task('charge', _charge, ended.input)
         return g.end(output=charge, completes_when=AllOf(charge))
 
-    @horsies.graph(
+    @perennial.graph(
         'after_step',
         version=1,
         execution=Execution.SHARED,
@@ -76,7 +76,7 @@ def test_a_graph_that_an_end_hook_starts_is_built_on_its_check_input() -> None:
         charge = g.task('charge', _charge, ended.input)
         return g.end(output=charge, completes_when=AllOf(charge))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'hooked_flow',
         version=1,
         execution=Execution.SHARED,
@@ -86,9 +86,9 @@ def test_a_graph_that_an_end_hook_starts_is_built_on_its_check_input() -> None:
     )
     async def hooked_flow(ctx: AsyncWorkflowContext, order: _Order) -> WorkflowResult[int]:
         _ = ctx
-        return horsies.Ok(len(order.id))
+        return perennial.Ok(len(order.id))
 
-    @horsies.graph(
+    @perennial.graph(
         'hooked_steps',
         version=1,
         execution=Execution.SHARED,
@@ -100,15 +100,15 @@ def test_a_graph_that_an_end_hook_starts_is_built_on_its_check_input() -> None:
         charge = g.task('charge', _charge, order, end_hooks=(EndHook.workflow(after_step),))
         return g.end(output=charge, completes_when=AllOf(charge))
 
-    result = horsies.check(Definitions(tasks=(_charge,), workflows=(hooked_flow, hooked_steps, after_run, after_step)))
-    assert isinstance(result, horsies.Ok) and isinstance(result.value, CheckPassed), result
+    result = perennial.check(Definitions(tasks=(_charge,), workflows=(hooked_flow, hooked_steps, after_run, after_step)))
+    assert isinstance(result, perennial.Ok) and isinstance(result.value, CheckPassed), result
     assert result.value.builders_run == 3
 
 
 def test_the_check_follows_a_graph_that_an_end_hook_starts_to_its_child_graphs() -> None:
     """`left` and `right` end on their own check inputs. On the input that the hook graph gives, they start each other."""
 
-    @horsies.graph(
+    @perennial.graph(
         'left',
         version=1,
         execution=Execution.SHARED,
@@ -120,7 +120,7 @@ def test_the_check_follows_a_graph_that_an_end_hook_starts_to_its_child_graphs()
         node = g.task('charge', _charge, order) if order.id == 'ends' else g.child('right', right, order)
         return g.end(output=node, completes_when=AllOf(node))
 
-    @horsies.graph(
+    @perennial.graph(
         'right',
         version=1,
         execution=Execution.SHARED,
@@ -132,7 +132,7 @@ def test_the_check_follows_a_graph_that_an_end_hook_starts_to_its_child_graphs()
         node = g.task('charge', _charge, order) if order.id == 'ends' else g.child('left', left, order)
         return g.end(output=node, completes_when=AllOf(node))
 
-    @horsies.graph(
+    @perennial.graph(
         'after_run',
         version=1,
         execution=Execution.SHARED,
@@ -144,8 +144,8 @@ def test_the_check_follows_a_graph_that_an_end_hook_starts_to_its_child_graphs()
         child = g.child('left', left, ended.input)
         return g.end(output=child, completes_when=AllOf(child))
 
-    result = horsies.check(Definitions(tasks=(_charge,), workflows=(left, right, after_run)))
-    assert isinstance(result, horsies.Err) and isinstance(result.error, InvalidConfig), result
+    result = perennial.check(Definitions(tasks=(_charge,), workflows=(left, right, after_run)))
+    assert isinstance(result, perennial.Err) and isinstance(result.error, InvalidConfig), result
     assert [(problem.code, problem.subject.text) for problem in result.error.problems] == [
         (CheckProblemCode.CHILD_NESTING_CANNOT_END, 'workflow after_run version 1 check input 0'),
     ]

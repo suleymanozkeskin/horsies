@@ -4,32 +4,32 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BuiltInCode, ChildProcessExitKind, Client, EndedBy, HistoryRow,
-    HorsiesError, Origin, Reason, RunEndKind, RunId, RunSummary, StartOutcome, StepError, StepKind,
-    TaskRunFacts, TaskRunId, TaskRunQueue, TaskRunState, Timestamp, WakeUpEndCode, WorkerId,
-    WorkflowRunEvent,
+    Origin, PerennialError, Reason, RunEndKind, RunId, RunSummary, StartOutcome, StepError,
+    StepKind, TaskRunFacts, TaskRunId, TaskRunQueue, TaskRunState, Timestamp, WakeUpEndCode,
+    WorkerId, WorkflowRunEvent,
 };
-use horsies_core::text_forms::TaskRunIdText;
-use horsies_e2e::harness::{
+use perennial_core::text_forms::TaskRunIdText;
+use perennial_e2e::harness::{
     Scenario, live_worker_id, producer, try_wait_until, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
+use perennial_e2e::invariants::{
     self, BodyKey, StepAddress, body_key, completed_text, effect_set, task_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND, WAKE_UP_CRASH_LIMIT};
-use horsies_e2e::lost_sessions::{HeldWrites, end_session};
-use horsies_e2e::mix;
-use horsies_e2e::programs::ledger_posting::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND, WAKE_UP_CRASH_LIMIT};
+use perennial_e2e::lost_sessions::{HeldWrites, end_session};
+use perennial_e2e::mix;
+use perennial_e2e::programs::ledger_posting::{
     self as program, CreditRow, FeeServiceBusy, GATE_POST_ENTRY, GATE_SEAL, GATE_SIGN, GATE_STAMP,
     LINGER, POST_ENTRY_OPEN, Posted, PostingRef, SEAL_WAKE_UP, Sealed, TRANSFER_OPEN, TransferIn,
     Transferred, transfer_gate,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::sch_helpers::pass_database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::sch_helpers::pass_database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const ENTRY: &str = "p1";
@@ -117,7 +117,7 @@ fn check_attempt_end(attempt: &AttemptFacts, expected_code: Option<&str>, subjec
     }
 }
 
-async fn attempts_of_step(app: &Client, name: &str, id: horsies::TaskRunId) -> Vec<AttemptFacts> {
+async fn attempts_of_step(app: &Client, name: &str, id: perennial::TaskRunId) -> Vec<AttemptFacts> {
     match name {
         "compute_fee" => invariants::attempts(app, &program::compute_fee_ref(id)).await,
         "quote_fx" => invariants::attempts(app, &program::quote_fx_ref(id)).await,
@@ -132,7 +132,7 @@ async fn attempts_of_step(app: &Client, name: &str, id: horsies::TaskRunId) -> V
     }
 }
 
-async fn step_task_state(app: &Client, name: &str, id: horsies::TaskRunId) -> TaskRunFacts {
+async fn step_task_state(app: &Client, name: &str, id: perennial::TaskRunId) -> TaskRunFacts {
     let state = match name {
         "compute_fee" => app.state(&program::compute_fee_ref(id)).await,
         "quote_fx" => app.state(&program::quote_fx_ref(id)).await,
@@ -231,20 +231,20 @@ fn wake_ups_around(attempt: &AttemptFacts, wake_ups: &[EndedWakeUp]) -> Vec<Ende
         .collect()
 }
 
-fn attempt_ended_at(attempt: &AttemptFacts) -> horsies::Timestamp {
+fn attempt_ended_at(attempt: &AttemptFacts) -> perennial::Timestamp {
     match attempt {
         AttemptFacts::Ended(ended) => match &ended.end {
             AttemptEnd::Completed { ended_at }
             | AttemptEnd::Failed { ended_at, .. }
-            | AttemptEnd::EndedByHorsies { ended_at, .. }
+            | AttemptEnd::EndedByEngine { ended_at, .. }
             | AttemptEnd::Cancelled { ended_at, .. } => *ended_at,
         },
         other => panic!("attempt is not ended: {other:?}"),
     }
 }
 
-fn describe_step_outcome<T, E: HorsiesError>(
-    outcome: &Result<T, StepError<E, horsies::sets::NodeEndReason>>,
+fn describe_step_outcome<T, E: PerennialError>(
+    outcome: &Result<T, StepError<E, perennial::sets::NodeEndReason>>,
     type_name: &str,
 ) -> String {
     match outcome {
@@ -434,7 +434,7 @@ async fn scenario(mode: Mode) {
     let inline_names = ["compute_fee", "quote_fx", "check_limits", "sign", "stamp"];
     let db_names = ["post_entry", "reject_entry", "flaky_entry", "bad_entry"];
     let mut attempts: BTreeMap<String, Vec<AttemptFacts>> = BTreeMap::new();
-    let mut task_ids: BTreeMap<String, horsies::TaskRunId> = BTreeMap::new();
+    let mut task_ids: BTreeMap<String, perennial::TaskRunId> = BTreeMap::new();
     for (names, numbers) in [
         (inline_names.as_slice(), inline_numbers.as_slice()),
         (db_names.as_slice(), db_numbers.as_slice()),
@@ -637,7 +637,7 @@ async fn scenario(mode: Mode) {
     let fx_first_end = attempt_ended_at(&fx[0]);
     let fx_second_claim = fx[1].claimed_at();
     let fx_events = invariants::history(&app, &run).await;
-    let fx_wake_ups: Vec<&horsies::HistoryRow> = fx_events
+    let fx_wake_ups: Vec<&perennial::HistoryRow> = fx_events
         .iter()
         .filter(|row| matches!(row.event, WorkflowRunEvent::WakeUpEnded { .. }))
         .collect();
@@ -679,10 +679,10 @@ async fn scenario(mode: Mode) {
         AttemptFacts::Ended(ended) => {
             assert_eq!(ended.worker, id_w1, "{ended:?}");
             match &ended.end {
-                AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                AttemptEnd::EndedByEngine { code, ended_by, .. } => {
                     assert_eq!(
                         *code,
-                        horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker)
+                        perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker)
                     );
                     assert_eq!(*ended_by, EndedBy::Recovery);
                 }
@@ -712,10 +712,10 @@ async fn scenario(mode: Mode) {
     assert_eq!(bad.len(), 1, "{bad:?}");
     match &bad[0] {
         AttemptFacts::Ended(ended) => match &ended.end {
-            AttemptEnd::EndedByHorsies { code, .. } => {
+            AttemptEnd::EndedByEngine { code, .. } => {
                 assert_eq!(
                     *code,
-                    horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException),
+                    perennial::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException),
                     "{ended:?}"
                 )
             }
@@ -767,7 +767,7 @@ async fn scenario(mode: Mode) {
 
     // The wake-ups that a kill ended: each is WORKER_LOST on the killed worker, with valid times, and each kill lost
     // exactly one wake-up of the run.
-    let mut loss_by_worker: Vec<(horsies::WorkerId, usize)> = Vec::new();
+    let mut loss_by_worker: Vec<(perennial::WorkerId, usize)> = Vec::new();
     for row in invariants::history(&app, &run).await {
         if let WorkflowRunEvent::WakeUpEnded {
             ended_how,
@@ -817,7 +817,7 @@ async fn scenario(mode: Mode) {
         RunSummary::Task(_) => panic!("a reconcile run is no task"),
     };
     let reconcile = program::reconcile_ref(reconcile_id);
-    let reconciled = horsies_e2e::programs::ledger_posting::Reconciled {
+    let reconciled = perennial_e2e::programs::ledger_posting::Reconciled {
         entry_id: ENTRY.to_owned(),
     };
     invariants::check_workflow_end(
@@ -1169,12 +1169,13 @@ async fn broken_end_write(lost: u32) {
         1,
         "the step body did not open its transaction: {first:?}"
     );
-    let held = HeldWrites::hold(&url, "horsies_task_run_ends").await;
+    let held = HeldWrites::hold(&url, "perennial_task_run_ends").await;
     ledger::open_gate(&url, &transfer_gate(id))
         .await
         .expect("the gate of the transfer opens");
     for _ in 0..lost {
-        held.end_waiting_session("horsies_end_task_run_batch").await;
+        held.end_waiting_session("perennial_end_task_run_batch")
+            .await;
     }
     held.release().await;
 

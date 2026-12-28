@@ -124,7 +124,7 @@ describe('mutating requests', () => {
 
     const init = requestInit(fetchMock);
     const headers = init.headers as Record<string, string>;
-    expect(headers['X-Horsies-Intent']).toBe('action');
+    expect(headers['X-Perennial-Intent']).toBe('action');
     expect(init.method).toBe('POST');
     expect(init.body).toBe(JSON.stringify({ scope: 'STOP_IF_RUNNING' }));
   });
@@ -136,7 +136,7 @@ describe('mutating requests', () => {
     await apiGet('/tasks');
 
     expect(requestInit(fetchMock).headers).not.toHaveProperty(
-      'X-Horsies-Intent'
+      'X-Perennial-Intent'
     );
   });
 });

@@ -1,9 +1,9 @@
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AlreadySent,
     AppDatabase,
-    AsyncHorsies,
+    AsyncPerennial,
     CallNotCommitted,
     CallNotCommittedYet,
     CallNotYetApplied,
@@ -56,10 +56,10 @@ READ_TRIES = 3
 
 def create_resilient_app(
     *,
-    horsies_db_url: str,
+    perennial_db_url: str,
     app_db_url: str,
     worker_name: str | None = None,
-) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
+) -> Ok[AsyncPerennial] | Err[InvalidConfig]:
     worker: Worker | None = None
     if worker_name is not None:
         sales_pool = SharedAsyncProcesses(
@@ -79,12 +79,12 @@ def create_resilient_app(
         )
 
     db = Database(
-        url=horsies_db_url,
+        url=perennial_db_url,
         pool_size=20,
         acquire_timeout=timedelta(seconds=15),
         tcp_user_timeout=timedelta(seconds=20),
     )
-    return AsyncHorsies.create(
+    return AsyncPerennial.create(
         DEFINITIONS,
         database=db,
         worker=worker,
@@ -93,7 +93,7 @@ def create_resilient_app(
 
 
 async def record_sale_in_app_transaction(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     conn: AppDbTransaction,
     sale: TicketSaleInput,
 ) -> TxSaleOutcome:
@@ -108,7 +108,7 @@ async def record_sale_in_app_transaction(
     )
     tx = app.transaction(conn, database=APP_DB_NAME)
     send_key = Once(f"sale:{sale.sale_id}", keep=SALE_KEY_KEEP)
-    # On an app database every call is held: horsies applies it after the commit. `call` reads the answer later.
+    # On an app database every call is held: Perennial applies it after the commit. `call` reads the answer later.
     match await tx.after_commit.send_keyed(fulfill_ticket_sale, sale, key=send_key):
         case SendHeld(call=call):
             token = call.to_text()
@@ -122,7 +122,7 @@ async def record_sale_in_app_transaction(
             return SaleRejected(sale_id=sale.sale_id, code=refused.code, detail=refused.detail)
 
 
-async def _find_sale_by_key(app: AsyncHorsies, sale_id: str) -> SaleReconcileOutcome:
+async def _find_sale_by_key(app: AsyncPerennial, sale_id: str) -> SaleReconcileOutcome:
     for _ in range(READ_TRIES):
         match await app.run_for_key(fulfill_ticket_sale, f"sale:{sale_id}"):
             case Found(keyed):
@@ -137,7 +137,7 @@ async def _find_sale_by_key(app: AsyncHorsies, sale_id: str) -> SaleReconcileOut
 
 
 async def reconcile_sale_after_failover(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     *,
     sale_id: str,
     deferred_token: str,
@@ -181,7 +181,7 @@ async def reconcile_sale_after_failover(
 
 
 async def repair_lost_direct_sale(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     *,
     sale_id: str,
     lost_send_token: str,

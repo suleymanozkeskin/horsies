@@ -3,17 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{Client, ExecutionKind, WakeUpEndCode, WorkerEntry};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::invariants::{self, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::{SNAPSHOT_BOUND, wait_completed, wake_up_codes_of};
-use horsies_e2e::programs::wake_up_seats::{
+use perennial::{Client, ExecutionKind, WakeUpEndCode, WorkerEntry};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::invariants::{self, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::{SNAPSHOT_BOUND, wait_completed, wake_up_codes_of};
+use perennial_e2e::programs::wake_up_seats::{
     self as program, CHILDREN, SHARED_SEATS, STAND_STILL_GATE, Seat,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 

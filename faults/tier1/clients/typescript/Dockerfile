@@ -7,9 +7,9 @@ RUN apt-get update \
 
 WORKDIR /workspace
 
-COPY --from=horsies_ts package.json /workspace/clients/typescript/horsies/package.json
-COPY --from=horsies_ts src /workspace/clients/typescript/horsies/src
-RUN npm --prefix /workspace/clients/typescript/horsies install --omit=dev --no-audit --no-fund
+COPY --from=perennial_ts package.json /workspace/clients/typescript/perennial/package.json
+COPY --from=perennial_ts src /workspace/clients/typescript/perennial/src
+RUN npm --prefix /workspace/clients/typescript/perennial install --omit=dev --no-audit --no-fund
 
 COPY tier1/clients/typescript/package.json /workspace/faults/tier1/clients/typescript/package.json
 COPY tier1/clients/typescript/package-lock.json /workspace/faults/tier1/clients/typescript/package-lock.json
@@ -18,9 +18,9 @@ RUN npm --prefix /workspace/faults/tier1/clients/typescript ci --omit=dev --no-a
 COPY tier1/clients/typescript/app.ts /workspace/faults/tier1/clients/typescript/app.ts
 COPY tier1/clients/typescript/main.ts /workspace/faults/tier1/clients/typescript/main.ts
 COPY tier1/clients/typescript/dev_addon_preload.ts /workspace/faults/tier1/clients/typescript/dev_addon_preload.ts
-COPY tier1/dist/ts/horsies.linux-x64-gnu.node /opt/horsies/horsies.linux-x64-gnu.node
+COPY tier1/dist/ts/perennial.linux-x64-gnu.node /opt/perennial/perennial.linux-x64-gnu.node
 
-ENV HORSIES_NATIVE_ADDON_PATH=/opt/horsies/horsies.linux-x64-gnu.node \
+ENV PERENNIAL_NATIVE_ADDON_PATH=/opt/perennial/perennial.linux-x64-gnu.node \
     NODE_OPTIONS=--import=/workspace/faults/tier1/clients/typescript/dev_addon_preload.ts
 
 RUN mkdir -p /fault-shared

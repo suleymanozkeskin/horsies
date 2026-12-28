@@ -30,7 +30,7 @@ const READ_SETTINGS: &str = "concat_ws(' ', current_setting('jit'), \
 /// The settings of the test database: `plan_cache_mode` and the search path are choices of the
 /// database, the others have the default of PostgreSQL.
 const OF_THE_SERVER: &str = "on force_custom_plan on on app_data, public";
-const OF_THE_CORE: &str = "off force_generic_plan off off horsies, pg_temp";
+const OF_THE_CORE: &str = "off force_generic_plan off off perennial, pg_temp";
 
 /// How the body of the step ends.
 #[derive(Debug, Clone, Copy)]
@@ -60,7 +60,7 @@ async fn probe_the_settings(fx: &DurableFixture) {
              CREATE FUNCTION settings_probe_write() RETURNS trigger LANGUAGE plpgsql AS $f$ \
              BEGIN INSERT INTO public.settings_probe VALUES ({READ_SETTINGS}); RETURN NEW; END $f$; \
              CREATE TRIGGER settings_probe_at_the_outcome \
-             BEFORE INSERT ON horsies.horsies_workflow_run_step_outcomes \
+             BEFORE INSERT ON perennial.perennial_workflow_run_step_outcomes \
              FOR EACH ROW EXECUTE FUNCTION settings_probe_write(); \
              DO $d$ BEGIN \
              EXECUTE format('ALTER DATABASE %I SET plan_cache_mode = force_custom_plan', \
@@ -265,35 +265,35 @@ async fn limits_of_a_body(server: &str) -> String {
 }
 
 /// Which object each name without a schema means on the session that runs it, and whether that is
-/// the one of horsies.
+/// the one of Perennial.
 static NAMES_ON_THE_SESSION: TypedStatement = TypedStatement::new(
     "test_names_on_the_session",
-    "SELECT 'horsies_owe_notice(text, text)'::regprocedure \
-                = 'horsies.horsies_owe_notice(text, text)'::regprocedure AS own_function, \
-            'horsies_notice_outbox'::regclass \
-                = 'horsies.horsies_notice_outbox'::regclass AS own_table",
+    "SELECT 'perennial_owe_notice(text, text)'::regprocedure \
+                = 'perennial.perennial_owe_notice(text, text)'::regprocedure AS own_function, \
+            'perennial_notice_outbox'::regclass \
+                = 'perennial.perennial_notice_outbox'::regclass AS own_table",
     &[],
 );
 
-/// A function and a table of the user have the names of horsies, in a schema that the database
-/// puts first. On a session of the core the names mean the ones of horsies, also with a
+/// A function and a table of the user have the names of Perennial, in a schema that the database
+/// puts first. On a session of the core the names mean the ones of Perennial, also with a
 /// temporary table of that name.
 #[tokio::test]
-async fn an_object_of_the_user_takes_no_place_of_a_horsies_one_on_a_session_of_the_core() {
+async fn an_object_of_the_user_takes_no_place_of_a_perennial_one_on_a_session_of_the_core() {
     let fx = DurableFixture::new().await;
     fx.db
         .client()
         .batch_execute(
             "CREATE SCHEMA app_data; \
-             CREATE FUNCTION app_data.horsies_owe_notice(text, text) RETURNS void \
+             CREATE FUNCTION app_data.perennial_owe_notice(text, text) RETURNS void \
                  LANGUAGE sql AS 'SELECT'; \
-             CREATE TABLE app_data.horsies_notice_outbox (id int); \
+             CREATE TABLE app_data.perennial_notice_outbox (id int); \
              DO $d$ BEGIN \
              EXECUTE format('ALTER DATABASE %I SET search_path = app_data, public', \
                  current_database()); END $d$",
         )
         .await
-        .expect("objects of the user with names of horsies");
+        .expect("objects of the user with names of Perennial");
     // Its connection opens after the choice of the database.
     let sessions = handle_for_test_url(fx.db.url())
         .database_step_pool(NonZeroU32::MIN, false)
@@ -309,18 +309,18 @@ async fn an_object_of_the_user_takes_no_place_of_a_horsies_one_on_a_session_of_t
     let _temporary = tx
         .execute_unnamed(
             "test_temporary_table",
-            "CREATE TEMP TABLE horsies_notice_outbox (id int)",
+            "CREATE TEMP TABLE perennial_notice_outbox (id int)",
             &[],
             &[],
             deadline,
         )
         .await
-        .expect("a temporary table with a name of horsies");
+        .expect("a temporary table with a name of Perennial");
     let rows = tx
         .query(&NAMES_ON_THE_SESSION.bind().finish(), deadline)
         .await
         .expect("read the names");
     let row = rows.first().expect("one row");
-    let of_horsies: (bool, bool) = (row.get("own_function"), row.get("own_table"));
-    assert_eq!(of_horsies, (true, true));
+    let of_perennial: (bool, bool) = (row.get("own_function"), row.get("own_table"));
+    assert_eq!(of_perennial, (true, true));
 }

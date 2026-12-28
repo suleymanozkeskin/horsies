@@ -4,10 +4,10 @@
 //!
 //! Registration runs in a single transaction that acquires the exclusive
 //! registry order advisory lock (`pg_advisory_xact_lock(1213354829, 0)`) first
-//! and alone, locks affected `horsies_schedule_state` rows in ascending
+//! and alone, locks affected `perennial_schedule_state` rows in ascending
 //! schedule-name order before any other write, persists all declared registry
-//! entities, verifies run-limit wait acyclicity via `horsies_limit_wait_cycle()`,
-//! synchronizes code-owned schedules, and writes `horsies_cluster_settings`.
+//! entities, verifies run-limit wait acyclicity via `perennial_limit_wait_cycle()`,
+//! synchronizes code-owned schedules, and writes `perennial_cluster_settings`.
 //! Any conflict or cycle refusal rolls back the entire transaction so no partial
 //! registry state becomes visible.
 
@@ -64,7 +64,7 @@ pub const REGISTRY_ORDER_LOCK_KEY2: i32 = 0;
 
 /// Reserved signal name automatically registered for every durable function
 /// workflow (`buffer_limit = 1`) and forbidden on graph workflows.
-pub const RESERVED_END_REQUEST_SIGNAL: &str = "horsies.end_request";
+pub const RESERVED_END_REQUEST_SIGNAL: &str = "perennial.end_request";
 
 /// Fixed `buffer_limit` for [`RESERVED_END_REQUEST_SIGNAL`].
 pub const END_REQUEST_BUFFER_LIMIT: i32 = 1;
@@ -76,22 +76,22 @@ pub const WORKFLOW_DEFINITION_LIST_MAXIMUM: usize = 1_000;
 /// Maximum number of run hooks on a single workflow version.
 pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;
 
-/// Upper bound on `horsies_run_limits.max_open`.
+/// Upper bound on `perennial_run_limits.max_open`.
 pub const RUN_LIMIT_MAXIMUM: i32 = 10_000;
 
-/// Upper bound on `horsies_retention_classes.period_days` (50 years).
+/// Upper bound on `perennial_retention_classes.period_days` (50 years).
 pub const RETENTION_PERIOD_MAXIMUM: i16 = 18_250;
 
 /// Target leaf count per retention period (`leaf_days = max(1, ceil(days / 16))`).
 pub const RETENTION_LEAVES_PER_PERIOD: i16 = 16;
 
-/// Lower bound on `horsies_cluster_settings.stored_value_limit` (1 KiB).
+/// Lower bound on `perennial_cluster_settings.stored_value_limit` (1 KiB).
 pub const STORED_VALUE_MIN_BYTES: i64 = 1_024;
 
-/// Upper bound on `horsies_cluster_settings.stored_value_limit` and schedule inputs (256 MiB).
+/// Upper bound on `perennial_cluster_settings.stored_value_limit` and schedule inputs (256 MiB).
 pub use crate::core::defaults::STORED_VALUE_MAXIMUM;
 
-/// Upper bound on `horsies_cluster_settings.batches_at_once`.
+/// Upper bound on `perennial_cluster_settings.batches_at_once`.
 pub const BATCHES_AT_ONCE_MAXIMUM: i32 = 10_000;
 
 /// Maximum number of counter stripes in one queue or cluster permit pool.
@@ -103,10 +103,10 @@ pub use crate::core::defaults::QUEUE_NAME_MAX_BYTES;
 /// definition name.
 pub const REGISTRY_NAME_MAX_BYTES: usize = crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 
-/// Upper bound on `horsies_signal_names.buffer_limit`.
+/// Upper bound on `perennial_signal_names.buffer_limit`.
 pub const MAX_SIGNAL_BUFFER_LIMIT: i32 = 10_000;
 
-/// Upper bound on retention window settings in `horsies_cluster_settings`.
+/// Upper bound on retention window settings in `perennial_cluster_settings`.
 pub const MAX_CLUSTER_WINDOW_DAYS: i16 = 1_825;
 
 /// Minimum priority value for queues, wake-ups, and schedule targets.
@@ -138,7 +138,7 @@ pub(crate) fn stored_execution_mode(code: i16) -> Result<ExecutionMode, Registra
     })
 }
 
-/// Kind of a registered task name (`horsies_task_names.kind`).
+/// Kind of a registered task name (`perennial_task_names.kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum TaskKind {
@@ -163,7 +163,7 @@ impl TaskKind {
     }
 }
 
-/// Structural form of a registered workflow (`horsies_workflows.form`).
+/// Structural form of a registered workflow (`perennial_workflows.form`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum WorkflowForm {
@@ -215,7 +215,7 @@ impl RunLimitScope {
     }
 }
 
-/// Behavior when a run limit key has no free place (`horsies_run_limits.when_full`).
+/// Behavior when a run limit key has no free place (`perennial_run_limits.when_full`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum RunLimitWhenFull {
@@ -241,7 +241,7 @@ impl RunLimitWhenFull {
 }
 
 /// The point from which the reuse delay of a run limit counts
-/// (`horsies_run_limits.place_reuse_from`).
+/// (`perennial_run_limits.place_reuse_from`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum PlaceReuseStart {
@@ -295,7 +295,7 @@ impl PlaceReuse {
     }
 }
 
-/// Queue permit cap mode (`horsies_queues.permit_cap_kind`).
+/// Queue permit cap mode (`perennial_queues.permit_cap_kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum PermitCapKind {
@@ -309,7 +309,7 @@ impl PermitCapKind {
     }
 }
 
-/// Owner kind of a permit pool (`horsies_queue_permit_pools.kind`).
+/// Owner kind of a permit pool (`perennial_queue_permit_pools.kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum PermitPoolKind {
@@ -323,7 +323,7 @@ impl PermitPoolKind {
     }
 }
 
-/// Fact-table family of a retention class (`horsies_retention_classes.family`).
+/// Fact-table family of a retention class (`perennial_retention_classes.family`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum RetentionFamily {
@@ -348,7 +348,7 @@ impl RetentionFamily {
     }
 }
 
-/// Retention duration mode (`horsies_retention_classes.kind`).
+/// Retention duration mode (`perennial_retention_classes.kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RetentionKind {
     /// Whole-day retention period (`1..=18_250`), with leaf width `max(1, ceil(days / 16))`.
@@ -498,7 +498,7 @@ fn instant_after_length(start: DateTime<Utc>, length: Duration) -> DateTime<Utc>
     }
 }
 
-/// The identity of one end hook target (`horsies_hook_targets`): what a hook
+/// The identity of one end hook target (`perennial_hook_targets`): what a hook
 /// declaration names. Registration writes the targets of run hooks; the first
 /// step that declares an end hook writes its target.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -671,7 +671,7 @@ pub struct StoredDeadlineError {
     pub micros: Option<i64>,
 }
 
-/// Role of a static wait edge in `horsies_workflow_version_waits`.
+/// Role of a static wait edge in `perennial_workflow_version_waits`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum WaitEdgeKind {
@@ -709,7 +709,7 @@ impl WaitTarget {
     }
 }
 
-/// One static wait edge of a workflow version (`horsies_workflow_version_waits`).
+/// One static wait edge of a workflow version (`perennial_workflow_version_waits`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WaitEdgeSpec {
     pub edge_kind: WaitEdgeKind,
@@ -720,7 +720,7 @@ pub struct WaitEdgeSpec {
 // Declaration structs
 // ---------------------------------------------------------------------------
 
-/// Queue declaration for `horsies_queues` and its optional permit pool.
+/// Queue declaration for `perennial_queues` and its optional permit pool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueDeclaration {
     pub name: String,
@@ -733,7 +733,7 @@ pub struct QueueDeclaration {
     pub stripe_count: Option<i16>,
 }
 
-/// Run limit declaration for `horsies_run_limits`.
+/// Run limit declaration for `perennial_run_limits`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunLimitDeclaration {
     pub name: String,
@@ -836,8 +836,8 @@ pub enum TaskPlacement {
     DatabaseStep,
 }
 
-/// Task declaration for `horsies_task_names`, `horsies_task_options`,
-/// `horsies_claim_routes`, and `horsies_value_names`.
+/// Task declaration for `perennial_task_names`, `perennial_task_options`,
+/// `perennial_claim_routes`, and `perennial_value_names`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskDeclaration {
     pub name: String,
@@ -847,7 +847,7 @@ pub struct TaskDeclaration {
 }
 
 impl TaskDeclaration {
-    /// The kind of the task, as `horsies_task_names.kind` stores it.
+    /// The kind of the task, as `perennial_task_names.kind` stores it.
     pub const fn kind(&self) -> TaskKind {
         match self.placement {
             TaskPlacement::Queued { .. } => TaskKind::Queued,
@@ -910,7 +910,7 @@ impl TaskDeclaration {
     }
 }
 
-/// Declared user signal on a workflow (`horsies_signal_names`).
+/// Declared user signal on a workflow (`perennial_signal_names`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalDeclaration {
     pub name: String,
@@ -919,8 +919,8 @@ pub struct SignalDeclaration {
     pub match_key_rule: MatchKeyRule,
 }
 
-/// Workflow identity declaration for `horsies_workflows`, `horsies_signal_names`,
-/// and `horsies_value_names`.
+/// Workflow identity declaration for `perennial_workflows`, `perennial_signal_names`,
+/// and `perennial_value_names`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowDeclaration {
     pub name: String,
@@ -929,10 +929,10 @@ pub struct WorkflowDeclaration {
     pub published_value_names: Vec<String>,
 }
 
-/// Workflow version declaration for `horsies_workflow_versions`,
-/// `horsies_hook_targets`, `horsies_workflow_version_waits`,
-/// `horsies_claim_routes`, `horsies_route_priorities`, and
-/// `horsies_worker_workflow_versions`.
+/// Workflow version declaration for `perennial_workflow_versions`,
+/// `perennial_hook_targets`, `perennial_workflow_version_waits`,
+/// `perennial_claim_routes`, `perennial_route_priorities`, and
+/// `perennial_worker_workflow_versions`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowVersionDeclaration {
     pub workflow_name: String,
@@ -1035,7 +1035,7 @@ pub(crate) fn wait_edges_of(steps: &[WaitTarget], observed: &[WaitTarget]) -> Ve
     edges.into_iter().collect()
 }
 
-/// Target of a code-owned schedule (`horsies_schedule_definitions`), with the
+/// Target of a code-owned schedule (`perennial_schedule_definitions`), with the
 /// retention kind of the runs it fires. The family of the retention class is
 /// the family of the target, so a task schedule with a workflow retention
 /// class and a workflow schedule with a task class cannot be written.
@@ -1062,7 +1062,7 @@ pub enum ScheduleTargetSpec {
 /// ([`register_worker`]), the core resolves the retention class id, encodes
 /// `input` with the app codec, computes the canonical pattern text,
 /// `request_digest` and `config_hash`, and computes `next_fire_at` from the
-/// database clock (`horsies.horsies_now()`).
+/// database clock (`perennial.perennial_now()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeScheduleDeclaration {
     pub name: String,
@@ -1152,7 +1152,7 @@ pub struct ClusterCapDeclaration {
     pub stripes: Option<i16>,
 }
 
-/// Cluster-wide settings written to `horsies_cluster_settings`.
+/// Cluster-wide settings written to `perennial_cluster_settings`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClusterSettingsDeclaration {
     pub stored_value_limit: i64,
@@ -1163,7 +1163,7 @@ pub struct ClusterSettingsDeclaration {
     pub request_record_days: i16,
     pub batches_at_once: i32,
     /// The shared lock table entries that the live check keeps free for the
-    /// applications of the server that are not horsies apps. The server
+    /// applications of the server that are not Perennial apps. The server
     /// checks read it; no column stores it.
     pub lock_entries_for_other_apps: u32,
 }
@@ -1175,7 +1175,7 @@ impl ClusterSettingsDeclaration {
     }
 }
 
-/// Process identity for the worker row inserted into `horsies_workers`.
+/// Process identity for the worker row inserted into `perennial_workers`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerIdentity {
     pub pid: i32,
@@ -1221,7 +1221,7 @@ pub struct RegistrationRequest {
 /// Non-fatal operational notice produced during worker registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegistrationFinding {
-    /// Live `horsies_run_limits.max_open` differs from the code's `initial_max_open`
+    /// Live `perennial_run_limits.max_open` differs from the code's `initial_max_open`
     /// seed (expected after an operator `set_max_open` command).
     RunLimitLiveMaxOpenDiffersFromSeed {
         limit_name: String,
@@ -1404,7 +1404,7 @@ pub enum RegistrationError {
     #[error("invalid registration declaration: {0}")]
     InvalidDeclaration(String),
 
-    /// A refresh by a worker that has no `horsies_workers` row.
+    /// A refresh by a worker that has no `perennial_workers` row.
     #[error("worker {worker_id} is not registered; it takes no registry row over")]
     WorkerNotRegistered { worker_id: i32 },
 
@@ -2054,7 +2054,7 @@ async fn check_schema_compatible_under_lock(
         .query_one(
             "SELECT COALESCE(MAX(version), 0)::bigint, \
                     COALESCE(MAX(min_compatible_version), 0)::bigint \
-             FROM horsies.horsies_migrations",
+             FROM perennial.perennial_migrations",
             &[],
         )
         .await?;
@@ -2084,7 +2084,7 @@ async fn next_smallint_id(
     table: &str,
     column: &str,
 ) -> Result<i16, RegistrationError> {
-    let sql = format!("SELECT COALESCE(MAX({column})::integer, 0) + 1 FROM horsies.{table}");
+    let sql = format!("SELECT COALESCE(MAX({column})::integer, 0) + 1 FROM perennial.{table}");
     let next: i32 = tx.query_one(&sql, &[]).await?.get(0);
     i16::try_from(next).map_err(|_| RegistrationError::RegistryIdRangeExhausted {
         table: table.to_owned(),
@@ -2098,7 +2098,7 @@ async fn next_int_id(
     table: &str,
     column: &str,
 ) -> Result<i32, RegistrationError> {
-    let sql = format!("SELECT COALESCE(MAX({column})::bigint, 0) + 1 FROM horsies.{table}");
+    let sql = format!("SELECT COALESCE(MAX({column})::bigint, 0) + 1 FROM perennial.{table}");
     let next: i64 = tx.query_one(&sql, &[]).await?.get(0);
     i32::try_from(next).map_err(|_| RegistrationError::RegistryIdRangeExhausted {
         table: table.to_owned(),
@@ -2120,7 +2120,7 @@ async fn ensure_retention_class(
         RetentionKind::Period { days } => {
             tx.query_opt(
                 "SELECT retention_class_id \
-                 FROM horsies.horsies_retention_classes \
+                 FROM perennial.perennial_retention_classes \
                  WHERE family = $1 AND kind = 1 AND period_days = $2",
                 &[&family, &days],
             )
@@ -2129,7 +2129,7 @@ async fn ensure_retention_class(
         RetentionKind::Forever => {
             tx.query_opt(
                 "SELECT retention_class_id \
-                 FROM horsies.horsies_retention_classes \
+                 FROM perennial.perennial_retention_classes \
                  WHERE family = $1 AND kind = 2",
                 &[&family],
             )
@@ -2140,12 +2140,12 @@ async fn ensure_retention_class(
         Some(row) => row.get(0),
         None => {
             let new_id =
-                next_smallint_id(tx, "horsies_retention_classes", "retention_class_id").await?;
+                next_smallint_id(tx, "perennial_retention_classes", "retention_class_id").await?;
             let kind_code = decl.kind.code();
             let period_days = decl.kind.period_days();
             let leaf_days = decl.kind.leaf_days()?;
             tx.execute(
-                "INSERT INTO horsies.horsies_retention_classes \
+                "INSERT INTO perennial.perennial_retention_classes \
                      (retention_class_id, family, kind, period_days, leaf_days) \
                  VALUES ($1, $2, $3, $4, $5)",
                 &[&new_id, &family, &kind_code, &period_days, &leaf_days],
@@ -2197,7 +2197,7 @@ async fn lookup_queue_id(
     }
     let Some(row) = tx
         .query_opt(
-            "SELECT queue_id FROM horsies.horsies_queues WHERE name = $1",
+            "SELECT queue_id FROM perennial.perennial_queues WHERE name = $1",
             &[&queue_name],
         )
         .await?
@@ -2219,7 +2219,7 @@ async fn lookup_run_limit_id(
     }
     let Some(row) = tx
         .query_opt(
-            "SELECT run_limit_id FROM horsies.horsies_run_limits WHERE name = $1",
+            "SELECT run_limit_id FROM perennial.perennial_run_limits WHERE name = $1",
             &[&limit_name],
         )
         .await?
@@ -2243,7 +2243,7 @@ async fn ensure_binding_scope_is_limit_scope(
 ) -> Result<(), RegistrationError> {
     let row = tx
         .query_one(
-            "SELECT scope FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+            "SELECT scope FROM perennial.perennial_run_limits WHERE run_limit_id = $1",
             &[&run_limit_id],
         )
         .await?;
@@ -2265,7 +2265,7 @@ async fn lookup_task_info(
 ) -> Result<(i32, TaskKind), RegistrationError> {
     let Some(row) = tx
         .query_opt(
-            "SELECT task_name_id, kind FROM horsies.horsies_task_names WHERE name = $1",
+            "SELECT task_name_id, kind FROM perennial.perennial_task_names WHERE name = $1",
             &[&task_name],
         )
         .await?
@@ -2285,7 +2285,7 @@ async fn lookup_workflow_info(
 ) -> Result<(i32, WorkflowForm), RegistrationError> {
     let Some(row) = tx
         .query_opt(
-            "SELECT workflow_id, form FROM horsies.horsies_workflows WHERE name = $1",
+            "SELECT workflow_id, form FROM perennial.perennial_workflows WHERE name = $1",
             &[&workflow_name],
         )
         .await?
@@ -2311,8 +2311,8 @@ async fn lookup_workflow_version_id(
     let Some(row) = tx
         .query_opt(
             "SELECT wv.workflow_version_id \
-             FROM horsies.horsies_workflow_versions AS wv \
-             JOIN horsies.horsies_workflows AS w ON w.workflow_id = wv.workflow_id \
+             FROM perennial.perennial_workflow_versions AS wv \
+             JOIN perennial.perennial_workflows AS w ON w.workflow_id = wv.workflow_id \
              WHERE w.name = $1 AND wv.version = $2",
             &[&workflow_name, &version],
         )
@@ -2419,7 +2419,7 @@ async fn version_signal_name_ids(
     }
     let rows = tx
         .query(
-            "SELECT signal_name_id, name FROM horsies.horsies_signal_names \
+            "SELECT signal_name_id, name FROM perennial.perennial_signal_names \
              WHERE workflow_id = $1 AND name = ANY($2::text[]) \
              ORDER BY signal_name_id",
             &[&workflow_id, &names],
@@ -2447,7 +2447,7 @@ async fn ensure_signal_name(
     let existing = tx
         .query_opt(
             "SELECT signal_name_id, buffer_limit, match_key_rule \
-             FROM horsies.horsies_signal_names \
+             FROM perennial.perennial_signal_names \
              WHERE workflow_id = $1 AND name = $2",
             &[&workflow_id, &signal.name],
         )
@@ -2458,7 +2458,7 @@ async fn ensure_signal_name(
             let stored: (i32, i16) = (row.get(1), row.get(2));
             if stored != (signal.buffer_limit, rule) {
                 tx.execute(
-                    "UPDATE horsies.horsies_signal_names SET buffer_limit = $2, match_key_rule = $3 \
+                    "UPDATE perennial.perennial_signal_names SET buffer_limit = $2, match_key_rule = $3 \
                      WHERE signal_name_id = $1",
                     &[&id, &signal.buffer_limit, &rule],
                 )
@@ -2467,9 +2467,9 @@ async fn ensure_signal_name(
             Ok(id)
         }
         None => {
-            let new_id = next_int_id(tx, "horsies_signal_names", "signal_name_id").await?;
+            let new_id = next_int_id(tx, "perennial_signal_names", "signal_name_id").await?;
             tx.execute(
-                "INSERT INTO horsies.horsies_signal_names \
+                "INSERT INTO perennial.perennial_signal_names \
                  (signal_name_id, workflow_id, buffer_limit, match_key_rule, name) \
                  VALUES ($1, $2, $3, $4, $5)",
                 &[
@@ -2497,7 +2497,7 @@ async fn ensure_value_name(
         1 => {
             tx.query_opt(
                 "SELECT value_name_id \
-                 FROM horsies.horsies_value_names \
+                 FROM perennial.perennial_value_names \
                  WHERE owner_kind = 1 AND workflow_id IS NULL AND task_name_id = $1 AND name = $2",
                 &[&task_name_id, &name],
             )
@@ -2506,7 +2506,7 @@ async fn ensure_value_name(
         2 => {
             tx.query_opt(
                 "SELECT value_name_id \
-                 FROM horsies.horsies_value_names \
+                 FROM perennial.perennial_value_names \
                  WHERE owner_kind = 2 AND workflow_id = $1 AND task_name_id IS NULL AND name = $2",
                 &[&workflow_id, &name],
             )
@@ -2521,9 +2521,9 @@ async fn ensure_value_name(
     match existing {
         Some(row) => Ok(row.get(0)),
         None => {
-            let new_id = next_int_id(tx, "horsies_value_names", "value_name_id").await?;
+            let new_id = next_int_id(tx, "perennial_value_names", "value_name_id").await?;
             tx.execute(
-                "INSERT INTO horsies.horsies_value_names \
+                "INSERT INTO perennial.perennial_value_names \
                      (value_name_id, workflow_id, task_name_id, owner_kind, name) \
                  VALUES ($1, $2, $3, $4, $5)",
                 &[&new_id, &workflow_id, &task_name_id, &owner_kind, &name],
@@ -2740,7 +2740,7 @@ async fn read_attempt_routes_of_queues_in_tx(
 
 /// Every attempt route of the queues `$1`.
 const ATTEMPT_ROUTES_OF_QUEUES_SQL: &str = "SELECT queue_id, execution_mode, route_id \
-     FROM horsies.horsies_claim_routes \
+     FROM perennial.perennial_claim_routes \
      WHERE kind = 1 AND queue_id = ANY($1::smallint[])";
 
 /// Keeps the rows of [`ATTEMPT_ROUTES_OF_QUEUES_SQL`] in `ids`.
@@ -2767,7 +2767,7 @@ fn keep_attempt_routes(
 /// database is too new for this build; [`RegistrationError::Statement`].
 async fn lock_registry_in_tx(tx: &Transaction<'_>) -> Result<(), RegistrationError> {
     // 0. Take the shared schema-registration lock first (before the exclusive
-    //    registry order lock) and re-check horsies_migrations so no older
+    //    registry order lock) and re-check perennial_migrations so no older
     //    worker can register while a breaking migration runs or after it
     //    commits. Worker beats never take this lock.
     let schema_version: i64 = crate::broker::migrations::expected_schema_version();
@@ -2783,14 +2783,14 @@ async fn lock_registry_in_tx(tx: &Transaction<'_>) -> Result<(), RegistrationErr
 async fn seed_registry_singletons_in_tx(tx: &Transaction<'_>) -> Result<(), RegistrationError> {
     // 3. Seed singleton bookkeeping rows once on first registration.
     tx.execute(
-        "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
+        "INSERT INTO perennial.perennial_sweep_marks (deleted_below, record_kind) \
          VALUES ('-infinity'::timestamptz, 1), ('-infinity'::timestamptz, 2) \
          ON CONFLICT (record_kind) DO NOTHING",
         &[],
     )
     .await?;
     tx.execute(
-        "INSERT INTO horsies.horsies_feed_counter (next_position, dropped_below) \
+        "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) \
          VALUES (1, 1) \
          ON CONFLICT ((true)) DO NOTHING",
         &[],
@@ -2825,7 +2825,7 @@ pub(crate) async fn insert_worker_row_in_tx(
     values.extend(configuration.values());
     let worker_id: i32 = tx
         .query_one(
-            "INSERT INTO horsies.horsies_workers ( \
+            "INSERT INTO perennial.perennial_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities, \
                  schema_version, death_span, claim_lease, settle_span, \
@@ -2838,7 +2838,7 @@ pub(crate) async fn insert_worker_row_in_tx(
                  shared_thread_connections, shared_thread_replaced_after_tasks, \
                  shared_thread_replaced_above_bytes \
              ) VALUES ( \
-                 nextval('horsies.horsies_worker_id')::integer, 0, horsies.horsies_now(), horsies.horsies_now(), \
+                 nextval('perennial.perennial_worker_id')::integer, 0, perennial.perennial_now(), perennial.perennial_now(), \
                  NULL, NULL, NULL, NULL, $1, $2, $3, $4, $5, \
                  $6::bigint * interval '1 microsecond', $7::bigint * interval '1 microsecond', \
                  $8::bigint * interval '1 microsecond', \
@@ -2858,7 +2858,7 @@ pub(crate) async fn insert_worker_row_in_tx(
 /// Writes the whole declaration of `req` as the worker `worker_id`, whose row
 /// exists: afterwards the registry holds the queues with their caps, the task
 /// names, the signal bounds and the cluster settings of `req`, and
-/// `horsies_cluster_settings.registered_by` names the worker. It holds the code
+/// `perennial_cluster_settings.registered_by` names the worker. It holds the code
 /// schedules of `req` too, unless `schedules` leaves them out: the definition of
 /// a schedule of the set that `req` does not list is deleted; its state row
 /// stays. Does not commit.
@@ -2899,7 +2899,7 @@ async fn write_queues_and_limits_in_tx(
         let cap_kind_code = permit_cap_kind.as_i16();
         let existing = tx
             .query_opt(
-                "SELECT queue_id, priority, permit_cap_kind FROM horsies.horsies_queues WHERE name = $1",
+                "SELECT queue_id, priority, permit_cap_kind FROM perennial.perennial_queues WHERE name = $1",
                 &[&q.name],
             )
             .await?;
@@ -2910,7 +2910,7 @@ async fn write_queues_and_limits_in_tx(
                 let old_cap_kind: i16 = row.get(2);
                 if old_priority != q.priority || old_cap_kind != cap_kind_code {
                     tx.execute(
-                        "UPDATE horsies.horsies_queues \
+                        "UPDATE perennial.perennial_queues \
                          SET priority = $2, permit_cap_kind = $3 \
                          WHERE queue_id = $1",
                         &[&qid, &q.priority, &cap_kind_code],
@@ -2920,9 +2920,9 @@ async fn write_queues_and_limits_in_tx(
                 qid
             }
             None => {
-                let new_id = next_smallint_id(tx, "horsies_queues", "queue_id").await?;
+                let new_id = next_smallint_id(tx, "perennial_queues", "queue_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies.horsies_queues (queue_id, priority, permit_cap_kind, name) \
+                    "INSERT INTO perennial.perennial_queues (queue_id, priority, permit_cap_kind, name) \
                      VALUES ($1, $2, $3, $4)",
                     &[&new_id, &q.priority, &cap_kind_code, &q.name],
                 )
@@ -2954,7 +2954,7 @@ async fn write_queues_and_limits_in_tx(
                         key_field, \
                         scope, \
                         place_reuse_from \
-                 FROM horsies.horsies_run_limits \
+                 FROM perennial.perennial_run_limits \
                  WHERE name = $1",
                 &[&limit.name],
             )
@@ -2991,9 +2991,9 @@ async fn write_queues_and_limits_in_tx(
                 id
             }
             None => {
-                let new_id = next_int_id(tx, "horsies_run_limits", "run_limit_id").await?;
+                let new_id = next_int_id(tx, "perennial_run_limits", "run_limit_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies.horsies_run_limits ( \
+                    "INSERT INTO perennial.perennial_run_limits ( \
                          run_limit_id, max_open, initial_max_open, place_reuse_after, when_full, name, \
                          key_field, scope, place_reuse_from \
                      ) VALUES ( \
@@ -3131,7 +3131,7 @@ async fn write_workflows_and_schedules_in_tx(
         let form_code = wf.form.as_i16();
         let existing = tx
             .query_opt(
-                "SELECT workflow_id, form FROM horsies.horsies_workflows WHERE name = $1",
+                "SELECT workflow_id, form FROM perennial.perennial_workflows WHERE name = $1",
                 &[&wf.name],
             )
             .await?;
@@ -3142,9 +3142,9 @@ async fn write_workflows_and_schedules_in_tx(
                 id
             }
             None => {
-                let new_id = next_int_id(tx, "horsies_workflows", "workflow_id").await?;
+                let new_id = next_int_id(tx, "perennial_workflows", "workflow_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies.horsies_workflows (workflow_id, form, name) VALUES ($1, $2, $3)",
+                    "INSERT INTO perennial.perennial_workflows (workflow_id, form, name) VALUES ($1, $2, $3)",
                     &[&new_id, &form_code, &wf.name],
                 )
                 .await?;
@@ -3170,7 +3170,7 @@ async fn write_workflows_and_schedules_in_tx(
                 let reserved_present = tx
                     .query_opt(
                         "SELECT signal_name_id \
-                         FROM horsies.horsies_signal_names \
+                         FROM perennial.perennial_signal_names \
                          WHERE workflow_id = $1 AND name = $2",
                         &[&workflow_id, &RESERVED_END_REQUEST_SIGNAL],
                     )
@@ -3250,7 +3250,7 @@ async fn write_workflows_and_schedules_in_tx(
                         run_deadline_kind, \
                         (EXTRACT(EPOCH FROM run_deadline_length) * 1000000)::int8, \
                         signal_name_ids \
-                 FROM horsies.horsies_workflow_versions \
+                 FROM perennial.perennial_workflow_versions \
                  WHERE workflow_id = $1 AND version = $2",
                 &[&workflow_id, &wv.version],
             )
@@ -3295,7 +3295,7 @@ async fn write_workflows_and_schedules_in_tx(
                     },
                 )?;
                 tx.execute(
-                    "UPDATE horsies.horsies_workflow_versions \
+                    "UPDATE perennial.perennial_workflow_versions \
                      SET retention_class_id = $2 \
                      WHERE workflow_version_id = $1",
                     &[&workflow_version_id, &retention_class_id],
@@ -3311,15 +3311,15 @@ async fn write_workflows_and_schedules_in_tx(
             }
             None => {
                 let new_id =
-                    next_int_id(tx, "horsies_workflow_versions", "workflow_version_id").await?;
+                    next_int_id(tx, "perennial_workflow_versions", "workflow_version_id").await?;
                 tx.execute(
-                    "INSERT INTO horsies.horsies_workflow_versions ( \
+                    "INSERT INTO perennial.perennial_workflow_versions ( \
                          workflow_version_id, workflow_id, run_deadline_length, run_limit_id, \
                          wake_up_queue_id, wake_up_priority, version, execution_mode, \
                          run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids, \
                          registered_at, retention_class_id \
                      ) VALUES ($1, $2, $9::int8 * interval '1 microsecond', $3, $4, $5, $6, $7, \
-                               $8, $10, NULL, $11, horsies.horsies_now(), $12)",
+                               $8, $10, NULL, $11, perennial.perennial_now(), $12)",
                     &[
                         &new_id,
                         &workflow_id,
@@ -3378,7 +3378,7 @@ async fn write_workflows_and_schedules_in_tx(
         if state.is_new {
             if let Some(ref hook_ids) = resolved_opt {
                 tx.execute(
-                    "UPDATE horsies.horsies_workflow_versions \
+                    "UPDATE perennial.perennial_workflow_versions \
                      SET hook_target_ids = $2 \
                      WHERE workflow_version_id = $1",
                     &[&state.workflow_version_id, hook_ids],
@@ -3457,7 +3457,7 @@ async fn write_workflows_and_schedules_in_tx(
     if !served_version_ids.is_empty() {
         let served: Vec<i32> = served_version_ids.into_iter().collect();
         tx.execute(
-            "INSERT INTO horsies.horsies_worker_workflow_versions (workflow_version_id, worker_id) \
+            "INSERT INTO perennial.perennial_worker_workflow_versions (workflow_version_id, worker_id) \
              SELECT workflow_version_id, $2 \
              FROM unnest($1::integer[]) AS served (workflow_version_id) \
              ON CONFLICT (workflow_version_id, worker_id) DO NOTHING",
@@ -3468,7 +3468,7 @@ async fn write_workflows_and_schedules_in_tx(
 
     // 14. Verify run-limit wait acyclicity across the versions that a worker serves.
     let cycle: Option<String> = tx
-        .query_one("SELECT horsies.horsies_limit_wait_cycle()", &[])
+        .query_one("SELECT perennial.perennial_limit_wait_cycle()", &[])
         .await?
         .get(0);
     if let Some(cycle) = cycle {
@@ -3486,11 +3486,11 @@ async fn write_workflows_and_schedules_in_tx(
 
     // 16. Singleton cluster settings (newest registration wins).
     tx.execute(
-        "INSERT INTO horsies.horsies_cluster_settings ( \
+        "INSERT INTO perennial.perennial_cluster_settings ( \
              registered_at, stored_value_limit, registered_by, cluster_cap, \
              worker_snapshot_days, incident_record_days, request_record_days, batches_at_once \
          ) VALUES ( \
-             horsies.horsies_now(), $1, $2, $3, $4, $5, $6, $7 \
+             perennial.perennial_now(), $1, $2, $3, $4, $5, $6, $7 \
          ) \
          ON CONFLICT ((true)) DO UPDATE SET \
              registered_at = EXCLUDED.registered_at, \

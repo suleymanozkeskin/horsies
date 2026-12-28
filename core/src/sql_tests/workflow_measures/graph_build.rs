@@ -125,10 +125,11 @@ async fn count_of(observer: &Client, sql: &str, run: Uuid) -> i64 {
 async fn assert_built(observer: &Client, run: Uuid, nodes: usize, started: usize) {
     let as_count = |value: usize| i64::try_from(value).expect("a row count");
     let steps =
-        "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1";
-    let entries = "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1";
+    let entries =
+        "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1";
     let ready =
-        "SELECT count(*) FROM horsies.horsies_workflow_run_ready_steps WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM perennial.perennial_workflow_run_ready_steps WHERE workflow_run_id = $1";
     assert_eq!(count_of(observer, steps, run).await, as_count(nodes));
     assert_eq!(count_of(observer, entries, run).await, as_count(started));
     let roots = nodes / NODES_PER_ROOT;

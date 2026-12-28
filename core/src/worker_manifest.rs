@@ -273,7 +273,7 @@ impl ManifestValue for DrainTimeoutMicros {
 
 /// The manifest of a worker process.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct WorkerManifest {
@@ -284,7 +284,7 @@ pub struct WorkerManifest {
     /// Every worker profile of the app, by name. The core checks all of them,
     /// as AppConfig validation does, not only the one that the worker runs.
     pub profiles: BTreeMap<String, WorkerProfileManifest>,
-    /// The profile that the start asks for (`horsies worker --profile`).
+    /// The profile that the start asks for (`perennial worker --profile`).
     pub profile: ProfileRequest,
     /// The metrics endpoint that the start asks for (the `Telemetry` metrics
     /// port of the selected Worker): a field of the process, not of the
@@ -306,11 +306,11 @@ pub struct WorkerManifest {
     pub worker_ended_spans: WorkerEndedSpans,
     pub child_launch: ChildLaunchManifest,
     /// The app databases that the app declares, by name; empty when it
-    /// declares none (API `Horsies.create(..., app_databases=...)`). The
+    /// declares none (API `Perennial.create(..., app_databases=...)`). The
     /// worker relays the outbox of each separate one.
     pub app_databases: AppDatabasesManifest,
     /// Whether the process runs the scheduler (API
-    /// `Horsies.create(..., scheduler=...)`).
+    /// `Perennial.create(..., scheduler=...)`).
     pub scheduler: SchedulerChoice,
 }
 
@@ -333,7 +333,7 @@ impl ManifestValue for SchedulerCheckIntervalSeconds {
 /// Whether the worker process runs the scheduler beside its loops. Several
 /// schedulers never fire a fire time twice.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum SchedulerChoice {
@@ -397,7 +397,7 @@ impl ManifestValue for HandlerNameText {
 
 /// One event handler of the app.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct HandlerManifest {
@@ -470,7 +470,7 @@ impl ManifestValue for HandlerList {
 
 /// The event handlers that the app registered.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum EventHandlers {
@@ -488,7 +488,7 @@ pub enum EventHandlers {
 /// ended (a timeout kill, a crash, a blocked loop, a lost child). The child
 /// of such an attempt is gone, so the span that it opened never ends.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum WorkerEndedSpans {
@@ -508,7 +508,7 @@ pub enum WorkerEndedSpans {
 /// the `Telemetry` metrics endpoint of its app turns it on and names its
 /// address.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum MetricsEndpoint {
@@ -535,7 +535,7 @@ impl MetricsEndpoint {
 /// holds the resolved pool of its profile with no overflow; the size and the
 /// overflow of the app's pool do not apply to a worker.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct WorkerDatabaseManifest {
@@ -563,7 +563,7 @@ pub struct WorkerDatabaseManifest {
 
 /// A limit on a number of tasks.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum TaskLimit {
@@ -576,7 +576,7 @@ pub enum TaskLimit {
 
 /// A limit on the resident memory (RSS) of a child.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum MemoryLimit {
@@ -589,7 +589,7 @@ pub enum MemoryLimit {
 
 /// The most connections of a pool whose size can follow the seats.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum PoolMaxSize {
@@ -602,7 +602,7 @@ pub enum PoolMaxSize {
 
 /// The threads of the default executor of a shared async child.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum DefaultExecutor {
@@ -615,7 +615,7 @@ pub enum DefaultExecutor {
 
 /// When the worker replaces an isolated child with a new one.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct IsolatedRecycleManifest {
@@ -627,7 +627,7 @@ pub struct IsolatedRecycleManifest {
 
 /// When the worker replaces a shared child with a new one.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct SharedRecycleManifest {
@@ -639,7 +639,7 @@ pub struct SharedRecycleManifest {
 
 /// The connection pool that each isolated child opens.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct IsolatedPoolManifest {
@@ -653,7 +653,7 @@ pub struct IsolatedPoolManifest {
 
 /// The connection pool that each shared child opens. Its seats share it.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct SharedPoolManifest {
@@ -666,7 +666,7 @@ pub struct SharedPoolManifest {
 
 /// The isolated children of a profile.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum Isolated {
@@ -727,7 +727,7 @@ impl ManifestValue for MaxDrainTimeMicros {
 
 /// The shared async children of a profile.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum SharedAsync {
@@ -749,7 +749,7 @@ pub enum SharedAsync {
 
 /// The shared thread children of a profile.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum SharedThread {
@@ -770,7 +770,7 @@ pub enum SharedThread {
 
 /// The connection pool of the worker process, with no overflow.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ParentPoolManifest {
@@ -779,7 +779,7 @@ pub struct ParentPoolManifest {
 
 /// Limits on the tasks that the worker claims.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ClaimLimitsManifest {
@@ -791,7 +791,7 @@ pub struct ClaimLimitsManifest {
 
 /// What a preload parent imports before it forks children (Linux only).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Preload {
@@ -805,7 +805,7 @@ pub enum Preload {
 
 /// The settings of one worker, every value given.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct WorkerProfileManifest {
@@ -823,7 +823,7 @@ pub struct WorkerProfileManifest {
 
 /// The most RUNNING tasks of one custom queue.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum QueueConcurrency {
@@ -837,7 +837,7 @@ pub enum QueueConcurrency {
 
 /// One custom queue of the app.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct CustomQueueManifest {
@@ -849,7 +849,7 @@ pub struct CustomQueueManifest {
 /// The queues of the app. A worker serves
 /// every queue of the app.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum Queues {
@@ -862,7 +862,7 @@ pub enum Queues {
 
 /// The lease of a claim.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ClaimLease {
@@ -875,7 +875,7 @@ pub enum ClaimLease {
 
 /// The most RUNNING tasks of the cluster.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ClusterWideCap {
@@ -888,7 +888,7 @@ pub enum ClusterWideCap {
 
 /// The queue and claim settings of the app, which every worker of it shares.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct WorkerClaimManifest {
@@ -907,7 +907,7 @@ pub struct WorkerClaimManifest {
 /// interpreter flags included. The core appends the descriptor number of
 /// the child's socket and the worker pid.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ChildCommandManifest {
@@ -918,7 +918,7 @@ pub struct ChildCommandManifest {
 /// How the preload process of a worker starts (Linux). A profile whose
 /// `preload` is `LIBRARY` or `APP` runs it.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum PreloadLaunch {
@@ -934,7 +934,7 @@ pub enum PreloadLaunch {
 
 /// What a child runs.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ChildProgram {
@@ -955,9 +955,9 @@ pub enum ChildProgram {
     Host,
 }
 
-/// The log level of the worker and its children (`horsies worker --log-level`).
+/// The log level of the worker and its children (`perennial worker --log-level`).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkerLogLevel {
@@ -971,7 +971,7 @@ pub enum WorkerLogLevel {
 /// How each child of the worker starts. The children connect with the
 /// `database_url` of the database section.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ChildLaunchManifest {
@@ -1027,7 +1027,7 @@ impl ManifestValue for ChildStartHookMicros {
 
 /// Whether each child runs a start hook before it takes work.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ChildStartHookManifest {

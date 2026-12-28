@@ -5,35 +5,35 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
 use chrono::{Duration as ChronoDuration, Utc};
-use horsies::{
+use perennial::{
     Client, EventAtPosition, FeedEvent, FeedPosition, FeedReadOutcome, FeedRegisterOutcome,
     FeedStart, FeedUnregisterOutcome, PageRequest, RunEndKind, RunFilter, RunSummary, SendOutcome,
     SignalOutcome, StepFacts, StepKind, StepRun, StepStateCode, TaskRunEvent, TaskRunId, Timestamp,
     VersionMoveOutcome, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent, WorkflowRunId,
 };
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::{wait_body_keys, wait_for_end};
-use horsies_e2e::invariants::{self, EffectSet, StepAddress, completed_text};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::{
+use perennial_e2e::helpers::{wait_body_keys, wait_for_end};
+use perennial_e2e::invariants::{self, EffectSet, StepAddress, completed_text};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::obs_ver_helpers::{
     assert_read_run_not_found, assert_wait_run_not_found, check_one_start_and_one_end_per_run,
     check_positions_dense, feed_event_run_text, feed_event_type_name, feed_since, notice_counts,
     read_all, read_in_pages, unknown_task_run_ref, unknown_workflow_run_ref, wait_suspended_in,
     watch_feed,
 };
-use horsies_e2e::programs::console::NOTICES_VARIABLE;
-use horsies_e2e::programs::fulfilment::{
+use perennial_e2e::programs::console::NOTICES_VARIABLE;
+use perennial_e2e::programs::fulfilment::{
     self, Approved, Batch, BatchReport, FulfilBatchRef, FulfilOrderRef, Order, PACK_GATE, PackIn,
     PackItemIn, PackOrderRef, Plan, Prices,
 };
-use horsies_e2e::programs::version_refusal::{self, MOVE_GO, MoveGo, MoveIn};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::sch_helpers::database_time;
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::programs::version_refusal::{self, MOVE_GO, MoveGo, MoveIn};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::sch_helpers::database_time;
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const PLAN: Plan = Plan::SharedAsync;
@@ -193,7 +193,7 @@ async fn wait_open(app: &Client, run: &FulfilOrderRef) -> bool {
 async fn pack_task_runs(
     app: &Client,
     orders: &BTreeMap<String, FulfilOrderRef>,
-) -> BTreeMap<String, horsies_e2e::programs::fulfilment::PackItemRef> {
+) -> BTreeMap<String, perennial_e2e::programs::fulfilment::PackItemRef> {
     let mut runs = BTreeMap::new();
     for order in batch().orders {
         let order_run = orders
@@ -252,7 +252,7 @@ fn workflow_row_ids(rows: &[RunSummary]) -> Vec<WorkflowRunId> {
         .collect()
 }
 
-fn task_row_ids(rows: &[RunSummary]) -> Vec<horsies::TaskRunId> {
+fn task_row_ids(rows: &[RunSummary]) -> Vec<perennial::TaskRunId> {
     rows.iter()
         .map(|row| match row {
             RunSummary::Task(row) => row.run_id.clone(),
@@ -390,7 +390,7 @@ async fn scenario(_mode: Mode) {
         .expect("the scenario starts");
     let url = scenario.url.clone();
     let notices = std::env::temp_dir().join(format!(
-        "horsies-e2e-obs01-notices-{}-{}.txt",
+        "perennial-e2e-obs01-notices-{}-{}.txt",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
@@ -430,7 +430,7 @@ async fn scenario(_mode: Mode) {
     })
     .await;
     let root = match started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("start of the batch: {other:?}"),
     };
     let orders = order_runs(&app, &root).await;
@@ -440,15 +440,15 @@ async fn scenario(_mode: Mode) {
     let mut live_packs: Vec<Vec<TaskRunId>> = Vec::new();
     for filter in [
         RunFilter::open_task_runs().states(&[
-            horsies::TaskRunOpenCode::Claimed,
-            horsies::TaskRunOpenCode::Running,
-            horsies::TaskRunOpenCode::Cancelling,
+            perennial::TaskRunOpenCode::Claimed,
+            perennial::TaskRunOpenCode::Running,
+            perennial::TaskRunOpenCode::Cancelling,
         ]),
         RunFilter::open_task_runs()
             .states(&[
-                horsies::TaskRunOpenCode::Claimed,
-                horsies::TaskRunOpenCode::Running,
-                horsies::TaskRunOpenCode::Cancelling,
+                perennial::TaskRunOpenCode::Claimed,
+                perennial::TaskRunOpenCode::Running,
+                perennial::TaskRunOpenCode::Cancelling,
             ])
             .definition(fulfilment::pack_item_definition()),
     ] {
@@ -460,9 +460,9 @@ async fn scenario(_mode: Mode) {
         &app,
         RunFilter::open_task_runs()
             .states(&[
-                horsies::TaskRunOpenCode::Claimed,
-                horsies::TaskRunOpenCode::Running,
-                horsies::TaskRunOpenCode::Cancelling,
+                perennial::TaskRunOpenCode::Claimed,
+                perennial::TaskRunOpenCode::Running,
+                perennial::TaskRunOpenCode::Cancelling,
             ])
             .name("cmp01_seal_box"),
         invariants::PAGE_SIZE,
@@ -609,7 +609,7 @@ async fn scenario(_mode: Mode) {
         .await
         .expect("a connection to the scenario database")
         .query(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups GROUP BY workflow_run_id",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_wake_ups GROUP BY workflow_run_id",
             &[],
         )
         .await
@@ -704,7 +704,7 @@ async fn scenario(_mode: Mode) {
     })
     .await;
     let top_order = match top_order_started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("start top order: {other:?}"),
     };
     match app.wait(&top_task, END_BOUND).await {
@@ -782,7 +782,7 @@ async fn scenario(_mode: Mode) {
 
     let every = listed(
         &app,
-        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included),
+        RunFilter::ended_workflow_runs(perennial::ChildRuns::Included),
         2,
     )
     .await;
@@ -813,7 +813,7 @@ async fn scenario(_mode: Mode) {
     ] {
         let rows = listed(
             &app,
-            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).ends(&[kind]),
+            RunFilter::ended_workflow_runs(perennial::ChildRuns::Included).ends(&[kind]),
             invariants::PAGE_SIZE,
         )
         .await;
@@ -823,7 +823,7 @@ async fn scenario(_mode: Mode) {
     assert!(open.is_empty(), "{open:?}");
     for (filter, expected_ids) in [
         (
-            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+            RunFilter::ended_workflow_runs(perennial::ChildRuns::Included)
                 .definition(fulfilment::fulfil_order_definition()),
             ids_of_workflow_refs(orders.values().cloned())
                 .into_iter()
@@ -831,7 +831,7 @@ async fn scenario(_mode: Mode) {
                 .collect::<HashSet<_>>(),
         ),
         (
-            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+            RunFilter::ended_workflow_runs(perennial::ChildRuns::Included)
                 .definition(fulfilment::pack_order_definition()),
             ids_of_workflow_refs(pack_graphs.values().cloned())
                 .into_iter()
@@ -839,7 +839,7 @@ async fn scenario(_mode: Mode) {
                 .collect::<HashSet<_>>(),
         ),
         (
-            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+            RunFilter::ended_workflow_runs(perennial::ChildRuns::Included)
                 .definition(fulfilment::fulfil_batch_definition()),
             [root.id().clone()].into_iter().collect(),
         ),
@@ -853,8 +853,8 @@ async fn scenario(_mode: Mode) {
         workflow_id_set(
             &listed(
                 &app,
-                RunFilter::ended_workflow_runs(horsies::ChildRuns::LeftOut)
-                    .ends(horsies::NOT_COMPLETED_ENDS),
+                RunFilter::ended_workflow_runs(perennial::ChildRuns::LeftOut)
+                    .ends(perennial::NOT_COMPLETED_ENDS),
                 invariants::PAGE_SIZE
             )
             .await
@@ -865,7 +865,7 @@ async fn scenario(_mode: Mode) {
         task_row_ids(
             &listed(
                 &app,
-                RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
+                RunFilter::ended_task_runs().ends(perennial::NOT_COMPLETED_ENDS),
                 invariants::PAGE_SIZE
             )
             .await
@@ -879,7 +879,7 @@ async fn scenario(_mode: Mode) {
             &listed(
                 &app,
                 RunFilter::ended_task_runs()
-                    .ends(horsies::NOT_COMPLETED_ENDS)
+                    .ends(perennial::NOT_COMPLETED_ENDS)
                     .definition(fulfilment::pack_item_definition()),
                 invariants::PAGE_SIZE,
             )
@@ -893,7 +893,7 @@ async fn scenario(_mode: Mode) {
         listed(
             &app,
             RunFilter::ended_task_runs()
-                .ends(horsies::NOT_COMPLETED_ENDS)
+                .ends(perennial::NOT_COMPLETED_ENDS)
                 .name("cmp01_seal_box"),
             invariants::PAGE_SIZE,
         )
@@ -904,7 +904,7 @@ async fn scenario(_mode: Mode) {
         !task_row_ids(
             &listed(
                 &app,
-                RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
+                RunFilter::ended_task_runs().ends(perennial::NOT_COMPLETED_ENDS),
                 invariants::PAGE_SIZE
             )
             .await
@@ -916,7 +916,7 @@ async fn scenario(_mode: Mode) {
         task_row_ids(
             &listed(
                 &app,
-                RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
+                RunFilter::ended_task_runs().ends(perennial::NOT_COMPLETED_ENDS),
                 invariants::PAGE_SIZE
             )
             .await
@@ -929,9 +929,9 @@ async fn scenario(_mode: Mode) {
         listed(
             &app,
             RunFilter::open_task_runs().states(&[
-                horsies::TaskRunOpenCode::Claimed,
-                horsies::TaskRunOpenCode::Running,
-                horsies::TaskRunOpenCode::Cancelling
+                perennial::TaskRunOpenCode::Claimed,
+                perennial::TaskRunOpenCode::Running,
+                perennial::TaskRunOpenCode::Cancelling
             ]),
             invariants::PAGE_SIZE
         )
@@ -988,7 +988,7 @@ async fn scenario(_mode: Mode) {
         invariants::PAGE_SIZE,
     )
     .await;
-    let expected_o3_steps: HashSet<horsies::TaskRunId> = ['f', 'g', 'h']
+    let expected_o3_steps: HashSet<perennial::TaskRunId> = ['f', 'g', 'h']
         .iter()
         .map(|item| packs[&format!("o3:{item}")].id().clone())
         .collect();
@@ -1020,7 +1020,8 @@ async fn scenario(_mode: Mode) {
     let older = workflow_id_set(
         &listed(
             &app,
-            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).before(between_the_groups),
+            RunFilter::ended_workflow_runs(perennial::ChildRuns::Included)
+                .before(between_the_groups),
             invariants::PAGE_SIZE,
         )
         .await,
@@ -1033,7 +1034,7 @@ async fn scenario(_mode: Mode) {
     let older_failed = listed(
         &app,
         RunFilter::ended_task_runs()
-            .ends(horsies::NOT_COMPLETED_ENDS)
+            .ends(perennial::NOT_COMPLETED_ENDS)
             .before(between_the_groups),
         invariants::PAGE_SIZE,
     )
@@ -1046,7 +1047,7 @@ async fn scenario(_mode: Mode) {
     let later = database_time(&app).await;
     let all_workflows = listed(
         &app,
-        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).before(later),
+        RunFilter::ended_workflow_runs(perennial::ChildRuns::Included).before(later),
         invariants::PAGE_SIZE,
     )
     .await;
@@ -1059,7 +1060,7 @@ async fn scenario(_mode: Mode) {
     let all_failed = listed(
         &app,
         RunFilter::ended_task_runs()
-            .ends(horsies::NOT_COMPLETED_ENDS)
+            .ends(perennial::NOT_COMPLETED_ENDS)
             .before(later),
         invariants::PAGE_SIZE,
     )
@@ -1130,7 +1131,7 @@ async fn scenario(_mode: Mode) {
                 assert!(
                     matches!(
                         &reason,
-                        horsies::sets::FeedReadReason::FeedReaderNotRegistered(_)
+                        perennial::sets::FeedReadReason::FeedReaderNotRegistered(_)
                     ),
                     "{name}: {reason:?}"
                 );
@@ -1219,7 +1220,7 @@ async fn obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_one() {
         .expect("the scenario starts");
     let url = scenario.url.clone();
     let notices = std::env::temp_dir().join(format!(
-        "horsies-e2e-obs01-order-notices-{}-{}.txt",
+        "perennial-e2e-obs01-order-notices-{}-{}.txt",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));
@@ -1429,7 +1430,7 @@ async fn obs_01_the_feed_holds_a_refused_version_move() {
     })
     .await
     {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("start obs01_refused_move: {other:?}"),
     };
     wait_suspended_in(

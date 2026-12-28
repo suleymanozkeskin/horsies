@@ -45,7 +45,7 @@ async fn slow_sequencer(
         client
             .batch_execute(
                 "BEGIN; SET LOCAL synchronous_commit = on; \
-                 SELECT horsies.horsies_feed_sequence(1000); SELECT pg_sleep(60); COMMIT",
+                 SELECT perennial.perennial_feed_sequence(1000); SELECT pg_sleep(60); COMMIT",
             )
             .await
     });

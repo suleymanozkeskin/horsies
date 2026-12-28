@@ -10,11 +10,11 @@
 
 use std::sync::Arc;
 
-use horsies_core::values::{
-    CheckFailureCode, CheckMode, CompiledTypePlan, HazardPathSeg, JsonParseHazard,
-};
 use napi::bindgen_prelude::{Buffer, Either, Error, Status};
 use napi_derive::napi;
+use perennial_core::values::{
+    CheckFailureCode, CheckMode, CompiledTypePlan, HazardPathSeg, JsonParseHazard,
+};
 
 /// One exact place in `stored` that JS `JSON.parse` cannot preserve faithfully.
 #[napi(object)]

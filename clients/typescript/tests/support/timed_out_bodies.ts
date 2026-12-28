@@ -3,7 +3,7 @@
 
 import { appendFileSync } from "node:fs";
 
-import { defineDurableFunction, Definitions, defineTask, Duration, h, implement, ok, Retention, Retry } from "../../horsies/src/index.ts";
+import { defineDurableFunction, Definitions, defineTask, Duration, h, implement, ok, Retention, Retry } from "../../perennial/src/index.ts";
 
 const SHARED = { execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(1), retention: Retention.days(1) } as const;
 const ONCE_MORE = { maxAttempts: 2, delay: Duration.seconds(1), on: ["TASK_TIMEOUT", "TASK_STUCK"] } as const;

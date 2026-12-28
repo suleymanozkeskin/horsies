@@ -32,7 +32,7 @@ import {
   type TaskDefinition,
   type TaskImplementation,
   type Worker,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {

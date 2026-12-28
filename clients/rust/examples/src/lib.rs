@@ -5,8 +5,8 @@
 //! and the producer:
 //!
 //! ```text
-//! cargo run -p horsies-examples --example basic_tasks -- worker
-//! cargo run -p horsies-examples --example basic_tasks -- demo
+//! cargo run -p perennial-examples --example basic_tasks -- worker
+//! cargo run -p perennial-examples --example basic_tasks -- demo
 //! ```
 //!
 //! `DATABASE_URL` names the database. It has no default: an example without it
@@ -19,7 +19,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::process::ExitCode;
 
-use horsies::{Config, Database, IsolatedProcesses, Worker};
+use perennial::{Config, Database, IsolatedProcesses, Worker};
 
 /// The isolated children of the default worker.
 const ISOLATED_CHILDREN: u32 = 2;
@@ -81,8 +81,8 @@ pub fn config_with(worker: Worker) -> Result<Config, String> {
 /// The `main` of an example: `<example> demo` runs `demo`; any other command
 /// serves the worker of the client. The client closes before the exit.
 pub async fn main_of(
-    app: horsies::Client,
-    demo: fn(&horsies::Client) -> DemoFuture<'_>,
+    app: perennial::Client,
+    demo: fn(&perennial::Client) -> DemoFuture<'_>,
 ) -> ExitCode {
     let is_demo = std::env::args_os()
         .nth(1)

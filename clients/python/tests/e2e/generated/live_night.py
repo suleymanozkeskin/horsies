@@ -5,7 +5,7 @@
 that pass the live filter and the test runtime, chooses `N` per mode (`choose_live_cases`, default 3, the nightly set of the
 design), prints the chosen seeds and, with `--run`, runs each of them live and prints the findings and the time of each. With `--pin` it
 also prints the text that pins the sample in `test_live` (the seeds, the generator version and the digest of the cases).
-It needs `HORSIES_TEST_DATABASE_URL` and `HORSIES_TEST_DATABASE_PREFIX`.
+It needs `PERENNIAL_TEST_DATABASE_URL` and `PERENNIAL_TEST_DATABASE_PREFIX`.
 """
 
 from __future__ import annotations

@@ -23,7 +23,7 @@ from faults.runner.safety import (
 )
 
 # Non-routable sentinel URL used solely so pytest --collect-only can import e2e
-# task modules that read HORSIES_TEST_DATABASE_URL at module import time without
+# task modules that read PERENNIAL_TEST_DATABASE_URL at module import time without
 # ever opening a database connection.
 RESOLVE_ONLY_SENTINEL_URL: Final = 'postgresql://resolve-only:unused@127.0.0.1:1/resolve_only'
 PYTEST_COLLECT_TIMEOUT_S: Final = 120

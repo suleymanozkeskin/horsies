@@ -1,29 +1,29 @@
 //! A Rust worker behind a PgBouncer transaction pooler with a direct session URL runs a task and a graph to their
 //! results. A worker whose LISTEN goes through the pooler refuses its start, and an app refuses its calls. The tests require
-//! `HORSIES_TEST_DATABASE_URL_TRANSACTION`; the PgBouncer fixture sets it.
+//! `PERENNIAL_TEST_DATABASE_URL_TRANSACTION`; the PgBouncer fixture sets it.
 
 use std::collections::BTreeSet;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Graph, SendOutcome, Task,
     sets::{SendDeploy, SendReason},
 };
-use horsies_test_support::database::{
+use perennial_test_support::database::{
     TRANSACTION_POOL_URL_VARIABLE, TestDatabase, Topology, connect, url_with_query_parameter,
 };
-use horsies_test_support::tokio_postgres::SimpleQueryMessage;
-use horsies_test_worker::build_sender_client;
-use horsies_test_worker::harness::{Must, READY_LIMIT, Suite, succeeded};
-use horsies_test_worker::instance::{
+use perennial_test_support::tokio_postgres::SimpleQueryMessage;
+use perennial_test_worker::build_sender_client;
+use perennial_test_worker::harness::{Must, READY_LIMIT, Suite, succeeded};
+use perennial_test_worker::instance::{
     APP_DATABASE_URL_ENV, APP_SESSION_DATABASE_URL_ENV, Connection, Instance, Profile,
     SESSION_DATABASE_URL_ENV,
 };
-use horsies_test_worker::tasks::topology::{DoubleGraph, DoubleTask};
+use perennial_test_worker::tasks::topology::{DoubleGraph, DoubleTask};
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 /// `default_pool_size` of the transaction pool of the PgBouncer fixture: its server connections for one database.
 const SERVER_CONNECTIONS: usize = 10;
@@ -94,7 +94,7 @@ async fn start_of_a_worker(suite: &Suite, extra: &[(&str, &str)]) -> (Option<Exi
 }
 
 /// The pooler accepts a LISTEN and drops it at the end of its transaction, so no notice arrives. The worker finds that at
-/// its start and exits: for its own LISTEN on the horsies database, and for the LISTEN of the relay of an app database.
+/// its start and exits: for its own LISTEN on the Perennial database, and for the LISTEN of the relay of an app database.
 /// The same relay with a direct session URL of the app database starts.
 #[tokio::test]
 #[serial]
@@ -105,7 +105,7 @@ async fn a_worker_whose_listen_goes_through_a_transaction_pooler_refuses_its_sta
     let session_url = url_with_query_parameter(
         through_the_pooler(&suite.db),
         "application_name",
-        "horsies_listen",
+        "perennial_listen",
     );
     let own_listen = [(SESSION_DATABASE_URL_ENV, session_url.as_str())];
     // A supervisor starts a refused worker again and again. The user must read the same reason each time: no start may
@@ -157,7 +157,7 @@ async fn an_app_whose_listen_goes_through_a_transaction_pooler_refuses_its_calls
         session_database_url: Some(url_with_query_parameter(
             through_the_pooler(&suite.db),
             "application_name",
-            "horsies_listen",
+            "perennial_listen",
         )),
     };
     let app = build_sender_client(Instance::Default, &listens_through_the_pooler)

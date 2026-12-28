@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Definitions, Execution,
     IsolatedProcesses, NoError, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
     Task, TaskSpec, Worker, blocking,
@@ -24,7 +24,7 @@ macro_rules! async_sleeper {
     ($struct:ident, $name:literal, $execution:expr, $timeout:expr) => {
         pub struct $struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = Seconds;
@@ -50,7 +50,7 @@ macro_rules! thread_sleeper {
     ($struct:ident, $name:literal, $timeout:expr) => {
         pub struct $struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl BlockingTask for $struct {
             const NAME: &'static str = $name;
             type Input = Seconds;

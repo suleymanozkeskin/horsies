@@ -7,7 +7,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, Execution, NoError, Queue, RunStop, Signal, Task, TaskRunId, TaskRunRef,
     TaskSpec, Worker, WorkflowContext,
@@ -55,7 +55,7 @@ pub struct Stopped {
 
 pub struct HeldStep;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for HeldStep {
     const NAME: &'static str = "many_open_steps_held_step";
     type Input = StepIn;
@@ -76,7 +76,7 @@ impl Task for HeldStep {
 
 pub struct FanOut;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for FanOut {
     const NAME: &'static str = "many_open_steps_fan_out";
     const VERSION: u16 = 1;

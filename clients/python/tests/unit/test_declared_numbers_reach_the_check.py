@@ -24,16 +24,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import horsies
-from horsies._catalog.defaults import WORKFLOW_MAX_STEPS_PER_SEGMENT
+import perennial
+from perennial._catalog.defaults import WORKFLOW_MAX_STEPS_PER_SEGMENT
 from tests.flow_support import Num, ok_task
 
 URL: Final = 'postgresql://u@h/d'
 SECOND: Final = timedelta(seconds=1)
-WEEK: Final = horsies.Retention.days(7)
-NO_RETRY: Final = horsies.Retry.none()
-OUT_OF_BOUND: Final = horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
-NOT_ABOVE_ZERO: Final = horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO
+WEEK: Final = perennial.Retention.days(7)
+NO_RETRY: Final = perennial.Retry.none()
+OUT_OF_BOUND: Final = perennial.CheckProblemCode.VALUE_OUT_OF_BOUND
+NOT_ABOVE_ZERO: Final = perennial.CheckProblemCode.DURATION_NOT_ABOVE_ZERO
 
 WIDE_NUMBERS: Final = [
     pytest.param(2**63, id='2**63'),
@@ -79,10 +79,10 @@ LONGEST_TIMEDELTA_MICROS: Final = 86_399_999_913_600_000_000
 class Refusal:
     """One refused declaration: the definitions, and the subject, the detail and the code of its one problem."""
 
-    definitions: horsies.Definitions
+    definitions: perennial.Definitions
     subject: str
     detail: str
-    code: horsies.CheckProblemCode = OUT_OF_BOUND
+    code: perennial.CheckProblemCode = OUT_OF_BOUND
 
 
 def _detail(field: str, number: int, bound: str) -> str:
@@ -97,14 +97,14 @@ def _task(
     name: str,
     *,
     timeout: timedelta = 10 * SECOND,
-    retention: horsies.Retention = WEEK,
-    queue: horsies.Queue = horsies.Queue.DEFAULT,
-    retry: horsies.Retry = NO_RETRY,
-    run_limit: horsies.RunLimit | None = None,
-) -> horsies.Task[Num, int, Never]:
-    @horsies.task(
+    retention: perennial.Retention = WEEK,
+    queue: perennial.Queue = perennial.Queue.DEFAULT,
+    retry: perennial.Retry = NO_RETRY,
+    run_limit: perennial.RunLimit | None = None,
+) -> perennial.Task[Num, int, Never]:
+    @perennial.task(
         name,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timeout,
         cancel_grace=SECOND,
         retry=retry,
@@ -112,9 +112,9 @@ def _task(
         queue=queue,
         run_limit=run_limit,
     )
-    async def body(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+    async def body(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(value.n)
+        return perennial.Ok(value.n)
 
     return body
 
@@ -123,34 +123,34 @@ def _durable(
     name: str,
     *,
     version: int = 1,
-    signals: tuple[type[horsies.AnySignal], ...] = (),
+    signals: tuple[type[perennial.AnySignal], ...] = (),
     max_steps_per_segment: int = WORKFLOW_MAX_STEPS_PER_SEGMENT,
-) -> horsies.DurableFunction[Num, int, Never]:
-    @horsies.durable_function(
+) -> perennial.DurableFunction[Num, int, Never]:
+    @perennial.durable_function(
         name,
         version=version,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         deadline=timedelta(minutes=5),
         retention=WEEK,
         signals=signals,
         max_steps_per_segment=max_steps_per_segment,
     )
-    async def body(ctx: horsies.AsyncWorkflowContext, value: Num) -> horsies.WorkflowResult[int]:
+    async def body(ctx: perennial.AsyncWorkflowContext, value: Num) -> perennial.WorkflowResult[int]:
         _ = ctx
-        return horsies.Ok(value.n)
+        return perennial.Ok(value.n)
 
     return body
 
 
-def _graph(name: str, *, version: int) -> horsies.Graph[Num, int]:
-    def build(g: horsies.GraphBuilder, value: Num) -> horsies.GraphEnd[int]:
+def _graph(name: str, *, version: int) -> perennial.Graph[Num, int]:
+    def build(g: perennial.GraphBuilder, value: Num) -> perennial.GraphEnd[int]:
         node = g.task('n', ok_task, value)
-        return g.end(output=node, completes_when=horsies.AllOf(node))
+        return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    return horsies.graph(
+    return perennial.graph(
         name,
         version=version,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         deadline=timedelta(minutes=5),
         retention=WEEK,
         check_inputs=(Num(1),),
@@ -158,66 +158,66 @@ def _graph(name: str, *, version: int) -> horsies.Graph[Num, int]:
 
 
 def _retry_attempts(number: int) -> Refusal:
-    retry = horsies.Retry.fixed(max_attempts=number, delay=SECOND, on=(horsies.BuiltInCode.TASK_TIMEOUT,))
+    retry = perennial.Retry.fixed(max_attempts=number, delay=SECOND, on=(perennial.BuiltInCode.TASK_TIMEOUT,))
     task = _task('decl_attempts', retry=retry)
-    return Refusal(horsies.Definitions(tasks=(task,)), 'task decl_attempts', _detail('max_attempts', number, ATTEMPTS_BOUND))
+    return Refusal(perennial.Definitions(tasks=(task,)), 'task decl_attempts', _detail('max_attempts', number, ATTEMPTS_BOUND))
 
 
 def _signal_buffer(number: int) -> Refusal:
-    @horsies.signal('decl.sig', buffer_limit=number)
+    @perennial.signal('decl.sig', buffer_limit=number)
     @dataclass(frozen=True)
-    class Sig(horsies.Signal):
+    class Sig(perennial.Signal):
         note: str
 
     durable = _durable('decl_signals', signals=(Sig,))
     detail = _detail('signal decl.sig buffer_limit', number, SIGNAL_BUFFER_BOUND)
-    return Refusal(horsies.Definitions(tasks=(ok_task,), workflows=(durable,)), 'workflow decl_signals', detail)
+    return Refusal(perennial.Definitions(tasks=(ok_task,), workflows=(durable,)), 'workflow decl_signals', detail)
 
 
 def _run_limit(number: int) -> Refusal:
-    limit = horsies.RunLimit('decl_limit', initial_max_open=number, when_full=horsies.WhenFull.WAIT)
+    limit = perennial.RunLimit('decl_limit', initial_max_open=number, when_full=perennial.WhenFull.WAIT)
     task = _task('decl_limited', run_limit=limit)
     detail = _detail('initial_max_open', number, RUN_LIMIT_BOUND)
-    return Refusal(horsies.Definitions(tasks=(task,)), 'run limit decl_limit', detail)
+    return Refusal(perennial.Definitions(tasks=(task,)), 'run limit decl_limit', detail)
 
 
 def _durable_version(number: int) -> Refusal:
     durable = _durable('decl_version', version=number)
     subject = f'workflow decl_version version {number}'
-    return Refusal(horsies.Definitions(tasks=(ok_task,), workflows=(durable,)), subject, _detail('version', number, VERSION_BOUND))
+    return Refusal(perennial.Definitions(tasks=(ok_task,), workflows=(durable,)), subject, _detail('version', number, VERSION_BOUND))
 
 
 def _graph_version(number: int) -> Refusal:
     graph = _graph('decl_graph_version', version=number)
     subject = f'workflow decl_graph_version version {number}'
-    return Refusal(horsies.Definitions(tasks=(ok_task,), workflows=(graph,)), subject, _detail('version', number, VERSION_BOUND))
+    return Refusal(perennial.Definitions(tasks=(ok_task,), workflows=(graph,)), subject, _detail('version', number, VERSION_BOUND))
 
 
 def _schedule_catch_up(number: int) -> Refusal:
-    schedule = horsies.Schedule(
+    schedule = perennial.Schedule(
         'decl_schedule',
         target=ok_task,
         input=Num(1),
-        pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+        pattern=perennial.SchedulePattern.daily(hour=3, minute=0),
         timezone=ZoneInfo('UTC'),
         catch_up=number,
     )
     detail = _detail('catch_up', number, CATCH_UP_BOUND)
-    return Refusal(horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (schedule,))), 'schedule decl_schedule', detail)
+    return Refusal(perennial.Definitions(tasks=(ok_task,), schedules=perennial.ScheduleSet('test', (schedule,))), 'schedule decl_schedule', detail)
 
 
 def _retention_days(number: int) -> Refusal:
     """Retention days are a duration: at or below zero it is `DURATION_NOT_ABOVE_ZERO`, above its bound
     `VALUE_OUT_OF_BOUND` (spec: `catalog.toml`, one code per cause)."""
-    definitions = horsies.Definitions(tasks=(_task('decl_retention', retention=horsies.Retention.days(number)),))
+    definitions = perennial.Definitions(tasks=(_task('decl_retention', retention=perennial.Retention.days(number)),))
     if number <= 0:
         return Refusal(definitions, 'retention classes', _not_above_zero_detail('retention days', number), NOT_ABOVE_ZERO)
     return Refusal(definitions, 'retention classes', _detail('retention days', number, RETENTION_BOUND))
 
 
 def _queue_cap(number: int) -> Refusal:
-    task = _task('decl_capped', queue=horsies.Queue('decl_q', priority=5, cap=horsies.Cap.at_most(number)))
-    return Refusal(horsies.Definitions(tasks=(task,)), 'queue decl_q', _detail('cap', number, CAP_BOUND))
+    task = _task('decl_capped', queue=perennial.Queue('decl_q', priority=5, cap=perennial.Cap.at_most(number)))
+    return Refusal(perennial.Definitions(tasks=(task,)), 'queue decl_q', _detail('cap', number, CAP_BOUND))
 
 
 WIDE_DECLARATIONS: Final[list[Any]] = [
@@ -232,8 +232,8 @@ WIDE_DECLARATIONS: Final[list[Any]] = [
 ]
 
 
-def _only_problem(answer: horsies.Ok[object] | horsies.Err[horsies.InvalidConfig]) -> tuple[horsies.CheckProblemCode, str, str]:
-    assert isinstance(answer, horsies.Err) and isinstance(answer.error, horsies.InvalidConfig), answer
+def _only_problem(answer: perennial.Ok[object] | perennial.Err[perennial.InvalidConfig]) -> tuple[perennial.CheckProblemCode, str, str]:
+    assert isinstance(answer, perennial.Err) and isinstance(answer.error, perennial.InvalidConfig), answer
     problems = [(problem.code, problem.subject.text, problem.detail) for problem in answer.error.problems]
     assert len(problems) == 1, problems
     return problems[0]
@@ -241,8 +241,8 @@ def _only_problem(answer: horsies.Ok[object] | horsies.Err[horsies.InvalidConfig
 
 def _refused_once_at_check_and_create(refusal: Refusal) -> None:
     expected = (refusal.code, refusal.subject, refusal.detail)
-    assert _only_problem(horsies.check(refusal.definitions)) == expected
-    created = horsies.AsyncHorsies.create(refusal.definitions, database=horsies.Database(url=URL))
+    assert _only_problem(perennial.check(refusal.definitions)) == expected
+    created = perennial.AsyncPerennial.create(refusal.definitions, database=perennial.Database(url=URL))
     assert _only_problem(created) == expected
 
 
@@ -260,16 +260,16 @@ def test_a_number_of_more_digits_than_python_writes_is_named_by_its_bits_and_ref
     digits_limit = sys.get_int_max_str_digits()
     assert digits_limit > 0, 'the interpreter writes ints of any size: the case needs its digit limit'
     for number, name in ((10**digits_limit, 'an int'), (-(10**digits_limit), 'a negative int')):
-        retry = horsies.Retry.fixed(max_attempts=number, delay=SECOND, on=(horsies.BuiltInCode.TASK_TIMEOUT,))
+        retry = perennial.Retry.fixed(max_attempts=number, delay=SECOND, on=(perennial.BuiltInCode.TASK_TIMEOUT,))
         task = _task('decl_attempts', retry=retry)
         detail = f'`max_attempts` is {name} of {number.bit_length()} bits; the bound is {ATTEMPTS_BOUND}'
-        _refused_once_at_check_and_create(Refusal(horsies.Definitions(tasks=(task,)), 'task decl_attempts', detail))
+        _refused_once_at_check_and_create(Refusal(perennial.Definitions(tasks=(task,)), 'task decl_attempts', detail))
 
 
 def test_a_task_timeout_longer_than_64_bits_of_microseconds_is_one_value_out_of_bound_at_check_and_at_create() -> None:
     task = _task('decl_timeout', timeout=timedelta(days=999_999_999))
     detail = _detail('timeout_micros', LONGEST_TIMEDELTA_MICROS, TIMEOUT_BOUND)
-    _refused_once_at_check_and_create(Refusal(horsies.Definitions(tasks=(task,)), 'task decl_timeout', detail))
+    _refused_once_at_check_and_create(Refusal(perennial.Definitions(tasks=(task,)), 'task decl_timeout', detail))
 
 
 @pytest.mark.parametrize('number', [pytest.param(0, id='0'), pytest.param(32_768, id='32768')])
@@ -293,11 +293,11 @@ SEGMENT_STEPS_REFUSED: Final = [
 def _segment_steps(number: int) -> Refusal:
     durable = _durable('decl_segments', max_steps_per_segment=number)
     detail = _detail('max_steps_per_segment', number, SEGMENT_STEPS_BOUND)
-    return Refusal(horsies.Definitions(tasks=(ok_task,), workflows=(durable,)), 'workflow decl_segments version 1', detail)
+    return Refusal(perennial.Definitions(tasks=(ok_task,), workflows=(durable,)), 'workflow decl_segments version 1', detail)
 
 
-def _problems(answer: horsies.Ok[object] | horsies.Err[horsies.InvalidConfig]) -> list[tuple[horsies.CheckProblemCode, str, str]]:
-    assert isinstance(answer, horsies.Err) and isinstance(answer.error, horsies.InvalidConfig), answer
+def _problems(answer: perennial.Ok[object] | perennial.Err[perennial.InvalidConfig]) -> list[tuple[perennial.CheckProblemCode, str, str]]:
+    assert isinstance(answer, perennial.Err) and isinstance(answer.error, perennial.InvalidConfig), answer
     return [(problem.code, problem.subject.text, problem.detail) for problem in answer.error.problems]
 
 
@@ -307,8 +307,8 @@ def test_a_segment_step_limit_outside_its_bound_is_a_value_out_of_bound_of_the_v
 ) -> None:
     refusal = _segment_steps(number)
     expected = (OUT_OF_BOUND, refusal.subject, refusal.detail)
-    assert expected in _problems(horsies.check(refusal.definitions))
-    assert expected in _problems(horsies.AsyncHorsies.create(refusal.definitions, database=horsies.Database(url=URL)))
+    assert expected in _problems(perennial.check(refusal.definitions))
+    assert expected in _problems(perennial.AsyncPerennial.create(refusal.definitions, database=perennial.Database(url=URL)))
 
 
 @pytest.mark.parametrize('number', SEGMENT_STEPS_REFUSED)
@@ -319,22 +319,22 @@ def test_a_segment_step_limit_outside_its_bound_is_one_problem_at_check_and_crea
 # --- the task options that the bridge turned into empty stored options -------------------------------------------
 
 
-class _Busy(horsies.Error, code='DECL_BUSY'):
+class _Busy(perennial.Error, code='DECL_BUSY'):
     note: str
 
 
-def _retrying_task(name: str, retry: horsies.Retry) -> horsies.Task[Num, int, _Busy]:
-    @horsies.task(
+def _retrying_task(name: str, retry: perennial.Retry) -> perennial.Task[Num, int, _Busy]:
+    @perennial.task(
         name,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=10 * SECOND,
         cancel_grace=SECOND,
         retry=retry,
         retention=WEEK,
     )
-    async def body(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, _Busy]:
+    async def body(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int, _Busy]:
         _ = attempt
-        return horsies.Ok(value.n)
+        return perennial.Ok(value.n)
 
     return body
 
@@ -343,25 +343,25 @@ HALF_SECOND: Final = timedelta(milliseconds=500)
 
 REFUSED_OPTIONS: Final[list[Any]] = [
     pytest.param(
-        horsies.Retry.fixed(max_attempts=3, delay=HALF_SECOND, on=(_Busy,)),
+        perennial.Retry.fixed(max_attempts=3, delay=HALF_SECOND, on=(_Busy,)),
         OUT_OF_BOUND,
         _detail('interval_micros', 500_000, RETRY_WAIT_BOUND),
         id='fixed-delay-below-1s',
     ),
     pytest.param(
-        horsies.Retry.fixed(max_attempts=3, delay=SECOND, on=(_Busy,), jitter_pct=101),
+        perennial.Retry.fixed(max_attempts=3, delay=SECOND, on=(_Busy,), jitter_pct=101),
         OUT_OF_BOUND,
         _detail('jitter_percent', 101, JITTER_BOUND),
         id='jitter-101',
     ),
     pytest.param(
-        horsies.Retry.exponential(max_attempts=3, base=HALF_SECOND, max_delay=10 * SECOND, jitter_pct=0, on=(_Busy,)),
+        perennial.Retry.exponential(max_attempts=3, base=HALF_SECOND, max_delay=10 * SECOND, jitter_pct=0, on=(_Busy,)),
         OUT_OF_BOUND,
         _detail('base_micros', 500_000, RETRY_WAIT_BOUND),
         id='exponential-base-below-1s',
     ),
     pytest.param(
-        horsies.Retry.exponential(max_attempts=3, base=SECOND, max_delay=timedelta(0), jitter_pct=0, on=(_Busy,)),
+        perennial.Retry.exponential(max_attempts=3, base=SECOND, max_delay=timedelta(0), jitter_pct=0, on=(_Busy,)),
         NOT_ABOVE_ZERO,
         _not_above_zero_detail('max_delay_micros', 0),
         id='exponential-max-delay-0',
@@ -373,36 +373,36 @@ number above zero outside its bound `VALUE_OUT_OF_BOUND`."""
 
 @pytest.mark.parametrize(('retry', 'code', 'detail'), REFUSED_OPTIONS)
 def test_a_retry_option_outside_its_bound_is_one_problem_of_the_task_with_the_code_of_its_cause_at_check_and_at_create(
-    retry: horsies.Retry, code: horsies.CheckProblemCode, detail: str
+    retry: perennial.Retry, code: perennial.CheckProblemCode, detail: str
 ) -> None:
     task = _retrying_task('decl_retry_option', retry)
-    _refused_once_at_check_and_create(Refusal(horsies.Definitions(tasks=(task,)), 'task decl_retry_option', detail, code))
+    _refused_once_at_check_and_create(Refusal(perennial.Definitions(tasks=(task,)), 'task decl_retry_option', detail, code))
 
 
 # --- the cluster settings: part of the definitions ------------------------------------------------------------------
 
 
-def _worker() -> horsies.Worker:
-    processes = horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECOND)
-    return horsies.Worker('w', shared_async=processes)
+def _worker() -> perennial.Worker:
+    processes = perennial.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECOND)
+    return perennial.Worker('w', shared_async=processes)
 
 
 CLUSTER_SETTINGS: Final[list[Any]] = [
-    pytest.param(lambda n: horsies.Cluster(stored_value_limit_bytes=n), 'stored_value_limit', STORED_VALUE_BOUND, id='stored_value_limit'),
-    pytest.param(lambda n: horsies.Cluster(batches_at_once=n), 'batches_at_once', BATCHES_BOUND, id='batches_at_once'),
+    pytest.param(lambda n: perennial.Cluster(stored_value_limit_bytes=n), 'stored_value_limit', STORED_VALUE_BOUND, id='stored_value_limit'),
+    pytest.param(lambda n: perennial.Cluster(batches_at_once=n), 'batches_at_once', BATCHES_BOUND, id='batches_at_once'),
     pytest.param(
-        lambda n: horsies.Cluster(lock_entries_for_other_apps=n), 'lock_entries_for_other_apps', LOCK_ENTRIES_BOUND, id='lock_entries'
+        lambda n: perennial.Cluster(lock_entries_for_other_apps=n), 'lock_entries_for_other_apps', LOCK_ENTRIES_BOUND, id='lock_entries'
     ),
-    pytest.param(lambda n: horsies.Cluster(cluster_cap=horsies.Cap.at_most(n)), 'cluster_cap', CAP_BOUND, id='cluster_cap'),
+    pytest.param(lambda n: perennial.Cluster(cluster_cap=perennial.Cap.at_most(n)), 'cluster_cap', CAP_BOUND, id='cluster_cap'),
 ]
 
 
 @pytest.mark.parametrize('number', WIDE_NUMBERS)
 @pytest.mark.parametrize(('cluster', 'field', 'bound'), CLUSTER_SETTINGS)
 def test_a_cluster_setting_outside_64_bits_is_one_value_out_of_bound_of_the_cluster_settings_at_create(
-    cluster: Callable[[int], horsies.Cluster], field: str, bound: str, number: int
+    cluster: Callable[[int], perennial.Cluster], field: str, bound: str, number: int
 ) -> None:
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,), cluster=cluster(number)), database=horsies.Database(url=URL), worker=_worker()
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(tasks=(ok_task,), cluster=cluster(number)), database=perennial.Database(url=URL), worker=_worker()
     )
     assert _only_problem(created) == (OUT_OF_BOUND, 'cluster settings', _detail(field, number, bound))

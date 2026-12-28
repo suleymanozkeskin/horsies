@@ -68,7 +68,7 @@ async fn the_close_of_a_client_waits_for_a_send_that_runs() {
         .expect("connect the holder of the lock");
     let _driver = tokio::spawn(connection);
     holder
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_attempt_queue IN EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE perennial.perennial_attempt_queue IN EXCLUSIVE MODE")
         .await
         .expect("hold the queue");
     let running = tokio::spawn(send(Arc::clone(&client)));
@@ -97,7 +97,10 @@ async fn the_close_of_a_client_waits_for_a_send_that_runs() {
         Err(defect) => format!("a defect {defect}"),
     };
     let owed: i64 = holder
-        .query_one("SELECT count(*) FROM horsies.horsies_notice_outbox", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_notice_outbox",
+            &[],
+        )
         .await
         .expect("count the owed notices")
         .get(0);

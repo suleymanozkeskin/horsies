@@ -143,7 +143,7 @@ pub(crate) struct OriginFacts<'a> {
 
 impl OriginFacts<'_> {
     /// The origin that the facts record. The CHECKs
-    /// `horsies_workflow_runs_origin_shape` and `parent_shape` make each
+    /// `perennial_workflow_runs_origin_shape` and `parent_shape` make each
     /// origin's columns present, a scheduled run's id is its fire id (a UUIDv7
     /// of the fire time), and its schedule name row is never deleted. Pure.
     ///
@@ -236,9 +236,9 @@ pub(crate) async fn load_root_origin_on(
 ) -> Result<WorkflowRunOrigin, BrokerError> {
     let sql = format!(
         "SELECT r.origin, r.parent_workflow_run_id, {LINEAGE_COLUMNS}, \
-                (SELECT sn.name FROM horsies.horsies_schedule_names sn \
+                (SELECT sn.name FROM perennial.perennial_schedule_names sn \
                  WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
-         FROM horsies.{run_leaf} r WHERE r.id = $1 AND r.retention_class_id = $2"
+         FROM perennial.{run_leaf} r WHERE r.id = $1 AND r.retention_class_id = $2"
     );
     let rows = query_unnamed_on(
         conn,

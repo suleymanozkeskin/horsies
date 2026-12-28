@@ -59,16 +59,16 @@ pub(super) async fn use_of_each_pool(h: &GraphTestHarness) -> Vec<PoolUse> {
                  SELECT r.queue_id, e.queue_stripe, e.cluster_stripe \
                  FROM ( \
                      SELECT route_id, queue_stripe, cluster_stripe \
-                     FROM horsies.horsies_attempt_queue \
+                     FROM perennial.perennial_attempt_queue \
                      UNION ALL \
                      SELECT route_id, queue_stripe, cluster_stripe \
-                     FROM horsies.horsies_wake_up_queue \
+                     FROM perennial.perennial_wake_up_queue \
                  ) e \
-                 JOIN horsies.horsies_claim_routes r ON r.route_id = e.route_id \
+                 JOIN perennial.perennial_claim_routes r ON r.route_id = e.route_id \
              ) \
              SELECT ( \
                         SELECT coalesce(sum(s.capacity - s.free), 0)::int8 \
-                        FROM horsies.horsies_queue_permit_stripes s \
+                        FROM perennial.perennial_queue_permit_stripes s \
                         WHERE s.pool_id = p.pool_id \
                     ), \
                     ( \
@@ -77,7 +77,7 @@ pub(super) async fn use_of_each_pool(h: &GraphTestHarness) -> Vec<PoolUse> {
                         WHERE (p.kind = 1 AND h.queue_id = p.queue_id AND h.queue_stripe IS NOT NULL) \
                            OR (p.kind = 2 AND h.cluster_stripe IS NOT NULL) \
                     ) \
-             FROM horsies.horsies_queue_permit_pools p \
+             FROM perennial.perennial_queue_permit_pools p \
              ORDER BY p.pool_id",
             &[],
         )
@@ -115,9 +115,9 @@ pub(super) async fn with_two_due_steps(config: HarnessConfig) -> GraphTestHarnes
 pub(super) async fn locked_stripes(client: &Client) -> i64 {
     client
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies.horsies_queue_permit_stripes) \
+            "SELECT (SELECT count(*) FROM perennial.perennial_queue_permit_stripes) \
                   - (SELECT count(*) FROM ( \
-                         SELECT 1 FROM horsies.horsies_queue_permit_stripes \
+                         SELECT 1 FROM perennial.perennial_queue_permit_stripes \
                          FOR UPDATE SKIP LOCKED \
                      ) free)",
             &[],
@@ -188,7 +188,10 @@ async fn the_expiry_pass_returns_the_permits_of_two_claims(
 
     let given_back: i32 =
         h.db.client()
-            .query_one("SELECT horsies.horsies_wake_up_claim_expiry_pass(10)", &[])
+            .query_one(
+                "SELECT perennial.perennial_wake_up_claim_expiry_pass(10)",
+                &[],
+            )
             .await
             .expect("the expiry pass")
             .get(0);
@@ -231,14 +234,15 @@ fn isolated_route_of(h: &GraphTestHarness, claimed: &ClaimedAttempt) -> i32 {
 
 /// The route and the state of the queue entry of `claimed`.
 async fn route_and_state_of(h: &GraphTestHarness, claimed: &ClaimedAttempt) -> (i32, i16) {
-    let row =
-        h.db.client()
-            .query_one(
-                "SELECT route_id, state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
-                &[&claimed.task_run_id],
-            )
-            .await
-            .expect("the entry of the attempt");
+    let row = h
+        .db
+        .client()
+        .query_one(
+            "SELECT route_id, state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+            &[&claimed.task_run_id],
+        )
+        .await
+        .expect("the entry of the attempt");
     (row.get(0), row.get(1))
 }
 
@@ -274,7 +278,7 @@ async fn the_release_to_the_isolated_route_holds_no_stripe_while_it_waits_for_th
         .db
         .client()
         .execute(
-            "DELETE FROM horsies.horsies_route_priorities WHERE route_id = $1 AND priority = $2",
+            "DELETE FROM perennial.perennial_route_priorities WHERE route_id = $1 AND priority = $2",
             &[&isolated, &claimed.priority],
         )
         .await
@@ -284,7 +288,7 @@ async fn the_release_to_the_isolated_route_holds_no_stripe_while_it_waits_for_th
     let written = other
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_route_priorities (route_id, priority) VALUES ($1, $2)",
+            "INSERT INTO perennial.perennial_route_priorities (route_id, priority) VALUES ($1, $2)",
             &[&isolated, &claimed.priority],
         )
         .await
@@ -292,7 +296,7 @@ async fn the_release_to_the_isolated_route_holds_no_stripe_while_it_waits_for_th
     assert_eq!(written, 1);
 
     let release = release_to_isolated(&h, &claimed);
-    let needle = "horsies_release_attempt_to_isolated_route";
+    let needle = "perennial_release_attempt_to_isolated_route";
     let return_to_the_stripe = other.hold_beside_a_wait_and_end(&watcher, needle, 1);
     let (released, returned) =
         both_end(async { tokio::join!(release, return_to_the_stripe) }).await;
@@ -357,7 +361,7 @@ async fn the_lease_expiry_pass_holds_no_stripe_of_attempts_while_it_returns_thos
 
     let pass = run_lease_expiry_pass(&h.pool, StatementLog::Off, PASS_BATCH);
     let return_to_stripe_2 =
-        other.hold_beside_a_wait_and_end(&watcher, "horsies_wake_up_claim_expiry_pass", 2);
+        other.hold_beside_a_wait_and_end(&watcher, "perennial_wake_up_claim_expiry_pass", 2);
     let (given_back, returned) = both_end(async { tokio::join!(pass, return_to_stripe_2) }).await;
 
     let report = format!(

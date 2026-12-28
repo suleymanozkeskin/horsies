@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -29,7 +29,7 @@ export async function startPid(url: string, body: string, key: string, number: n
 
 /** Wait for the task run of `step` of `parent`, then read it as `definition`'s ref. */
 export async function taskRunOf<T>(
-  app: H.Horsies,
+  app: H.Perennial,
   parent: invariants.AnyWorkflowRunRef,
   step: number | string,
   definition: { ref(id: H.TaskRunId): T; readonly kind?: string },
@@ -45,7 +45,7 @@ export async function taskRunOf<T>(
 
 /** Wait for the workflow run of `step` of `parent`, then read it as `definition`'s ref. */
 export async function workflowRunOf<T>(
-  app: H.Horsies,
+  app: H.Perennial,
   parent: invariants.AnyWorkflowRunRef,
   step: number | string,
   definition: { ref(id: H.WorkflowRunId): T; readonly kind?: string },

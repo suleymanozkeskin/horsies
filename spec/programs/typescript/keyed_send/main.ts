@@ -1,7 +1,7 @@
 // Keyed send, single lost-reply repair, and bounded 30 s wait for generate_report.
 
-import { Definitions, Duration, Horsies, Once, type Database, type Reason, type Worker } from "horsies";
-import type { TaskRunEndReason } from "horsies/sets";
+import { Definitions, Duration, Perennial, Once, type Database, type Reason, type Worker } from "perennial-engine";
+import type { TaskRunEndReason } from "perennial-engine/sets";
 
 import { exitProcess, printLine, readSetting } from "./clients";
 import type { ReportInput } from "./domain";
@@ -22,8 +22,8 @@ export const WORKER: Worker = {
   },
 };
 
-export function buildApp(): Horsies {
-  const created = Horsies.create(DEFINITIONS, { database: DATABASE, worker: WORKER });
+export function buildApp(): Perennial {
+  const created = Perennial.create(DEFINITIONS, { database: DATABASE, worker: WORKER });
   if (created.kind !== "OK") {
     return exitProcess(`invalid config: ${JSON.stringify(created.error.problems)}`);
   }
@@ -56,12 +56,12 @@ function endMessage(reason: TaskRunEndReason): string {
 }
 
 /** One keyed send. The key is the same in every call, so the same call again is safe after a lost reply. */
-function sendReport(app: Horsies, input: ReportInput) {
+function sendReport(app: Perennial, input: ReportInput) {
   const key = Once(`report-${input.reportId}`, { keep: Duration.days(1) });
   return app.sendKeyed(generateReport, input, { key });
 }
 
-async function sendReportAndWait(app: Horsies, input: ReportInput): Promise<ExitOutcome> {
+async function sendReportAndWait(app: Perennial, input: ReportInput): Promise<ExitOutcome> {
   let sent = await sendReport(app, input);
   // A lost reply is repaired once, by the same call again. Its result is matched like the first one.
   if (sent.kind === "MAYBE_KEYED_SENT") {

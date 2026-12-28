@@ -164,7 +164,7 @@ impl DurableContext {
         if let Some(listed) = self.listed_tasks.get(task_name) {
             return Ok(listed.clone());
         }
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let version = self.version_meta.workflow_version_id;
         let listed = self
             .database

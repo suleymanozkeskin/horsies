@@ -1,6 +1,6 @@
 //! `RUN_LIMIT_WAIT_CYCLE`, read from the definitions alone.
 //!
-//! The rule is the one of the stored check `horsies_limit_wait_cycle()` that
+//! The rule is the one of the stored check `perennial_limit_wait_cycle()` that
 //! every registration runs: limit A has an edge to limit B when a definition
 //! that holds A reaches a definition that holds B over one or more wait edges
 //! (`WorkflowVersionDeclaration::wait_edges`), through any definitions. The

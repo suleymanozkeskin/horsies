@@ -14,11 +14,11 @@ use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use horsies_core::frame_protocol::{
+use napi_derive::napi;
+use perennial_core::frame_protocol::{
     encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ReportedBootCause,
     ShortageErrno, BOOT_FAILED_EXIT_CODE,
 };
-use napi_derive::napi;
 
 use crate::call::guard::sync_call;
 use crate::call::thrown::Envelope;

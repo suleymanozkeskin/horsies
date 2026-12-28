@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     AsyncWorkflowContext,
@@ -46,24 +46,24 @@ EXPENSE_QUEUE = Queue("expense_approval", priority=40)
 MANAGER_WINDOW = timedelta(days=7)
 
 
-class BankUnavailableError(horsies.Error, code="BANK_UNAVAILABLE"):
+class BankUnavailableError(perennial.Error, code="BANK_UNAVAILABLE"):
     detail: str
 
 
-class AccountInvalidError(horsies.Error, code="ACCOUNT_INVALID"):
+class AccountInvalidError(perennial.Error, code="ACCOUNT_INVALID"):
     detail: str
 
 
-class NoticeProviderDownError(horsies.Error, code="NOTICE_PROVIDER_DOWN"):
+class NoticeProviderDownError(perennial.Error, code="NOTICE_PROVIDER_DOWN"):
     detail: str
 
 
-class ExpensePayoutFailedError(horsies.Error, code="EXPENSE_PAYOUT_FAILED"):
+class ExpensePayoutFailedError(perennial.Error, code="EXPENSE_PAYOUT_FAILED"):
     expense_id: str
     reason: str
 
 
-@horsies.signal("manager_decision", buffer_limit=10)
+@perennial.signal("manager_decision", buffer_limit=10)
 @dataclass(frozen=True)
 class ManagerDecision(Signal):
     kind: DecisionKind
@@ -88,7 +88,7 @@ NOTICE_RETRY = Retry.exponential(
 )
 
 
-@horsies.task(
+@perennial.task(
     "pay_expense",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -117,7 +117,7 @@ async def pay_expense(
             return Err(AccountInvalidError(detail=detail))
 
 
-@horsies.task(
+@perennial.task(
     "notify_employee",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=20),
@@ -182,7 +182,7 @@ async def pay_approved_expense(
             return Err(ExpensePayoutFailedError(expense_id=sub.expense_id, reason=f"{reason.code}: {reason.detail}"))
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "expense_approval",
     version=1,
     execution=Execution.SHARED,

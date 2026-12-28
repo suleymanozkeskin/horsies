@@ -3,12 +3,12 @@
 
 import assert from "node:assert/strict";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import { STEP_BOUND, durationMs, waitUntil } from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import { microsOf, type Micros } from "./time.ts";
-import { Instant, isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import { Instant, isInstant } from "../../../perennial/src/engine/value_kinds.ts";
 
 export type TimePoint = H.Instant | Micros;
 
@@ -42,7 +42,7 @@ export const ONLY_ID_RANGE_CLOSED: ReadonlySet<string> = new Set(["ID_RANGE_CLOS
 /** A fire time that the scheduler meets before the worker opens the id range of a new database is refused
  * `ID_RANGE_CLOSED` and stays refused. */
 
-export async function historyOf(app: H.Horsies, name: string): Promise<H.Fire[]> {
+export async function historyOf(app: H.Perennial, name: string): Promise<H.Fire[]> {
   const entries: H.Fire[] = [];
   let after: H.PageCursor | undefined;
 
@@ -68,7 +68,7 @@ export async function historyOf(app: H.Horsies, name: string): Promise<H.Fire[]>
 }
 
 export async function firesOf(
-  app: H.Horsies,
+  app: H.Perennial,
   name: string,
   options: { readonly allowed?: ReadonlySet<string> } = {},
 ): Promise<H.FiredRun[]> {
@@ -84,7 +84,7 @@ export async function firesOf(
   return entries.filter((entry): entry is H.FiredRun => entry.kind === "FIRED_RUN");
 }
 
-export async function databaseTime(app: H.Horsies): Promise<H.Instant> {
+export async function databaseTime(app: H.Perennial): Promise<H.Instant> {
   const read = await app.ops.databaseTime();
 
   assert.equal(read.kind, "FOUND", JSON.stringify(read));
@@ -96,7 +96,7 @@ export async function databaseTime(app: H.Horsies): Promise<H.Instant> {
   return read.value;
 }
 
-export async function passDatabaseTime(app: H.Horsies, span: H.Duration, what: string): Promise<H.Instant> {
+export async function passDatabaseTime(app: H.Perennial, span: H.Duration, what: string): Promise<H.Instant> {
   const until = microsOf(await databaseTime(app)) + durationMs(span) * 1_000;
   const bound = H.Duration.milliseconds(durationMs(span) + durationMs(STEP_BOUND));
 
@@ -111,7 +111,7 @@ export async function passDatabaseTime(app: H.Horsies, span: H.Duration, what: s
 }
 
 export async function waitFires(
-  app: H.Horsies,
+  app: H.Perennial,
   name: string,
   count: number,
   options: { readonly allowed?: ReadonlySet<string> } = {},
@@ -141,7 +141,7 @@ export function datetimeKey(value: Date | H.Instant): string {
 }
 
 export async function checkCatchUp(
-  app: H.Horsies,
+  app: H.Perennial,
   target: { ref(id: H.WorkflowRunId): invariants.AnyWorkflowRunRef },
   firesAfter: readonly H.FiredRun[],
   lastBefore: H.Instant,

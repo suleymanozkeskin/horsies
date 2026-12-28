@@ -5,13 +5,13 @@
 
 use std::fmt;
 
-use horsies::Execution;
+use perennial::Execution;
 
 use crate::programs::schedule_sets::SetBuild;
 
-pub const PROGRAM_VARIABLE: &str = "HORSIES_E2E_PROGRAM";
-pub const MODE_VARIABLE: &str = "HORSIES_E2E_MODE";
-pub const BUILD_VARIABLE: &str = "HORSIES_E2E_BUILD";
+pub const PROGRAM_VARIABLE: &str = "PERENNIAL_E2E_PROGRAM";
+pub const MODE_VARIABLE: &str = "PERENNIAL_E2E_MODE";
+pub const BUILD_VARIABLE: &str = "PERENNIAL_E2E_BUILD";
 
 /// The scenario programs that a worker can serve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

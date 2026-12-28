@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, Retention, Task, outcomes_of,
 };
 
@@ -12,7 +12,7 @@ use crate::graph_fanout::tasks::{ProcessFile, Summarize};
 
 pub struct ProcessBatch;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for ProcessBatch {
     const NAME: &'static str = "process_batch";
     const VERSION: u16 = 1;

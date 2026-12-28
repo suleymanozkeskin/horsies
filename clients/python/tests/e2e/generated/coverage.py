@@ -94,7 +94,7 @@ PRODUCIBLE: Final[Mapping[str, frozenset[str]]] = {
 
 CHILD_PROCESS_POINT: Final = 'CHILD_PROCESS_DIES_IN_BODY'
 DECLARED_ATTEMPT_END: Final = 'failed'
-LOST_ATTEMPT_END: Final = 'ended_by_horsies'
+LOST_ATTEMPT_END: Final = 'ended_by_engine'
 
 
 class CatalogReadError(Exception):

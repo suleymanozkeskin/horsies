@@ -63,7 +63,7 @@ pub(crate) async fn begin_to_wait(
     waiter
         .batch_execute(&format!(
             "BEGIN ISOLATION LEVEL READ COMMITTED; {lock_sql}; \
-             INSERT INTO horsies.horsies_run_change_waiters \
+             INSERT INTO perennial.perennial_run_change_waiters \
                  (target_id, waiter_run_id, waiter_step_seq, value_name_id, \
                   seen_state_change_seq, waiter_retention_class_id, target_kind, fact_kind) \
              VALUES ('{target_id}', gen_random_uuid(), 1, 0, \
@@ -119,7 +119,7 @@ async fn until_a_session_waits_for_a_lock(observer: &Client) {
 pub(crate) async fn change_notices_of(client: &Client, target_id: Uuid) -> i64 {
     client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_run_change_notices WHERE target_id = $1",
+            "SELECT count(*) FROM perennial.perennial_run_change_notices WHERE target_id = $1",
             &[&target_id],
         )
         .await

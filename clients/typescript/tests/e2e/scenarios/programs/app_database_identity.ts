@@ -11,12 +11,12 @@ import {
   type AppDatabase,
   type Definitions as DefinitionsType,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import { BODY_TIMEOUT, RETENTION, type WorkerProfileOptions } from "./common.ts";
 
 export const APP_DATABASE_NAME = "identity";
-export const APP_DATABASE_URL_VARIABLE = "HORSIES_E2E_APP_DATABASE_URL";
+export const APP_DATABASE_URL_VARIABLE = "PERENNIAL_E2E_APP_DATABASE_URL";
 export const POLL_EVERY = Duration.milliseconds(100);
 
 export interface IdIn {

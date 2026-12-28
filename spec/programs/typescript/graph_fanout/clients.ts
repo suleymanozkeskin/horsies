@@ -1,4 +1,4 @@
-// Outside file processor client and process helpers for graph_fanout. Declared, not implemented. No horsies name.
+// Outside file processor client and process helpers for graph_fanout. Declared, not implemented. No Perennial name.
 
 export type FileProcessOutcome =
   | { readonly kind: "PROCESSED"; readonly byteCount: number }

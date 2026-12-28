@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
     CLAIM_LEASE,
@@ -34,23 +34,23 @@ def build_worker(
     isolated: int | None,
     shared_async: SharedSeats | None,
     shared_thread: SharedSeats | None,
-    workflows: horsies.WorkflowPolicy,
+    workflows: perennial.WorkflowPolicy,
     max_drain_time: timedelta = MAX_DRAIN_TIME,
-    child_process_start: horsies.ChildProcessStart | None = None,
-) -> horsies.Worker:
+    child_process_start: perennial.ChildProcessStart | None = None,
+) -> perennial.Worker:
     """A worker with the child groups that are not None (`isolated` is the number of isolated children)."""
     groups: dict[str, object] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     if isolated is not None:
-        groups['isolated'] = horsies.IsolatedProcesses(count=isolated)
+        groups['isolated'] = perennial.IsolatedProcesses(count=isolated)
     if shared_async is not None:
-        groups['shared_async'] = horsies.SharedAsyncProcesses(
+        groups['shared_async'] = perennial.SharedAsyncProcesses(
             count=shared_async.processes, seats_per_process=shared_async.seats, max_drain_time=max_drain_time
         )
     if shared_thread is not None:
-        groups['shared_thread'] = horsies.SharedThreadProcesses(
+        groups['shared_thread'] = perennial.SharedThreadProcesses(
             count=shared_thread.processes, seats_per_process=shared_thread.seats, max_drain_time=max_drain_time
         )
-    return horsies.Worker(
+    return perennial.Worker(
         name,
         workflows=workflows,
         child_process_start=child_process_start,

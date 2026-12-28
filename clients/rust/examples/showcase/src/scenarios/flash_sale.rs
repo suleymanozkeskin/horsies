@@ -1,7 +1,7 @@
 //! Flash-sale campaign scenario.
 
 use chrono::{Duration, SubsecRound, Utc};
-use horsies::StartBy;
+use perennial::StartBy;
 
 use crate::tasks::promotions::{UpdatePrice, UpdatePriceInput};
 use crate::tuning;
@@ -11,7 +11,7 @@ use super::{
     bullet, heading, load_catalog, prepare_database, register_runtime, say, send_task,
     start_workflow, ScenarioResult,
 };
-use horsies::{Graph, Task};
+use perennial::{Graph, Task};
 
 /// The campaign of the expiring price updates.
 const PRICE_CAMPAIGN: &str = "flash-sale";

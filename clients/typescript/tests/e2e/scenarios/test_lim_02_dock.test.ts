@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersG from "./helpers_g.ts";
@@ -75,7 +75,7 @@ function sameIdSet(left: readonly Id[], right: readonly Id[]): boolean {
 }
 
 async function holders(
-  app: H.Horsies,
+  app: H.Perennial,
   name: string,
   role: "HOLDS_PLACE" | "WAITS_FOR_PLACE",
   key?: string,
@@ -97,7 +97,7 @@ async function holders(
 }
 
 async function waitPlaces(
-  app: H.Horsies,
+  app: H.Perennial,
   name: string,
   options: {
     readonly holding: readonly ({ readonly id?: Id } | Id)[];
@@ -150,7 +150,7 @@ function deadlineCode(outcome: unknown): string {
   return String(value?.reason?.code);
 }
 
-async function placeOf(app: H.Horsies, run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef): Promise<H.LimitPlace> {
+async function placeOf(app: H.Perennial, run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef): Promise<H.LimitPlace> {
   const readState = app.state as unknown as (
     run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
   ) => Promise<{ readonly kind: string; readonly value?: { readonly limitPlace: H.LimitPlace } }>;
@@ -169,7 +169,7 @@ async function placeOf(app: H.Horsies, run: invariants.AnyWorkflowRunRef | invar
   return state.value.limitPlace;
 }
 
-async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void> {
+async function runDock(app: H.Perennial, prog: Program, url: string): Promise<void> {
   // limit_where wait|caller_send: five unloads, a limit of two: the first two hold, the other three wait in order.
   const unloads: H.TaskRunRef<{ readonly ref: string }, Unloaded, never>[] = [];
 
@@ -813,7 +813,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
   await invariants.checkNoStuckRun(app);
 }
 
-async function runPausedHolder(app: H.Horsies, prog: Program, url: string): Promise<void> {
+async function runPausedHolder(app: H.Perennial, prog: Program, url: string): Promise<void> {
   const holder = await helpersH.startWorkflow(app, prog.doorSession, { door: "A", number: 1 });
 
   await mix.waitBodyStarts(url, "door", "A:1", 1);

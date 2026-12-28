@@ -1,6 +1,6 @@
 //! Time zone text and local calendar dates. The real program uses chrono-tz (`Tz::name`, `str::parse::<Tz>`) and
 //! chrono (`DateTime::with_timezone(..).date_naive()`); the local stand-in crates have no time zone arithmetic, so
-//! these three functions are declared, not built here. No horsies name.
+//! these three functions are declared, not built here. No Perennial name.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;

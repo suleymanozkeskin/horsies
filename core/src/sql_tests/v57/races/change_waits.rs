@@ -140,13 +140,13 @@ pub(super) async fn waiters_and_notices(
     let params: [&(dyn ToSql + Sync); 2] = [&target, &fact_kind];
     let waiters = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_run_change_waiters WHERE target_id = $1 AND fact_kind = $2",
+        "SELECT count(*) FROM perennial.perennial_run_change_waiters WHERE target_id = $1 AND fact_kind = $2",
         &params,
     )
     .await;
     let notices = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_run_change_notices WHERE target_id = $1 AND fact_kind = $2",
+        "SELECT count(*) FROM perennial.perennial_run_change_notices WHERE target_id = $1 AND fact_kind = $2",
         &params,
     )
     .await;
@@ -165,7 +165,7 @@ pub(super) async fn pass_delivers(
     let observer = h.db.connect().await;
     let items = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
+        "SELECT count(*) FROM perennial.perennial_workflow_run_inbox \
          WHERE workflow_run_id = $1 AND kind = 5 AND fact_kind = $2",
         &[&waiter, &fact_kind],
     )
@@ -288,7 +288,7 @@ pub(super) async fn end_in(h: &GraphTestHarness, holder: &Holder, run: Uuid) {
     let params: [&(dyn ToSql + Sync); 2] = [&run, &class];
     let status: String = holder
         .query(
-            "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+            "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
             &params,
         )
         .await
@@ -404,7 +404,7 @@ async fn failed_task_end(h: &GraphTestHarness, outcome: TaskHandlerOutcome) -> M
         h.db.connect()
             .await
             .execute(
-                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+                "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
              VALUES (900902, 'MY_ERROR') ON CONFLICT (code) DO NOTHING",
                 &[],
             )
@@ -695,7 +695,7 @@ async fn entries_free_for_a_publish(observer: &Client, task_run: Uuid) -> i64 {
     count(
         observer,
         "SELECT count(*) FROM ( \
-             SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 \
+             SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
              FOR NO KEY UPDATE SKIP LOCKED \
          ) AS free",
         &[&task_run],

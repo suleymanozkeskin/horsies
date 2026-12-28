@@ -2,9 +2,9 @@
 
 import { appendFileSync } from "node:fs";
 
-import type * as H from "../../../../horsies/src/index.ts";
+import type * as H from "../../../../perennial/src/index.ts";
 
-export const NOTICES_VARIABLE = "HORSIES_E2E_OBS01_NOTICES";
+export const NOTICES_VARIABLE = "PERENNIAL_E2E_OBS01_NOTICES";
 export const RAISED_TEXT = "the notice handler that raises";
 
 export function raisingHandler(_event: H.FeedEvent): void {
@@ -33,7 +33,7 @@ export function recordingHandler(event: H.FeedEvent): void {
   appendFileSync(path, `${typeName} ${runId === undefined ? "-" : runId.toText()}\n`, "utf8");
 }
 
-export function installNoticeHandlers(app: H.Horsies): void {
+export function installNoticeHandlers(app: H.Perennial): void {
   app.ops.onNotice(raisingHandler);
   app.ops.onNotice(recordingHandler);
 }

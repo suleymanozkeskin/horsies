@@ -41,7 +41,11 @@ use crate::workflow_engine::durable::{
 
 /// The events leaf of the run leaf `run_leaf`.
 pub(crate) fn events_leaf_of(run_leaf: &str) -> String {
-    run_leaf.replacen("horsies_workflow_runs", "horsies_workflow_run_events", 1)
+    run_leaf.replacen(
+        "perennial_workflow_runs",
+        "perennial_workflow_run_events",
+        1,
+    )
 }
 
 /// Whether a change of a step has an event of its own. Only the task run of
@@ -70,7 +74,7 @@ pub(crate) fn step_change_has_own_event(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StepStateChange {
     pub step_seq: i32,
-    /// The stored kind of the step (`horsies_workflow_run_steps.kind`).
+    /// The stored kind of the step (`perennial_workflow_run_steps.kind`).
     pub step_kind: i16,
     /// The stored step state after the change.
     pub state_after: i16,
@@ -88,10 +92,10 @@ pub(crate) struct StepEventScope<'leaf> {
 
 fn step_change_events_sql(events_leaf: &str) -> String {
     events_with_feed_group_sql(&format!(
-        "INSERT INTO horsies.{events_leaf} ( \
+        "INSERT INTO perennial.{events_leaf} ( \
              workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
          ) \
-         SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), $8, \
+         SELECT $1, nextval('perennial.perennial_workflow_run_event_seq'), $8, \
                 u.step_seq, $4::smallint, u.state_after, $2, $3::bytea || int2send(u.step_kind) \
          FROM unnest($5::int4[], $6::int2[], $7::int2[]) \
               WITH ORDINALITY AS u(step_seq, state_after, step_kind, ord) \
@@ -101,10 +105,10 @@ fn step_change_events_sql(events_leaf: &str) -> String {
 
 fn released_child_events_sql(events_leaf: &str) -> String {
     events_with_feed_group_sql(&format!(
-        "INSERT INTO horsies.{events_leaf} ( \
+        "INSERT INTO perennial.{events_leaf} ( \
              workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
          ) \
-         SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), $3, \
+         SELECT $1, nextval('perennial.perennial_workflow_run_event_seq'), $3, \
                 u.step_seq, $4::smallint, NULL, $2, uuid_send(u.child_run_id) \
          FROM unnest($5::int4[], $6::uuid[]) \
               WITH ORDINALITY AS u(step_seq, child_run_id, ord) \
@@ -121,15 +125,15 @@ fn events_with_feed_group_sql(insert_events: &str) -> String {
              {insert_events} \
              RETURNING workflow_run_id, seq, kind, code, at, data, step_seq \
          ) \
-         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+         INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
          SELECT pg_current_xact_id()::text::bigint, \
-                nextval('horsies.horsies_feed_pending_seq'), \
+                nextval('perennial.perennial_feed_pending_seq'), \
                 count(*)::smallint, \
                 string_agg( \
-                    horsies.horsies_feed_event( \
+                    perennial.perennial_feed_event( \
                         8::smallint, ins.workflow_run_id, NULL::uuid, ins.kind, ins.code, \
                         ins.seq, ins.at, \
-                        horsies.horsies_feed_workflow_event_data(ins.data, ins.step_seq, 0::smallint), \
+                        perennial.perennial_feed_workflow_event_data(ins.data, ins.step_seq, 0::smallint), \
                         NULL::text \
                     ), \
                     ''::bytea ORDER BY ins.seq \

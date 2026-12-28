@@ -1,4 +1,4 @@
-use horsies::{Client, Config, Database, InvalidConfig};
+use perennial::{Client, Config, Database, InvalidConfig};
 
 use super::workers::definitions;
 

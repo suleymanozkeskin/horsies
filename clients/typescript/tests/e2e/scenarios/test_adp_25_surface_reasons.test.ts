@@ -10,8 +10,8 @@ import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@open
 import { test } from "bun:test";
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { getAddon, unwrapSync } from "../../../perennial/src/engine/bridge.ts";
 
 import { CLOSED_PORT_GIVE_UP } from "../../support/give_up_bounds.ts";
 import { neutral } from "../../support/neutral_outcomes.ts";
@@ -34,7 +34,7 @@ import {
   gateName,
   program,
 } from "./programs/surface_reasons.ts";
-import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import { isInstant } from "../../../perennial/src/engine/value_kinds.ts";
 import { microsOf } from "./time.ts";
 
 const LOCATOR = "surface_reasons:shared_async";
@@ -958,7 +958,7 @@ async function withConnection<T>(databaseUrl: string, body: (connection: Client)
   }
 }
 
-async function runExists(app: H.Horsies, run: H.TaskRunRef<unknown, unknown, unknown>): Promise<boolean> {
+async function runExists(app: H.Perennial, run: H.TaskRunRef<unknown, unknown, unknown>): Promise<boolean> {
   return (await app.state(run)).kind === "FOUND";
 }
 
@@ -1050,8 +1050,8 @@ test("surface_02_held_answer_reports_pending_rollback_apply_and_refusal", async 
 }, 360_000);
 
 /** An app with the app database of the outbox tests. */
-function outboxApp(definitions: H.Definitions, url: string, appUrl: string): H.Horsies {
-  const created = H.Horsies.create(definitions, {
+function outboxApp(definitions: H.Definitions, url: string, appUrl: string): H.Perennial {
+  const created = H.Perennial.create(definitions, {
     database: { url },
     appDatabases: [{ name: OUTBOX_NAME, url: appUrl, relayWake: { kind: "POLL", every: H.Duration.milliseconds(100) } }],
   });
@@ -1293,7 +1293,7 @@ test("surface_02_feed_outcomes_replay_test_and_live_check", async () => {
   });
 }, 360_000);
 
-async function listRunRows(app: H.Horsies, filter: H.RunFilter): Promise<H.RunSummary[]> {
+async function listRunRows(app: H.Perennial, filter: H.RunFilter): Promise<H.RunSummary[]> {
   const rows: H.RunSummary[] = [];
   let after: H.PageCursor | undefined;
 
@@ -1348,7 +1348,7 @@ async function withTracing<T>(
   }
 }
 
-async function taskState(app: H.Horsies, run: H.TaskRunRef<unknown, unknown, unknown>): Promise<H.TaskRunFacts> {
+async function taskState(app: H.Perennial, run: H.TaskRunRef<unknown, unknown, unknown>): Promise<H.TaskRunFacts> {
   const read = await app.state(run);
 
   mustBe(read, "FOUND");
@@ -1356,7 +1356,7 @@ async function taskState(app: H.Horsies, run: H.TaskRunRef<unknown, unknown, unk
   return read.value;
 }
 
-async function workflowState(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<H.WorkflowRunFacts> {
+async function workflowState(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<H.WorkflowRunFacts> {
   const read = await app.state(run as invariants.AnyDurableRunRef);
 
   mustBe(read, "FOUND");
@@ -1943,7 +1943,7 @@ test("surface_02_call_name_enum_and_live_subject_calls", async () => {
       called(await app.ops.installOutbox("not_declared"), "INSTALL_OUTBOX");
 
       // Client and local parse checks.
-      const created = H.Horsies.create(prog.definitions, {
+      const created = H.Perennial.create(prog.definitions, {
         database: { url },
         giveUpAfter: H.Duration.seconds(-1),
       });

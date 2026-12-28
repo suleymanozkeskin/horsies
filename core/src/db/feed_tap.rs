@@ -2,7 +2,7 @@
 //!
 //! A worker process that has an event handler wants the feed events that its
 //! own transactions commit. A statement of the engine writes its feed group
-//! into `horsies_feed_pending` in the same statement, so the events are in the
+//! into `perennial_feed_pending` in the same statement, so the events are in the
 //! transaction when it commits and nowhere in Rust. A pool with a tap reads
 //! the groups of its own transaction (`xact_id` of the transaction) just before
 //! `COMMIT` and keeps them in the tap only when the commit succeeded.
@@ -44,7 +44,7 @@ pub const TAP_BYTES_MAXIMUM: usize = 16 * 1024 * 1024;
 /// The statement that reads the feed groups of the open transaction.
 pub(super) static READ_OWN_GROUPS: TypedStatement = TypedStatement::new(
     "feed_tap_read_own_groups",
-    "SELECT event_count, events FROM horsies.horsies_feed_pending \
+    "SELECT event_count, events FROM perennial.perennial_feed_pending \
      WHERE xact_id = pg_current_xact_id()::text::bigint ORDER BY seq",
     &[],
 );

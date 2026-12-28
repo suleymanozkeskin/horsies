@@ -50,7 +50,7 @@ ALLOWED: dict[Key, str] = {
         'The subject is a node of the Python `ast`: the set of nodes is the language grammar, and the arm skips the nodes '
         'that the scan does not read.'
     ),
-    ('_context_calls.py', 'raw_cause', "try:\n    cause = StopCause(raw_cause)\nexcept ValueError as err:\n    raise HorsiesDefect('attempt.stop_request', f'the core named the stop cause {raw_cause!r}') from err"): (
+    ('_context_calls.py', 'raw_cause', "try:\n    cause = StopCause(raw_cause)\nexcept ValueError as err:\n    raise PerennialDefect('attempt.stop_request', f'the core named the stop cause {raw_cause!r}') from err"): (
         'The subject is a text of the core. The arm turns it into a `StopCause` and raises a defect for a text that names no '
         'member.'
     ),

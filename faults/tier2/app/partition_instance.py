@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance as tier1_instance
 from faults.tier1.app.config import build_app_config
@@ -31,50 +31,50 @@ PARTITION_SCHEDULE_CHECK_INTERVAL_S: Final = 1
 PARTITION_HELD_GRAPH_NAME: Final = 'partition_held_graph'
 PARTITION_GATE_TASK_NAME: Final = 'partition_gate_task'
 
-_ONE_DAY_RETENTION: Final = horsies.Retention.days(1)
-_TWO_DAY_RETENTION: Final = horsies.Retention.days(2)
+_ONE_DAY_RETENTION: Final = perennial.Retention.days(1)
+_TWO_DAY_RETENTION: Final = perennial.Retention.days(2)
 _LONG_TIMEOUT: Final = timedelta(days=30)
 _GATE_POLL_INTERVAL_S: Final = 0.05
 
 
-@horsies.task(
+@perennial.task(
     PARTITION_SCHEDULE_LATEST_TASK,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(minutes=1),
     retention=_ONE_DAY_RETENTION,
 )
-async def partition_tick_latest(attempt: horsies.AsyncAttempt, payload: dict[str, Any]) -> horsies.TaskResult[str]:
+async def partition_tick_latest(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
     """Return the schedule label of one daily-leaf schedule fire."""
     _ = attempt
-    return horsies.Ok(str(payload.get('label', PARTITION_SCHEDULE_LATEST_NAME)))
+    return perennial.Ok(str(payload.get('label', PARTITION_SCHEDULE_LATEST_NAME)))
 
 
-@horsies.task(
+@perennial.task(
     PARTITION_SCHEDULE_CATCH_UP_TASK,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(minutes=1),
     retention=_TWO_DAY_RETENTION,
 )
-async def partition_tick_catch_up(attempt: horsies.AsyncAttempt, payload: dict[str, Any]) -> horsies.TaskResult[str]:
+async def partition_tick_catch_up(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
     """Return the schedule label of one two-day-class schedule fire."""
     _ = attempt
-    return horsies.Ok(str(payload.get('label', PARTITION_SCHEDULE_CATCH_UP_NAME)))
+    return perennial.Ok(str(payload.get('label', PARTITION_SCHEDULE_CATCH_UP_NAME)))
 
 
-@horsies.task(
+@perennial.task(
     PARTITION_GATE_TASK_NAME,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=_LONG_TIMEOUT,
     retention=_ONE_DAY_RETENTION,
 )
-async def partition_gate_task(attempt: horsies.AsyncAttempt, payload: dict[str, Any]) -> horsies.TaskResult[str]:
+async def partition_gate_task(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
     """Hold the attempt open until the test writes the gate file under the shared directory."""
     _ = attempt
     shared = Path(os.environ.get('FAULT_SHARED_DIR', '/fault-shared'))
     gate_path = shared / str(payload['run_id']) / str(payload['gate'])
     while not gate_path.exists():
         await asyncio.sleep(_GATE_POLL_INTERVAL_S)
-    return horsies.Ok(str(payload['label']))
+    return perennial.Ok(str(payload['label']))
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,15 +89,15 @@ class PartitionHeldInput:
 _PARTITION_HELD_CHECK_INPUT: Final = PartitionHeldInput(run_id='check', label='check', gate='')
 
 
-@horsies.graph(
+@perennial.graph(
     PARTITION_HELD_GRAPH_NAME,
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=_LONG_TIMEOUT,
     retention=_ONE_DAY_RETENTION,
     check_inputs=(_PARTITION_HELD_CHECK_INPUT,),
 )
-def partition_held_graph(g: horsies.GraphBuilder, value: PartitionHeldInput) -> horsies.GraphEnd[str]:
+def partition_held_graph(g: perennial.GraphBuilder, value: PartitionHeldInput) -> perennial.GraphEnd[str]:
     """One graph node whose shared child stays open until the test opens its gate."""
     node = g.task(
         'held_child',
@@ -108,15 +108,15 @@ def partition_held_graph(g: horsies.GraphBuilder, value: PartitionHeldInput) -> 
             'gate': value.gate,
         },
     )
-    return g.end(output=node, completes_when=horsies.AllOf(node))
+    return g.end(output=node, completes_when=perennial.AllOf(node))
 
 
-def build_partition_definitions() -> horsies.Definitions:
+def build_partition_definitions() -> perennial.Definitions:
     """Tier 1 fault definitions plus the partition row's tasks, graph and two schedules."""
     base = tier1_instance.definitions
-    pattern = horsies.SchedulePattern.interval(timedelta(seconds=PARTITION_INTERVAL_S))
+    pattern = perennial.SchedulePattern.interval(timedelta(seconds=PARTITION_INTERVAL_S))
     schedules = (
-        horsies.Schedule(
+        perennial.Schedule(
             PARTITION_SCHEDULE_LATEST_NAME,
             partition_tick_latest,
             {'label': PARTITION_SCHEDULE_LATEST_NAME},
@@ -125,7 +125,7 @@ def build_partition_definitions() -> horsies.Definitions:
             catch_up=1,
             retention=_ONE_DAY_RETENTION,
         ),
-        horsies.Schedule(
+        perennial.Schedule(
             PARTITION_SCHEDULE_CATCH_UP_NAME,
             partition_tick_catch_up,
             {'label': PARTITION_SCHEDULE_CATCH_UP_NAME},
@@ -135,7 +135,7 @@ def build_partition_definitions() -> horsies.Definitions:
             retention=_TWO_DAY_RETENTION,
         ),
     )
-    return horsies.Definitions(
+    return perennial.Definitions(
         tasks=(
             *base._tasks,  # pyright: ignore[reportPrivateUsage] -- extend the shared tier 1 task list with this row's tasks
             partition_tick_latest,
@@ -146,29 +146,29 @@ def build_partition_definitions() -> horsies.Definitions:
             *base._workflows,  # pyright: ignore[reportPrivateUsage] -- extend the shared tier 1 workflow list with this row's graph
             partition_held_graph,
         ),
-        schedules=horsies.ScheduleSet('fault-partitions', schedules),
+        schedules=perennial.ScheduleSet('fault-partitions', schedules),
     )
 
 
 def _create(
     *,
-    worker: horsies.Worker | None = None,
+    worker: perennial.Worker | None = None,
     with_scheduler: bool = False,
-) -> horsies.AsyncHorsies:
+) -> perennial.AsyncPerennial:
     cfg = build_app_config()
     scheduler = (
-        horsies.Scheduler(check_interval=timedelta(seconds=PARTITION_SCHEDULE_CHECK_INTERVAL_S))
+        perennial.Scheduler(check_interval=timedelta(seconds=PARTITION_SCHEDULE_CHECK_INTERVAL_S))
         if with_scheduler
         else None
     )
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         build_partition_definitions(),
         database=cfg.database,
         worker=worker,
         telemetry=cfg.telemetry,
         scheduler=scheduler,
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'partition app create refused: {created.error}')
     return created.value
 

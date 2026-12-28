@@ -7,8 +7,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, IsolatedProcesses, NoError, RunStop, SharedAsyncProcesses,
@@ -67,7 +67,7 @@ macro_rules! async_program {
 
             pub struct Work;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Work {
                 const NAME: &'static str = "mod04_work";
                 type Input = StepIn;
@@ -95,7 +95,7 @@ macro_rules! async_program {
 
             pub struct Chain3;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Chain3 {
                 const NAME: &'static str = "mod04_chain3";
                 const VERSION: u16 = 1;
@@ -153,7 +153,7 @@ pub mod shared_thread {
 
     pub struct Work;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Work {
         const NAME: &'static str = "mod04_work";
         type Input = StepIn;
@@ -178,7 +178,7 @@ pub mod shared_thread {
 
     pub struct Chain3;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Chain3 {
         const NAME: &'static str = "mod04_chain3";
         const VERSION: u16 = 1;
@@ -268,10 +268,10 @@ pub fn chain3_call(mode: Mode, input: ChainIn) -> DurableFunctionCall<ChainIn, C
 pub type ChainRef = DurableRunRef<ChainIn, Chained, NoError>;
 pub type WorkTaskRef = TaskRunRef<StepIn, Stepped, NoError>;
 
-pub fn chain_ref(id: horsies::WorkflowRunId) -> ChainRef {
+pub fn chain_ref(id: perennial::WorkflowRunId) -> ChainRef {
     isolated::Chain3::ref_of(id)
 }
 
-pub fn work_ref(id: horsies::TaskRunId) -> WorkTaskRef {
+pub fn work_ref(id: perennial::TaskRunId) -> WorkTaskRef {
     isolated::Work::ref_of(id)
 }

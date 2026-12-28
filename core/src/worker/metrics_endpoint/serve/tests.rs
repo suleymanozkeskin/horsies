@@ -129,7 +129,7 @@ async fn the_endpoint_serves_the_registry_and_the_probes_of_each_phase() {
         "{head}"
     );
     assert_eq!(body, render(endpoint.registry()));
-    assert!(body.contains("\nhorsies_worker_info{"), "{body}");
+    assert!(body.contains("\nperennial_worker_info{"), "{body}");
 
     // The start: live, not ready.
     let (head, body) = answer(port, "GET", "/livez").await;

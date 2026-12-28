@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, CancelScope, KeyedSendOutcome, Once,
     OutputWaitAnswer, PublishedReadAnswer, RunEndKind, SendOutcome, StartBy, Task, TaskRunQueue,
     TaskRunState, Timestamp, WaitAnswer, WaitError,
@@ -14,28 +14,28 @@ use horsies::{
         TaskRunEndFailure,
     },
 };
-use horsies_test_worker::harness::{
+use perennial_test_worker::harness::{
     Must, Suite, cancelled, deadline_passed, failed, succeeded, system_failure, wait_running,
 };
-use horsies_test_worker::instance::{DEFAULT_QUEUE, DEFAULT_QUEUE_PRIORITY, Instance, Profile};
-use horsies_test_worker::tasks::basic::{
+use perennial_test_worker::instance::{DEFAULT_QUEUE, DEFAULT_QUEUE_PRIORITY, Instance, Profile};
+use perennial_test_worker::tasks::basic::{
     AsyncSends, AsyncTimeoutSleeper, BasicCode, ComplexResultTask, DeliberateErrorTask,
     DurationInput, Idempotent, Kwargs, KwargsInput, NoRetryTask, PROGRESS_VALUE, Panics,
     RefusesItsInput, Simple, SimpleInput, Slow, TimeoutRetrySleeper, TimeoutSleeper, TokenInput,
     UnwritableInput,
 };
-use horsies_test_worker::tasks::fencing::{
+use perennial_test_worker::tasks::fencing::{
     FenceIsolatedAsync, FenceIsolatedBlocking, FenceRetry, FenceSharedAsync, FenceSharedThread,
 };
-use horsies_test_worker::tasks::retry::{
+use perennial_test_worker::tasks::retry::{
     Exponential, RetryCode, RetryErrorCode, RetryExhausted, RetryLongInterval, RetryOtherCode,
     RetrySuccess,
 };
-use horsies_test_worker::tasks::workflow::{MarkInput, MarkTask};
+use perennial_test_worker::tasks::workflow::{MarkInput, MarkTask};
 use serial_test::serial;
 use uuid::Uuid;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
 #[tokio::test]
@@ -306,7 +306,7 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
             key.clone(),
         )
         .await;
-    let horsies::KeyedSendOutcome::AlreadySent(dup) = duplicate else {
+    let perennial::KeyedSendOutcome::AlreadySent(dup) = duplicate else {
         panic!("the duplicate keyed send names the first run, got {duplicate:?}");
     };
     assert_eq!(first.run.id().to_string(), dup.run.id().to_string());
@@ -336,7 +336,7 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
         .await
         .must("send async_sends");
     let child_id_text = succeeded(&suite.app, &parent_send.run, RESULT_WAIT).await;
-    let child_id: horsies::TaskRunId = child_id_text.parse().must("valid child task id");
+    let child_id: perennial::TaskRunId = child_id_text.parse().must("valid child task id");
     let child_ref = Simple::ref_of(child_id);
     assert_eq!(succeeded(&suite.app, &child_ref, RESULT_WAIT).await, 30);
 
@@ -453,7 +453,7 @@ fn attempt_ended_at(attempt: &AttemptEnded) -> Timestamp {
     match &attempt.end {
         AttemptEnd::Completed { ended_at }
         | AttemptEnd::Failed { ended_at, .. }
-        | AttemptEnd::EndedByHorsies { ended_at, .. }
+        | AttemptEnd::EndedByEngine { ended_at, .. }
         | AttemptEnd::Cancelled { ended_at, .. } => *ended_at,
     }
 }
@@ -721,9 +721,9 @@ async fn test_start_deadlines() {
 }
 
 /// The number of task runs in the database of the suite.
-async fn task_run_rows(database: &horsies_test_support::tokio_postgres::Client) -> i64 {
+async fn task_run_rows(database: &perennial_test_support::tokio_postgres::Client) -> i64 {
     database
-        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_task_runs", &[])
         .await
         .must("count the task runs")
         .get(0)

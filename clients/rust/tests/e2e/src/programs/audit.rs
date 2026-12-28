@@ -16,11 +16,11 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, BoundedWaitAnswer, DefinitionRef, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
-    GraphCall, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeOutcome,
-    NodeOutcomeValue, RunDeadline, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker,
+    GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, NodeOutcome, NodeOutcomeValue,
+    PerennialError, RunDeadline, RunStop, Signal, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext, outcomes_of,
     sets::{GraphNodeEndReason, NodeEndReason},
 };
@@ -86,9 +86,9 @@ pub struct Tally {
 }
 
 /// The declared error of the node `bad` of `g_join`.
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum WorkError {
-    #[horsies(code = "BAD_WORK")]
+    #[perennial(code = "BAD_WORK")]
     BadWork { name: String },
 }
 
@@ -105,7 +105,7 @@ pub fn describe_graph_child(outcome: NodeOutcome<WorkDone, NoError, GraphNodeEnd
             GraphNodeEndReason::EndJoinNotMet(_) => describe_failure("EndJoinNotMet"),
             GraphNodeEndReason::BuiltInFailure(failure) => describe_failure(failure.code.text()),
             GraphNodeEndReason::FailedOutcomeReturned(returned) => {
-                describe_failure(horsies::Reason::code(&returned).text())
+                describe_failure(perennial::Reason::code(&returned).text())
             }
             GraphNodeEndReason::Cancelled(cancelled) => {
                 format!("CANCELLED {}", cancelled.code.text())
@@ -129,7 +129,7 @@ pub fn describe_durable_child(outcome: NodeOutcome<WorkDone, NoError, NodeEndRea
         NodeOutcome::NotCompleted(not_completed) => match not_completed.reason {
             NodeEndReason::BuiltInFailure(failure) => describe_failure(failure.code.text()),
             NodeEndReason::FailedOutcomeReturned(returned) => {
-                describe_failure(horsies::Reason::code(&returned).text())
+                describe_failure(perennial::Reason::code(&returned).text())
             }
             NodeEndReason::Cancelled(cancelled) => format!("CANCELLED {}", cancelled.code.text()),
             NodeEndReason::DeadlinePassed(passed) => {
@@ -169,7 +169,7 @@ macro_rules! async_program {
 
             pub struct OkWork;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for OkWork {
                 const NAME: &'static str = "cmp03_ok_work";
                 type Input = ChildIn;
@@ -190,7 +190,7 @@ macro_rules! async_program {
 
             pub struct BadWorkTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for BadWorkTask {
                 const NAME: &'static str = "cmp03_bad_work";
                 type Input = ChildIn;
@@ -211,7 +211,7 @@ macro_rules! async_program {
 
             pub struct Explode;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Explode {
                 const NAME: &'static str = "cmp03_explode";
                 type Input = ChildIn;
@@ -232,7 +232,7 @@ macro_rules! async_program {
 
             pub struct TallyTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for TallyTask {
                 const NAME: &'static str = "cmp03_tally";
                 type Input = TallyIn;
@@ -261,7 +261,7 @@ macro_rules! async_program {
 
             pub struct OkGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for OkGraph {
                 const NAME: &'static str = "cmp03_ok_graph";
                 const VERSION: u16 = 1;
@@ -280,7 +280,7 @@ macro_rules! async_program {
 
             pub struct JoinGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for JoinGraph {
                 const NAME: &'static str = "cmp03_join_graph";
                 const VERSION: u16 = 1;
@@ -304,7 +304,7 @@ macro_rules! async_program {
 
             pub struct HoldGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for HoldGraph {
                 const NAME: &'static str = "cmp03_hold_graph";
                 const VERSION: u16 = 1;
@@ -328,7 +328,7 @@ macro_rules! async_program {
 
             pub struct NapGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for NapGraph {
                 const NAME: &'static str = "cmp03_nap_graph";
                 const VERSION: u16 = 1;
@@ -352,7 +352,7 @@ macro_rules! async_program {
 
             pub struct FailDurable;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for FailDurable {
                 const NAME: &'static str = "cmp03_fail_durable";
                 const VERSION: u16 = 1;
@@ -375,7 +375,7 @@ macro_rules! async_program {
 
             pub struct HoldDurable;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for HoldDurable {
                 const NAME: &'static str = "cmp03_hold_durable";
                 const VERSION: u16 = 1;
@@ -402,7 +402,7 @@ macro_rules! async_program {
 
             pub struct AuditSuppliers;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for AuditSuppliers {
                 const NAME: &'static str = "cmp03_audit_suppliers";
                 const VERSION: u16 = 1;
@@ -541,34 +541,34 @@ pub fn durable_definition(node: &str) -> DefinitionRef<ChildDurableRef> {
     }
 }
 
-pub fn tally_task_ref(id: horsies::TaskRunId) -> TallyTaskRef {
+pub fn tally_task_ref(id: perennial::TaskRunId) -> TallyTaskRef {
     isolated::TallyTask::ref_of(id)
 }
 
-pub fn audit_ref(id: horsies::WorkflowRunId) -> AuditRef {
+pub fn audit_ref(id: perennial::WorkflowRunId) -> AuditRef {
     isolated::AuditSuppliers::ref_of(id)
 }
 
-pub fn ok_graph_ref(id: horsies::WorkflowRunId) -> ChildGraphRef {
+pub fn ok_graph_ref(id: perennial::WorkflowRunId) -> ChildGraphRef {
     isolated::OkGraph::ref_of(id)
 }
 
-pub fn join_graph_ref(id: horsies::WorkflowRunId) -> ChildGraphRef {
+pub fn join_graph_ref(id: perennial::WorkflowRunId) -> ChildGraphRef {
     isolated::JoinGraph::ref_of(id)
 }
 
-pub fn hold_graph_ref(id: horsies::WorkflowRunId) -> ChildGraphRef {
+pub fn hold_graph_ref(id: perennial::WorkflowRunId) -> ChildGraphRef {
     isolated::HoldGraph::ref_of(id)
 }
 
-pub fn nap_graph_ref(id: horsies::WorkflowRunId) -> ChildGraphRef {
+pub fn nap_graph_ref(id: perennial::WorkflowRunId) -> ChildGraphRef {
     isolated::NapGraph::ref_of(id)
 }
 
-pub fn fail_durable_ref(id: horsies::WorkflowRunId) -> ChildDurableRef {
+pub fn fail_durable_ref(id: perennial::WorkflowRunId) -> ChildDurableRef {
     isolated::FailDurable::ref_of(id)
 }
 
-pub fn hold_durable_ref(id: horsies::WorkflowRunId) -> ChildDurableRef {
+pub fn hold_durable_ref(id: perennial::WorkflowRunId) -> ChildDurableRef {
     isolated::HoldDurable::ref_of(id)
 }

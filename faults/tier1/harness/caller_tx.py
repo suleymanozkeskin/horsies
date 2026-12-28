@@ -5,7 +5,7 @@ TypeScript ``pg`` and ``postgres.js`` through the client ``ctl``) report each ca
 ``CallerTxOutcome``: the phase that failed (connect, ``BEGIN``, the order insert, the send, ``COMMIT``)
 with the kind of its error. ``ungated_step_facts`` and ``gated_step_facts`` map an outcome to the facts
 of a row step by one rule for every driver: a lost connection or a driver failure is operational
-(INCONCLUSIVE); a refusal of horsies or a SQL error is a product fact (RED path).
+(INCONCLUSIVE); a refusal of Perennial or a SQL error is a product fact (RED path).
 
 The parsers read the JSON replies of the Rust and TypeScript ``ctl``. A reply that does not have the
 shape of its command raises ``CtlReplyMalformed`` (a ``RuntimeError``), which a row records as an
@@ -41,7 +41,7 @@ class TxErrorKind(str, Enum):
     ``CONNECTION``: the caller's connection is lost or never opened (SQLSTATE class ``08``, a server
     shutdown ``57P01``-``57P03``, or the driver reports it gone), or the app's handle could not
     connect. ``SQL``: the server refused a
-    statement with another SQLSTATE, or with none. ``REFUSED``: horsies refused the command.
+    statement with another SQLSTATE, or with none. ``REFUSED``: Perennial refused the command.
     ``DRIVER``: the driver failed with no server reply and no lost connection.
     """
 

@@ -7,7 +7,7 @@
 // - TS2366 "Function lacks ending return statement and return type does not include 'undefined'": the same switch
 //   with no default arm, in a function that returns a value.
 
-import { Duration, Once } from "horsies";
+import { Duration, Once } from "perennial-engine";
 
 import { app, replyFor, reserveStock, type Order, type Reply } from "./fixture";
 

@@ -176,7 +176,7 @@ async fn a_version_with_no_row_refuses_the_move_with_its_id() {
     assert_eq!(
         breach_text(&refused),
         format!(
-            "workflow version {}, which a run moved to, has no row in horsies_workflow_versions",
+            "workflow version {}, which a run moved to, has no row in perennial_workflow_versions",
             i32::MAX
         )
     );

@@ -7,9 +7,9 @@ import path from "node:path";
 
 import { plugin } from "bun";
 
-/** The entry of the client under test: the programs import `horsies`, which resolves here. */
-const CLIENT_ENTRY = path.resolve(import.meta.dirname, "../../horsies/src/index.ts");
-const CLIENT_SETS = path.resolve(import.meta.dirname, "../../horsies/src/sets.ts");
+/** The entry of the client under test: the programs import `perennial-engine`, which resolves here. */
+const CLIENT_ENTRY = path.resolve(import.meta.dirname, "../../perennial/src/index.ts");
+const CLIENT_SETS = path.resolve(import.meta.dirname, "../../perennial/src/sets.ts");
 
 const DEFAULT_ADMIN_URL = "postgresql://postgres@127.0.0.1:55433/postgres";
 
@@ -28,12 +28,12 @@ export interface SpecProgramState {
 }
 
 export function createInitialSpecState(): SpecProgramState {
-  const adminUrl = process.env["HORSIES_TEST_DATABASE_URL"] ?? DEFAULT_ADMIN_URL;
+  const adminUrl = process.env["PERENNIAL_TEST_DATABASE_URL"] ?? DEFAULT_ADMIN_URL;
 
   return {
     settings: new Map<string, string>([
       ["DATABASE_URL", process.env["DATABASE_URL"] ?? adminUrl],
-      ["HORSIES_TEST_DATABASE_URL", adminUrl],
+      ["PERENNIAL_TEST_DATABASE_URL", adminUrl],
     ]),
     printed: [],
     emails: [],
@@ -68,12 +68,12 @@ export function resetSpecProgramState(dbUrl?: string): void {
 
   if (dbUrl !== undefined) {
     state.settings.set("DATABASE_URL", dbUrl);
-    state.settings.set("HORSIES_TEST_DATABASE_URL", dbUrl);
+    state.settings.set("PERENNIAL_TEST_DATABASE_URL", dbUrl);
   }
 }
 
 // SAFETY: globalThis accepts custom symbol/string keys for cross-module test state sharing.
-(globalThis as Record<string, unknown>)["__HORSIES_SPEC_PROGRAM_STATE__"] = state;
+(globalThis as Record<string, unknown>)["__PERENNIAL_SPEC_PROGRAM_STATE__"] = state;
 
 const virtualClients = {
   mailer: {
@@ -200,17 +200,17 @@ const virtualClients = {
 };
 
 plugin({
-  name: "horsies-v10-program-clients-standin",
+  name: "perennial-v10-program-clients-standin",
   setup(build) {
     build.onLoad({ filter: /\/programs\/.*\/clients\.ts$/ }, () => ({
       exports: virtualClients,
       loader: "object",
     }));
-    // A program imports `horsies` and `horsies/sets`; a bare name would resolve to an installed package, so the import names the client.
+    // A program imports `perennial` and `perennial-engine/sets`; a bare name would resolve to an installed package, so the import names the client.
     build.onLoad({ filter: /\/programs\/.*\.ts$/ }, ({ path: file }) => ({
       contents: readFileSync(file, "utf8")
-        .replaceAll(/from "horsies"/g, `from ${JSON.stringify(CLIENT_ENTRY)}`)
-        .replaceAll(/from "horsies\/sets"/g, `from ${JSON.stringify(CLIENT_SETS)}`),
+        .replaceAll(/from "perennial-engine"/g, `from ${JSON.stringify(CLIENT_ENTRY)}`)
+        .replaceAll(/from "perennial-engine\/sets"/g, `from ${JSON.stringify(CLIENT_SETS)}`),
       loader: "ts",
     }));
   },

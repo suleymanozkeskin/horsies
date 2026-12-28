@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { addonOrThrow } from "../../horsies/src/native/call/addon.ts";
+import { addonOrThrow } from "../../perennial/src/native/call/addon.ts";
 
 describe("addonOrThrow", () => {
   test("gives the export object of a loaded addon", () => {
@@ -24,7 +24,7 @@ describe("addonOrThrow", () => {
     assert.throws(() => addonOrThrow({ kind: "platformUnsupported", host: "win32-x64" }), {
       name: "RuntimeStartFailed",
       code: "RUNTIME_START_FAILED",
-      cause: "no native addon of horsies is built for win32-x64",
+      cause: "no native addon of Perennial is built for win32-x64",
     });
   });
 
@@ -33,12 +33,12 @@ describe("addonOrThrow", () => {
       () =>
         addonOrThrow({
           kind: "loadFailed",
-          source: { kind: "platformPackage", packageName: "@horsies/native-linux-x64-gnu" },
+          source: { kind: "platformPackage", packageName: "perennial-engine-linux-x64-gnu" },
           cause: "Cannot find module",
         }),
       {
         name: "RuntimeStartFailed",
-        cause: "the native addon did not load from the package @horsies/native-linux-x64-gnu: Cannot find module",
+        cause: "the native addon did not load from the package perennial-engine-linux-x64-gnu: Cannot find module",
       },
     );
   });
@@ -48,12 +48,12 @@ describe("addonOrThrow", () => {
       () =>
         addonOrThrow({
           kind: "loadFailed",
-          source: { kind: "devBuild", path: "/builds/horsies.node" },
+          source: { kind: "devBuild", path: "/builds/perennial.node" },
           cause: "no such file",
         }),
       {
         name: "RuntimeStartFailed",
-        cause: "the native addon did not load from the dev build /builds/horsies.node: no such file",
+        cause: "the native addon did not load from the dev build /builds/perennial.node: no such file",
       },
     );
   });

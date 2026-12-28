@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import { attemptClaim, findAttemptClaim, releaseAttempt, releaseFunction, type AttemptClaim } from "./claim_writes.ts";
 import { loseClaimInOutage } from "./claims_again.ts";
@@ -30,7 +30,7 @@ type ClaimLoss = (typeof CLAIM_LOSSES)[number];
  * peer takes no work of the scenario, so the task keeps the state that the loss of the claim gives it. */
 async function loseClaim(
   loss: ClaimLoss,
-  app: H.Horsies,
+  app: H.Perennial,
   workers: harness.Workers,
   holder: harness.WorkerProcess,
 ): Promise<H.WorkerStateCode> {
@@ -53,7 +53,7 @@ async function loseClaim(
 }
 
 async function waitTaskState(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.TaskRunRef<unknown, unknown, unknown>,
   code: string,
   what: string,

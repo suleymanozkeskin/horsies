@@ -94,8 +94,8 @@ describe("installEntriesOf", () => {
     assert.deepEqual(
       installEntriesOf(MUSL_ROW, VERSIONS).map((entry) => [entry.installer, entry.runtime, entry.image, entry.release, entry.package]),
       [
-        ["npm", "node", "ghcr.io/suleymanozkeskin/horsies/node:26.13.1-alpine3.23@sha256:39d8c143e60e99ae98f014bebea1e72fc96d3c9bdf9504bc3a27af5c05bfa39f", "hold", "@horsies/native-linux-x64-musl"],
-        ["bun", "bun", "ghcr.io/suleymanozkeskin/horsies/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a", "hold", "@horsies/native-linux-x64-musl"],
+        ["npm", "node", "ghcr.io/suleymanozkeskin/horsies/node:26.13.1-alpine3.23@sha256:39d8c143e60e99ae98f014bebea1e72fc96d3c9bdf9504bc3a27af5c05bfa39f", "hold", "perennial-engine-linux-x64-musl"],
+        ["bun", "bun", "ghcr.io/suleymanozkeskin/horsies/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a", "hold", "perennial-engine-linux-x64-musl"],
       ],
     );
   });
@@ -140,9 +140,9 @@ describe("runtimeVersionsOf", () => {
 
 describe("the selection list of the install entries", () => {
   test("each entry of a row carries the packages that the caller passes", () => {
-    const entries = installEntriesOf(MUSL_ROW, VERSIONS, "@horsies/native-a,@horsies/native-b");
+    const entries = installEntriesOf(MUSL_ROW, VERSIONS, "perennial-engine-a,perennial-engine-b");
 
-    assert.deepEqual(entries.map((entry) => entry.all_packages), ["@horsies/native-a,@horsies/native-b", "@horsies/native-a,@horsies/native-b"]);
+    assert.deepEqual(entries.map((entry) => entry.all_packages), ["perennial-engine-a,perennial-engine-b", "perennial-engine-a,perennial-engine-b"]);
   });
 });
 

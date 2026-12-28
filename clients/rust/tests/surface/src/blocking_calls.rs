@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use horsies::*;
+use perennial::*;
 
 use crate::app_calls::config;
 use crate::definition_calls::registry;
@@ -26,7 +26,7 @@ fn nudge() -> Nudge {
 /// A durable function with a blocking body.
 pub struct Reconcile;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl BlockingDurableFunction for Reconcile {
     const NAME: &'static str = "reconcile";
     const VERSION: u16 = 1;

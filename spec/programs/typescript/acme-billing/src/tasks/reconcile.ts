@@ -11,7 +11,7 @@ import {
   Retention,
   Retry,
   type TaskResult,
-} from "horsies";
+} from "perennial-engine";
 
 import { ledgerClient } from "../clients";
 import { LedgerApiUnavailable, LedgerRowInput, LedgerRowResult, PAYMENTS, ReconcileSummary } from "../shared";

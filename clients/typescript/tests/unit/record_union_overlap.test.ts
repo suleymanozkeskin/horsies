@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
-import { Definitions, defineTask, implement, Queue } from "../../horsies/src/engine/definitions.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
-import type { Schema } from "../../horsies/src/engine/types.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { getAddon, unwrapSync } from "../../perennial/src/engine/bridge.ts";
+import { Definitions, defineTask, implement, Queue } from "../../perennial/src/engine/definitions.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
+import type { Schema } from "../../perennial/src/engine/types.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 
 const defaultQueue = Queue("default", { priority: 1 });
 

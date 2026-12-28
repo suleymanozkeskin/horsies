@@ -1,5 +1,5 @@
 //! Outside report generator client. The test double answers from its arguments alone: a report id that starts with `unavailable` has no source;
-//! every other report has a download address. No horsies name.
+//! every other report has a download address. No Perennial name.
 
 use crate::keyed_send::domain::ReportFormat;
 

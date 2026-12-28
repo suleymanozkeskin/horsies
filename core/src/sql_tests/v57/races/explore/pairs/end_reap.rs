@@ -197,8 +197,8 @@ fn worker_failures(end: &SessionEnd<Outcome>) -> Vec<String> {
 async fn task_run_failures(observer: &Client, task_run: Uuid) -> Vec<String> {
     let row = observer
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1), \
-                    (SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1)",
+            "SELECT (SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1), \
+                    (SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_run_id = $1)",
             &[&task_run],
         )
         .await
@@ -215,7 +215,7 @@ async fn task_run_failures(observer: &Client, task_run: Uuid) -> Vec<String> {
 async fn reaped_failures(observer: &Client, worker_id: i32, reaper_returned: bool) -> Vec<String> {
     let reaped: bool = observer
         .query_one(
-            "SELECT reaped_at IS NOT NULL FROM horsies.horsies_workers WHERE worker_id = $1",
+            "SELECT reaped_at IS NOT NULL FROM perennial.perennial_workers WHERE worker_id = $1",
             &[&worker_id],
         )
         .await
@@ -253,7 +253,7 @@ async fn a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once
     retry_on_worker_loss(&observer, retried.task_run_id).await;
     let declared = observer
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1 AND dead_at IS NULL",
             &[&fx.ids.worker_id],
         )

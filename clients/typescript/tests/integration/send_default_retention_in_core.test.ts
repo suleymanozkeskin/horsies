@@ -17,8 +17,8 @@ import {
   ignore,
   implement,
   ok,
-} from "horsies";
-import { encodeRetentionOption } from "../../horsies/src/engine/app.ts";
+} from "perennial-engine";
+import { encodeRetentionOption } from "../../perennial/src/engine/app.ts";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -72,7 +72,7 @@ const foreverWorkflowBody = implement(foreverWorkflow, async (_ctx, input) => ok
 
 async function classOfRun(
   dbUrl: string,
-  table: "horsies_task_runs" | "horsies_workflow_runs",
+  table: "perennial_task_runs" | "perennial_workflow_runs",
   runId: string,
 ): Promise<{ readonly kind: number; readonly period_days: number | null }> {
   const client = new Client({ connectionString: dbUrl });
@@ -81,8 +81,8 @@ async function classOfRun(
 
   try {
     const res = await client.query<{ kind: number; period_days: number | null }>(
-      `SELECT c.kind, c.period_days FROM horsies.${table} r ` +
-        "JOIN horsies.horsies_retention_classes c ON c.retention_class_id = r.retention_class_id " +
+      `SELECT c.kind, c.period_days FROM perennial.${table} r ` +
+        "JOIN perennial.perennial_retention_classes c ON c.retention_class_id = r.retention_class_id " +
         "WHERE r.id = $1",
       [runId],
     );
@@ -132,10 +132,10 @@ describe("send and start default retention lives in the core", () => {
         // SAFETY: opaque run ids built by this package carry their backing UUID in `_uuid`.
         const uuidOf = (id: object): string => (id as { readonly _uuid: string })._uuid;
 
-        assert.deepEqual(await classOfRun(dbUrl, "horsies_task_runs", uuidOf(sentDefault.run.id)), { kind: 1, period_days: 30 });
-        assert.deepEqual(await classOfRun(dbUrl, "horsies_task_runs", uuidOf(sentExplicit.run.id)), { kind: 2, period_days: null });
-        assert.deepEqual(await classOfRun(dbUrl, "horsies_workflow_runs", uuidOf(startedDefault.run.id)), { kind: 1, period_days: 30 });
-        assert.deepEqual(await classOfRun(dbUrl, "horsies_workflow_runs", uuidOf(startedExplicit.run.id)), { kind: 2, period_days: null });
+        assert.deepEqual(await classOfRun(dbUrl, "perennial_task_runs", uuidOf(sentDefault.run.id)), { kind: 1, period_days: 30 });
+        assert.deepEqual(await classOfRun(dbUrl, "perennial_task_runs", uuidOf(sentExplicit.run.id)), { kind: 2, period_days: null });
+        assert.deepEqual(await classOfRun(dbUrl, "perennial_workflow_runs", uuidOf(startedDefault.run.id)), { kind: 1, period_days: 30 });
+        assert.deepEqual(await classOfRun(dbUrl, "perennial_workflow_runs", uuidOf(startedExplicit.run.id)), { kind: 2, period_days: null });
 
         const client = new Client({ connectionString: dbUrl });
 
@@ -143,9 +143,9 @@ describe("send and start default retention lives in the core", () => {
 
         try {
           const schedRes = await client.query<{ kind: number; period_days: number | null }>(
-            "SELECT c.kind, c.period_days FROM horsies.horsies_schedule_definitions d " +
-              "JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id " +
-              "JOIN horsies.horsies_retention_classes c ON c.retention_class_id = d.retention_class_id " +
+            "SELECT c.kind, c.period_days FROM perennial.perennial_schedule_definitions d " +
+              "JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = d.schedule_name_id " +
+              "JOIN perennial.perennial_retention_classes c ON c.retention_class_id = d.retention_class_id " +
               "WHERE n.name = $1",
             ["ts.sr.default.sched"],
           );

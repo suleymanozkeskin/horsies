@@ -1,7 +1,7 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportPrivateUsage=false
-"""The blueprint mistakes that the Python builder can make and that `horsies.check` names with their own code: an empty
+"""The blueprint mistakes that the Python builder can make and that `perennial.check` names with their own code: an empty
 join, a join that names a node twice, an output node or a node value of a node that gives no value, and a node of an
-earlier builder run (each was a panic of the core, `HorsiesDefect: the core panicked`)."""
+earlier builder run (each was a panic of the core, `PerennialDefect: the core panicked`)."""
 
 from __future__ import annotations
 
@@ -11,15 +11,15 @@ from typing import Any, cast
 
 import pytest
 
-import horsies
-from horsies import AllOf, GraphBuilder, GraphEnd, QuorumOf, values_of
+import perennial
+from perennial import AllOf, GraphBuilder, GraphEnd, QuorumOf, values_of
 from tests.unit.test_graph_builder import _ListIn, _StepIn, _g_step, _g_sum
 from tests.unit.test_pt_graph_check import _check, _graph, _problems
 
 SLEEP: timedelta = timedelta(seconds=1)
 
 
-def _codes(result: horsies.Ok[horsies.CheckPassed] | horsies.Err[horsies.InvalidConfig]) -> list[str]:
+def _codes(result: perennial.Ok[perennial.CheckPassed] | perennial.Err[perennial.InvalidConfig]) -> list[str]:
     return [code for code, _subject, _detail in _problems(result)]
 
 
@@ -83,11 +83,11 @@ def test_a_quorum_above_its_members_names_the_node_and_the_numbers_and_points_at
         return g.end(output=b, completes_when=AllOf(b))
 
     result = _check(_graph('ccc_quorum_detail', build))
-    assert isinstance(result, horsies.Err), result
+    assert isinstance(result, perennial.Err), result
     [problem] = result.error.problems
-    assert problem.code is horsies.CheckProblemCode.QUORUM_ABOVE_DEPENDENCY_COUNT
+    assert problem.code is perennial.CheckProblemCode.QUORUM_ABOVE_DEPENDENCY_COUNT
     assert problem.detail == 'the join that the node `b` waits for needs 2 members, and it has 1'
-    assert isinstance(problem.location, horsies.SourceLocation), problem
+    assert isinstance(problem.location, perennial.SourceLocation), problem
     assert problem.location.line == lines[0]
 
 
@@ -124,7 +124,7 @@ def test_a_node_value_of_a_node_without_a_value_is_node_value_of_node_without_va
         a = g.task('a', _g_step, data)
         pause = g.sleep('s', SLEEP, waits_for=AllOf(a))
         # SAFETY: a sleep node is not a task node; the test passes it as a task node on purpose to pin the check code.
-        sleep_node = cast('horsies.WorkNode[int, object]', pause)
+        sleep_node = cast('perennial.WorkNode[int, object]', pause)
         reader = g.task('r', _g_sum, _ListIn(items=values_of([sleep_node])), waits_for=AllOf(pause))
         return g.end(output=reader, completes_when=AllOf(reader))
 
@@ -150,7 +150,7 @@ def test_a_node_of_an_earlier_builder_run_in_waits_for_is_node_of_another_builde
 
 
 def test_the_identity_of_a_builder_run_is_never_the_identity_of_an_earlier_run() -> None:
-    from horsies.core.graph import GraphBuildState
+    from perennial.core.graph import GraphBuildState
 
     seen = {GraphBuildState().builder_id for _ in range(1_000)}
     assert len(seen) == 1_000
@@ -162,4 +162,4 @@ def test_a_join_of_one_member_passes() -> None:
         return g.end(output=a, completes_when=AllOf(a))
 
     result = _check(_graph('ccc_one_member', build))
-    assert isinstance(result, horsies.Ok), result
+    assert isinstance(result, perennial.Ok), result

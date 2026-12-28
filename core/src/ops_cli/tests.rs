@@ -73,7 +73,7 @@ async fn a_reset_of_a_database_with_no_installation_row_answers_not_recorded() {
     let url = crate::test_support::migrated_database_url().await;
     let client = crate::test_support::connect(&url).await;
     client
-        .execute("DELETE FROM horsies.horsies_installation", &[])
+        .execute("DELETE FROM perennial.perennial_installation", &[])
         .await
         .expect("delete the row");
     let answer = reset_installation(
@@ -88,7 +88,7 @@ async fn a_reset_of_a_database_with_no_installation_row_answers_not_recorded() {
 
 #[tokio::test]
 async fn a_reset_of_a_database_that_cannot_be_reached_has_no_answer_and_wrote_nothing() {
-    let unreachable = inputs("postgresql://postgres@127.0.0.1:1/horsies_p4_c2c_unreachable");
+    let unreachable = inputs("postgresql://postgres@127.0.0.1:1/perennial_p4_c2c_unreachable");
     let error = reset_installation(
         &unreachable,
         InstallationId::from_uuid(Uuid::nil()),
@@ -111,7 +111,7 @@ async fn a_reset_from_another_client_family_is_refused_with_its_code_and_changes
     let client = crate::test_support::connect(&url).await;
     client
         .execute(
-            "UPDATE horsies.horsies_client_family SET family = 'PYTHON'",
+            "UPDATE perennial.perennial_client_family SET family = 'PYTHON'",
             &[],
         )
         .await

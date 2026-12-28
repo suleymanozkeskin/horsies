@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, Retry, TestRuntime, WorkflowRunId } from "horsies";
+import { defineDurableFunction, defineTask, Definitions, Duration, h, implement, ok, Retry, TestRuntime, WorkflowRunId } from "perennial-engine";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";

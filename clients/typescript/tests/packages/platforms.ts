@@ -6,8 +6,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { isArray, isPlainObject, isString } from "./json.ts";
-import { platformPackageName } from "../../horsies/src/native/addon-file.ts";
-import type { NativePlatform } from "../../horsies/src/native/addon-file.ts";
+import { platformPackageName } from "../../perennial/src/native/addon-file.ts";
+import type { NativePlatform } from "../../perennial/src/native/addon-file.ts";
 import type { Result } from "./json.ts";
 import type { ParsedJson } from "./json.ts";
 

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     AttemptFacts as AttemptRead, Client, StartCall, StartOutcome, StateChangeCause, WakeUpEndCode,
     WorkflowRef, WorkflowRunEvent, WorkflowRunStateCode,
 };
@@ -107,7 +107,7 @@ pub async fn task_step_run_id<W: WorkflowRef>(
     app: &Client,
     root: &W,
     number: u32,
-) -> horsies::TaskRunId {
+) -> perennial::TaskRunId {
     let found = wait_until(
         async || invariants::step_run_id(app, root, StepAddress::Number(number)).await,
         STEP_BOUND,
@@ -129,7 +129,7 @@ pub fn attempt_ended_at(attempt: &AttemptRead) -> DateTime<Utc> {
 
 /// The time of the first state change of `events` to `state` for `cause`.
 pub fn state_change_time(
-    events: &[horsies::HistoryRow],
+    events: &[perennial::HistoryRow],
     state: WorkflowRunStateCode,
     cause: StateChangeCause,
 ) -> Option<DateTime<Utc>> {
@@ -160,7 +160,7 @@ pub async fn wait_state_change<W: WorkflowRef>(
 }
 
 /// The time of the one end event of a run.
-pub fn end_event_time(events: &[horsies::HistoryRow]) -> DateTime<Utc> {
+pub fn end_event_time(events: &[perennial::HistoryRow]) -> DateTime<Utc> {
     let ends: Vec<DateTime<Utc>> = events
         .iter()
         .filter(|row| matches!(row.event, WorkflowRunEvent::Ended { .. }))
@@ -188,7 +188,7 @@ pub async fn effect_time(url: &str, effect: &str, key: &str) -> DateTime<Utc> {
 /// The run has not ended now: its outcome is not yet readable.
 pub async fn wait_not_ended<W: WorkflowRef>(app: &Client, run: &W) {
     match app.wait(run, Duration::ZERO).await {
-        Ok(horsies::WaitAnswer::StillOpen(_)) => {}
+        Ok(perennial::WaitAnswer::StillOpen(_)) => {}
         other => panic!(
             "{} ended while a thread body still runs: {}",
             run.id(),

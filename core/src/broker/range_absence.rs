@@ -33,7 +33,7 @@ pub(crate) use range_absence_columns;
 
 static HOLD_RANGE_OF_AN_OLDER_SNAPSHOT: TypedStatement = TypedStatement::new(
     "range_absence_hold_range",
-    "SELECT range_id FROM horsies.horsies_partition_ranges WHERE range_id = $1 FOR SHARE",
+    "SELECT range_id FROM perennial.perennial_partition_ranges WHERE range_id = $1 FOR SHARE",
     &[ParameterType::Int4],
 );
 

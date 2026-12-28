@@ -25,7 +25,7 @@ import {
   type KeyedStartItem,
   type SendItem,
   type StartItem,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -197,7 +197,7 @@ function refusedBatches(calls: BatchCalls): Readonly<Record<string, RefusedBatch
 /** How many runs the database holds, of tasks and of workflows. */
 async function runCount(pg: Client): Promise<number> {
   const counted = await pg.query(
-    "SELECT (SELECT count(*) FROM horsies.horsies_task_runs) + (SELECT count(*) FROM horsies.horsies_workflow_runs) AS n",
+    "SELECT (SELECT count(*) FROM perennial.perennial_task_runs) + (SELECT count(*) FROM perennial.perennial_workflow_runs) AS n",
   );
 
   return Number(counted.rows[0]?.n);

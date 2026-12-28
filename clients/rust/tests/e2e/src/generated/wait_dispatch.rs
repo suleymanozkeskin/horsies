@@ -3,8 +3,8 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{SignalArrival, SignalReceived, WorkflowContext, wait_first};
+use perennial::blocking;
+use perennial::{SignalArrival, SignalReceived, WorkflowContext, wait_first};
 
 use crate::generated::interpreter::{
     MemberAnswer, Slot, WaitResult, came, only_member, time_reached,

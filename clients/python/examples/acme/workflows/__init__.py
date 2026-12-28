@@ -11,7 +11,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Final
 
-from horsies import PublishedValue
+from perennial import PublishedValue
 
 WORKFLOW_DEADLINE: Final[timedelta] = timedelta(hours=1)
 """The deadline of a run of each Acme workflow."""

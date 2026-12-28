@@ -1,4 +1,4 @@
-# OpenTelemetry Collector: scrape the Prometheus endpoints of horsies and
+# OpenTelemetry Collector: scrape the Prometheus endpoints of Perennial and
 # export the series through OTLP.
 #
 # Made for otel/opentelemetry-collector-contrib 0.165.0 (the image that the
@@ -6,15 +6,15 @@
 # file).
 #
 # Scrape jobs:
-# - horsies-worker: the endpoint of each worker process, on `localhost` at the
+# - perennial-worker: the endpoint of each worker process, on `localhost` at the
 #   metrics port of the Telemetry setting of its Worker. Scrape it from the
 #   host of the worker, or from a Collector in the worker container or pod.
-# - horsies-fleet: the `/metrics` route of the web handler, which serves the fleet gauges.
+# - perennial-fleet: the `/metrics` route of the web handler, which serves the fleet gauges.
 #   Run one fleet collector per database. Two of them give two copies of each
 #   fleet series, with different `service.instance.id` values.
 #
-# The series keep their Prometheus names (`horsies_task_attempts_total`,
-# `horsies_task_run_duration_seconds`): `trim_metric_suffixes` is off.
+# The series keep their Prometheus names (`perennial_task_attempts_total`,
+# `perennial_task_run_duration_seconds`): `trim_metric_suffixes` is off.
 #
 # This file expands environment variables: `${env:NAME}`. Write `$$` for a
 # `$` in the Prometheus config, for example `$$1` in a relabel replacement.
@@ -29,11 +29,11 @@ receivers:
         scrape_interval: 15s
         scrape_timeout: 10s
       scrape_configs:
-        - job_name: horsies-worker
+        - job_name: perennial-worker
           static_configs:
             - targets:
                 - localhost:9464
-        - job_name: horsies-fleet
+        - job_name: perennial-fleet
           static_configs:
             - targets:
                 - 127.0.0.1:9465
@@ -42,7 +42,7 @@ receivers:
   # `prometheus/kubernetes` in place of `prometheus` in
   # `service.pipelines.metrics.receivers`.
   # - A fleet collector pod has the label
-  #   `app.kubernetes.io/component: horsies-metrics`.
+  #   `app.kubernetes.io/component: perennial-metrics`.
   # - The container port of the `/metrics` route has the name `metrics`.
   # - A worker binds its metrics endpoint on `localhost`, so this receiver
   #   cannot scrape worker pods by their pod IP. Put a Collector in the worker
@@ -59,12 +59,12 @@ receivers:
         scrape_interval: 15s
         scrape_timeout: 10s
       scrape_configs:
-        - job_name: horsies-fleet
+        - job_name: perennial-fleet
           kubernetes_sd_configs:
             - role: pod
               selectors:
                 - role: pod
-                  label: app.kubernetes.io/component=horsies-metrics
+                  label: app.kubernetes.io/component=perennial-metrics
           relabel_configs:
             - source_labels: [__meta_kubernetes_pod_container_port_name]
               regex: metrics

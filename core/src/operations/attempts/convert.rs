@@ -21,7 +21,7 @@ use crate::core::value_codec::{ValueCodecError, STORED_VALUE_MAXIMUM};
 use crate::operations::attempts::facts::PublishedValueName;
 use crate::operations::{CallName, CallSite};
 use crate::refusal::{
-    CallField, ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalKind,
+    CallField, ContractDefect, DefectCause, DefectSubject, Failure, PerennialDefect, RefusalKind,
     RefusalOf,
 };
 
@@ -30,7 +30,7 @@ pub(super) fn acknowledged() {}
 
 /// The defect of a broken invariant of `call`.
 pub(super) fn contract_defect(call: CallName, what: ContractDefect) -> Failure {
-    Failure::Defect(HorsiesDefect {
+    Failure::Defect(PerennialDefect {
         subject: DefectSubject::Call(call),
         cause: DefectCause::ContractBroken { what },
     })

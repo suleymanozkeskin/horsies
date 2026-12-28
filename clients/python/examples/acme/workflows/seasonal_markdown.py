@@ -13,8 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd
+import perennial
+from perennial import AllOf, Execution, GraphBuilder, GraphEnd
 
 from ..domain import SalesRollup
 from ..tasks.analytics import SalesRollupInput, sales_rollup
@@ -34,7 +34,7 @@ _CHECK_PARAMS: Final[MarkdownParams] = MarkdownParams(
 )
 
 
-@horsies.graph(
+@perennial.graph(
     'seasonal_markdown',
     version=1,
     execution=Execution.SHARED,

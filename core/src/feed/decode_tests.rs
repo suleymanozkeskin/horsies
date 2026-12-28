@@ -699,10 +699,10 @@ async fn a_send_and_an_end_reach_the_feed_as_typed_events_and_a_begin_writes_non
     sequence_all(&fx).await;
     observer
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+            "UPDATE perennial.perennial_attempt_queue SET state = 3, worker_id = $2, \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1 AND state = 1",
             &[&begun_run, &fx.ids.worker_id],
         )
@@ -848,7 +848,7 @@ async fn no_input_result_or_error_value_reaches_the_feed() {
     sequence_all(&fx).await;
     let rows = observer
         .query(
-            "SELECT events FROM horsies.horsies_feed_events ORDER BY position",
+            "SELECT events FROM perennial.perennial_feed_events ORDER BY position",
             &[],
         )
         .await
@@ -881,7 +881,7 @@ async fn seed_registries(
     let queue = fx.ids.queues["default"];
     let wf_class: i16 = client
         .query_one(
-            "INSERT INTO horsies.horsies_retention_classes (retention_class_id, family, kind, period_days, leaf_days) \
+            "INSERT INTO perennial.perennial_retention_classes (retention_class_id, family, kind, period_days, leaf_days) \
              VALUES (90, 2, 1, 14, 1) RETURNING retention_class_id",
             &[],
         )
@@ -890,17 +890,17 @@ async fn seed_registries(
         .get(0);
     client
         .batch_execute(&format!(
-            "INSERT INTO horsies.horsies_workflows (workflow_id, form, name) VALUES (9001, 1, 'billing'); \
-             INSERT INTO horsies.horsies_workflow_versions (workflow_version_id, workflow_id, \
+            "INSERT INTO perennial.perennial_workflows (workflow_id, form, name) VALUES (9001, 1, 'billing'); \
+             INSERT INTO perennial.perennial_workflow_versions (workflow_version_id, workflow_id, \
                  wake_up_queue_id, wake_up_priority, version, execution_mode, run_deadline_kind, \
                  registered_at, retention_class_id) \
-                 VALUES (9021, 9001, {queue}, 50, 3, 1, 2, horsies.horsies_now(), {wf_class}); \
-             INSERT INTO horsies.horsies_signal_names \
+                 VALUES (9021, 9001, {queue}, 50, 3, 1, 2, perennial.perennial_now(), {wf_class}); \
+             INSERT INTO perennial.perennial_signal_names \
                  (signal_name_id, workflow_id, buffer_limit, match_key_rule, name) \
                  VALUES (9051, 9001, 8, 1, 'approval'); \
-             INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES (9031, 'nightly'); \
-             INSERT INTO horsies.horsies_error_codes (error_code_id, code) VALUES (9042, 'OVER_QUOTA'); \
-             INSERT INTO horsies.horsies_child_process_incidents \
+             INSERT INTO perennial.perennial_schedule_names (schedule_name_id, name) VALUES (9031, 'nightly'); \
+             INSERT INTO perennial.perennial_error_codes (error_code_id, code) VALUES (9042, 'OVER_QUOTA'); \
+             INSERT INTO perennial.perennial_child_process_incidents \
                  (incident_id, at, worker_id, exit_value, execution_mode, exit_kind, suspect_count, suspects) \
                  VALUES (9061, now(), {worker}, 137, 2, 1, 4, convert_to( \
                      '{{\"groups\":[{{\"task_name_id\":1,\"task_name\":\"jobs.send_mail\",\"count\":4,\"already_suspects\":1,\"task_run_ids\":[],\"omitted_ids\":0}}]}}', \

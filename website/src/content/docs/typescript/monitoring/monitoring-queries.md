@@ -9,7 +9,7 @@ tags: [typescript, monitoring, app.state, app.published, ops.listRuns, queues, l
 
 The app reads the state of runs and queues, and changes them with operator commands. A read writes nothing. A command sets a state, so the same command again is safe after a lost reply.
 
-Each call returns an outcome. It does not throw for an expected failure. See [Health Reads](/horsies/typescript/monitoring/health-reads/) for the outcome `FOUND` / `NOT_READ` and its `reason`.
+Each call returns an outcome. It does not throw for an expected failure. See [Health Reads](/perennial/typescript/monitoring/health-reads/) for the outcome `FOUND` / `NOT_READ` and its `reason`.
 
 ## The Program
 
@@ -34,7 +34,7 @@ import {
   type TaskResult,
   type WorkflowContext,
   type WorkflowResult,
-} from "horsies";
+} from "perennial-engine";
 
 export const REPORTS = Queue("reports", { priority: 40, cap: Cap.atMost(2) });
 
@@ -132,14 +132,14 @@ export const definitions = Definitions({
 });
 ```
 
-`app.ts` is the module that `horsies worker` loads:
+`app.ts` is the module that `perennial worker` loads:
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "monitored-worker",
@@ -156,8 +156,8 @@ export const app = created.value;
 Start the worker in one terminal:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
-horsies worker app.ts
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial worker app.ts
 ```
 
 ## Reads
@@ -165,11 +165,11 @@ horsies worker app.ts
 `reads.ts` starts a durable run, a graph run and a task run, and reads them:
 
 ```ts title="reads.ts"
-import { Duration, Horsies, RunFilter } from "horsies";
+import { Duration, Perennial, RunFilter } from "perennial-engine";
 
 import { approveReport, buildReport, definitions, PROGRESS, reportBatch, STAGE } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
@@ -259,7 +259,7 @@ feed kinds: STEP_RECORDED_EVENT, TASK_RUN_ENDED_EVENT, TASK_RUN_SENT_EVENT, WAKE
 |------|-------|
 | `app.state(run)` | A `TaskRunFacts` or a `WorkflowRunFacts`. The workflow state has `allowedCommands`: the commands that its state allows now. |
 | `app.published(run, value)` | The latest value that the run published: `PUBLISHED` with `value`, or `NOT_PUBLISHED_YET`. Not having a value yet is a fact, not a failure. |
-| `app.ops.listRuns(filter, { pageSize, after })` | One page of runs. See [Health Reads](/horsies/typescript/monitoring/health-reads/#appopslistruns) for the filters. |
+| `app.ops.listRuns(filter, { pageSize, after })` | One page of runs. See [Health Reads](/perennial/typescript/monitoring/health-reads/#appopslistruns) for the filters. |
 | `app.ops.registeredWorkflow(name)` | The versions of a workflow that workers registered, with queue and execution mode. |
 | `app.runForKey(definition, key)` | The run that an idempotency key names. |
 | `app.queues.state(name)` | `CLAIMING` or `PAUSED`, with the counts `waiting` and `claimed`. |
@@ -281,7 +281,7 @@ The feed holds the events of every run in the order of the transactions. A reade
 
 A reader that saves the position of its last event and restarts from it loses no event and sees none twice. A reader that is behind by more than `maxLag` gets `FEED_GAP` from `read`. The check `FEED_READER_LAG` of `app.ops.health()` warns before that.
 
-`read` returns `FEED_WINDOW` (with `events` and `lastPosition`), `FEED_EMPTY`, `NOT_READ` or `MAYBE_ACKNOWLEDGED`. The event kinds are listed on [Event Handlers](/horsies/typescript/monitoring/event-handlers/).
+`read` returns `FEED_WINDOW` (with `events` and `lastPosition`), `FEED_EMPTY`, `NOT_READ` or `MAYBE_ACKNOWLEDGED`. The event kinds are listed on [Event Handlers](/perennial/typescript/monitoring/event-handlers/).
 
 ## Operator Commands
 
@@ -302,16 +302,16 @@ A command takes the run and a `reason` text (1 to 1,024 bytes). The reason is st
 
 `runningSteps` is `STOP_RUNNING_STEPS` or `LET_RUNNING_STEPS_FINISH`. Waiting and claimed steps are always cancelled.
 
-A command returns `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` with a `reason`, or `MAYBE_APPLIED`. Three commands have their own outcome for a command that happened: `requestEnd` gives `END_REQUEST_RECORDED` (or `EARLIER_END_REQUEST_KEPT` when a request is open), `moveToVersion` gives `VERSION_MOVE_RECORDED`, and `limits.setMaxOpen` gives `MAX_OPEN_CHANGED`. The reason `RUN_ALREADY_ENDED` has the retry value `NEVER`. After `MAYBE_APPLIED`, send the same command again: the answer shows whether the first call was applied (for example, a second `pause` answers `ALREADY_IN_TARGET_STATE`). `app.repeat` does not take a `MAYBE_APPLIED`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+A command returns `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` with a `reason`, or `MAYBE_APPLIED`. Three commands have their own outcome for a command that happened: `requestEnd` gives `END_REQUEST_RECORDED` (or `EARLIER_END_REQUEST_KEPT` when a request is open), `moveToVersion` gives `VERSION_MOVE_RECORDED`, and `limits.setMaxOpen` gives `MAX_OPEN_CHANGED`. The reason `RUN_ALREADY_ENDED` has the retry value `NEVER`. After `MAYBE_APPLIED`, send the same command again: the answer shows whether the first call was applied (for example, a second `pause` answers `ALREADY_IN_TARGET_STATE`). `app.repeat` does not take a `MAYBE_APPLIED`. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
 `commands.ts` starts two durable runs, a graph run with two tasks of 3 seconds, and one slow task. It changes each of them:
 
 ```ts title="commands.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { approveReport, buildReport, definitions, reportBatch } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
@@ -410,11 +410,11 @@ queue resume:  APPLIED
 `moveToVersion` needs a version that a worker registered. `tasks.ts` declares `approve_report` in versions 1 and 2, and the worker serves both. `operate.ts` starts a run of version 1, moves it to version 2, signals it, and waits. After a move, make a new ref from the definition of the target version:
 
 ```ts title="operate.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { APPROVAL, approveReport, approveReportV2, definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 

@@ -110,7 +110,7 @@ pub(crate) enum ErrorFamily {
     Operational,
     Contract,
     Outcome,
-    /// A code of horsies that is in none of the three families.
+    /// A code of Perennial that is in none of the three families.
     Other,
 }
 

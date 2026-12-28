@@ -8,8 +8,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use horsies_core::host::{HostSeat, HostSeatRefused, HostSeatStart};
 use napi_derive::napi;
+use perennial_core::host::{HostSeat, HostSeatRefused, HostSeatStart};
 use tokio::sync::oneshot;
 
 use crate::call::callback::{CallbackWait, JsCallback};

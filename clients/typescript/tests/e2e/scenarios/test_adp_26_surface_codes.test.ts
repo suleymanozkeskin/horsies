@@ -8,8 +8,8 @@ import { test } from "bun:test";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import { makeTaskRunIdFromUuid, taskRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { makeTaskRunIdFromUuid, taskRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
 import * as helpers from "./helpers.ts";
@@ -38,7 +38,7 @@ async function withDatabase<T>(url: string, body: (client: Client) => Promise<T>
   }
 }
 
-async function cancelRun(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<void> {
+async function cancelRun(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<void> {
   const cancelled = await app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason: "scenario end" });
 
   assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
@@ -56,7 +56,7 @@ function reasonOf(outcome: { readonly kind: string; readonly reason?: unknown })
 
 /** The outcome of one step of a workflow run, read with its definition. */
 async function stepEnd<I, O, E>(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.DurableRunRef<unknown, unknown, unknown>,
   step: number,
   definition: H.TaskDefinition<I, O, E>,
@@ -74,7 +74,7 @@ async function stepEnd<I, O, E>(
 
 /** Checks that `app.step` refuses the step because it runs no task and no workflow, and names `code` as its failure. */
 async function checkFailedWithNoDefinition<I, O, E>(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.DurableRunRef<unknown, unknown, unknown>,
   step: number,
   definition: H.TaskDefinition<I, O, E>,
@@ -87,7 +87,7 @@ async function checkFailedWithNoDefinition<I, O, E>(
 }
 
 async function stepsOfKind(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   kind: H.StepKind,
 ): Promise<H.StepFacts[]> {
@@ -178,7 +178,7 @@ const REFUSING_CODEC: H.ValueCodec = {
 
 async function overwriteResult(url: string, run: H.TaskRunId, stored: Buffer): Promise<void> {
   await withDatabase(url, async (client) => {
-    await client.query("UPDATE horsies.horsies_task_run_ends SET result = $1 WHERE task_run_id = $2", [
+    await client.query("UPDATE perennial.perennial_task_run_ends SET result = $1 WHERE task_run_id = $2", [
       stored,
       taskRunIdToUuid(run),
     ]);
@@ -241,7 +241,7 @@ test("surface_codes_deploy_refusals_read_codes_and_schedule_store", async () => 
 
         deployRefusal(oversize, "VALUE_OVER_REGISTERED_LIMIT");
 
-        const created = H.Horsies.create(prog.definitions, { database: { url }, valueCodec: REFUSING_CODEC });
+        const created = H.Perennial.create(prog.definitions, { database: { url }, valueCodec: REFUSING_CODEC });
 
         assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -372,8 +372,8 @@ test("surface_codes_definition_options_on_live_runs", async () => {
 
       const row = await withDatabase(url, async (client) => {
         const found = await client.query(
-          "SELECT c.kind, c.period_days FROM horsies.horsies_task_runs r "
-            + "JOIN horsies.horsies_retention_classes c USING (retention_class_id) WHERE r.id = $1",
+          "SELECT c.kind, c.period_days FROM perennial.perennial_task_runs r "
+            + "JOIN perennial.perennial_retention_classes c USING (retention_class_id) WHERE r.id = $1",
           [taskRunIdToUuid(scheduled.id)],
         );
 
@@ -432,7 +432,7 @@ test("surface_codes_definition_options_on_live_runs", async () => {
 
       assert.ok(
         timedOut?.kind === "ENDED"
-          && timedOut.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+          && timedOut.end.kind === "ATTEMPT_ENDED_BY_ENGINE"
           && timedOut.end.code === "TASK_TIMEOUT",
         JSON.stringify(timedOut),
       );
@@ -444,9 +444,9 @@ test("surface_codes_definition_options_on_live_runs", async () => {
 
 function createdApp(
   definitions: H.Definitions,
-  options: Parameters<typeof H.Horsies.create>[1],
-): H.Horsies {
-  const created = H.Horsies.create(definitions, options);
+  options: Parameters<typeof H.Perennial.create>[1],
+): H.Perennial {
+  const created = H.Perennial.create(definitions, options);
 
   assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -492,7 +492,7 @@ test("surface_codes_pool_acquire_timeout_and_cluster_settings", async () => {
       await clusterApp.close();
     }
 
-    const installLock = createHash("sha256").update("horsies:schema:v1").digest().readBigInt64BE(0).toString();
+    const installLock = createHash("sha256").update("perennial:schema:v1").digest().readBigInt64BE(0).toString();
 
     await withDatabase(url, async (holder) => {
       await holder.query("SELECT pg_advisory_lock($1)", [installLock]);
@@ -540,7 +540,7 @@ test("surface_codes_pool_acquire_timeout_and_cluster_settings", async () => {
   });
 }, 360_000);
 
-async function waitEnding(app: H.Horsies, run: invariants.AnyWorkflowRunRef, what: string): Promise<void> {
+async function waitEnding(app: H.Perennial, run: invariants.AnyWorkflowRunRef, what: string): Promise<void> {
   await harness.waitUntil(
     async () => {
       const read = await app.state(run as H.DurableRunRef<unknown, unknown, unknown>);
@@ -556,7 +556,7 @@ async function waitEnding(app: H.Horsies, run: invariants.AnyWorkflowRunRef, wha
 }
 
 async function waitLimitPlace(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.DurableRunRef<unknown, unknown, unknown>,
   expected: H.LimitPlace,
   what: string,
@@ -573,7 +573,7 @@ async function waitLimitPlace(
   );
 }
 
-async function setQueue(app: H.Horsies, queue: H.Queue, state: "PAUSED" | "FIRING", reason: string): Promise<void> {
+async function setQueue(app: H.Perennial, queue: H.Queue, state: "PAUSED" | "FIRING", reason: string): Promise<void> {
   const set = state === "PAUSED"
     ? await app.queues.pause(queue.name, { reason })
     : await app.queues.resume(queue.name, { reason });
@@ -600,10 +600,10 @@ test("surface_codes_serialization_and_paused_timer_causes", async () => {
 
       await withDatabase(url, async (client) => {
         await client.query(
-          "UPDATE horsies.horsies_task_options o SET options = convert_to("
+          "UPDATE perennial.perennial_task_options o SET options = convert_to("
             + "regexp_replace(convert_from(o.options, 'UTF8'), '\"timeout_micros\":[0-9]+', "
             + "'\"timeout_micros\":null'), 'UTF8') "
-            + "FROM horsies.horsies_task_names n WHERE n.options_id = o.options_id AND n.name = $1",
+            + "FROM perennial.perennial_task_names n WHERE n.options_id = o.options_id AND n.name = $1",
           [prog.serialize.name],
         );
       });
@@ -847,10 +847,10 @@ test("surface_codes_app_database_outbox_schema_and_value_refusals", async () => 
         assert.equal(installed.kind, "OUTBOX_INSTALLED", JSON.stringify(installed));
         await withDatabase(appUrl, async (client) => {
           const custom = await client.query("SELECT to_regclass($1) IS NOT NULL AS found", [
-            `${sc.OUTBOX_SCHEMA}.horsies_app_outbox`,
+            `${sc.OUTBOX_SCHEMA}.perennial_app_outbox`,
           ]);
 
-          const inPublic = await client.query("SELECT to_regclass('public.horsies_app_outbox') IS NOT NULL AS found");
+          const inPublic = await client.query("SELECT to_regclass('public.perennial_app_outbox') IS NOT NULL AS found");
 
           assert.deepEqual(custom.rows, [{ found: true }]);
           assert.deepEqual(inPublic.rows, [{ found: false }]);
@@ -948,7 +948,7 @@ test("surface_codes_absent_cluster_settings_refuses_send", async () => {
 
     assert.equal(exit, 0, worker.logTail());
     await withDatabase(url, async (client) => {
-      await client.query("DELETE FROM horsies.horsies_cluster_settings");
+      await client.query("DELETE FROM perennial.perennial_cluster_settings");
     });
 
     await harness.openApp(prog.definitions, url, async (app) => {

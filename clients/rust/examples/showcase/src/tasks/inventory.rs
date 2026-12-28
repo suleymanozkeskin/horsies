@@ -1,7 +1,7 @@
 //! Stock tasks: reservations, releases, the nightly stocktake, and the
 //! supplier feeds that the restock workflow aggregates.
 
-use horsies::{Attempt, AttemptStop, Execution, NodeOutcome, NodeOutcomeValue, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, NodeOutcome, NodeOutcomeValue, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
@@ -31,7 +31,7 @@ pub struct ReserveStockInput {
 /// order and releases its other reservations.
 pub struct ReserveStock;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReserveStock {
     const NAME: &'static str = "reserve_stock";
     type Input = ReserveStockInput;
@@ -69,7 +69,7 @@ pub struct ReleaseStockInput {
 /// Put units back on the shelf.
 pub struct ReleaseStock;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReleaseStock {
     const NAME: &'static str = "release_stock";
     type Input = ReleaseStockInput;
@@ -100,7 +100,7 @@ pub struct ReplenishCatalogInput {
 /// no live order holds.
 pub struct ReplenishCatalog;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReplenishCatalog {
     const NAME: &'static str = "replenish_catalog";
     type Input = ReplenishCatalogInput;
@@ -130,7 +130,7 @@ pub struct SyncSupplierFeedInput {
 /// Read the stock feed of one supplier.
 pub struct SyncSupplierFeed;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SyncSupplierFeed {
     const NAME: &'static str = "sync_supplier_feed";
     type Input = SyncSupplierFeedInput;
@@ -167,7 +167,7 @@ pub struct UpdateStockLevelsInput {
 /// failed or has not ended is skipped.
 pub struct UpdateStockLevels;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for UpdateStockLevels {
     const NAME: &'static str = "update_stock_levels";
     type Input = UpdateStockLevelsInput;

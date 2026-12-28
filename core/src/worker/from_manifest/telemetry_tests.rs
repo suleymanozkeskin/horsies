@@ -79,9 +79,9 @@ async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_a
     let (head, _body) = get(port, "/livez").await;
     assert!(head.starts_with("http/1.1 200 "), "{head}");
     let (_head, text) = get(port, "/metrics").await;
-    assert!(text.contains("horsies_worker_info{"), "{text}");
+    assert!(text.contains("perennial_worker_info{"), "{text}");
     assert!(
-        text.contains("horsies_worker_seats{execution=\"ISOLATED\"} 1"),
+        text.contains("perennial_worker_seats{execution=\"ISOLATED\"} 1"),
         "{text}"
     );
 
@@ -91,7 +91,7 @@ async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_a
     until("an attempt in the metrics", END_WAIT, || async {
         let (_head, text) = get(port, "/metrics").await;
         text.contains(&format!(
-            "horsies_task_attempts_total{{task=\"{TASK_NAME}\",execution=\"ISOLATED\",outcome=\"COMPLETED\",error_code=\"\"}} 1"
+            "perennial_task_attempts_total{{task=\"{TASK_NAME}\",execution=\"ISOLATED\",outcome=\"COMPLETED\",error_code=\"\"}} 1"
         ))
     })
     .await;
@@ -100,17 +100,20 @@ async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_a
     // sequencer loop of the worker, and its queue wait is observed.
     until("the feed events and the queue wait in the metrics", END_WAIT, || async {
         let (_head, text) = get(port, "/metrics").await;
-        text.contains("horsies_feed_events_total{kind=\"TASK_RUN_SENT\"} 1")
-            && text.contains("horsies_feed_events_total{kind=\"TASK_RUN_ENDED\"} 1")
-            && text.contains("horsies_task_queue_duration_seconds_count{queue=\"default\",execution=\"ISOLATED\"} 1")
+        text.contains("perennial_feed_events_total{kind=\"TASK_RUN_SENT\"} 1")
+            && text.contains("perennial_feed_events_total{kind=\"TASK_RUN_ENDED\"} 1")
+            && text.contains("perennial_task_queue_duration_seconds_count{queue=\"default\",execution=\"ISOLATED\"} 1")
     })
     .await;
     let (_head, text) = get(port, "/metrics").await;
     assert!(
-        text.contains("horsies_feed_sequencer_groups_total "),
+        text.contains("perennial_feed_sequencer_groups_total "),
         "{text}"
     );
-    assert!(text.contains("horsies_retention_pinned_ranges 0"), "{text}");
+    assert!(
+        text.contains("perennial_retention_pinned_ranges 0"),
+        "{text}"
+    );
     pool.close();
 
     let _stopped = worker.stop().await;
@@ -143,7 +146,7 @@ async fn the_probes_answer_while_the_children_of_the_worker_start() {
     assert_eq!(body, "not ready: the worker starts\n");
     let (head, text) = get(port, "/metrics").await;
     assert!(head.starts_with("http/1.1 200 "), "{head}");
-    assert!(text.contains("horsies_worker_info{"), "{text}");
+    assert!(text.contains("perennial_worker_info{"), "{text}");
 
     worker.request_stop();
     let _ended = worker.end_by_itself().await;
@@ -154,7 +157,7 @@ async fn the_probes_answer_while_the_children_of_the_worker_start() {
 
 /// The claim passes of the worker at `port` that gave the result `result`.
 async fn claim_passes(port: u16, result: &str) -> i64 {
-    let name = format!("horsies_worker_claim_passes_total{{result=\"{result}\"}}");
+    let name = format!("perennial_worker_claim_passes_total{{result=\"{result}\"}}");
     counter_total(port, &name).await
 }
 
@@ -228,7 +231,7 @@ async fn a_stopping_worker_is_not_ready_while_one_of_its_loops_still_runs() {
     .await;
     let holder = database.connect().await;
     holder
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_worker_states IN EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE perennial.perennial_worker_states IN EXCLUSIVE MODE")
         .await
         .expect("lock the snapshots");
 
@@ -247,17 +250,17 @@ async fn a_stopping_worker_is_not_ready_while_one_of_its_loops_still_runs() {
     database.drop().await;
 }
 
-/// Installs a trigger on `horsies_worker_states` that fails the first snapshot
+/// Installs a trigger on `perennial_worker_states` that fails the first snapshot
 /// INSERT and allows subsequent inserts.
 async fn install_fail_first_snapshot_trigger(database: &TestDatabase) {
     database
         .client()
         .batch_execute(
-            "CREATE SEQUENCE horsies.test_snapshot_tries;
-             CREATE FUNCTION horsies.test_fail_first_snapshot() RETURNS trigger
+            "CREATE SEQUENCE perennial.test_snapshot_tries;
+             CREATE FUNCTION perennial.test_fail_first_snapshot() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 IF nextval('horsies.test_snapshot_tries') = 1 THEN
+                 IF nextval('perennial.test_snapshot_tries') = 1 THEN
                      RAISE EXCEPTION 'transient snapshot failure'
                          USING ERRCODE = 'serialization_failure';
                  END IF;
@@ -265,9 +268,9 @@ async fn install_fail_first_snapshot_trigger(database: &TestDatabase) {
              END
              $body$;
              CREATE TRIGGER test_fail_first_snapshot
-                 BEFORE INSERT ON horsies.horsies_worker_states
+                 BEFORE INSERT ON perennial.perennial_worker_states
                  FOR EACH ROW
-                 EXECUTE FUNCTION horsies.test_fail_first_snapshot();",
+                 EXECUTE FUNCTION perennial.test_fail_first_snapshot();",
         )
         .await
         .expect("install snapshot failure trigger");
@@ -306,7 +309,7 @@ async fn a_failed_snapshot_write_is_logged_and_the_next_interval_writes_again() 
 
     let tries: i64 = database
         .client()
-        .query_one("SELECT last_value FROM horsies.test_snapshot_tries", &[])
+        .query_one("SELECT last_value FROM perennial.test_snapshot_tries", &[])
         .await
         .expect("snapshot tries")
         .get(0);

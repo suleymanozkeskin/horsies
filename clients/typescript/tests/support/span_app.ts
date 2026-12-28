@@ -7,7 +7,7 @@ import {
   AllOf,
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   Retry,
   defineDurableFunction,
@@ -18,7 +18,7 @@ import {
   h,
   implement,
   ok,
-} from "horsies";
+} from "perennial-engine";
 
 const NumberValue = h.object({ n: h.int() });
 
@@ -175,8 +175,8 @@ export const definitions = Definitions({
 export const graphs = { chainGraph, graphUnderDurable } as const;
 
 /** The worker of the tests: one child of each mode of the client, spans exported to `otlpTraceEndpoint`. */
-export function createSpanWorkerApp(databaseUrl: string, otlpTraceEndpoint: string): ReturnType<typeof Horsies.create> {
-  return Horsies.create(definitions, {
+export function createSpanWorkerApp(databaseUrl: string, otlpTraceEndpoint: string): ReturnType<typeof Perennial.create> {
+  return Perennial.create(definitions, {
     database: { url: databaseUrl },
     worker: {
       name: "span-worker",

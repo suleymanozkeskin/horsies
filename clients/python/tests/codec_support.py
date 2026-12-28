@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from horsies import _outcomes
-from horsies.core import codec
+from perennial import _outcomes
+from perennial.core import codec
 
 
 class CodecError(Exception):

@@ -177,8 +177,10 @@ impl OwnThread {
             let _ = end_rx.recv();
         });
         let thread_id = id_rx.recv().unwrap();
-        let dir =
-            std::env::temp_dir().join(format!("horsies-threads-{}", uuid::Uuid::new_v4().simple()));
+        let dir = std::env::temp_dir().join(format!(
+            "perennial-threads-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(dir.join(thread_id.to_string())).unwrap();
         Self {
             thread_id,

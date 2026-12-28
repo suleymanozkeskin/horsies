@@ -20,7 +20,7 @@ import {
   type DurableFunctionDefinition,
   type TaskDefinition,
   type Worker,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import {
   BEAT_INTERVAL,

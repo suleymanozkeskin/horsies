@@ -84,7 +84,7 @@ fn full_record() -> LogRecord {
     LogRecord {
         at: Utc.with_ymd_and_hms(2026, 12, 12, 9, 30, 0).unwrap(),
         level: LogLevel::Warning,
-        logger: "horsies_core::worker".to_owned(),
+        logger: "perennial_core::worker".to_owned(),
         message: "the end was not written".to_owned(),
         correlation: Correlation {
             workflow_run_id: Correlated::Present(WorkflowRunIdText(run_id())),
@@ -194,7 +194,7 @@ fn a_text_line_shows_each_present_field_and_no_absent_one() {
     assert_eq!(
         line,
         format!(
-            "2026-12-12T09:30:00.000000+00:00 WARNING horsies_core::worker the end was not \
+            "2026-12-12T09:30:00.000000+00:00 WARNING perennial_core::worker the end was not \
              written workflow_run_id={} step_seq=4 wake_up_generation=7 task_run_id={} attempt=2 \
              worker_id={}",
             run_id_text(),
@@ -472,7 +472,7 @@ fn the_correlation_names_are_the_json_keys_of_the_line() {
 /// The child process keeps the global subscriber out of the test process.
 #[test]
 fn the_global_subscriber_writes_info_lines_to_stderr_in_the_chosen_format() {
-    const CHILD_ENV: &str = "HORSIES_TEST_GLOBAL_LOG_CHILD";
+    const CHILD_ENV: &str = "PERENNIAL_TEST_GLOBAL_LOG_CHILD";
     const TEST_NAME: &str = "telemetry::logs_tests::the_global_subscriber_writes_info_lines_to_stderr_in_the_chosen_format";
     if std::env::var_os(CHILD_ENV).is_some() {
         assert!(install_global_stderr(LogFormat::Json));
@@ -498,35 +498,35 @@ fn the_global_subscriber_writes_info_lines_to_stderr_in_the_chosen_format() {
     assert!(!stderr.contains("hidden line"), "{stderr}");
 }
 
-/// The Rust subscriber names each record with the `horsies.*` logger of the
+/// The Rust subscriber names each record with the `perennial.*` logger of the
 /// Python and TypeScript clients: a module path goes to its component and a
 /// named target keeps its name.
 #[test]
-fn a_rust_record_carries_the_horsies_logger_name_of_its_target() {
+fn a_rust_record_carries_the_perennial_logger_name_of_its_target() {
     let lines = lines_of(LogFormat::Json, Level::INFO, || {
-        tracing::warn!(target: "horsies_core::worker::executor", "a worker line");
-        tracing::warn!(target: "horsies_core::broker::postgres", "a broker line");
-        tracing::warn!(target: "horsies.monitoring", "a named line");
+        tracing::warn!(target: "perennial_core::worker::executor", "a worker line");
+        tracing::warn!(target: "perennial_core::broker::postgres", "a broker line");
+        tracing::warn!(target: "perennial.monitoring", "a named line");
     });
     assert_eq!(lines.len(), 3);
-    assert_eq!(json_of(&lines[0])["logger"], "horsies.worker");
-    assert_eq!(json_of(&lines[1])["logger"], "horsies.broker");
-    assert_eq!(json_of(&lines[2])["logger"], "horsies.monitoring");
+    assert_eq!(json_of(&lines[0])["logger"], "perennial.worker");
+    assert_eq!(json_of(&lines[1])["logger"], "perennial.broker");
+    assert_eq!(json_of(&lines[2])["logger"], "perennial.monitoring");
     let text = lines_of(LogFormat::Text, Level::INFO, || {
-        tracing::warn!(target: "horsies_core::worker::executor", "a worker line");
+        tracing::warn!(target: "perennial_core::worker::executor", "a worker line");
     });
     assert!(
-        text[0].contains(" horsies.worker a worker line"),
+        text[0].contains(" perennial.worker a worker line"),
         "{}",
         text[0]
     );
 }
 
-/// A target of another crate is not a log record of horsies.
+/// A target of another crate is not a log record of Perennial.
 #[test]
 fn a_target_of_another_crate_writes_no_line() {
     let lines = lines_of(LogFormat::Text, Level::INFO, || {
-        tracing::warn!(target: "sqlx::query", "not a horsies line");
+        tracing::warn!(target: "sqlx::query", "not a Perennial line");
     });
     assert!(lines.is_empty(), "{lines:?}");
 }

@@ -7,7 +7,7 @@
 //! ([`whole_limit_key_digest`]); a creating-run limit has the key of the run
 //! that starts the step ([`creating_run_limit_key_digest`]); a limit keyed by
 //! an input field has the digest of the limit name, the key field that the
-//! limit stores (`horsies_run_limits.key_field`) and the plain canonical JSON
+//! limit stores (`perennial_run_limits.key_field`) and the plain canonical JSON
 //! of the key value ([`input_field_limit_key_digest`]), as a send, a recorded
 //! call and `limits.list_runs` make it.
 
@@ -29,7 +29,7 @@ use crate::core::history::identity::keys::{creating_run_limit_key_digest, whole_
 
 /// The run limit columns of a target's registry row, as the read gives them:
 /// the limit id of the target with the scope of its binding, and the name and
-/// the key field of the joined `horsies_run_limits` row.
+/// the key field of the joined `perennial_run_limits` row.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RegisteredLimitColumns<'a> {
     pub(crate) run_limit_id: Option<i32>,
@@ -64,9 +64,9 @@ impl<'a> TargetRunLimit<'a> {
     ///
     /// Errors: a limit id that comes without its scope or its name, with an
     /// unknown scope, or with scope 2 and no key field: the CHECK
-    /// `horsies_task_names_run_limit_shape` (and its workflow version twin),
-    /// the foreign key to `horsies_run_limits (run_limit_id, scope)`, the
-    /// NOT NULL `name` and the CHECK `horsies_run_limits_scope_matches_key_field`
+    /// `perennial_task_names_run_limit_shape` (and its workflow version twin),
+    /// the foreign key to `perennial_run_limits (run_limit_id, scope)`, the
+    /// NOT NULL `name` and the CHECK `perennial_run_limits_scope_matches_key_field`
     /// hold each of them.
     pub(crate) fn of_columns(
         subject: &str,

@@ -56,7 +56,7 @@ async fn a_schedule_whose_task_became_a_database_step_task_records_a_refused_fir
     let due_at = before.next_fire_at - ChronoDuration::minutes(2);
     let moved = client
         .execute(
-            "UPDATE horsies.horsies_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
+            "UPDATE perennial.perennial_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
             &[&before.schedule_name_id, &due_at],
         )
         .await
@@ -81,7 +81,7 @@ async fn a_schedule_whose_task_became_a_database_step_task_records_a_refused_fir
     );
     let causes: Vec<i16> = client
         .query(
-            "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals \
+            "SELECT refusal_cause FROM perennial.perennial_schedule_fire_refusals \
              WHERE schedule_name_id = $1",
             &[&before.schedule_name_id],
         )

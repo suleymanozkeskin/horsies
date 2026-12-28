@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpers from "./helpers.ts";
@@ -56,7 +56,7 @@ function kindsOf(steps: readonly H.StepFacts[]): H.StepKind[] {
 
 /** Starts the race, waits until the slow body stands at its gate, and sends the signal when the signal ends the wait. */
 async function startRace(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   url: string,
   how: { readonly endsBy: EndsBy; readonly unfinished: H.Unfinished },
@@ -82,7 +82,7 @@ async function startRace(
 
 /** The slow body saw its stop request and has not ended: the wait has ended, its stop is recorded and open, and the body
  * did not go on. */
-async function checkBodyWaitsForTheStoppedStep(app: H.Horsies, run: RaceRef, url: string): Promise<void> {
+async function checkBodyWaitsForTheStoppedStep(app: H.Perennial, run: RaceRef, url: string): Promise<void> {
   await helpers.waitEffectKeys(url, SAW_STOP, [STOP_SEEN]);
   const steps = await invariants.steps(app, run);
 
@@ -92,14 +92,14 @@ async function checkBodyWaitsForTheStoppedStep(app: H.Horsies, run: RaceRef, url
   assert.deepEqual(await ledger.bodyStarts(url, FOLLOW), []);
 }
 
-async function slowRef(app: H.Horsies, prog: Program, run: RaceRef) {
+async function slowRef(app: H.Perennial, prog: Program, run: RaceRef) {
   return await helpers.childRun(app, run, SLOW_STEP, prog.slow, { what: "the run of the slow step" });
 }
 
 /** The slow step ended cancelled by workflow code, by every read, in one attempt that ended before `follow` started. Gives
  * that attempt. */
 async function checkSlowStepStopped(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   run: RaceRef,
   url: string,
@@ -137,7 +137,7 @@ async function checkSlowStepStopped(
 /** The race ended with `answer` and the steps of `journal`, each of them ended; its attempts are the body starts of the
  * ledger. Gives the run of `follow`. */
 async function checkEnd(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   run: RaceRef,
   url: string,

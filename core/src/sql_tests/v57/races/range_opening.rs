@@ -57,7 +57,7 @@ impl LateStart {
     }
 }
 
-/// Commits `start` in a caller's transaction on the horsies database.
+/// Commits `start` in a caller's transaction on the Perennial database.
 async fn hold(h: &GraphTestHarness, start: &PreparedWorkflowStart) {
     let deadline = h.pool.caller_work_deadline();
     let mut conn = checkout_batch(&h.pool, checkout_statement(), deadline)
@@ -113,13 +113,13 @@ async fn late_start() -> LateStart {
 async fn open_range(relay: &Holder, range_id: i32) {
     let _admitted = relay
         .query(
-            "SELECT horsies.horsies_id_range_admit(ARRAY[$1::integer])",
+            "SELECT perennial.perennial_id_range_admit(ARRAY[$1::integer])",
             &[&range_id],
         )
         .await;
     let opened = relay
         .execute(
-            "UPDATE horsies.horsies_partition_ranges SET state = 1, closed_at = NULL \
+            "UPDATE perennial.perennial_partition_ranges SET state = 1, closed_at = NULL \
              WHERE range_id = $1 AND state = 2",
             &[&range_id],
         )
@@ -178,7 +178,7 @@ async fn a_relay_refuses_its_call_after_a_drop_took_the_closed_id_range_first() 
         let _relay = wait_until_blocked_by(&observer, drop_pass.pid(), LockWait::Advisory).await;
         let taken = drop_pass
             .execute(
-                "UPDATE horsies.horsies_partition_ranges SET state = 3 \
+                "UPDATE perennial.perennial_partition_ranges SET state = 3 \
                  WHERE range_id = $1 AND state = 2",
                 &[&late.range_id],
             )

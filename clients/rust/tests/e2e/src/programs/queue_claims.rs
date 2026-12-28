@@ -12,9 +12,9 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    Execution, HorsiesError, IsolatedProcesses, NoError, Retry, RunStop, SharedAsyncProcesses,
+    Execution, IsolatedProcesses, NoError, PerennialError, Retry, RunStop, SharedAsyncProcesses,
     SharedProcessSpec, StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
     WorkflowPolicy,
 };
@@ -76,9 +76,9 @@ pub struct Held {
     pub key: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum RetryLater {
-    #[horsies(code = "QUEUE_CLAIM_RETRY_LATER")]
+    #[perennial(code = "QUEUE_CLAIM_RETRY_LATER")]
     RetryLater { key: String },
 }
 
@@ -95,7 +95,7 @@ pub mod async_program {
 
     pub struct OrderedRetry;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for OrderedRetry {
         const NAME: &'static str = "qc_ordered_retry";
         type Input = ClaimIn;
@@ -121,7 +121,7 @@ pub mod async_program {
 
     pub struct OrderedOk;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for OrderedOk {
         const NAME: &'static str = "qc_ordered_ok";
         type Input = ClaimIn;
@@ -141,7 +141,7 @@ pub mod async_program {
 
     pub struct Hold;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for Hold {
         const NAME: &'static str = "qc_hold";
         type Input = HoldIn;
@@ -167,7 +167,7 @@ pub mod async_program {
 
     pub struct Quick;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for Quick {
         const NAME: &'static str = "qc_quick";
         type Input = ClaimIn;
@@ -187,7 +187,7 @@ pub mod async_program {
 
     pub struct QuickGated;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for QuickGated {
         const NAME: &'static str = "qc_quick_gated";
         type Input = ClaimIn;
@@ -210,7 +210,7 @@ pub mod async_program {
     /// Fails with `RetryLater` on its first attempt and completes on its second. Each attempt waits at a gate of its own.
     pub struct GatedRetry;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for GatedRetry {
         const NAME: &'static str = "qc_gated_retry";
         type Input = ClaimIn;
@@ -237,7 +237,7 @@ pub mod async_program {
 
     pub struct RunQuick;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for RunQuick {
         const NAME: &'static str = "qc_run_quick";
         const VERSION: u16 = 1;
@@ -261,7 +261,7 @@ pub mod async_program {
     /// The one task of the definitions of a peer.
     pub struct NeverSent;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for NeverSent {
         const NAME: &'static str = "qc_never_sent";
         type Input = ClaimIn;
@@ -384,19 +384,19 @@ pub fn quick_call(value: ClaimIn) -> TaskCall<ClaimIn, Claimed, NoError> {
     async_program::Quick::call(value)
 }
 
-pub fn ordered_retry_ref(id: horsies::TaskRunId) -> TaskRunRef<ClaimIn, Claimed, RetryLater> {
+pub fn ordered_retry_ref(id: perennial::TaskRunId) -> TaskRunRef<ClaimIn, Claimed, RetryLater> {
     async_program::OrderedRetry::ref_of(id)
 }
 
-pub fn ordered_ok_ref(id: horsies::TaskRunId) -> TaskRunRef<ClaimIn, Claimed, NoError> {
+pub fn ordered_ok_ref(id: perennial::TaskRunId) -> TaskRunRef<ClaimIn, Claimed, NoError> {
     async_program::OrderedOk::ref_of(id)
 }
 
-pub fn hold_ref(id: horsies::TaskRunId) -> TaskRunRef<HoldIn, Held, NoError> {
+pub fn hold_ref(id: perennial::TaskRunId) -> TaskRunRef<HoldIn, Held, NoError> {
     async_program::Hold::ref_of(id)
 }
 
-pub fn quick_ref(id: horsies::TaskRunId) -> TaskRunRef<ClaimIn, Claimed, NoError> {
+pub fn quick_ref(id: perennial::TaskRunId) -> TaskRunRef<ClaimIn, Claimed, NoError> {
     async_program::Quick::ref_of(id)
 }
 
@@ -404,7 +404,7 @@ pub fn quick_gated_call(value: ClaimIn) -> TaskCall<ClaimIn, Claimed, NoError> {
     async_program::QuickGated::call(value)
 }
 
-pub fn quick_gated_ref(id: horsies::TaskRunId) -> TaskRunRef<ClaimIn, Claimed, NoError> {
+pub fn quick_gated_ref(id: perennial::TaskRunId) -> TaskRunRef<ClaimIn, Claimed, NoError> {
     async_program::QuickGated::ref_of(id)
 }
 

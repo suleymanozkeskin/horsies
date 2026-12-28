@@ -1,4 +1,4 @@
-"""The perf harness of horsies with its tests, and the bounds that the clients
+"""The perf harness of Perennial with its tests, and the bounds that the clients
 and the core share.
 
 The harness uses test support of the Python client: its package ``tests``,
@@ -6,8 +6,8 @@ which is in ``clients/python/``. An import of this package appends that folder t
 ``sys.path``, so every entry point of a harness finds the package ``tests``:
 a pytest run, ``python -m crossclient.perf``, and the processes that a harness
 starts with this package on their import path. The folder goes last, not
-first: an installed ``horsies`` keeps its place before the sources in
-``clients/python/horsies/``.
+first: an installed ``perennial`` keeps its place before the sources in
+``clients/python/perennial/``.
 """
 
 from __future__ import annotations

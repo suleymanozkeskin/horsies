@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::broker::contract_breach::ContractBreach;
 use crate::core::history::errors::HistoryError;
 
-/// Lifecycle state of one row in `horsies_partition_ranges`.
+/// Lifecycle state of one row in `perennial_partition_ranges`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RangeState {
     /// `state = 1`: open for new admissions and live work.
@@ -33,7 +33,7 @@ pub enum RangeState {
 }
 
 impl RangeState {
-    /// Smallint state code stored in `horsies_partition_ranges.state`.
+    /// Smallint state code stored in `perennial_partition_ranges.state`.
     pub const fn code(self) -> i16 {
         match self {
             Self::Open => 1,
@@ -133,7 +133,7 @@ impl RangeAbsenceReason {
     }
 }
 
-/// One decoded row of `horsies_partition_ranges`.
+/// One decoded row of `perennial_partition_ranges`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartitionRangeRow {
     pub range_id: i32,
@@ -217,7 +217,7 @@ pub(crate) fn contain_unit<T>(
 /// Report returned by a partition coverage pass.
 #[derive(Debug, Default)]
 pub struct CoveragePassReport {
-    /// Number of retention classes inspected from `horsies_retention_classes`.
+    /// Number of retention classes inspected from `perennial_retention_classes`.
     pub classes_inspected: usize,
     /// Number of class-level partitions created (RANGE parents for period classes
     /// or single class leaves for forever classes).
@@ -226,11 +226,11 @@ pub struct CoveragePassReport {
     pub leaves_attached: usize,
     /// Number of period or forever leaves already attached and skipped.
     pub leaves_already_attached: usize,
-    /// Number of new `horsies_partition_ranges` catalog rows recorded.
+    /// Number of new `perennial_partition_ranges` catalog rows recorded.
     pub ranges_recorded: usize,
     /// Number of closed ranges opened again: their end was still ahead.
     pub ranges_reopened: usize,
-    /// Lower positions of `horsies_feed_events` leaves created during this pass.
+    /// Lower positions of `perennial_feed_events` leaves created during this pass.
     pub feed_leaves_created: Vec<i64>,
     /// Number of DDL units (a class partition, a leaf, the feed leaves) that the
     /// pass left to another worker because that worker held the DDL lock of the
@@ -374,7 +374,7 @@ pub enum RangeDropOutcome {
 /// Outcome of processing one expired or detaching feed leaf in a drop pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedLeafDropOutcome {
-    /// Feed leaf detached and dropped; `horsies_feed_leaves.state = 3`.
+    /// Feed leaf detached and dropped; `perennial_feed_leaves.state = 3`.
     Dropped {
         lower_position: i64,
         upper_position: i64,

@@ -4,15 +4,15 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use horsies::{Client, SendOutcome, TaskRunOpenCode, TaskRunState, WaitAnswer};
-use horsies_e2e::flt_helpers::wait_body_starts;
-use horsies_e2e::harness::{
+use perennial::{Client, SendOutcome, TaskRunOpenCode, TaskRunState, WaitAnswer};
+use perennial_e2e::flt_helpers::wait_body_starts;
+use perennial_e2e::harness::{
     Scenario, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::queue_wakes::{self as program, WAKE_GATE, Woke};
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::queue_wakes::{self as program, WAKE_GATE, Woke};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const WAKE_BOUND: Duration = Duration::from_secs(3);
@@ -23,31 +23,31 @@ async fn route_channel(url: &str) -> String {
         .expect("connect for the route channel");
     let row = client
         .query_one(
-            "SELECT cr.route_id::text FROM horsies.horsies_claim_routes cr \
-             JOIN horsies.horsies_queues q ON q.queue_id = cr.queue_id \
+            "SELECT cr.route_id::text FROM perennial.perennial_claim_routes cr \
+             JOIN perennial.perennial_queues q ON q.queue_id = cr.queue_id \
              WHERE q.name = $1 AND cr.kind = 1 AND cr.execution_mode = 1",
             &[&program::QUEUE_NAME],
         )
         .await
         .expect("the route of the queue");
     let route: String = row.get(0);
-    format!("horsies_route_{route}")
+    format!("perennial_route_{route}")
 }
 
-/// The channel that a returned permit of the queue is told on (`horsies_owe_permit_notice`).
+/// The channel that a returned permit of the queue is told on (`perennial_owe_permit_notice`).
 async fn permit_channel(url: &str) -> String {
     let client = ledger::connect(url)
         .await
         .expect("connect for the permit channel");
     let row = client
         .query_one(
-            "SELECT queue_id::text FROM horsies.horsies_queues WHERE name = $1",
+            "SELECT queue_id::text FROM perennial.perennial_queues WHERE name = $1",
             &[&program::QUEUE_NAME],
         )
         .await
         .expect("the id of the queue");
     let queue: String = row.get(0);
-    format!("horsies_permits_queue_{queue}")
+    format!("perennial_permits_queue_{queue}")
 }
 
 type Notifications = Arc<Mutex<Vec<tokio_postgres::Notification>>>;
@@ -149,7 +149,7 @@ async fn que_01_a_send_and_a_freed_place_wake_the_worker_before_the_claim_poll()
     let selection = Selection {
         program: Program::QueueWakes,
         mode: Mode::Isolated,
-        build: horsies_e2e::selection::Build::Standard,
+        build: perennial_e2e::selection::Build::Standard,
     };
     let worker = scenario
         .workers
@@ -224,7 +224,7 @@ async fn que_01_a_send_and_a_freed_place_wake_the_worker_before_the_claim_poll()
         SendOutcome::Sent(sent) => sent.run,
         other => panic!("send hold: {other:?}"),
     };
-    horsies_e2e::helpers::wait_body_keys(&url, "wake_hold", &["hold"], 1).await;
+    perennial_e2e::helpers::wait_body_keys(&url, "wake_hold", &["hold"], 1).await;
     let blocked = app.send(program::quick_call("blocked")).await;
     let blocked_run = match blocked {
         SendOutcome::Sent(sent) => sent.run,

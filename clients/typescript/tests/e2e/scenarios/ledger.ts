@@ -5,7 +5,7 @@
 // the ledger to check the invariants and to place faults: a body that waits at a gate is inside a known step, and its
 // pid is known.
 //
-// Tables (in the scenario database, beside the horsies schema):
+// Tables (in the scenario database, beside the Perennial schema):
 // - `e2e_body_starts`: one row per body start.
 // - `e2e_effect_fences`: the highest fencing token that took the fence of each operation key.
 // - `e2e_effects`: one row per business key; the first apply wins.
@@ -173,7 +173,7 @@ export async function retryDelays(url: string): Promise<number[][]> {
   return await withClient(url, async (client) => {
     const result = await client.query<{ task_run_id: string; seconds: number }>(
       "SELECT task_run_id::text, extract(epoch FROM retry_due_at - ended_at)::float8 AS seconds"
-        + " FROM horsies.horsies_task_run_superseded_attempts ORDER BY task_run_id, attempt",
+        + " FROM perennial.perennial_task_run_superseded_attempts ORDER BY task_run_id, attempt",
     );
 
     const delays = new Map<string, number[]>();

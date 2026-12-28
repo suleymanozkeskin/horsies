@@ -9,7 +9,7 @@
 //! - a sample of a new series takes the write lock once, to insert it;
 //! - a metric holds at most [`MAX_SERIES_PER_METRIC`] series. A sample of a
 //!   new series past the bound is dropped and counted in
-//!   `horsies.telemetry.series.dropped{metric}`.
+//!   `perennial.telemetry.series.dropped{metric}`.
 //!
 //! No update waits for anything but these short locks. A render
 //! ([`Registry::snapshot`]) holds the read lock of one map while it loads
@@ -20,8 +20,8 @@
 //! type-check:
 //!
 //! ```
-//! use horsies_core::telemetry::registry::{Counter, Recorded};
-//! use horsies_core::definitions::ExecutionMode;
+//! use perennial_core::telemetry::registry::{Counter, Recorded};
+//! use perennial_core::definitions::ExecutionMode;
 //!
 //! fn count_start(started: &Counter<(ExecutionMode,)>) -> Recorded {
 //!     started.add((ExecutionMode::Isolated,), 1)
@@ -29,8 +29,8 @@
 //! ```
 //!
 //! ```compile_fail
-//! use horsies_core::telemetry::registry::{Counter, Recorded};
-//! use horsies_core::definitions::ExecutionMode;
+//! use perennial_core::telemetry::registry::{Counter, Recorded};
+//! use perennial_core::definitions::ExecutionMode;
 //!
 //! fn count_start(started: &Counter<(ExecutionMode,)>) -> Recorded {
 //!     started.add(("ISOLATED",), 1)
@@ -52,7 +52,7 @@
 //!   `task`, `queue`, `workflow` and `schedule` names, and the custom error
 //!   codes): the product of the declared names with the other label sets is
 //!   no set of states (a task runs in one execution class), and for
-//!   `horsies.task.attempts` it passes [`MAX_SERIES_PER_METRIC`] with 13
+//!   `perennial.task.attempts` it passes [`MAX_SERIES_PER_METRIC`] with 13
 //!   declared tasks and no custom code;
 //! - a series of a gauge: a 0 before the first reading is a false value;
 //! - a series of a histogram.
@@ -61,7 +61,7 @@
 //! label sets (`catalog_snapshot.txt`). A test holds that each product is
 //! under [`MAX_SERIES_PER_METRIC`], so a zero series never takes the place of
 //! a sampled series.
-//! `horsies.telemetry.series.dropped` has one series per metric of the
+//! `perennial.telemetry.series.dropped` has one series per metric of the
 //! registry from the build as well.
 //!
 //! # Series count
@@ -74,14 +74,14 @@
 //!
 //! | Metric | Series |
 //! |---|---|
-//! | `horsies.task.attempts` | `T × (2 + F + W)`: one `COMPLETED` series with no code, one `CANCELLED` series with no code, and one per error code that ended an attempt `FAILED` (`F`) or `WORKER_FAILURE` (`W`) |
-//! | `horsies.task.attempts.end_not_known` | `T × Q` |
-//! | `horsies.task.run.duration` | `T × 4` (one per outcome) |
-//! | `horsies.task.retries` | `T × Q × R`, `R` the error codes that scheduled a retry |
-//! | `horsies.task.queue.duration` | `Q × 3` |
+//! | `perennial.task.attempts` | `T × (2 + F + W)`: one `COMPLETED` series with no code, one `CANCELLED` series with no code, and one per error code that ended an attempt `FAILED` (`F`) or `WORKER_FAILURE` (`W`) |
+//! | `perennial.task.attempts.end_not_known` | `T × Q` |
+//! | `perennial.task.run.duration` | `T × 4` (one per outcome) |
+//! | `perennial.task.retries` | `T × Q × R`, `R` the error codes that scheduled a retry |
+//! | `perennial.task.queue.duration` | `Q × 3` |
 //!
 //! Every other worker metric has a fixed bound: the product of the sizes of
-//! its label sets (for example `horsies.worker.children.replaced`: 3 kinds ×
+//! its label sets (for example `perennial.worker.children.replaced`: 3 kinds ×
 //! 18 reasons), or the number of workflows.
 //!
 //! No label holds an id or a name that grows with the data of the app: the
@@ -215,7 +215,7 @@ pub enum Recorded {
     Added,
     /// The series is new and the metric holds [`MAX_SERIES_PER_METRIC`]
     /// series: the sample was dropped and counted in
-    /// `horsies.telemetry.series.dropped{metric}`.
+    /// `perennial.telemetry.series.dropped{metric}`.
     DroppedAtSeriesBound,
     /// A label value is a position past the values of its label in this
     /// registry: a value of the declared names of another registry. The
@@ -230,7 +230,7 @@ pub struct Replaced {
     /// The series that the metric holds after the replacement.
     pub held: usize,
     /// The series past [`MAX_SERIES_PER_METRIC`]: dropped and counted in
-    /// `horsies.telemetry.series.dropped{metric}`.
+    /// `perennial.telemetry.series.dropped{metric}`.
     pub dropped_at_series_bound: usize,
     /// The series with a label value outside the label sets of this
     /// registry (a value of the declared names of another registry):
@@ -238,11 +238,11 @@ pub struct Replaced {
     pub outside_label_set: usize,
 }
 
-/// The facts of a worker process: the labels of `horsies.worker.info` (the
+/// The facts of a worker process: the labels of `perennial.worker.info` (the
 /// version and the profile) and the worker id, which a label never holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerFacts {
-    /// The horsies version of the process.
+    /// The Perennial version of the process.
     pub version: String,
     /// The worker profile that the process runs.
     pub profile: String,
@@ -638,7 +638,7 @@ enum Cells {
     Counters(Arc<Family<CounterCell>>),
     Gauges(Arc<Family<GaugeCell>>),
     Histograms(Arc<Family<HistogramCell>>),
-    /// `horsies.telemetry.series.dropped`: the registry's own drop counts.
+    /// `perennial.telemetry.series.dropped`: the registry's own drop counts.
     SeriesDrops,
 }
 
@@ -712,7 +712,7 @@ impl<L: LabelSet> Gauge<L> {
     /// snapshot sees the old series or the new ones, never a mix. A label
     /// set given twice keeps its last value. No series leaves the metric
     /// with none. A series past [`MAX_SERIES_PER_METRIC`] is dropped and
-    /// counted in `horsies.telemetry.series.dropped{metric}`; a series with
+    /// counted in `perennial.telemetry.series.dropped{metric}`; a series with
     /// a label value outside the label sets of this registry is dropped.
     pub fn replace_all<I: IntoIterator<Item = (L, f64)>>(&self, series: I) -> Replaced {
         self.family.replace(
@@ -818,9 +818,9 @@ impl Registry {
         Self::new(&metrics, labels)
     }
 
-    /// The registry of `metrics` and `horsies.telemetry.series.dropped`,
+    /// The registry of `metrics` and `perennial.telemetry.series.dropped`,
     /// which every registry holds. A metric listed twice counts once. The
-    /// `horsies.worker.info` series is 1 from the start, and every
+    /// `perennial.worker.info` series is 1 from the start, and every
     /// closed-label series of a counter is 0 from the start (the module
     /// documentation).
     ///
@@ -883,7 +883,7 @@ impl Registry {
         })
     }
 
-    /// Set the one series of `horsies.worker.info` to 1, when the registry
+    /// Set the one series of `perennial.worker.info` to 1, when the registry
     /// holds it.
     fn set_worker_info(&self) {
         let info = self.gauge::<(VersionValue, ProfileValue)>(MetricId::WorkerInfo);
@@ -1024,7 +1024,7 @@ impl Registry {
     }
 }
 
-/// The one value of the `version` label of `horsies.worker.info`.
+/// The one value of the `version` label of `perennial.worker.info`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct VersionValue;
 
@@ -1036,7 +1036,7 @@ impl LabelValue for VersionValue {
     }
 }
 
-/// The one value of the `profile` label of `horsies.worker.info`.
+/// The one value of the `profile` label of `perennial.worker.info`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ProfileValue;
 

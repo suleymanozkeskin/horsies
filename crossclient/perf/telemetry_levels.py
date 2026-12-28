@@ -72,15 +72,15 @@ class AppTelemetry(Enum):
     worker-ended spans."""
 
 
-APP_TELEMETRY_VARIABLE: Final = 'HORSIES_PERF_APP_TELEMETRY'
+APP_TELEMETRY_VARIABLE: Final = 'PERENNIAL_PERF_APP_TELEMETRY'
 """The environment variable that gives the worker of a drain, and each of its
 children, the ``AppTelemetry`` of its app (``worker_drain_telemetry_app.py``)."""
 
-METRICS_LISTEN_VARIABLE: Final = 'HORSIES_PERF_METRICS_LISTEN'
+METRICS_LISTEN_VARIABLE: Final = 'PERENNIAL_PERF_METRICS_LISTEN'
 """The environment variable that gives the worker its ``host:port`` for
 ``Telemetry(metrics=MetricsEndpoint(...))``."""
 
-OTLP_TRACE_ENDPOINT_VARIABLE: Final = 'HORSIES_PERF_OTLP_ENDPOINT'
+OTLP_TRACE_ENDPOINT_VARIABLE: Final = 'PERENNIAL_PERF_OTLP_ENDPOINT'
 """The environment variable that gives a traced worker the URL of the local
 discarding OTLP/HTTP trace receiver."""
 
@@ -179,7 +179,7 @@ class WorkerTelemetry:
     scrape: DrainScrape
 
     def app_locator(self) -> str:
-        """The app that ``horsies worker`` loads."""
+        """The app that ``perennial worker`` loads."""
         match self.app:
             case AppTelemetry.NONE:
                 return OFF_APP_LOCATOR
@@ -193,7 +193,7 @@ class WorkerTelemetry:
                 assert_never(unreachable)
 
     def worker_arguments(self) -> tuple[str, ...]:
-        """Extra CLI arguments after ``horsies worker <locator>`` (none in 0.9.0)."""
+        """Extra CLI arguments after ``perennial worker <locator>`` (none in 0.9.0)."""
         return ()
 
     def environment(self) -> dict[str, str]:

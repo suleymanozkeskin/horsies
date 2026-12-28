@@ -17,10 +17,10 @@ from typing import Any, Final, Literal, NotRequired, TypedDict, Union
 
 import pydantic
 
-import horsies
-from horsies import EncodedValue, TaskRunId, TaskRunRef
-from horsies.core.client_checks.union_forms import shared_json_forms
-from horsies.core.codec import check_wire_type
+import perennial
+from perennial import EncodedValue, TaskRunId, TaskRunRef
+from perennial.core.client_checks.union_forms import shared_json_forms
+from perennial.core.codec import check_wire_type
 from wire_values_support import changes
 
 _SEED: Final[int] = 20_261_222
@@ -97,10 +97,10 @@ type _Tree[Leaf] = Leaf | list[_Tree[Leaf]]
 
 
 def _task_run() -> TaskRunId:
-    match TaskRunId.parse('tr_AQEBkvawAABwAIAAAAAAAAChlCcyPA'):
-        case horsies.Ok(run):
+    match TaskRunId.parse('tr_AQEBkvawAABwAIAAAAAAAAChLWLsQw'):
+        case perennial.Ok(run):
             return run
-        case horsies.Err(refused):
+        case perennial.Err(refused):
             raise AssertionError(refused)
 
 

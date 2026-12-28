@@ -7,7 +7,7 @@ tags: [rust, migration, 0.8.0, 0.1.0-alpha, breaking-changes]
 
 # Switching to 0.8.0
 
-The 0.8.0 crate runs on `horsies-core`, the core that the Python client runs on, with a new baseline schema. It does not upgrade a database of `horsies-rust` 0.1.0-alpha. Drain the old database, then start 0.8.0 on a new one. This page lists the steps and the changes of the API. The full list is in the [Changelog](/horsies/changelog/#rust-client-crate-horsies).
+The 0.8.0 crate runs on `horsies-core`, the core that the Python client runs on, with a new baseline schema. It does not upgrade a database of `horsies-rust` 0.1.0-alpha. Drain the old database, then start 0.8.0 on a new one. This page lists the steps and the changes of the API. The full list is in the [Changelog](/perennial/changelog/#rust-client-crate-horsies).
 
 ## Switch Order
 
@@ -45,7 +45,7 @@ The core refuses a database that 0.1.0-alpha installed (migrations 1 to 65) and 
 | `horsies cutover`, `horsies transcode` | Removed |
 | – | Added: `app.on_child_start(hook)`; `horsies skills install` |
 
-See [CLI Reference](/horsies/rust/cli/), [Worker Setup](/horsies/rust/workers/worker-setup/) and [Schedule Config](/horsies/rust/scheduling/schedule-config/).
+See [CLI Reference](/perennial/rust/cli/), [Worker Setup](/perennial/rust/workers/worker-setup/) and [Schedule Config](/perennial/rust/scheduling/schedule-config/).
 
 ## The App
 
@@ -59,7 +59,7 @@ See [CLI Reference](/horsies/rust/cli/), [Worker Setup](/horsies/rust/workers/wo
 | – | `broker.pool_size` outside 1 to 10,000 or `broker.max_overflow` above 10,000 is refused. A worker profile whose `preload` is `ChildPreload::Library` or `ChildPreload::App` is refused (`HRS-218`). A profile that does not set `preload` has `ChildPreload::NoPreload`, the default of `ChildPreload` |
 | – | Added: `suppress_sends`, `are_sends_suppressed`, `HORSIES_SUPPRESS_SENDS` |
 
-In `Default` queue mode a task that names a queue is refused, and in `Custom` mode a task that names no queue is refused (`HRS-200`). See [App Config](/horsies/rust/configuration/app-config/).
+In `Default` queue mode a task that names a queue is refused, and in `Custom` mode a task that names no queue is refused (`HRS-200`). See [App Config](/perennial/rust/configuration/app-config/).
 
 ## Tasks and Errors
 
@@ -78,7 +78,7 @@ In `Default` queue mode a task that names a queue is refused, and in `Custom` mo
 | `TaskRuntime::state` returned a `TaskError` | `Result<Arc<T>, StateNotProvided>`; `task_handle` returns `TaskFunctionNotFound` |
 | – | Added: `TaskRuntime::cancelled`, `is_cancelled`, `spawn` |
 
-Rename no parameter of a task that a stored input names: see [Defining Tasks](/horsies/rust/tasks/defining-tasks/) and [Task Errors](/horsies/rust/tasks/errors/).
+Rename no parameter of a task that a stored input names: see [Defining Tasks](/perennial/rust/tasks/defining-tasks/) and [Task Errors](/perennial/rust/tasks/errors/).
 
 ## Sends and Reads
 
@@ -93,7 +93,7 @@ Rename no parameter of a task that a stored input names: see [Defining Tasks](/h
 | – | The health reads on the app; `get_stale_tasks` and `get_expired_tasks` return `BoundedTaskList` |
 | – | Added: the blocking views of `horsies::blocking` |
 
-See [Sending Tasks](/horsies/rust/tasks/sending-tasks/), [Retrieving Results](/horsies/rust/tasks/retrieving-results/), [Health Reads](/horsies/rust/monitoring/health-reads/) and [Blocking API](/horsies/rust/tasks/blocking-api/).
+See [Sending Tasks](/perennial/rust/tasks/sending-tasks/), [Retrieving Results](/perennial/rust/tasks/retrieving-results/), [Health Reads](/perennial/rust/monitoring/health-reads/) and [Blocking API](/perennial/rust/tasks/blocking-api/).
 
 ## Workflows
 
@@ -108,15 +108,15 @@ See [Sending Tasks](/horsies/rust/tasks/sending-tasks/), [Retrieving Results](/h
 | `on_workflow_task_complete`, `on_subworkflow_complete`, `recover_stuck_workflows`, `cancel_workflow`, `pause_workflow`, `resume_workflow`, `get_workflow_result` on a `PgPool` | The core runs the engine; `WorkflowHandle` has `cancel`, `pause`, `resume`, `get` |
 | `WorkflowHandle::result_for_key` | `result_for::<V, E>(&key)`. `get(WaitLimit)` returns `Result<TaskOutcome<T, UserCode>, WorkflowReadError>` |
 
-See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/), [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/) and [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/).
+See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/), [Typed Node Builder](/perennial/rust/concepts/workflows/typed-node-builder/) and [Subworkflows](/perennial/rust/concepts/workflows/subworkflows/).
 
 ## Monitoring and Rerun
 
 | 0.1.0-alpha | 0.8.0 |
 |-------------|-------|
-| The monitoring functions took a `PostgresBroker` | They take `&Horsies`: see [Monitoring Queries](/horsies/rust/monitoring/monitoring-queries/) |
-| `web::create_monitoring_router` | `web::router(&app, MonitoringConfig, policy)`: see [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/) |
-| `rerun_task(broker, ...)` | `app.rerun_task(command, policy)`; added: `rerun::rerun_task_in` in the caller's transaction. See [Rerun in Your Transaction](/horsies/rust/operations/rerun-in-your-transaction/) |
+| The monitoring functions took a `PostgresBroker` | They take `&Horsies`: see [Monitoring Queries](/perennial/rust/monitoring/monitoring-queries/) |
+| `web::create_monitoring_router` | `web::router(&app, MonitoringConfig, policy)`: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/) |
+| `rerun_task(broker, ...)` | `app.rerun_task(command, policy)`; added: `rerun::rerun_task_in` in the caller's transaction. See [Rerun in Your Transaction](/perennial/rust/operations/rerun-in-your-transaction/) |
 | The CLI types and `fetch_docs` in the library | No longer public |
 
 ## Stored Forms

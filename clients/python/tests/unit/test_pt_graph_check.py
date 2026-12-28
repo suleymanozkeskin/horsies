@@ -1,5 +1,5 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportPrivateUsage=false
-"""What `horsies.check` does with graph builders: one run for each check input in order, the problems of several graphs
+"""What `perennial.check` does with graph builders: one run for each check input in order, the problems of several graphs
 in one report, a graph that is its own child, and a lone surrogate in the input of a node."""
 
 from __future__ import annotations
@@ -8,8 +8,8 @@ from collections.abc import Callable
 from collections.abc import Callable
 from datetime import timedelta
 
-import horsies
-from horsies import AllOf, CheckPassed, GraphBuilder, GraphEnd, InvalidConfig
+import perennial
+from perennial import AllOf, CheckPassed, GraphBuilder, GraphEnd, InvalidConfig
 from tests.flow_support import ErrorText, Num, error_text_task, fail_task
 from tests.unit.test_graph_builder import (
     _RET,
@@ -28,9 +28,9 @@ def _graph(
     name: str,
     builder: Callable[[GraphBuilder, _StepIn], GraphEnd[int]],
     check_inputs: tuple[_StepIn, *tuple[_StepIn, ...]] = (_StepIn(label='x', value=1),),
-) -> horsies.Graph[_StepIn, int]:
+) -> perennial.Graph[_StepIn, int]:
     builder.__annotations__ = {'g': GraphBuilder, 'data': _StepIn, 'return': GraphEnd[int]}
-    return horsies.graph(
+    return perennial.graph(
         name,
         version=1,
         **_WF_EXEC,
@@ -40,16 +40,16 @@ def _graph(
     )(builder)
 
 
-def _check(*graphs: horsies.AnyWorkflow) -> horsies.Ok[horsies.CheckPassed] | horsies.Err[horsies.InvalidConfig]:
-    definitions = horsies.Definitions(
+def _check(*graphs: perennial.AnyWorkflow) -> perennial.Ok[perennial.CheckPassed] | perennial.Err[perennial.InvalidConfig]:
+    definitions = perennial.Definitions(
         tasks=(_g_step, _g_sum, _g_collect, _g_step_hook, _g_run_hook),
         workflows=(_g_child, *graphs),
     )
-    return horsies.check(definitions)
+    return perennial.check(definitions)
 
 
-def _problems(result: horsies.Ok[horsies.CheckPassed] | horsies.Err[horsies.InvalidConfig]) -> list[tuple[str, str, str]]:
-    assert isinstance(result, horsies.Err), result
+def _problems(result: perennial.Ok[perennial.CheckPassed] | perennial.Err[perennial.InvalidConfig]) -> list[tuple[str, str, str]]:
+    assert isinstance(result, perennial.Err), result
     assert isinstance(result.error, InvalidConfig), result
     return [(p.code.value, p.subject.text, p.detail) for p in result.error.problems]
 
@@ -64,7 +64,7 @@ def test_the_builder_runs_once_for_each_check_input_in_the_order_of_the_inputs()
 
     inputs = (_StepIn(label='one', value=1), _StepIn(label='two', value=2), _StepIn(label='three', value=3))
     result = _check(_graph('pt_counted', build, inputs))
-    assert isinstance(result, horsies.Ok) and isinstance(result.value, CheckPassed), result
+    assert isinstance(result, perennial.Ok) and isinstance(result.value, CheckPassed), result
     assert result.value.builders_run == 3
     assert seen == ['one', 'two', 'three']
 
@@ -114,7 +114,7 @@ def test_a_cleanup_node_behind_a_node_that_the_end_needs_is_refused_and_one_behi
         ('ENDED_NODE_REQUIRED_BY_END_JOIN', 'workflow pt_never_cleans_up version 1')
     ]
     assert 'cleanup' in problems[0][2] and 'work' in problems[0][2]
-    assert isinstance(_check(_graph('pt_cleans_up', cleans_up)), horsies.Ok)
+    assert isinstance(_check(_graph('pt_cleans_up', cleans_up)), perennial.Ok)
 
 
 def test_a_lone_surrogate_in_a_node_id_is_one_text_not_utf8_not_a_raise() -> None:
@@ -142,19 +142,19 @@ def test_a_lone_surrogate_in_the_input_of_a_node_is_a_builder_refusal_that_names
 
 
 def test_a_graph_node_with_a_node_outcome_check_input_passes_and_a_wrong_inner_value_fails() -> None:
-    @horsies.graph(
+    @perennial.graph(
         'pt_outcome_pass_through',
         version=1,
         **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
-        check_inputs=(ErrorText(outcome=horsies.Completed(1)),),
+        check_inputs=(ErrorText(outcome=perennial.Completed(1)),),
     )
     def pass_through(g: GraphBuilder, data: ErrorText) -> GraphEnd[str]:
         text = g.task('text', error_text_task, data)
         return g.end(output=text, completes_when=AllOf(text))
 
-    @horsies.graph(
+    @perennial.graph(
         'pt_outcome_wired',
         version=1,
         **_WF_EXEC,
@@ -167,10 +167,10 @@ def test_a_graph_node_with_a_node_outcome_check_input_passes_and_a_wrong_inner_v
         text = g.task('text', error_text_task, ErrorText(outcome=failed.outcome()), waits_for=AllOf(failed.ended()))
         return g.end(output=text, completes_when=AllOf(text, failed.ended()))
 
-    passed = horsies.check(horsies.Definitions(tasks=(error_text_task, fail_task), workflows=(pass_through, wired)))
-    assert isinstance(passed, horsies.Ok) and isinstance(passed.value, CheckPassed), passed
+    passed = perennial.check(perennial.Definitions(tasks=(error_text_task, fail_task), workflows=(pass_through, wired)))
+    assert isinstance(passed, perennial.Ok) and isinstance(passed.value, CheckPassed), passed
 
-    @horsies.graph(
+    @perennial.graph(
         'pt_outcome_wrong_inner',
         version=1,
         **_WF_EXEC,
@@ -181,8 +181,8 @@ def test_a_graph_node_with_a_node_outcome_check_input_passes_and_a_wrong_inner_v
     def wrong_inner(g: GraphBuilder, data: Num) -> GraphEnd[str]:
         _ = data
         # SAFETY: the wrong inner type is the subject of this test: the check must answer NODE_INPUT_TYPE_MISMATCH.
-        text = g.task('text', error_text_task, ErrorText(outcome=horsies.Completed('bad')))  # type: ignore[arg-type] -- intentional wrong inner type to verify NODE_INPUT_TYPE_MISMATCH
+        text = g.task('text', error_text_task, ErrorText(outcome=perennial.Completed('bad')))  # type: ignore[arg-type] -- intentional wrong inner type to verify NODE_INPUT_TYPE_MISMATCH
         return g.end(output=text, completes_when=AllOf(text))
 
-    problems = _problems(horsies.check(horsies.Definitions(tasks=(error_text_task,), workflows=(wrong_inner,))))
+    problems = _problems(perennial.check(perennial.Definitions(tasks=(error_text_task,), workflows=(wrong_inner,))))
     assert [code for code, _, _ in problems] == ['NODE_INPUT_TYPE_MISMATCH'], problems

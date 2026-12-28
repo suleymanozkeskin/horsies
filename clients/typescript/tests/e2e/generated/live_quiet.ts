@@ -1,12 +1,12 @@
 // The quiet state of a live run: every open run waits for an outside cause and no task run is open.
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import type { Palette } from "./palette.ts";
 import { PAGE_BOUND, PAGE_SIZE, indexRuns } from "./runs.ts";
 import type { EngineFailure, RunHandle } from "./runs.ts";
-import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
-import type { Instant } from "../../../horsies/src/engine/value_kinds.ts";
+import { isInstant } from "../../../perennial/src/engine/value_kinds.ts";
+import type { Instant } from "../../../perennial/src/engine/value_kinds.ts";
 
 export interface Quiet {
   readonly kind: "quiet";
@@ -43,7 +43,7 @@ function isEngineFailure(value: unknown): value is EngineFailure {
 function isDefect(error: unknown): boolean {
   const name = error instanceof Error ? error.name : "";
 
-  return error instanceof H.HorsiesDefect || name === "HorsiesDefect";
+  return error instanceof H.PerennialDefect || name === "PerennialDefect";
 }
 
 async function pageTaskRuns(app: any): Promise<any[] | EngineFailure> {

@@ -1,7 +1,7 @@
 //! Notice handlers of [`Instance::Handlers`]. Each handler records task run end
 //! notices in a marker file read by the E2E test.
 
-use horsies::{
+use perennial::{
     CallName, Client, FeedEvent, HeldCallDefinition, HeldCallRefusalCode, HeldCallRun, TaskRunEvent,
 };
 use uuid::Uuid;

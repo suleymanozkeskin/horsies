@@ -5,12 +5,12 @@ from __future__ import annotations
 import uuid
 from typing import cast
 
-from horsies import DurableRunRef, GraphRunRef, NOT_KNOWN, NotKnown, Retention, TaskRunId, TaskRunRef, WorkflowRunId
-from horsies._catalog import wire_context as wc
-from horsies.core.codec import decode_parsed, to_json_native
-from horsies.core.durable import encode_ctx_location_retention
-from horsies.core.wire_sends import build_rerun_in_caller_call
-from horsies._outcomes import Ok
+from perennial import DurableRunRef, GraphRunRef, NOT_KNOWN, NotKnown, Retention, TaskRunId, TaskRunRef, WorkflowRunId
+from perennial._catalog import wire_context as wc
+from perennial.core.codec import decode_parsed, to_json_native
+from perennial.core.durable import encode_ctx_location_retention
+from perennial.core.wire_sends import build_rerun_in_caller_call
+from perennial._outcomes import Ok
 
 
 _TID = TaskRunId(uuid.UUID('01900000-0000-7000-8000-000000000011'))

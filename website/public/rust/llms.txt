@@ -1,109 +1,109 @@
-# Horsies (Rust)
-> The Rust client of the horsies core: a PostgreSQL-backed task queue, graph and durable function engine.
-> Docs: https://suleymanozkeskin.github.io/horsies/rust/
-> Source: https://github.com/suleymanozkeskin/horsies
+# Perennial (Rust)
+> The Rust client of the Perennial core: a PostgreSQL-backed task queue, graph and durable function engine.
+> Docs: https://suleymanozkeskin.github.io/perennial/rust/
+> Source: https://github.com/suleymanozkeskin/perennial
 
 ## Read the docs locally
 Rust has no command to fetch the docs. Read the pages below on the site.
-The Python command `horsies get-docs` and the TypeScript command `npx horsies get-docs` fetch the shared pages.
+The Python command `perennial get-docs` and the TypeScript command `npx perennial get-docs` fetch the shared pages.
 
 ## Agent skills
-The crate ships one skill folder named `horsies`.
-There is no install command. The folder is `clients/rust/horsies/.agents/skills/horsies/` in the source repository.
+The crate ships one skill folder named `perennial`.
+There is no install command. The folder is `clients/rust/perennial/.agents/skills/perennial/` in the source repository.
 
 ## Shared: Behaviour
 ### Concepts
-- Architecture -- The processes of a horsies deployment, what each one reads and writes in PostgreSQL, and how a send, a claim, an attempt, a workflow wake-up and a schedule fire move through them. -> /horsies/concepts/architecture/
-- Task Lifecycle -- The states of a task run, how a run ends, what an attempt is, which failures start another attempt, and how a run reads back. -> /horsies/concepts/task-lifecycle/
-- Queues -- Declare a queue with a priority and a cap, set the priority of one send, and read the claim order, the cap and the pause rules. -> /horsies/concepts/queue-modes/
-- Guarantees -- The guarantees of horsies 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet. -> /horsies/concepts/guarantees/
+- Architecture -- The processes of a Perennial deployment, what each one reads and writes in PostgreSQL, and how a send, a claim, an attempt, a workflow wake-up and a schedule fire move through them. -> /perennial/concepts/architecture/
+- Task Lifecycle -- The states of a task run, how a run ends, what an attempt is, which failures start another attempt, and how a run reads back. -> /perennial/concepts/task-lifecycle/
+- Queues -- Declare a queue with a priority and a cap, set the priority of one send, and read the claim order, the cap and the pause rules. -> /perennial/concepts/queue-modes/
+- Guarantees -- The guarantees of Perennial 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet. -> /perennial/concepts/guarantees/
 ### Tasks
-- Errors Reference -- Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons. -> /horsies/tasks/errors/
-- Fencing Token -- The fencing token and the operation key of an attempt, how a store refuses the late writes of a stale attempt with the token, how a store drops a repeated write with the key, and the limits of both. -> /horsies/concepts/fencing-token/
+- Errors Reference -- Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons. -> /perennial/tasks/errors/
+- Fencing Token -- The fencing token and the operation key of an attempt, how a store refuses the late writes of a stale attempt with the token, how a store drops a repeated write with the key, and the limits of both. -> /perennial/concepts/fencing-token/
 ### Workflows
-- Workflow Semantics -- The calls that start a workflow run, the states of a run and of its steps, the commands that move a run between states, deadlines, quarantine, end hooks, and the rules that hold for a graph and for a durable function alike. -> /horsies/concepts/workflows/workflow-semantics/
+- Workflow Semantics -- The calls that start a workflow run, the states of a run and of its steps, the commands that move a run between states, deadlines, quarantine, end hooks, and the rules that hold for a graph and for a durable function alike. -> /perennial/concepts/workflows/workflow-semantics/
 ### Workers
-- Worker Architecture -- The processes of a worker, what runs in the worker process and what runs in child processes, the steps of one attempt, the database connections of each process, and how to read the state of a worker. -> /horsies/workers/worker-architecture/
-- Choosing an Execution Mode -- The three execution modes of a task or workflow (isolated, shared async, shared thread), which child process group runs each, what a crash or a timeout does in each, and how a worker places a mode that it has no group for. -> /horsies/workers/execution-modes/
-- Concurrency -- The four limits on how much work runs at once in horsies 0.9.0 (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them. -> /horsies/workers/concurrency/
-- Heartbeats & Recovery -- How horsies finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease, the death span and the settle span - which Worker settings set them, and what a lost run does with a retry policy. -> /horsies/workers/heartbeats-recovery/
+- Worker Architecture -- The processes of a worker, what runs in the worker process and what runs in child processes, the steps of one attempt, the database connections of each process, and how to read the state of a worker. -> /perennial/workers/worker-architecture/
+- Choosing an Execution Mode -- The three execution modes of a task or workflow (isolated, shared async, shared thread), which child process group runs each, what a crash or a timeout does in each, and how a worker places a mode that it has no group for. -> /perennial/workers/execution-modes/
+- Concurrency -- The four limits on how much work runs at once in Perennial 0.9.0 (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them. -> /perennial/workers/concurrency/
+- Heartbeats & Recovery -- How Perennial finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease, the death span and the settle span - which Worker settings set them, and what a lost run does with a retry policy. -> /perennial/workers/heartbeats-recovery/
 ### Configuration
-- Remote PostgreSQL -- Run workers against a remote or managed PostgreSQL - the server settings that horsies check --live reads, dead connections, transaction poolers and the latency of a claim. -> /horsies/configuration/remote-postgres/
-- Retention Config -- How long horsies keeps the record of a run - Retention.days and Retention.forever, where a retention is set, how the storage drops records in leaves, and the cluster settings for repeat records, worker snapshots and incident records. -> /horsies/configuration/retention-config/
+- Remote PostgreSQL -- Run workers against a remote or managed PostgreSQL - the server settings that perennial check --live reads, dead connections, transaction poolers and the latency of a claim. -> /perennial/configuration/remote-postgres/
+- Retention Config -- How long Perennial keeps the record of a run - Retention.days and Retention.forever, where a retention is set, how the storage drops records in leaves, and the cluster settings for repeat records, worker snapshots and incident records. -> /perennial/configuration/retention-config/
 ### Scheduling
-- Scheduler Overview -- How a schedule makes one run for each fire time, which process fires it, and what happens after downtime, a pause, a change and a refusal. -> /horsies/scheduling/scheduler-overview/
+- Scheduler Overview -- How a schedule makes one run for each fire time, which process fires it, and what happens after downtime, a pause, a change and a refusal. -> /perennial/scheduling/scheduler-overview/
 ### Monitoring
-- Worker & Database Health -- Read the facts of each worker (state, seats, child processes, queues), ask a worker to drain, and read the health checks of the database. -> /horsies/monitoring/worker-health/
-- Web UI Overview -- What the monitoring web UI shows, how it stays current, which commands it offers, and the states in which it refuses to start. -> /horsies/monitoring/web-ui-overview/
-- Web UI Deployment & Auth -- Where to run the web UI, what it exposes, how to guard it, and the limits and refusals of its routes. -> /horsies/monitoring/web-ui-deployment/
-- Action Semantics -- The operator commands of the web UI and its API, with their bodies, the outcomes, the closed refusal codes and the rules for a repeated command. -> /horsies/monitoring/action-semantics/
+- Worker & Database Health -- Read the facts of each worker (state, seats, child processes, queues), ask a worker to drain, and read the health checks of the database. -> /perennial/monitoring/worker-health/
+- Web UI Overview -- What the monitoring web UI shows, how it stays current, which commands it offers, and the states in which it refuses to start. -> /perennial/monitoring/web-ui-overview/
+- Web UI Deployment & Auth -- Where to run the web UI, what it exposes, how to guard it, and the limits and refusals of its routes. -> /perennial/monitoring/web-ui-deployment/
+- Action Semantics -- The operator commands of the web UI and its API, with their bodies, the outcomes, the closed refusal codes and the rules for a repeated command. -> /perennial/monitoring/action-semantics/
 ### Observability
-- Observability Overview -- What horsies gives for metrics, traces, logs, events, dashboards and alerts; the Telemetry setting that turns each part on; and how the parts fit. -> /horsies/observability/overview/
-- Metrics -- The metrics endpoint of a worker (the metrics port of Telemetry, /metrics, /livez, /readyz), where it binds, the probe answers, the groups of metrics, the label rules, and the series count. -> /horsies/observability/metrics/
-- Metric Reference -- Every metric of horsies, generated from the metric catalog of the core - its OpenTelemetry and Prometheus names, kind, unit, help text, labels and label values. -> /horsies/observability/metric-reference/
-- Fleet Collector -- The fleet metrics of one database, served by GET /metrics of the web UI - the read cadence, the bounded queue depth, the oldest waiting age, the failed queries, and the label values. -> /horsies/observability/fleet-collector/
-- OpenTelemetry Collector -- Send the worker and fleet metrics to an OpenTelemetry backend - the Collector config in deploy/otel-collector/ scrapes the Prometheus endpoints of horsies and exports OTLP. -> /horsies/observability/opentelemetry-collector/
-- Tracing -- The OpenTelemetry spans of a workflow run, its wake-ups, steps, waits and task attempts, their parent links, signal events and export rules. -> /horsies/observability/tracing/
-- Logs -- How the log records of the core reach you - as text or JSON lines, and in Python as Python logging records - the loggers, the level rule, the record fields, the bounds of the log channel, and the context of a task body. -> /horsies/observability/logs/
-- Lifecycle Events -- The events of the feed - the event types and their fields - and the two ways to read them - the durable feed reader and the best-effort on_notice handler, with the handler child, its bounds and its drops. -> /horsies/observability/events/
-- Dashboards and Alerts -- The Grafana dashboard and the Prometheus alert rules in deploy/ of the repository - where they are, how to install them, and what each alert means. -> /horsies/observability/dashboards-and-alerts/
-- Observability Deployment -- Which processes serve metrics, where each one binds, how a scraper and a probe reach them, and how to load the alert rules. -> /horsies/observability/deployment/
+- Observability Overview -- What Perennial gives for metrics, traces, logs, events, dashboards and alerts; the Telemetry setting that turns each part on; and how the parts fit. -> /perennial/observability/overview/
+- Metrics -- The metrics endpoint of a worker (the metrics port of Telemetry, /metrics, /livez, /readyz), where it binds, the probe answers, the groups of metrics, the label rules, and the series count. -> /perennial/observability/metrics/
+- Metric Reference -- Every metric of Perennial, generated from the metric catalog of the core - its OpenTelemetry and Prometheus names, kind, unit, help text, labels and label values. -> /perennial/observability/metric-reference/
+- Fleet Collector -- The fleet metrics of one database, served by GET /metrics of the web UI - the read cadence, the bounded queue depth, the oldest waiting age, the failed queries, and the label values. -> /perennial/observability/fleet-collector/
+- OpenTelemetry Collector -- Send the worker and fleet metrics to an OpenTelemetry backend - the Collector config in deploy/otel-collector/ scrapes the Prometheus endpoints of Perennial and exports OTLP. -> /perennial/observability/opentelemetry-collector/
+- Tracing -- The OpenTelemetry spans of a workflow run, its wake-ups, steps, waits and task attempts, their parent links, signal events and export rules. -> /perennial/observability/tracing/
+- Logs -- How the log records of the core reach you - as text or JSON lines, and in Python as Python logging records - the loggers, the level rule, the record fields, the bounds of the log channel, and the context of a task body. -> /perennial/observability/logs/
+- Lifecycle Events -- The events of the feed - the event types and their fields - and the two ways to read them - the durable feed reader and the best-effort on_notice handler, with the handler child, its bounds and its drops. -> /perennial/observability/events/
+- Dashboards and Alerts -- The Grafana dashboard and the Prometheus alert rules in deploy/ of the repository - where they are, how to install them, and what each alert means. -> /perennial/observability/dashboards-and-alerts/
+- Observability Deployment -- Which processes serve metrics, where each one binds, how a scraper and a probe reach them, and how to load the alert rules. -> /perennial/observability/deployment/
 ### Operations
-- Deployment Topology -- Where to run the horsies database relative to the application database, what each topology gives for an application write plus a send, and the server settings that matter for durability. -> /horsies/operations/deployment-topology/
-- Versions and Breaking Changes -- Which releases of horsies can break your code, before and after 1.0, where a release says so, and the version range to write in your project so that an update never brings a breaking change by itself. -> /horsies/operations/versions-and-breaking-changes/
-- Upgrading the Release Line -- How a new build of horsies reaches the database - the schema install at the start of the first worker, the refusals of a schema that does not fit the build, and the drain of the workers of the old build. -> /horsies/operations/upgrading-the-release-line/
-- Deploying Code Changes -- What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers. What a change of a stored type does, how to rename a task, and the order of a safe rolling deploy with a drain. -> /horsies/operations/deploying-code-changes/
-- Autovacuum Tuning -- The per-table autovacuum settings that the horsies schema applies to its high-churn tables, why the default autovacuum_naptime is enough, how an old transaction makes claims slower, and the queries that verify that vacuum keeps up. -> /horsies/operations/autovacuum-tuning/
-- App Outbox SQL -- The exact DDL of the horsies_app_outbox table, its queue index and its owner table in a separate app database, generated from the install statements of the core. -> /horsies/operations/app-outbox-ddl/
-- PgBouncer Troubleshooting -- Run horsies behind PgBouncer in transaction mode with a second, session-capable URL, and read the refusals that a wrong setup gives. -> /horsies/troubleshooting/pgbouncer/
+- Deployment Topology -- Where to run the Perennial database relative to the application database, what each topology gives for an application write plus a send, and the server settings that matter for durability. -> /perennial/operations/deployment-topology/
+- Versions and Breaking Changes -- Which releases of Perennial can break your code, before and after 1.0, where a release says so, and the version range to write in your project so that an update never brings a breaking change by itself. -> /perennial/operations/versions-and-breaking-changes/
+- Upgrading the Release Line -- How a new build of Perennial reaches the database - the schema install at the start of the first worker, the refusals of a schema that does not fit the build, and the drain of the workers of the old build. -> /perennial/operations/upgrading-the-release-line/
+- Deploying Code Changes -- What perennial check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers. What a change of a stored type does, how to rename a task, and the order of a safe rolling deploy with a drain. -> /perennial/operations/deploying-code-changes/
+- Autovacuum Tuning -- The per-table autovacuum settings that the Perennial schema applies to its high-churn tables, why the default autovacuum_naptime is enough, how an old transaction makes claims slower, and the queries that verify that vacuum keeps up. -> /perennial/operations/autovacuum-tuning/
+- App Outbox SQL -- The exact DDL of the perennial_app_outbox table, its queue index and its owner table in a separate app database, generated from the install statements of the core. -> /perennial/operations/app-outbox-ddl/
+- PgBouncer Troubleshooting -- Run Perennial behind PgBouncer in transaction mode with a second, session-capable URL, and read the refusals that a wrong setup gives. -> /perennial/troubleshooting/pgbouncer/
 ### Internals
-- Database Schema -- The PostgreSQL schema of horsies 0.9.0 - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema. -> /horsies/internals/database-schema/
-- Performance -- The round trips of each hot path, the storage settings of the live tables, and the bounds of the claim loop, the notices and the feed. -> /horsies/internals/performance/
-- Serialization -- The stored form of every user value, the codec header and the value codec, the strict JSON rules of the core, and where task results and errors are stored. -> /horsies/internals/serialization/
-- Operational Indexes -- Which indexes the fact tables carry, how leaf partitions get them, and how to add an index for a query of your own. -> /horsies/internals/operational-indexes/
-- Questions & Answers -- Short answers about design choices, the database requirement, failure behavior and the two workflow forms. -> /horsies/questions-and-answers/
+- Database Schema -- The PostgreSQL schema of Perennial 0.9.0 - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema. -> /perennial/internals/database-schema/
+- Performance -- The round trips of each hot path, the storage settings of the live tables, and the bounds of the claim loop, the notices and the feed. -> /perennial/internals/performance/
+- Serialization -- The stored form of every user value, the codec header and the value codec, the strict JSON rules of the core, and where task results and errors are stored. -> /perennial/internals/serialization/
+- Operational Indexes -- Which indexes the fact tables carry, how leaf partitions get them, and how to add an index for a query of your own. -> /perennial/internals/operational-indexes/
+- Questions & Answers -- Short answers about design choices, the database requirement, failure behavior and the two workflow forms. -> /perennial/questions-and-answers/
 
 ## Rust API
-- Overview -- The horsies crate is the Rust client of the core that the Python client also runs on. This section states its API. -> /horsies/rust/
+- Overview -- The Perennial crate is the Rust client of the core that the Python client also runs on. This section states its API. -> /perennial/rust/
 ### Quick Start
-- Getting Started -- Add the horsies crate, define a task with impl Task and #[horsies::task], build the client in your binary, run a worker and send the task. -> /horsies/rust/quick-start/getting-started/
-- Configuring Horsies -- Build the client from Definitions and Config, define queues and retention, and choose the worker process groups of the app. -> /horsies/rust/quick-start/01-configuring-horsies/
-- Producing Tasks -- Send a task with Client::send, send once per key with Once, add send options, and wait for the outcome with WaitAnswer and WaitError. -> /horsies/rust/quick-start/02-producing-tasks/
-- Defining Workflows -- Define a graph with Graph and GraphBuilder or a durable function with DurableFunction and WorkflowContext, both with #[horsies::workflow], and start them with Client::start. -> /horsies/rust/quick-start/03-defining-workflows/
-- Scheduling Tasks -- Define code schedules with Schedule and SchedulePattern, list them in Definitions, and run the scheduler from the client config. -> /horsies/rust/quick-start/04-scheduling/
-- Workflow Patterns -- Common graph and durable-function patterns with the Rust client, including fan-out, joins, a loop with a signal, parallel steps, child workflows and patches. -> /horsies/rust/quick-start/05-workflow-patterns/
-- Showcase Application -- Where to find a running example of a Rust horsies app, in the examples folder, the shared quick start and the API pages. -> /horsies/rust/quick-start/06-showcase/
+- Getting Started -- Add the Perennial crate, define a task with impl Task and #[perennial::task], build the client in your binary, run a worker and send the task. -> /perennial/rust/quick-start/getting-started/
+- Configuring Perennial -- Build the client from Definitions and Config, define queues and retention, and choose the worker process groups of the app. -> /perennial/rust/quick-start/01-configuring-perennial/
+- Producing Tasks -- Send a task with Client::send, send once per key with Once, add send options, and wait for the outcome with WaitAnswer and WaitError. -> /perennial/rust/quick-start/02-producing-tasks/
+- Defining Workflows -- Define a graph with Graph and GraphBuilder or a durable function with DurableFunction and WorkflowContext, both with #[perennial::workflow], and start them with Client::start. -> /perennial/rust/quick-start/03-defining-workflows/
+- Scheduling Tasks -- Define code schedules with Schedule and SchedulePattern, list them in Definitions, and run the scheduler from the client config. -> /perennial/rust/quick-start/04-scheduling/
+- Workflow Patterns -- Common graph and durable-function patterns with the Rust client, including fan-out, joins, a loop with a signal, parallel steps, child workflows and patches. -> /perennial/rust/quick-start/05-workflow-patterns/
+- Showcase Application -- Where to find a running example of a Rust Perennial app, in the examples folder, the shared quick start and the API pages. -> /perennial/rust/quick-start/06-showcase/
 ### Tasks
-- Defining Tasks -- Define a task with impl Task or impl BlockingTask and #[horsies::task], choose its execution mode, timeout, cancel grace and retry policy, and read the facts of its attempt. -> /horsies/rust/tasks/defining-tasks/
-- Task Errors -- Declare a closed error enum with HorsiesError and NoError, return AttemptStop from a task body, and read the built-in codes and reasons of failures. -> /horsies/rust/tasks/errors/
-- Sending Tasks -- Send a task with Client::send, send once per key with Once, send batches, handle the Sent, NotSent and MaybeSent outcomes, and repair a lost reply. -> /horsies/rust/tasks/sending-tasks/
-- Retrieving Results -- Wait for a task run with Client::wait, read its outcome with WaitAnswer and WaitError, read its state, input, attempts, history, output and published values. -> /horsies/rust/tasks/retrieving-results/
-- Blocking API -- Send tasks, wait for results, start and control workflows and run the health reads from a program with no tokio runtime through the blocking client. -> /horsies/rust/tasks/blocking-api/
+- Defining Tasks -- Define a task with impl Task or impl BlockingTask and #[perennial::task], choose its execution mode, timeout, cancel grace and retry policy, and read the facts of its attempt. -> /perennial/rust/tasks/defining-tasks/
+- Task Errors -- Declare a closed error enum with PerennialError and NoError, return AttemptStop from a task body, and read the built-in codes and reasons of failures. -> /perennial/rust/tasks/errors/
+- Sending Tasks -- Send a task with Client::send, send once per key with Once, send batches, handle the Sent, NotSent and MaybeSent outcomes, and repair a lost reply. -> /perennial/rust/tasks/sending-tasks/
+- Retrieving Results -- Wait for a task run with Client::wait, read its outcome with WaitAnswer and WaitError, read its state, input, attempts, history, output and published values. -> /perennial/rust/tasks/retrieving-results/
+- Blocking API -- Send tasks, wait for results, start and control workflows and run the health reads from a program with no tokio runtime through the blocking client. -> /perennial/rust/tasks/blocking-api/
 ### Workflows
-- Workflow API -- Define graphs with Graph and GraphBuilder and durable functions with DurableFunction and WorkflowContext, both with #[horsies::workflow], then start, signal, wait for and command their runs. -> /horsies/rust/concepts/workflows/workflow-api/
-- Typed Node Builder -- Build graph nodes with GraphBuilder, pass node values and outcomes as typed inputs, join nodes with AllOf, AnyOf and QuorumOf, and read end hooks. -> /horsies/rust/concepts/workflows/typed-node-builder/
-- Subworkflows -- Run a graph or durable function as a child workflow from a durable function with WorkflowContext::run_child or from a graph node with GraphBuilder::child, and compose workflows in both directions. -> /horsies/rust/concepts/workflows/subworkflows/
-- Crash-Safe Multi-Step Work -- Put steps with side effects in tasks and the control flow in a durable function. A record of every step replays after a crash, and idempotency keys make outside effects safe to repeat. -> /horsies/rust/guides/crash-safe-multi-step-work/
+- Workflow API -- Define graphs with Graph and GraphBuilder and durable functions with DurableFunction and WorkflowContext, both with #[perennial::workflow], then start, signal, wait for and command their runs. -> /perennial/rust/concepts/workflows/workflow-api/
+- Typed Node Builder -- Build graph nodes with GraphBuilder, pass node values and outcomes as typed inputs, join nodes with AllOf, AnyOf and QuorumOf, and read end hooks. -> /perennial/rust/concepts/workflows/typed-node-builder/
+- Subworkflows -- Run a graph or durable function as a child workflow from a durable function with WorkflowContext::run_child or from a graph node with GraphBuilder::child, and compose workflows in both directions. -> /perennial/rust/concepts/workflows/subworkflows/
+- Crash-Safe Multi-Step Work -- Put steps with side effects in tasks and the control flow in a durable function. A record of every step replays after a crash, and idempotency keys make outside effects safe to repeat. -> /perennial/rust/guides/crash-safe-multi-step-work/
 ### Configuration
-- App Config -- Build the client from Definitions and Config, choose the worker process groups, queues, retention, schedules, telemetry, app databases and value codec, and install the schema. -> /horsies/rust/configuration/app-config/
+- App Config -- Build the client from Definitions and Config, choose the worker process groups, queues, retention, schedules, telemetry, app databases and value codec, and install the schema. -> /perennial/rust/configuration/app-config/
 ### Workers
-- Worker Setup -- Configure the child process groups of a Worker, its process limits, workflow policy and child start hook, and run it with serve from your own binary. -> /horsies/rust/workers/worker-setup/
+- Worker Setup -- Configure the child process groups of a Worker, its process limits, workflow policy and child start hook, and run it with serve from your own binary. -> /perennial/rust/workers/worker-setup/
 ### Scheduling
-- Schedule Config -- Define code schedules with Schedule and SchedulePattern, list them in Definitions, run the scheduler, and manage data schedules through Client::schedules. -> /horsies/rust/scheduling/schedule-config/
+- Schedule Config -- Define code schedules with Schedule and SchedulePattern, list them in Definitions, run the scheduler, and manage data schedules through Client::schedules. -> /perennial/rust/scheduling/schedule-config/
 ### Monitoring
-- Health Reads -- Read the health report, database time and registered workflows, drain a worker, run the live check and replay open durable runs with the Rust client. -> /horsies/rust/monitoring/health-reads/
-- Monitoring Queries -- Read and list runs, drain the event feed, control queues and run limits, cancel, rerun, pause, resume, unblock and change workflows and quarantine runs. -> /horsies/rust/monitoring/monitoring-queries/
-- Web UI Mount -- Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and put the authentication in your own server. -> /horsies/rust/monitoring/web-ui-mount/
-- Event Handlers -- Register local best-effort notice handlers before serve with ops().on_notice, and use the durable event feed for events that must not be missed. -> /horsies/rust/monitoring/event-handlers/
+- Health Reads -- Read the health report, database time and registered workflows, drain a worker, run the live check and replay open durable runs with the Rust client. -> /perennial/rust/monitoring/health-reads/
+- Monitoring Queries -- Read and list runs, drain the event feed, control queues and run limits, cancel, rerun, pause, resume, unblock and change workflows and quarantine runs. -> /perennial/rust/monitoring/monitoring-queries/
+- Web UI Mount -- Serve the monitoring web UI from a Rust process - make one WebUi with ops().web_ui, give each HTTP request to handle as a WebUiRequest, send its WebUiResponse, and put the authentication in your own server. -> /perennial/rust/monitoring/web-ui-mount/
+- Event Handlers -- Register local best-effort notice handlers before serve with ops().on_notice, and use the durable event feed for events that must not be missed. -> /perennial/rust/monitoring/event-handlers/
 ### Observability
-- Tracing Setup -- Configure logs, the Prometheus metrics endpoint and OTLP traces with Telemetry on Config, and run the worker from your binary with serve. -> /horsies/rust/observability/tracing-setup/
+- Tracing Setup -- Configure logs, the Prometheus metrics endpoint and OTLP traces with Telemetry on Config, and run the worker from your binary with serve. -> /perennial/rust/observability/tracing-setup/
 ### Operations
-- Send in Your Transaction -- Send a task or start a workflow in the caller's database transaction with Client::transaction, keep keyed calls and signals held in the transaction, and send through an outbox in a separate app database. -> /horsies/rust/operations/send-in-your-transaction/
-- Rerun in Your Transaction -- Rerun a failed, cancelled or deadline-passed run inside the caller's database transaction with tx.now().rerun and tx.after_commit().rerun_keyed, and read the answer after the commit. -> /horsies/rust/operations/rerun-in-your-transaction/
-- Async Frameworks -- Use the async Client from an axum or tokio service, share one client across handlers, match SendOutcome, and keep blocking calls off runtime threads. -> /horsies/rust/guides/async-frameworks/
-- Send from an HTTP Route -- Send a task once per request key from an axum route, match KeyedSendOutcome, and return the right HTTP status for a conflict, a refusal and a lost reply. -> /horsies/rust/guides/send-from-http-route/
-- Testing -- Run tasks, workflows and schedules in the test process with TestRuntime, move its clock, inject crashes and lost replies, and check the definitions without a database. -> /horsies/rust/operations/testing/
-- CLI Reference -- Run the worker and the static or live check from a Rust binary with horsies::cli::create_and_run(definitions, config), and read the commands, output and exit codes. -> /horsies/rust/cli/
+- Send in Your Transaction -- Send a task or start a workflow in the caller's database transaction with Client::transaction, keep keyed calls and signals held in the transaction, and send through an outbox in a separate app database. -> /perennial/rust/operations/send-in-your-transaction/
+- Rerun in Your Transaction -- Rerun a failed, cancelled or deadline-passed run inside the caller's database transaction with tx.now().rerun and tx.after_commit().rerun_keyed, and read the answer after the commit. -> /perennial/rust/operations/rerun-in-your-transaction/
+- Async Frameworks -- Use the async Client from an axum or tokio service, share one client across handlers, match SendOutcome, and keep blocking calls off runtime threads. -> /perennial/rust/guides/async-frameworks/
+- Send from an HTTP Route -- Send a task once per request key from an axum route, match KeyedSendOutcome, and return the right HTTP status for a conflict, a refusal and a lost reply. -> /perennial/rust/guides/send-from-http-route/
+- Testing -- Run tasks, workflows and schedules in the test process with TestRuntime, move its clock, inject crashes and lost replies, and check the definitions without a database. -> /perennial/rust/operations/testing/
+- CLI Reference -- Run the worker and the static or live check from a Rust binary with perennial::cli::create_and_run(definitions, config), and read the commands, output and exit codes. -> /perennial/rust/cli/
 ### Migrations
-- Switching to 0.8.0 -- Move a horsies-rust 0.1.0-alpha app to the horsies 0.8.0 crate - drain the old database, start 0.8.0 on a new one, and change the code by the list of API changes. -> /horsies/rust/migrations/switching-to-0-8-0/
-- Switching to 0.8.2 -- What to change to move a horsies 0.8.1 Rust app to 0.8.2 - the upgrade order (stop every process, drain tasks and workflows, three database migrations), the renamed Rust names by area, the new minimum Rust and sqlx versions, and the stored rows that fail closed. -> /horsies/rust/migrations/switching-to-0-8-2/
+- Switching to 0.8.0 -- Move a horsies-rust 0.1.0-alpha app to the horsies 0.8.0 crate - drain the old database, start 0.8.0 on a new one, and change the code by the list of API changes. -> /perennial/rust/migrations/switching-to-0-8-0/
+- Switching to 0.8.2 -- What to change to move a horsies 0.8.1 Rust app to 0.8.2 - the upgrade order (stop every process, drain tasks and workflows, three database migrations), the renamed Rust names by area, the new minimum Rust and sqlx versions, and the stored rows that fail closed. -> /perennial/rust/migrations/switching-to-0-8-2/

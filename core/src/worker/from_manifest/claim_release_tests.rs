@@ -202,7 +202,7 @@ impl LockedWorkers {
     async fn on(database: &TestDatabase) -> Self {
         let holder = database.connect().await;
         holder
-            .batch_execute("BEGIN; LOCK TABLE horsies.horsies_workers IN EXCLUSIVE MODE")
+            .batch_execute("BEGIN; LOCK TABLE perennial.perennial_workers IN EXCLUSIVE MODE")
             .await
             .expect("lock the workers");
         let pid = holder
@@ -268,7 +268,7 @@ async fn a_worker_that_stops_between_a_claim_and_its_begin_releases_the_claimed_
 
     let state = entry_state(
         &scene.database,
-        "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         run,
     )
     .await;
@@ -325,7 +325,7 @@ async fn a_worker_that_stops_between_a_claim_and_its_begin_releases_the_claimed_
 
     let state = entry_state(
         &database,
-        "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+        "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
         run,
     )
     .await;
@@ -373,7 +373,7 @@ async fn refuse_the_completed_ends(database: &TestDatabase) {
     let sql = format!(
         "CREATE FUNCTION public.refuse_the_end() RETURNS trigger LANGUAGE plpgsql AS \
          $$ BEGIN RAISE EXCEPTION 'the end is refused' USING ERRCODE = '42501'; END $$; \
-         CREATE TRIGGER refuse_completed_ends BEFORE INSERT ON horsies.horsies_task_run_ends \
+         CREATE TRIGGER refuse_completed_ends BEFORE INSERT ON perennial.perennial_task_run_ends \
          FOR EACH ROW WHEN (NEW.outcome = {}) EXECUTE FUNCTION public.refuse_the_end()",
         RunEndKind::Completed.to_db_code()
     );

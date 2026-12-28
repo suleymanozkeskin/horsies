@@ -139,8 +139,8 @@ async fn journal_of(h: &GraphTestHarness, run: Uuid) -> Vec<JournalStep> {
     h.db.client()
         .query(
             "SELECT s.step_seq, s.kind, s.state, s.ended_rank, o.outcome_kind, o.envelope \
-             FROM horsies.horsies_workflow_run_steps s \
-             LEFT JOIN horsies.horsies_workflow_run_step_outcomes o \
+             FROM perennial.perennial_workflow_run_steps s \
+             LEFT JOIN perennial.perennial_workflow_run_step_outcomes o \
                ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
              WHERE s.workflow_run_id = $1 ORDER BY s.step_seq",
             &[&run],
@@ -235,12 +235,12 @@ async fn repeat_the_first_end(h: &GraphTestHarness, run: Uuid, count: usize) {
     let _written =
         h.db.client()
             .execute(
-                "INSERT INTO horsies.horsies_workflow_run_inbox \
+                "INSERT INTO perennial.perennial_workflow_run_inbox \
                      (workflow_run_id, seq, step_seq, kind, outcome_kind) \
                  SELECT first.workflow_run_id, \
-                        nextval('horsies.horsies_workflow_run_inbox_seq'), \
+                        nextval('perennial.perennial_workflow_run_inbox_seq'), \
                         first.step_seq, first.kind, first.outcome_kind \
-                 FROM (SELECT * FROM horsies.horsies_workflow_run_inbox \
+                 FROM (SELECT * FROM perennial.perennial_workflow_run_inbox \
                        WHERE workflow_run_id = $1 ORDER BY seq LIMIT 1) AS first \
                  CROSS JOIN generate_series(1, $2::integer)",
                 &[&run, &count],

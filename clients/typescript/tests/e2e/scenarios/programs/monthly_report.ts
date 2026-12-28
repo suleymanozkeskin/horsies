@@ -15,7 +15,7 @@ import {
   type Definitions as DefinitionsType,
   type GraphDefinition,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -29,7 +29,7 @@ import {
   scenarioDefinitions,
 } from "./common.ts";
 
-export const BUILD_VARIABLE = "HORSIES_E2E_VER04_BUILD";
+export const BUILD_VARIABLE = "PERENNIAL_E2E_VER04_BUILD";
 export const THREE_SECTIONS_BUILD = 1;
 export const FOUR_SECTIONS_BUILD = 2;
 export const NO_REPORT_BUILD = 3;

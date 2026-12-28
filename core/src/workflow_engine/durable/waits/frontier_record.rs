@@ -262,7 +262,7 @@ impl DurableContext {
         plan: &WaitPlan,
         step_seq: i32,
     ) -> Result<RecordedStepRow, DurableBodyError> {
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -836,7 +836,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
         let sql = format!(
-            "UPDATE horsies.{} SET open_steps = $3, next_ended_rank = $4 WHERE id = $1 AND retention_class_id = $2",
+            "UPDATE perennial.{} SET open_steps = $3, next_ended_rank = $4 WHERE id = $1 AND retention_class_id = $2",
             self.leaves.run_leaf
         );
         crate::broker::core_rows::execute_unnamed_in(

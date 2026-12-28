@@ -102,7 +102,7 @@ pub(super) enum StopBound<'a> {
     EachStep,
     /// Those of the first steps that the slice has `room` for, under at most
     /// [`FRONTIER_TARGETS_MAXIMUM`] limit keys together: the lock budget of a seat
-    /// (`horsies check --live`) counts this many.
+    /// (`perennial check --live`) counts this many.
     OneSlice {
         room: &'a mut PhaseRoom,
         hooks: &'a StepHookPlan,

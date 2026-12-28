@@ -84,13 +84,13 @@ test("obs_01_a_quarantine_and_a_refused_fire_are_counted_with_their_reason", asy
       const refused = await refusedFires();
 
       const quarantines = (): Promise<number> =>
-        served(port, "horsies_workflow_quarantines_total", ['reason="WORKFLOW_CODE_RAISED"']);
+        served(port, "perennial_workflow_quarantines_total", ['reason="WORKFLOW_CODE_RAISED"']);
 
       const refusals = (): Promise<number> =>
-        served(port, "horsies_schedule_fires_refused_total", [`schedule="${SCHEDULE}"`, 'cause="RUN_LIMIT_FULL"']);
+        served(port, "perennial_schedule_fires_refused_total", [`schedule="${SCHEDULE}"`, 'cause="RUN_LIMIT_FULL"']);
 
       // The wait counts each reason, so a quarantine under another reason reaches the assertion below.
-      const everyQuarantine = (): Promise<number> => served(port, "horsies_workflow_quarantines_total", []);
+      const everyQuarantine = (): Promise<number> => served(port, "perennial_workflow_quarantines_total", []);
 
       await harness.waitUntil(
         async () => ((await everyQuarantine()) >= 1 && (await refusals()) >= refused ? true : undefined),

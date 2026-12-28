@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersG from "./helpers_g.ts";
@@ -57,7 +57,7 @@ const EXPECTED_BODY_STARTS: Record<string, number> = Object.fromEntries(
 
 type AnyAck = { readonly recordedAt: H.Instant };
 
-async function signalPayment(app: H.Horsies, run: invariants.AnyDurableRunRef, orderId: string): Promise<H.SignalAwaitingReply<AnyAck>> {
+async function signalPayment(app: H.Perennial, run: invariants.AnyDurableRunRef, orderId: string): Promise<H.SignalAwaitingReply<AnyAck>> {
   await helpers.waitForOpenStep(app, run, "WAIT_FOR_FIRST", {
     what: `order ${orderId} waiting for its payment`,
   });
@@ -73,7 +73,7 @@ async function signalPayment(app: H.Horsies, run: invariants.AnyDurableRunRef, o
   return sent.sent as H.SignalAwaitingReply<AnyAck>;
 }
 
-async function readAck(app: H.Horsies, handle: H.SignalAwaitingReply<AnyAck>, orderId: string): Promise<AnyAck> {
+async function readAck(app: H.Perennial, handle: H.SignalAwaitingReply<AnyAck>, orderId: string): Promise<AnyAck> {
   const replied = await app.waitReply(handle, { maxWait: harness.STEP_BOUND });
 
   // guarantee: D21p
@@ -108,9 +108,9 @@ function lostAttemptIsRecovered(
   const end = attempt.end;
 
   // guarantee: D24p
-  assert.equal(end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${subject}: ${JSON.stringify(end)}`);
+  assert.equal(end.kind, "ATTEMPT_ENDED_BY_ENGINE", `${subject}: ${JSON.stringify(end)}`);
 
-  if (end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+  if (end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
     // guarantee: D25p
     assert.equal(end.code, "ATTEMPT_LOST_WITH_WORKER", `${subject}: ${JSON.stringify(end)}`);
     // guarantee: D36p
@@ -654,7 +654,7 @@ const TIE_TIMEOUT_MS = 3_000;
 
 /** The positions in the history of `run` of the end of its first wait of `kind` and of its one consumed signal. */
 async function endOfWaitAndConsumedSignal(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyDurableRunRef,
   kind: H.StepKind,
 ): Promise<readonly [number, number]> {
@@ -750,7 +750,7 @@ describe("DUR-01 a timer wins a tie with a signal", () => {
         const rows = await readRows(
           url,
           "SELECT (EXTRACT(EPOCH FROM due_at) * 1000)::double precision AS due_ms "
-            + "FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1::uuid AND kind = 13",
+            + "FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1::uuid AND kind = 13",
           [runUuid(run)],
         );
 

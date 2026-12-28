@@ -3,8 +3,8 @@
 //!
 //! Under Protocol v11, the worker parent commits claim and batch `begin`
 //! before dispatching the run frame, so plain task children hold zero
-//! database connections and perform neither `horsies_start_attempt` nor
-//! `horsies_mark_finalizing`.
+//! database connections and perform neither `perennial_start_attempt` nor
+//! `perennial_mark_finalizing`.
 
 use std::collections::HashSet;
 use std::future::Future;

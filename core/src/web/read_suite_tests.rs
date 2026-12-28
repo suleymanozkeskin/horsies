@@ -95,10 +95,12 @@ async fn post_drain(
 }
 
 async fn only_worker_id(fx: &TaskSendFixture) -> i32 {
-    sql::query_scalar("SELECT worker_id FROM horsies.horsies_workers ORDER BY worker_id LIMIT 1")
-        .fetch_one(&fx.pool)
-        .await
-        .expect("the fixture's worker")
+    sql::query_scalar(
+        "SELECT worker_id FROM perennial.perennial_workers ORDER BY worker_id LIMIT 1",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the fixture's worker")
 }
 
 // ---- the reads of phase 1, served on a live database ----
@@ -871,7 +873,7 @@ async fn the_detail_of_a_run_answers_it_when_its_output_partition_is_gone() {
         .await
         .expect("the output is cut");
     let leaf: String = sql::query_scalar(
-        "SELECT tableoid::regclass::text FROM horsies.horsies_task_run_output \
+        "SELECT tableoid::regclass::text FROM perennial.perennial_task_run_output \
          WHERE task_run_id = $1",
     )
     .bind(run)
@@ -886,7 +888,7 @@ async fn the_detail_of_a_run_answers_it_when_its_output_partition_is_gone() {
     let (status, body) = get(&handler_on(fx.pool.url()), &format!("/api/tasks/{run}")).await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
-    let partition = leaf.trim_start_matches("horsies.");
+    let partition = leaf.trim_start_matches("perennial.");
     let gone = serde_json::json!({"kind": "gone", "partition": partition});
     assert_eq!(body["output"], gone, "{body}");
     assert_eq!(body["attempts"][0]["attempt"], 1, "{body}");

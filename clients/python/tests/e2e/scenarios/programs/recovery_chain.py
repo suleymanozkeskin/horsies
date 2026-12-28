@@ -20,9 +20,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gate_name, gated_task
@@ -31,7 +31,7 @@ WORKFLOW_DEADLINE: Final = timedelta(minutes=10)
 ISOLATED_PROCESSES: Final = 4
 SEATS_PER_SHARED_PROCESS: Final = 6
 RECOVERY_QUEUE_NAME: Final = 'flt01_recovery'
-RECOVERY_QUEUE: Final = horsies.Queue(RECOVERY_QUEUE_NAME, priority=5, cap=horsies.Cap.at_most(1))
+RECOVERY_QUEUE: Final = perennial.Queue(RECOVERY_QUEUE_NAME, priority=5, cap=perennial.Cap.at_most(1))
 SLOW_STAGE: Final = 'slow'
 
 
@@ -60,8 +60,8 @@ class StepIn:
 @dataclass(frozen=True)
 class AfterIn:
     chain_id: str
-    c: horsies.sets.NodeOutcome[Done, Any]
-    d: horsies.sets.NodeOutcome[Done, Any]
+    c: perennial.sets.NodeOutcome[Done, Any]
+    d: perennial.sets.NodeOutcome[Done, Any]
 
 
 @dataclass(frozen=True)
@@ -87,7 +87,7 @@ class Finished:
 def outcome_code(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The code that a node outcome carries as a system failure; any other outcome gives its type name."""
     match outcome:
-        case horsies.NotCompleted(reason=horsies.BuiltInFailure() as reason):
+        case perennial.NotCompleted(reason=perennial.BuiltInFailure() as reason):
             return str(reason.code.value)
         case _:
             return type(outcome).__name__
@@ -96,13 +96,13 @@ def outcome_code(outcome: object) -> str:  # SAFETY: `outcome` is a value of any
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    recovery_chain: horsies.Graph[ChainIn, Finished]
-    first: horsies.Task[ChainIn, StepOut, Any]
-    second: horsies.Task[StepIn, StepOut, Any]
-    slow: horsies.Task[Label, Done, Any]
-    after: horsies.Task[AfterIn, AfterOut, Any]
-    finish: horsies.Task[FinalIn, Finished, Any]
+    definitions: perennial.Definitions
+    recovery_chain: perennial.Graph[ChainIn, Finished]
+    first: perennial.Task[ChainIn, StepOut, Any]
+    second: perennial.Task[StepIn, StepOut, Any]
+    slow: perennial.Task[Label, Done, Any]
+    after: perennial.Task[AfterIn, AfterOut, Any]
+    finish: perennial.Task[FinalIn, Finished, Any]
 
 
 @functools.cache
@@ -110,61 +110,61 @@ def program(mode: Mode) -> Program:
     execution = mode.execution
     slow = gated_task('flt01_slow', SLOW_STAGE, mode, cooperative=False)
 
-    @horsies.task('flt01_first', execution=execution, timeout=BODY_TIMEOUT)
-    async def first(attempt: horsies.AsyncAttempt, value: ChainIn) -> horsies.TaskResult[StepOut]:
+    @perennial.task('flt01_first', execution=execution, timeout=BODY_TIMEOUT)
+    async def first(attempt: perennial.AsyncAttempt, value: ChainIn) -> perennial.TaskResult[StepOut]:
         await ledger.record_start_async('A', value.chain_id, facts_of(attempt))
         await ledger.apply_effect_async('A', value.chain_id, facts_of(attempt))
-        return horsies.Ok(StepOut(chain_id=value.chain_id, name='A'))
+        return perennial.Ok(StepOut(chain_id=value.chain_id, name='A'))
 
-    @horsies.task('flt01_second', execution=execution, timeout=BODY_TIMEOUT)
-    async def second(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[StepOut]:
+    @perennial.task('flt01_second', execution=execution, timeout=BODY_TIMEOUT)
+    async def second(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[StepOut]:
         await ledger.record_start_async('B', value.chain_id, facts_of(attempt))
         await ledger.apply_effect_async('B', value.chain_id, facts_of(attempt))
-        return horsies.Ok(StepOut(chain_id=value.chain_id, name='B'))
+        return perennial.Ok(StepOut(chain_id=value.chain_id, name='B'))
 
-    @horsies.task('flt01_after', execution=execution, timeout=BODY_TIMEOUT, queue=RECOVERY_QUEUE)
-    async def after(attempt: horsies.AsyncAttempt, value: AfterIn) -> horsies.TaskResult[AfterOut]:
+    @perennial.task('flt01_after', execution=execution, timeout=BODY_TIMEOUT, queue=RECOVERY_QUEUE)
+    async def after(attempt: perennial.AsyncAttempt, value: AfterIn) -> perennial.TaskResult[AfterOut]:
         await ledger.record_start_async('E', value.chain_id, facts_of(attempt))
         await ledger.apply_effect_async('E', value.chain_id, facts_of(attempt))
-        return horsies.Ok(
+        return perennial.Ok(
             AfterOut(chain_id=value.chain_id, c_code=outcome_code(value.c), d_code=outcome_code(value.d))
         )
 
-    @horsies.task('flt01_finish', execution=execution, timeout=BODY_TIMEOUT, queue=RECOVERY_QUEUE)
-    async def finish(attempt: horsies.AsyncAttempt, value: FinalIn) -> horsies.TaskResult[Finished]:
+    @perennial.task('flt01_finish', execution=execution, timeout=BODY_TIMEOUT, queue=RECOVERY_QUEUE)
+    async def finish(attempt: perennial.AsyncAttempt, value: FinalIn) -> perennial.TaskResult[Finished]:
         await ledger.record_start_async('F', value.chain_id, facts_of(attempt))
         await ledger.apply_effect_async('F', value.chain_id, facts_of(attempt))
-        return horsies.Ok(Finished(chain_id=value.chain_id, seen=value.after))
+        return perennial.Ok(Finished(chain_id=value.chain_id, seen=value.after))
 
-    @horsies.graph(
+    @perennial.graph(
         'flt01_recovery_chain', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(ChainIn(chain_id='check'),),
     )
-    def recovery_chain(g: horsies.GraphBuilder, value: ChainIn) -> horsies.GraphEnd[Finished]:
+    def recovery_chain(g: perennial.GraphBuilder, value: ChainIn) -> perennial.GraphEnd[Finished]:
         a = g.task('A', first, value)
-        b = g.task('B', second, StepIn(chain_id=value.chain_id, after=a.value()), waits_for=horsies.AllOf(a))
-        c = g.task('C', slow, Label(label='C'), waits_for=horsies.AllOf(b))
-        d = g.task('D', slow, Label(label='D'), waits_for=horsies.AllOf(b))
+        b = g.task('B', second, StepIn(chain_id=value.chain_id, after=a.value()), waits_for=perennial.AllOf(a))
+        c = g.task('C', slow, Label(label='C'), waits_for=perennial.AllOf(b))
+        d = g.task('D', slow, Label(label='D'), waits_for=perennial.AllOf(b))
         e = g.task(
             'E', after, AfterIn(chain_id=value.chain_id, c=c.outcome(), d=d.outcome()),
-            waits_for=horsies.AllOf(c.ended(), d.ended()),
+            waits_for=perennial.AllOf(c.ended(), d.ended()),
         )
-        f = g.task('F', finish, FinalIn(chain_id=value.chain_id, after=e.value()), waits_for=horsies.AllOf(e))
-        return g.end(output=f, completes_when=horsies.AllOf(f, c.ended(), d.ended()))
+        f = g.task('F', finish, FinalIn(chain_id=value.chain_id, after=e.value()), waits_for=perennial.AllOf(e))
+        return g.end(output=f, completes_when=perennial.AllOf(f, c.ended(), d.ended()))
 
-    definitions = horsies.Definitions(tasks=(first, second, slow, after, finish), workflows=(recovery_chain,))
+    definitions = perennial.Definitions(tasks=(first, second, slow, after, finish), workflows=(recovery_chain,))
     return Program(
         mode=mode, definitions=definitions, recovery_chain=recovery_chain, first=first, second=second, slow=slow,
         after=after, finish=finish,
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'flt01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in Mode:
         if name == f'app_{mode.value}':
             return _app(mode)

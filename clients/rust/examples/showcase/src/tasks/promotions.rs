@@ -8,7 +8,7 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use horsies::{Attempt, AttemptStop, Execution, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
@@ -149,7 +149,7 @@ pub struct ApplyPromotionsInput {
 /// and releases its reservations.
 pub struct ApplyPromotions;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ApplyPromotions {
     const NAME: &'static str = "apply_promotions";
     type Input = ApplyPromotionsInput;
@@ -192,7 +192,7 @@ pub struct ComputeLoyaltyPointsInput {
 /// Compute the loyalty points of an order.
 pub struct ComputeLoyaltyPoints;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ComputeLoyaltyPoints {
     const NAME: &'static str = "compute_loyalty_points";
     type Input = ComputeLoyaltyPointsInput;
@@ -222,7 +222,7 @@ pub struct PublishCdnInput {
 /// Push a campaign price to the CDN.
 pub struct PublishCdn;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for PublishCdn {
     const NAME: &'static str = "publish_cdn";
     type Input = PublishCdnInput;
@@ -256,7 +256,7 @@ pub struct PublishOriginInput {
 /// Push a campaign price to the origin.
 pub struct PublishOrigin;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for PublishOrigin {
     const NAME: &'static str = "publish_origin";
     type Input = PublishOriginInput;
@@ -289,7 +289,7 @@ pub struct PrewarmSearchInput {
 /// Warm the search index of a campaign.
 pub struct PrewarmSearch;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for PrewarmSearch {
     const NAME: &'static str = "prewarm_search";
     type Input = PrewarmSearchInput;
@@ -322,7 +322,7 @@ pub struct WarmCacheEdgeInput {
 /// Warm the edge cache of a campaign.
 pub struct WarmCacheEdge;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for WarmCacheEdge {
     const NAME: &'static str = "warm_cache_edge";
     type Input = WarmCacheEdgeInput;
@@ -356,7 +356,7 @@ pub struct UpdatePriceInput {
 /// Mark a SKU down by the flash-sale discount.
 pub struct UpdatePrice;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for UpdatePrice {
     const NAME: &'static str = "update_price";
     type Input = UpdatePriceInput;

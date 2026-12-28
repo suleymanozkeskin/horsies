@@ -18,7 +18,7 @@ COPY tier1/dist /tmp/wheelhouse
 
 RUN uv venv --python 3.13 /opt/venv \
     && uv pip install --python /opt/venv/bin/python \
-        /tmp/wheelhouse/horsies-*.whl \
+        /tmp/wheelhouse/perennial_engine-*.whl \
         "fastapi==0.165.0" \
         "uvicorn==0.55.0" \
         "psycopg[binary]==3.3.9" \

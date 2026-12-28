@@ -45,13 +45,16 @@ const LIVE_HOLD: Duration = Duration::from_millis(300);
 pub(super) async fn steal_the_claim(fx: &DurableFixture, run: Uuid) -> i64 {
     let client = fx.db.client();
     let generation: i64 = client
-        .query_one("SELECT nextval('horsies.horsies_claim_generation')", &[])
+        .query_one(
+            "SELECT nextval('perennial.perennial_claim_generation')",
+            &[],
+        )
         .await
         .expect("take a generation")
         .get(0);
     let runs = client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET wake_up_generation = $2 \
+            "UPDATE perennial.perennial_workflow_runs SET wake_up_generation = $2 \
              WHERE id = $1 AND wake_up_state = 2",
             &[&run, &generation],
         )
@@ -59,7 +62,7 @@ pub(super) async fn steal_the_claim(fx: &DurableFixture, run: Uuid) -> i64 {
         .expect("raise the wake-up generation of the run");
     let entries = client
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue SET claim_generation = $2 \
+            "UPDATE perennial.perennial_wake_up_queue SET claim_generation = $2 \
              WHERE workflow_run_id = $1 AND state = 2",
             &[&run, &generation],
         )
@@ -77,13 +80,13 @@ pub(super) async fn written_by(fx: &DurableFixture, run: Uuid) -> (i64, i64, i64
         .client()
         .query_one(
             "SELECT \
-                 (SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1), \
-                 (SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1), \
-                 (SELECT count(*) FROM horsies.horsies_task_run_ends e \
-                  JOIN horsies.horsies_task_runs r ON r.id = e.task_run_id WHERE r.workflow_run_id = $1), \
-                 (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts s \
-                  JOIN horsies.horsies_task_runs r ON r.id = s.task_run_id WHERE r.workflow_run_id = $1), \
-                 (SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1)",
+                 (SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1), \
+                 (SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1), \
+                 (SELECT count(*) FROM perennial.perennial_task_run_ends e \
+                  JOIN perennial.perennial_task_runs r ON r.id = e.task_run_id WHERE r.workflow_run_id = $1), \
+                 (SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts s \
+                  JOIN perennial.perennial_task_runs r ON r.id = s.task_run_id WHERE r.workflow_run_id = $1), \
+                 (SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1)",
             &[&run],
         )
         .await
@@ -138,7 +141,7 @@ async fn an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and
         .db
         .client()
         .query_one(
-            "SELECT inline_attempt_claim_generation FROM horsies.horsies_workflow_run_steps \
+            "SELECT inline_attempt_claim_generation FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND state = 3",
             &[&run],
         )
@@ -447,8 +450,8 @@ async fn attempt_facts(
         .query_one(
             "SELECT e.worker_id, e.claim_generation, e.claimed_at, e.began_at, e.final_attempt, \
                     e.claims, e.ended_by, e.ended_how \
-             FROM horsies.horsies_task_run_ends e \
-             JOIN horsies.horsies_task_runs r ON r.id = e.task_run_id \
+             FROM perennial.perennial_task_run_ends e \
+             JOIN perennial.perennial_task_runs r ON r.id = e.task_run_id \
              WHERE r.workflow_run_id = $1 AND r.step_seq = $2",
             &[&run, &step_seq],
         )
@@ -534,7 +537,7 @@ async fn inline_and_database_step_attempts_record_the_worker_generation_claim_be
         .db
         .client()
         .query_one(
-            "SELECT claimed_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT claimed_at FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -581,8 +584,8 @@ async fn step_entry(fx: &DurableFixture, run: Uuid) -> (i16, Option<i32>, i16, i
         .client()
         .query_one(
             "SELECT q.state, q.worker_id, q.attempt, q.claims, q.begun_at IS NOT NULL \
-             FROM horsies.horsies_attempt_queue q \
-             JOIN horsies.horsies_task_runs r ON r.id = q.task_run_id WHERE r.workflow_run_id = $1",
+             FROM perennial.perennial_attempt_queue q \
+             JOIN perennial.perennial_task_runs r ON r.id = q.task_run_id WHERE r.workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -668,7 +671,7 @@ async fn a_durable_step_claimed_by_a_worker_that_stops_renewing_returns_to_waiti
         .db
         .client()
         .execute(
-            "SELECT horsies.horsies_test_clock_advance(interval '31 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '31 seconds')",
             &[],
         )
         .await
@@ -699,10 +702,10 @@ async fn a_durable_step_claimed_by_a_worker_that_stops_renewing_returns_to_waiti
             .client()
             .query_one(
                 "SELECT e.final_attempt, e.claims, \
-                     (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts s \
+                     (SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts s \
                       WHERE s.task_run_id = e.task_run_id) \
-                 FROM horsies.horsies_task_run_ends e \
-                 JOIN horsies.horsies_task_runs r ON r.id = e.task_run_id WHERE r.workflow_run_id = $1",
+                 FROM perennial.perennial_task_run_ends e \
+                 JOIN perennial.perennial_task_runs r ON r.id = e.task_run_id WHERE r.workflow_run_id = $1",
                 &[&run],
             )
             .await

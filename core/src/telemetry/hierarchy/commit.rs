@@ -35,9 +35,9 @@ const READ_ENDED_RUN: &str = concat!(
     "SELECT r.id, r.root_workflow_run_id, r.trace_carrier, \
      r.run_trace_id, r.run_span_id, r.started_at, r.ended_at, r.state, r.form, r.depth, \
      r.origin, r.workflow_version_id, wf.name AS workflow_name \
-     FROM horsies.horsies_workflow_runs r \
-     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_runs r \
+     JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = v.workflow_id \
      WHERE r.id = $1 AND r.retention_class_id = $2 \
        AND r.ended_at IS NOT NULL AND r.state BETWEEN 7 AND 10 \
        AND ",
@@ -46,9 +46,9 @@ const READ_ENDED_RUN: &str = concat!(
 
 const READ_RUN_SIGNALS: &str = "SELECT s.signal_seq, s.signal_name_id, n.name, \
      s.accept_answer, s.consumed_by_step_seq, s.arrived_at, st.ended_at AS consumed_step_ended_at \
-     FROM horsies.horsies_workflow_run_signals s \
-     JOIN horsies.horsies_signal_names n ON n.signal_name_id = s.signal_name_id \
-     LEFT JOIN horsies.horsies_workflow_run_steps st \
+     FROM perennial.perennial_workflow_run_signals s \
+     JOIN perennial.perennial_signal_names n ON n.signal_name_id = s.signal_name_id \
+     LEFT JOIN perennial.perennial_workflow_run_steps st \
        ON st.workflow_run_id = s.workflow_run_id \
       AND st.retention_class_id = s.retention_class_id \
       AND st.step_seq = s.consumed_by_step_seq \
@@ -59,11 +59,11 @@ const READ_ENDED_WAKE_UPS: &str = concat!(
     "SELECT wu.workflow_run_id, wu.span_id, wu.wake_up_generation, \
      wu.began_at, wu.ended_at, wu.worker_id, wu.steps_recorded, wu.ended_how, \
      r.run_trace_id, r.run_span_id, r.root_workflow_run_id, wf.name AS workflow_name \
-     FROM horsies.horsies_workflow_run_wake_ups wu \
-     JOIN horsies.horsies_workflow_runs r \
+     FROM perennial.perennial_workflow_run_wake_ups wu \
+     JOIN perennial.perennial_workflow_runs r \
        ON r.id = wu.workflow_run_id AND r.retention_class_id = wu.retention_class_id \
-     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+     JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = v.workflow_id \
      WHERE wu.workflow_run_id = $1 AND wu.retention_class_id = $2 \
        AND wu.ended_at IS NOT NULL \
        AND ",
@@ -75,8 +75,8 @@ const READ_ENDED_STEPS: &str = concat!(
     "SELECT s.workflow_run_id, s.span_id, s.wake_up_span_id, \
      s.step_seq, s.kind, s.state, s.started_at, s.ended_at, r.run_trace_id, \
      r.root_workflow_run_id \
-     FROM horsies.horsies_workflow_run_steps s \
-     JOIN horsies.horsies_workflow_runs r \
+     FROM perennial.perennial_workflow_run_steps s \
+     JOIN perennial.perennial_workflow_runs r \
        ON r.id = s.workflow_run_id AND r.retention_class_id = s.retention_class_id \
      WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
        AND s.ended_at IS NOT NULL AND s.state BETWEEN 4 AND 8 \
@@ -87,7 +87,7 @@ const READ_ENDED_STEPS: &str = concat!(
 
 const READ_ENDED_STEP_SIGNALS: &str = concat!(
     "WITH ended AS ( \
-         SELECT s.workflow_run_id, s.step_seq FROM horsies.horsies_workflow_run_steps s \
+         SELECT s.workflow_run_id, s.step_seq FROM perennial.perennial_workflow_run_steps s \
          WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
            AND s.ended_at IS NOT NULL AND s.state BETWEEN 4 AND 8 \
            AND ",
@@ -97,11 +97,11 @@ const READ_ENDED_STEP_SIGNALS: &str = concat!(
                 row_number() OVER ( \
                     PARTITION BY sig.consumed_by_step_seq ORDER BY sig.signal_seq \
                 ) AS rn \
-         FROM horsies.horsies_workflow_run_signals sig \
+         FROM perennial.perennial_workflow_run_signals sig \
          JOIN ended e \
            ON e.workflow_run_id = sig.workflow_run_id \
           AND e.step_seq = sig.consumed_by_step_seq \
-         JOIN horsies.horsies_signal_names n ON n.signal_name_id = sig.signal_name_id \
+         JOIN perennial.perennial_signal_names n ON n.signal_name_id = sig.signal_name_id \
          WHERE sig.workflow_run_id = $1 AND sig.retention_class_id = $2 \
            AND sig.consumed_by_step_seq IS NOT NULL \
      ) \
@@ -111,15 +111,15 @@ const READ_ENDED_STEP_SIGNALS: &str = concat!(
 
 static SAVEPOINT_SPANS: SqlScript = SqlScript::new(
     "hierarchy_commit_spans_savepoint",
-    "SAVEPOINT horsies_span_read",
+    "SAVEPOINT perennial_span_read",
 );
 static RELEASE_SPANS: SqlScript = SqlScript::new(
     "hierarchy_commit_spans_release",
-    "RELEASE SAVEPOINT horsies_span_read",
+    "RELEASE SAVEPOINT perennial_span_read",
 );
 static ROLLBACK_SPANS: SqlScript = SqlScript::new(
     "hierarchy_commit_spans_rollback",
-    "ROLLBACK TO SAVEPOINT horsies_span_read",
+    "ROLLBACK TO SAVEPOINT perennial_span_read",
 );
 
 /// The rows that one transaction wrote for a watched workflow run. The rows
@@ -408,32 +408,32 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Brok
             "buffered"
         };
         let _accepted = add(SpanEvent {
-            name: "horsies.signal.accepted".to_owned(),
+            name: "perennial.signal.accepted".to_owned(),
             time: arrived_at,
             attributes: vec![
-                KeyValue::new("horsies.signal.name", signal_name.clone()),
-                KeyValue::new("horsies.signal.seq", signal_seq),
-                KeyValue::new("horsies.signal.delivery", delivery.to_owned()),
+                KeyValue::new("perennial.signal.name", signal_name.clone()),
+                KeyValue::new("perennial.signal.seq", signal_seq),
+                KeyValue::new("perennial.signal.delivery", delivery.to_owned()),
             ],
         });
         if let Some(step_seq) = consumed_by {
             let end_time = consumed_step_ended_at.unwrap_or(ended_at);
             let _consumed = add(SpanEvent {
-                name: "horsies.signal.consumed".to_owned(),
+                name: "perennial.signal.consumed".to_owned(),
                 time: end_time,
                 attributes: vec![
-                    KeyValue::new("horsies.signal.name", signal_name.clone()),
-                    KeyValue::new("horsies.signal.seq", signal_seq),
-                    KeyValue::new("horsies.step.seq", i64::from(step_seq)),
+                    KeyValue::new("perennial.signal.name", signal_name.clone()),
+                    KeyValue::new("perennial.signal.seq", signal_seq),
+                    KeyValue::new("perennial.step.seq", i64::from(step_seq)),
                 ],
             });
         } else {
             let _not_consumed = add(SpanEvent {
-                name: "horsies.signal.not_consumed".to_owned(),
+                name: "perennial.signal.not_consumed".to_owned(),
                 time: ended_at,
                 attributes: vec![
-                    KeyValue::new("horsies.signal.name", signal_name),
-                    KeyValue::new("horsies.signal.seq", signal_seq),
+                    KeyValue::new("perennial.signal.name", signal_name),
+                    KeyValue::new("perennial.signal.seq", signal_seq),
                 ],
             });
         }
@@ -448,17 +448,17 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Brok
     let run_parent = super::parent_span_of_carrier(trace_carrier.as_deref(), trace_id);
     let run_end = run_text(state);
     let mut run_attrs = vec![
-        run_attribute("horsies.workflow.id", run_id),
-        KeyValue::new("horsies.workflow.name", workflow_name.clone()),
+        run_attribute("perennial.workflow.id", run_id),
+        KeyValue::new("perennial.workflow.name", workflow_name.clone()),
         KeyValue::new(
-            "horsies.workflow.form",
+            "perennial.workflow.form",
             if form == 1 { "graph" } else { "durable" }.to_owned(),
         ),
-        KeyValue::new("horsies.workflow.version", i64::from(version_id)),
-        run_attribute("horsies.workflow.root_id", root_id),
-        KeyValue::new("horsies.workflow.depth", i64::from(depth)),
-        KeyValue::new("horsies.workflow.origin", i64::from(origin)),
-        KeyValue::new("horsies.workflow.end", run_end.to_owned()),
+        KeyValue::new("perennial.workflow.version", i64::from(version_id)),
+        run_attribute("perennial.workflow.root_id", root_id),
+        KeyValue::new("perennial.workflow.depth", i64::from(depth)),
+        KeyValue::new("perennial.workflow.origin", i64::from(origin)),
+        KeyValue::new("perennial.workflow.end", run_end.to_owned()),
     ];
     let run_status = match state {
         7 => Status::Unset,
@@ -471,7 +471,7 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Brok
         trace_id,
         span_id: run_span_id,
         parent_span_id: run_parent,
-        name: format!("horsies.workflow.{workflow_name}"),
+        name: format!("perennial.workflow.{workflow_name}"),
         kind: SpanKind::Internal,
         start: started_at,
         end: ended_at,
@@ -496,16 +496,19 @@ fn build_wake_up_span(row: &Row) -> Result<SpanRecord, BrokerError> {
     let ended_how: i16 = get(row, "ended_how")?;
     let end_text = wake_up_end_text(ended_how);
     let mut attributes = vec![
-        run_attribute("horsies.workflow.id", run_id),
-        run_attribute("horsies.workflow.root_id", root_id),
-        KeyValue::new("horsies.wake_up.generation", generation),
+        run_attribute("perennial.workflow.id", run_id),
+        run_attribute("perennial.workflow.root_id", root_id),
+        KeyValue::new("perennial.wake_up.generation", generation),
         id_attribute(
-            "horsies.worker.id",
+            "perennial.worker.id",
             IdField::Worker,
             &FieldForm::Signed(i64::from(worker_id)),
         ),
-        KeyValue::new("horsies.wake_up.end", end_text.to_owned()),
-        KeyValue::new("horsies.wake_up.steps_recorded", i64::from(steps_recorded)),
+        KeyValue::new("perennial.wake_up.end", end_text.to_owned()),
+        KeyValue::new(
+            "perennial.wake_up.steps_recorded",
+            i64::from(steps_recorded),
+        ),
     ];
     let status = if wake_up_is_error(ended_how) {
         attributes.push(KeyValue::new("error.type", end_text.to_owned()));
@@ -517,7 +520,7 @@ fn build_wake_up_span(row: &Row) -> Result<SpanRecord, BrokerError> {
         trace_id,
         span_id,
         parent_span_id: run_span_id,
-        name: format!("horsies.wake_up.{workflow_name}"),
+        name: format!("perennial.wake_up.{workflow_name}"),
         kind: SpanKind::Internal,
         start: began,
         end: ended,
@@ -543,21 +546,21 @@ fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, Broker
     let end_text = step_text(state);
     let is_wait = is_wait_kind(kind_code);
     let name = if is_wait {
-        format!("horsies.wait.{kind_text}")
+        format!("perennial.wait.{kind_text}")
     } else {
-        format!("horsies.step.{kind_text}")
+        format!("perennial.step.{kind_text}")
     };
     let mut attrs = vec![
-        run_attribute("horsies.workflow.id", run_id),
-        run_attribute("horsies.workflow.root_id", root_id),
-        KeyValue::new("horsies.step.seq", i64::from(step_seq)),
+        run_attribute("perennial.workflow.id", run_id),
+        run_attribute("perennial.workflow.root_id", root_id),
+        KeyValue::new("perennial.step.seq", i64::from(step_seq)),
     ];
     if is_wait {
-        attrs.push(KeyValue::new("horsies.wait.kind", kind_text.to_owned()));
-        attrs.push(KeyValue::new("horsies.wait.outcome", end_text.to_owned()));
+        attrs.push(KeyValue::new("perennial.wait.kind", kind_text.to_owned()));
+        attrs.push(KeyValue::new("perennial.wait.outcome", end_text.to_owned()));
     } else {
-        attrs.push(KeyValue::new("horsies.step.kind", kind_text.to_owned()));
-        attrs.push(KeyValue::new("horsies.step.end", end_text.to_owned()));
+        attrs.push(KeyValue::new("perennial.step.kind", kind_text.to_owned()));
+        attrs.push(KeyValue::new("perennial.step.end", end_text.to_owned()));
     }
     let status = if matches!(state, 5 | 7) {
         attrs.push(KeyValue::new("error.type", end_text.to_owned()));
@@ -572,12 +575,12 @@ fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, Broker
             let signal_seq: i64 = get(signal_row, "signal_seq")?;
             let signal_name: String = get(signal_row, "name")?;
             events.push(SpanEvent {
-                name: "horsies.signal.consumed".to_owned(),
+                name: "perennial.signal.consumed".to_owned(),
                 time: end,
                 attributes: vec![
-                    KeyValue::new("horsies.signal.name", signal_name),
-                    KeyValue::new("horsies.signal.seq", signal_seq),
-                    KeyValue::new("horsies.step.seq", i64::from(step_seq)),
+                    KeyValue::new("perennial.signal.name", signal_name),
+                    KeyValue::new("perennial.signal.seq", signal_seq),
+                    KeyValue::new("perennial.step.seq", i64::from(step_seq)),
                 ],
             });
         }

@@ -139,7 +139,7 @@ async fn started_by(h: &GraphTestHarness, call: &PreparedSignalOrStart) -> Uuid 
 async fn end_run_in_holder(h: &GraphTestHarness, holder: &Holder, run: Uuid) {
     let status: String = holder
         .query(
-            "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+            "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
             &[&run, &h.workflow_class_id],
         )
         .await
@@ -152,14 +152,14 @@ async fn end_run_in_holder(h: &GraphTestHarness, holder: &Holder, run: Uuid) {
 /// Deletes a key row, as the sweep of the expired key rows does.
 static DELETE_KEY_ROW: TypedStatement = TypedStatement::new(
     "races_delete_key_row",
-    "DELETE FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
+    "DELETE FROM perennial.perennial_idempotency_keys WHERE key_digest = $1",
     &[ParameterType::Uuid],
 );
 
 async fn key_names(observer: &Client, key_digest: Uuid) -> (Uuid, i16) {
     let row = observer
         .query_one(
-            "SELECT subject_id, state FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
+            "SELECT subject_id, state FROM perennial.perennial_idempotency_keys WHERE key_digest = $1",
             &[&key_digest],
         )
         .await
@@ -220,7 +220,7 @@ async fn a_call_that_waits_for_the_end_of_the_keys_run_is_refused_inside_the_win
     let observer = h.db.connect().await;
     let new_runs = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
+        "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1",
         &[&call.start.workflow_run_id],
     )
     .await;
@@ -281,7 +281,7 @@ async fn of_two_calls_on_one_ended_key_one_starts_the_run_and_the_other_tries_ag
     );
     let signals = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1",
         &[&started],
     )
     .await;
@@ -324,14 +324,14 @@ async fn a_run_end_that_waits_for_a_call_signalling_its_run_records_the_signal_a
     ender.commit().await;
     let not_consumed = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 4",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_events WHERE workflow_run_id = $1 AND kind = 4",
         &[&run],
     )
     .await;
     assert_eq!(not_consumed, 2, "the first signal and the call's signal");
     let inbox = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1",
         &[&run],
     )
     .await;
@@ -367,8 +367,8 @@ async fn a_call_that_waits_for_the_limit_key_lock_of_its_start_holds_no_key_row(
     holder.begin().await;
     let limit_key = holder
         .query(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest)) \
-             FROM horsies.horsies_workflow_runs WHERE id = $2 AND run_limit_id IS NOT NULL",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_run_limit_lock_key(run_limit_id, limit_key_digest)) \
+             FROM perennial.perennial_workflow_runs WHERE id = $2 AND run_limit_id IS NOT NULL",
             &[&LOCK_NS_LIMIT_KEY, &ended],
         )
         .await;
@@ -379,7 +379,7 @@ async fn a_call_that_waits_for_the_limit_key_lock_of_its_start_holds_no_key_row(
             let _waiting = wait_until_blocked_by(&observer, holder.pid(), LockWait::Advisory).await;
             let free = holder
                 .query(
-                    "SELECT subject_id FROM horsies.horsies_idempotency_keys \
+                    "SELECT subject_id FROM perennial.perennial_idempotency_keys \
                      WHERE key_digest = $1 FOR UPDATE SKIP LOCKED",
                     &[&call.key_digest],
                 )
@@ -480,7 +480,7 @@ async fn assert_first_copy_found(
     );
     let signals = count(
         &h.db.connect().await,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1",
         &[&new_run],
     )
     .await;
@@ -591,7 +591,7 @@ async fn move_the_key_at_every_try(
         mover.begin().await;
         let moved = mover
             .execute(
-                "UPDATE horsies.horsies_idempotency_keys SET subject_id = $2 WHERE key_digest = $1",
+                "UPDATE perennial.perennial_idempotency_keys SET subject_id = $2 WHERE key_digest = $1",
                 &[&key_digest, next],
             )
             .await;
@@ -637,11 +637,11 @@ async fn a_recorded_signal_or_start_whose_key_moves_at_every_try_is_deferred_and
             tries: SIGNAL_OR_START_TRIES
         })]
     );
-    let recorded = "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+    let recorded = "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
                     WHERE workflow_run_id = $1 AND kind = 12";
     assert_eq!(count(&observer, recorded, &[&caller]).await, 0);
     let signals =
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(
         count(&observer, signals, &[&real]).await,
         1,

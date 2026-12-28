@@ -13,7 +13,7 @@ edits lower elements and values, so no later round has more). `ByCaseSize` uses 
 own budget) or `NoRunsLimit()`. When the limit is hit the result says so and holds the smallest case found.
 
 Command: `python -m tests.e2e.generated.shrink (--seed N | --case FILE) [--invariant NAME [--difference PATH] | --number N] [--attempts N] [--runs-limit N]
-[--save NAME --reason TEXT --status open|fixed]`. Needs `HORSIES_TEST_DATABASE_URL` and `HORSIES_TEST_DATABASE_PREFIX`.
+[--save NAME --reason TEXT --status open|fixed]`. Needs `PERENNIAL_TEST_DATABASE_URL` and `PERENNIAL_TEST_DATABASE_PREFIX`.
 """
 
 from __future__ import annotations

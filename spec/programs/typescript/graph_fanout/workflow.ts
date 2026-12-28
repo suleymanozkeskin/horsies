@@ -1,6 +1,6 @@
 // Graph process_batch: run-time fan-out over fileNames, fan-in into summarize after all file nodes end.
 
-import { AllOf, defineGraph, Duration, h, implement, outcomesOf, Retention, type Schema } from "horsies";
+import { AllOf, defineGraph, Duration, h, implement, outcomesOf, Retention, type Schema } from "perennial-engine";
 
 import type { BatchInput } from "./domain";
 import { batchSummarySchema, processFile, summarize, WORKFLOWS } from "./tasks";

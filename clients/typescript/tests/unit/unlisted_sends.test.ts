@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { provenUnlistedSends, type SentDefinition } from "../../horsies/src/check/unlisted_sends.ts";
+import { provenUnlistedSends, type SentDefinition } from "../../perennial/src/check/unlisted_sends.ts";
 import {
   check,
   defineDurableFunction,
@@ -13,7 +13,7 @@ import {
   implement,
   ok,
   Retention,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 const FLOW_OPTIONS = {
   version: 1,
@@ -66,7 +66,7 @@ describe("a send of a definition that the source file proves not to be listed", 
     assert.deepEqual(sendsOf(DECLARED + BODY), expected);
     assert.deepEqual(sendsOf(`export ${DECLARED}export ${BODY}`), expected);
     assert.deepEqual(sendsOf(`${DECLARED}export const defs = Definitions({\n  workflows: [\n    implement(flow, body),\n  ],\n});\n`), expected);
-    assert.deepEqual(sendsOf(DECLARED.replace("defineTask", "horsies.defineTask") + BODY), expected);
+    assert.deepEqual(sendsOf(DECLARED.replace("defineTask", "perennial.defineTask") + BODY), expected);
   });
 
   it("is no problem when a listed definition has the name", () => {

@@ -4,14 +4,14 @@
 //! pays on every later start (the ledger counts the starts). Each body writes the text of its origin into the ledger
 //! effect `origin`, so the scenario reads how the relay made the run.
 //!
-//! The worker reads the app database URL from `HORSIES_APP_DATABASE_URL`; its relay of the `payouts` app database polls
+//! The worker reads the app database URL from `PERENNIAL_APP_DATABASE_URL`; its relay of the `payouts` app database polls
 //! every 200 ms.
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AppDatabase, Attempt, AttemptStop, Client, Config, Database, Definitions, Execution,
-    HorsiesError, InvalidConfig, RelayWake, SharedAsyncProcesses, SharedProcessSpec, Task,
+    InvalidConfig, PerennialError, RelayWake, SharedAsyncProcesses, SharedProcessSpec, Task,
     TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ use crate::programs::common::{BODY_TIMEOUT, apply, start_only};
 use crate::selection::{Mode, Selection};
 
 pub const PAYOUTS_DATABASE: &str = "payouts";
-pub const APP_DATABASE_URL_VARIABLE: &str = "HORSIES_APP_DATABASE_URL";
+pub const APP_DATABASE_URL_VARIABLE: &str = "PERENNIAL_APP_DATABASE_URL";
 /// The poll interval of the relay of the `payouts` app database.
 pub const POLL_EVERY: Duration = Duration::from_millis(200);
 /// The number of starts of one payout ref that end in `PayoutRefused`: the source run refuses, every later run pays.
@@ -41,9 +41,9 @@ pub struct Paid {
     pub reference: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum PayoutRefused {
-    #[horsies(code = "PAYOUT_REFUSED")]
+    #[perennial(code = "PAYOUT_REFUSED")]
     PayoutRefused { reference: String },
 }
 
@@ -63,7 +63,7 @@ async fn starts_before(reference: &str) -> usize {
 }
 
 pub struct PayOut;
-#[horsies::task]
+#[perennial::task]
 impl Task for PayOut {
     const NAME: &'static str = "txn03_pay_out";
     type Input = PayoutIn;
@@ -120,7 +120,7 @@ pub fn worker(mode: Mode) -> Worker {
     }
 }
 
-/// The `payouts` app database when its URL is in `HORSIES_APP_DATABASE_URL`.
+/// The `payouts` app database when its URL is in `PERENNIAL_APP_DATABASE_URL`.
 pub fn app_databases_of_env() -> Vec<AppDatabase> {
     match std::env::var(APP_DATABASE_URL_VARIABLE) {
         Ok(url) if !url.is_empty() => {

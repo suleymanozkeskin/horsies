@@ -1143,15 +1143,15 @@ def test_promote_standby_reads_walfile_timeline_without_checkpoint_and_timeout_p
     )
     assert repl_mod.has_sync_rep_waiter_matching(
         'postgresql://primary/test',
-        query_substring='horsies_complete_tasks_fused',
+        query_substring='perennial_complete_tasks_fused',
     ) is True
     assert repl_mod.has_sync_rep_waiter_matching(
         'postgresql://primary/test',
-        query_substring='horsies_complete_tasks_fused',
+        query_substring='perennial_complete_tasks_fused',
     ) is False
     assert len(seen_queries) == 2
     assert "wait_event = 'SyncRep'" in seen_queries[0][0]
-    assert seen_queries[0][1] == ('%horsies_complete_tasks_fused%',)
+    assert seen_queries[0][1] == ('%perennial_complete_tasks_fused%',)
 
 
 def test_repoint_readback_hook_inconclusive_harness_check_error_and_session_teardown(

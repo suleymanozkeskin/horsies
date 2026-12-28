@@ -27,7 +27,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, worker_app
 from tests.e2e.scenarios.programs.seats import SharedSeats, build_worker
@@ -66,9 +66,9 @@ class Done:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    boot_durable: horsies.DurableFunction[Job, Done, None]
-    boot_task: horsies.Task[Job, Done, None]
+    definitions: perennial.Definitions
+    boot_durable: perennial.DurableFunction[Job, Done, None]
+    boot_task: perennial.Task[Job, Done, None]
 
 
 def take_one_failure(budget_path: str) -> bool:
@@ -91,21 +91,21 @@ def program(mode: Mode) -> Program:
         case Mode.SHARED_THREAD:
             raise ValueError('MOD-06 runs on isolated and shared async seats')
 
-    @horsies.task('mod06_boot_task', execution=mode.execution, timeout=BODY_TIMEOUT)
-    async def boot_task(attempt: horsies.AsyncAttempt, value: Job) -> horsies.TaskResult[Done]:
+    @perennial.task('mod06_boot_task', execution=mode.execution, timeout=BODY_TIMEOUT)
+    async def boot_task(attempt: perennial.AsyncAttempt, value: Job) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('boot', value.key, facts_of(attempt))
         await ledger.apply_effect_async('boot', value.key, facts_of(attempt))
-        return horsies.Ok(Done(key=value.key))
+        return perennial.Ok(Done(key=value.key))
 
-    @horsies.durable_function('mod06_boot_durable', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
-    async def boot_durable(ctx: horsies.AsyncWorkflowContext, value: Job) -> horsies.WorkflowResult[Done]:
+    @perennial.durable_function('mod06_boot_durable', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE)
+    async def boot_durable(ctx: perennial.AsyncWorkflowContext, value: Job) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(boot_task, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(tasks=(boot_task,), workflows=(boot_durable,))
+    definitions = perennial.Definitions(tasks=(boot_task,), workflows=(boot_durable,))
     return Program(mode=mode, definitions=definitions, boot_durable=boot_durable, boot_task=boot_task)
 
 
@@ -113,7 +113,7 @@ def record_hook_process(budget_path: str) -> None:
     pathlib.Path(budget_path).with_name(HOOK_PID_FILE).write_text(str(os.getpid()), encoding='ascii')
 
 
-def _start_hook(fault: BootFault) -> horsies.ChildProcessStart | None:
+def _start_hook(fault: BootFault) -> perennial.ChildProcessStart | None:
     """The child start hook of a fault that the hook injects; None for the faults that it does not."""
     budget_path = environment.variable_or(BUDGET_VARIABLE, '')
     match fault:
@@ -124,7 +124,7 @@ def _start_hook(fault: BootFault) -> horsies.ChildProcessStart | None:
                     record_hook_process(budget_path)
                     raise RuntimeError('boot fault: the start hook failed on purpose')
 
-            return horsies.ChildProcessStart(raising, max_duration=HOOK_BOUND)
+            return perennial.ChildProcessStart(raising, max_duration=HOOK_BOUND)
         case BootFault.HANG:
 
             def hanging() -> None:
@@ -132,7 +132,7 @@ def _start_hook(fault: BootFault) -> horsies.ChildProcessStart | None:
                     record_hook_process(budget_path)
                     time.sleep(HANG_SECONDS)
 
-            return horsies.ChildProcessStart(hanging, max_duration=HOOK_BOUND)
+            return perennial.ChildProcessStart(hanging, max_duration=HOOK_BOUND)
         case BootFault.NONE | BootFault.LOOP:
             return None
 
@@ -150,11 +150,11 @@ def _patch_loop_creation(budget_path: str) -> None:
     asyncio.new_event_loop = new_event_loop
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     fault = BootFault(environment.variable_or(FAULT_VARIABLE, BootFault.NONE.value))
     if fault is BootFault.LOOP and pathlib.Path(sys.argv[0]).stem == CHILD_PROGRAM:
         _patch_loop_creation(environment.required_variable(BUDGET_VARIABLE))
-    policy = horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT)
+    policy = perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT)
     start_hook = _start_hook(fault)
     match mode:
         case Mode.ISOLATED:
@@ -172,7 +172,7 @@ def _app(mode: Mode) -> horsies.AsyncHorsies:
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the worker app of `isolated` or `shared_async` (locator `...programs.boot_faults:app_isolated`)."""
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':

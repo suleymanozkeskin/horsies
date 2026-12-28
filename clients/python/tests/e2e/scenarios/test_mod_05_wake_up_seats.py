@@ -7,7 +7,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -27,20 +27,20 @@ from tests.e2e.scenarios.programs.wake_up_seats import (
 
 LOCATOR: Final = 'tests.e2e.scenarios.programs.wake_up_seats:app_mixed'
 KIND_OF: Final = {
-    Mode.ISOLATED: horsies.ExecutionKind.ISOLATED,
-    Mode.SHARED_ASYNC: horsies.ExecutionKind.SHARED_ASYNC,
-    Mode.SHARED_THREAD: horsies.ExecutionKind.SHARED_THREAD,
+    Mode.ISOLATED: perennial.ExecutionKind.ISOLATED,
+    Mode.SHARED_ASYNC: perennial.ExecutionKind.SHARED_ASYNC,
+    Mode.SHARED_THREAD: perennial.ExecutionKind.SHARED_THREAD,
 }
 
 
-async def kinds_of_children(app: horsies.AsyncHorsies, worker_pid: int) -> dict[int, horsies.ExecutionKind]:
+async def kinds_of_children(app: perennial.AsyncPerennial, worker_pid: int) -> dict[int, perennial.ExecutionKind]:
     """The seat kind of each child process of the worker `worker_pid`, by pid, once its snapshot lists every child."""
 
-    async def read() -> dict[int, horsies.ExecutionKind] | None:
+    async def read() -> dict[int, perennial.ExecutionKind] | None:
         health = await app.ops.health()
-        assert isinstance(health, horsies.Found), health
+        assert isinstance(health, perennial.Found), health
         for facts in health.value.workers:
-            if isinstance(facts, horsies.WorkerFacts) and facts.pid == worker_pid and len(facts.child_processes) == CHILDREN:
+            if isinstance(facts, perennial.WorkerFacts) and facts.pid == worker_pid and len(facts.child_processes) == CHILDREN:
                 return {child.pid: child.execution for child in facts.child_processes}
         return None
 
@@ -58,10 +58,10 @@ async def test_mod_05_every_wake_up_runs_in_a_child_of_the_mode_that_its_functio
         runs = {mode: await start_run(app, prog.tell_seats[mode], SeatIn(key=mode.value)) for mode in Mode}
         for mode, run in runs.items():
             end = await app.wait(run, max_wait=STEP_BOUND)
-            assert isinstance(end, horsies.Completed), f'{mode}: {end}: {await describe_run(app, run)}'
+            assert isinstance(end, perennial.Completed), f'{mode}: {end}: {await describe_run(app, run)}'
             wake_ups = inv.check_wake_ups_serial(await inv.history(app, run))
             assert [wake_up.ended_how for wake_up in wake_ups] == [
-                horsies.WakeUpEndCode.RE_ARMED, horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED
+                perennial.WakeUpEndCode.RE_ARMED, perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED
             ], wake_ups
             pids = [end.value.first.pid, end.value.second.pid]
             # guarantee: D62p
@@ -85,10 +85,10 @@ async def test_mod_05_blocking_durable_bodies_block_only_the_threads_of_their_ow
         starts = [(await wait_body_starts(scenario.url, 'stand_still', key, 1))[0] for key in keys]
         ledger.open_gate(scenario.url, STAND_STILL_GATE)
         ends = [await app.wait(run, max_wait=STEP_BOUND) for run in runs.values()]
-        seats = [end.value for end in ends if isinstance(end, horsies.Completed)]
+        seats = [end.value for end in ends if isinstance(end, perennial.Completed)]
         assert len(seats) == len(keys), ends
         # guarantee: D64p
-        assert [kinds.get(seat.pid) for seat in seats] == [horsies.ExecutionKind.SHARED_THREAD] * len(keys), (
+        assert [kinds.get(seat.pid) for seat in seats] == [perennial.ExecutionKind.SHARED_THREAD] * len(keys), (
             f'a blocking durable body ran outside a thread child: {seats}, children {kinds}'
         )
         # guarantee: D64p

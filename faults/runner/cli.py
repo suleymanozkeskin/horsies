@@ -9,7 +9,7 @@ Exit-code policy:
   ``INCONCLUSIVE``, or ``NOT_EXERCISED``); ``--baseline`` when any entry is
   ``SETUP_FAILED``; ``--resolve-only`` when any entry fails resolution.
 - ``2``: CLI usage error, manifest schema error, unknown guarantee, missing
-  opt-in, missing database/pooler URL, invalid ``HORSIES_TEST_DATABASE_PREFIX``,
+  opt-in, missing database/pooler URL, invalid ``PERENNIAL_TEST_DATABASE_PREFIX``,
   or server disposability refusal.
 """
 
@@ -87,7 +87,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog='faults/run',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            'Run or resolve Horsies durability proof manifest entries across '
+            'Run or resolve Perennial durability proof manifest entries across '
             'core, Python, Rust, TypeScript, and Tier 1 fault rows.'
         ),
         epilog=(
@@ -137,7 +137,7 @@ def _build_parser() -> argparse.ArgumentParser:
         OPT_IN_FLAG,
         dest='opt_in_drops_databases',
         action='store_true',
-        help='Required safety opt-in to execute proofs (alternative: HORSIES_FAULTS_OPT_IN=1).',
+        help='Required safety opt-in to execute proofs (alternative: PERENNIAL_FAULTS_OPT_IN=1).',
     )
     parser.add_argument(
         '--profile',

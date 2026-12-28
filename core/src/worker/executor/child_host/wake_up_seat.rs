@@ -918,7 +918,7 @@ async fn decision_of_failure(
         notice_pump: &turn.core.pools,
     };
     let end = {
-        let _database = context.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _database = context.phase.enter(WakeUpPhase::PerennialDbCall);
         end_failed_wake_up(&failed, &stopped.error).await
     };
     let decision = match end {
@@ -1006,7 +1006,7 @@ async fn graph_turn(
         ..GraphWakeUpOptions::default()
     };
     let report = {
-        let _database = context.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _database = context.phase.enter(WakeUpPhase::PerennialDbCall);
         // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot
         // for it in this frame.
         Box::pin(run_graph_wake_up(

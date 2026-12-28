@@ -50,10 +50,10 @@ use crate::process_runtime::spawn_on_process_runtime;
 /// PostgreSQL's identifier limit (NAMEDATALEN - 1).
 pub const MAX_CHANNEL_NAME_BYTES: usize = 63;
 
-/// The payload of the gap notice (`horsies_send_owed_notices`): notices of
+/// The payload of the gap notice (`perennial_send_owed_notices`): notices of
 /// the channel were not sent because the outbox of owed
 /// notices was at its bound. No owed notice has this payload
-/// (`horsies_owe_notice` refuses it), and no notice that the core sends
+/// (`perennial_owe_notice` refuses it), and no notice that the core sends
 /// itself has it.
 pub const GAP_NOTICE_PAYLOAD: &str = "";
 
@@ -84,7 +84,7 @@ pub const LISTENER_STATEMENT_BOUND: Duration = Duration::from_secs(5);
 /// The longest [`Listener::close`] waits for the listener task.
 pub const LISTENER_CLOSE_BOUND: Duration = Duration::from_secs(5);
 
-const LOG_TARGET: &str = "horsies.listener";
+const LOG_TARGET: &str = "perennial.listener";
 
 /// A channel name: 1 to 63 bytes, no NUL.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1572,7 +1572,7 @@ mod tests {
         let other_channel = Arc::new(WakeSlot::new());
         let queue = Arc::new(PayloadQueue::new(QueueCapacity::new(4).expect("capacity")));
         let channel = ChannelName::parse("task_done").expect("valid name");
-        let other = ChannelName::parse("horsies_run_done").expect("valid name");
+        let other = ChannelName::parse("perennial_run_done").expect("valid name");
         {
             let mut registry = lock(&shared.registry);
             for (id, channel, sink) in [
@@ -1717,7 +1717,7 @@ mod tests {
             }),
         };
         let listened_channel = ChannelName::parse("task_done").expect("valid name");
-        let unlistened_channel = ChannelName::parse("horsies_run_done").expect("valid name");
+        let unlistened_channel = ChannelName::parse("perennial_run_done").expect("valid name");
         let mut receivers = Vec::new();
         {
             let mut registry = lock(&shared.registry);

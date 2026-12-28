@@ -207,13 +207,13 @@ async fn drive_tree(h: &GraphTestHarness, codec: &TreeKeyCodec) -> DrivenTree {
     let _ = h.drive_until_quiescent(Some(codec), 80).await;
     let child = id_of(
         h,
-        "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+        "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1",
         root,
     )
     .await;
     let hook_task = id_of(
         h,
-        "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND origin = 6",
+        "SELECT id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 AND origin = 6",
         child,
     )
     .await;

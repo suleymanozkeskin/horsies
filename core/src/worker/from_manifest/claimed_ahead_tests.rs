@@ -46,15 +46,16 @@ use crate::worker::executor::supervisor::ChildCommand;
 const HOLD_SECONDS: u32 = 2;
 
 /// The attempts of `$1` begun, claimed and waiting in the attempt queue.
-const COUNT_BEGUN: &str = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+const COUNT_BEGUN: &str = "SELECT count(*) FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = ANY($1) AND state = 3";
-const COUNT_CLAIMED: &str = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+const COUNT_CLAIMED: &str = "SELECT count(*) FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = ANY($1) AND state = 2";
-const COUNT_WAITING: &str = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+const COUNT_WAITING: &str = "SELECT count(*) FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = ANY($1) AND state = 1";
 
 /// The attempt rows that a run left behind it (its superseded attempts).
-const COUNT_SUPERSEDED: &str = "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
+const COUNT_SUPERSEDED: &str =
+    "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts \
      WHERE task_run_id = ANY($1)";
 
 /// The profile of one isolated child whose claim takes 3 tasks a pass.
@@ -102,7 +103,7 @@ async fn claimed_of(database: &TestDatabase, ids: &[Uuid]) -> Vec<Uuid> {
     database
         .client()
         .query(
-            "SELECT task_run_id FROM horsies.horsies_attempt_queue \
+            "SELECT task_run_id FROM perennial.perennial_attempt_queue \
              WHERE task_run_id = ANY($1) AND state = 2 ORDER BY task_run_id",
             &[&ids],
         )

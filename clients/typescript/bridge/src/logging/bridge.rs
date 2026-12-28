@@ -27,9 +27,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use horsies_core::frame_protocol::ChildLogLevel;
-use horsies_core::host::ChildLogSetup;
-use horsies_core::telemetry::logs::{FieldForm, IdField};
+use perennial_core::frame_protocol::ChildLogLevel;
+use perennial_core::host::ChildLogSetup;
+use perennial_core::telemetry::logs::{FieldForm, IdField};
 
 use super::format::{current_format, record_line, spill_text};
 use super::forwarder;
@@ -437,7 +437,7 @@ impl LogSink {
     /// the counts.
     fn spill(&self, record: &CoreLogRecord) {
         let counts = format!(
-            "horsies log channel full or closed; dropped TRACE/DEBUG/INFO records: {}, \
+            "Perennial log channel full or closed; dropped TRACE/DEBUG/INFO records: {}, \
              WARNING/ERROR records written to stderr: {}",
             self.dropped_low.load(Ordering::Relaxed),
             self.spilled_high.load(Ordering::Relaxed),
@@ -574,7 +574,7 @@ fn child_log_setup_on(levels: &'static LevelSnapshot) -> ChildLogSetup {
         if let Err(failure) = started_log() {
             let _write_failure_ignored = writeln!(
                 std::io::stderr(),
-                "horsies: the log forwarder of this child could not start: {}",
+                "perennial: the log forwarder of this child could not start: {}",
                 failure.cause
             );
         }
@@ -795,7 +795,7 @@ mod tests {
         ];
         assert_eq!(
             logged.stderr_line(),
-            "2026-11-25T12:00:00.123456Z INFO horsies.bridge worker ready queues=default \
+            "2026-11-25T12:00:00.123456Z INFO perennial.bridge worker ready queues=default \
              bound=10000 retry=false"
         );
     }

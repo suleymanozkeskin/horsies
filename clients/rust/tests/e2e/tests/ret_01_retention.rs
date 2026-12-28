@@ -9,27 +9,27 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use horsies::{
+use perennial::{
     Client, HealthCheckName, HealthCheckStatus, KeyedSendOutcome, KeyedStartOutcome, Once,
     PageRequest, Retention, RunEndKind, RunFilter, RunSummary, SendOutcome, SignalOutcome,
     StartOutcome, TestRuntime, TestSettings, WaitAnswer, WorkflowRunId, WorkflowRunState,
     sets::TestRuntimeReason,
 };
-use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
-use horsies_e2e::harness::{Scenario, WorkerExit, live_worker_id, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::retention::{self as program, GO, Go, KEY_KEEP, PROBE_GATE, RetOut};
-use horsies_e2e::programs::retention_periods as periods;
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
+use perennial_e2e::harness::{Scenario, WorkerExit, live_worker_id, wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::retention::{self as program, GO, Go, KEY_KEEP, PROBE_GATE, RetOut};
+use perennial_e2e::programs::retention_periods as periods;
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const RETENTION_CHECK_BOUND: Duration = Duration::from_secs(90);
 const DAY_SECONDS: u64 = 24 * 60 * 60;
 /// The default retention of the public promise (spec/model/definitions.toml, `default_retention`).
 const DEFAULT_PERIOD_DAYS: i32 = 7;
-/// `horsies_retention_classes.kind` of a class with a period (forever is 2).
+/// `perennial_retention_classes.kind` of a class with a period (forever is 2).
 const PERIOD_CLASS_KIND: i32 = 1;
 /// The ranges of one pass detach and drop one after the other; this is far above the time of the few ranges of the test.
 const DROP_PASS_SETTLE: Duration = Duration::from_secs(2);
@@ -51,7 +51,7 @@ fn workflow_raw(id: &WorkflowRunId) -> uuid::Uuid {
         .0
 }
 
-fn task_raw(id: &horsies::TaskRunId) -> uuid::Uuid {
+fn task_raw(id: &perennial::TaskRunId) -> uuid::Uuid {
     let text = id.to_string();
     TaskRunIdText::parse(&text)
         .unwrap_or_else(|cause| panic!("task run text {text:?}: {cause}"))
@@ -62,7 +62,7 @@ async fn class_of(url: &str, table: &str, run: uuid::Uuid) -> i32 {
     let client = ledger::connect(url).await.expect("connect for the class");
     let row = client
         .query_one(
-            &format!("SELECT retention_class_id::int FROM horsies.{table} WHERE id = $1"),
+            &format!("SELECT retention_class_id::int FROM perennial.{table} WHERE id = $1"),
             &[&run],
         )
         .await
@@ -75,7 +75,7 @@ async fn range_of(url: &str, table: &str, run: uuid::Uuid) -> (i32, i64) {
     let client = ledger::connect(url).await.expect("connect for the range");
     let row = client
         .query_one(
-            "SELECT range_id::bigint FROM horsies.horsies_partition_ranges \
+            "SELECT range_id::bigint FROM perennial.perennial_partition_ranges \
              WHERE retention_class_id = $1::int AND lower_id <= $2::uuid AND $2::uuid < upper_id",
             &[&class_id, &run],
         )
@@ -90,7 +90,7 @@ async fn range_state(url: &str, range_id: i64) -> (i32, bool) {
         .expect("connect for the range state");
     let row = client
         .query_one(
-            "SELECT state::int, purged_at IS NOT NULL FROM horsies.horsies_partition_ranges \
+            "SELECT state::int, purged_at IS NOT NULL FROM perennial.perennial_partition_ranges \
              WHERE range_id = $1::int",
             &[&i32::try_from(range_id).expect("the range id fits i32")],
         )
@@ -107,10 +107,10 @@ async fn range_facts(url: &str, range_id: i64) -> String {
     let row = client
         .query_one(
             "SELECT format('class %s (%s days) in state %s, ids from %s to %s, closed %s, purged %s, dropped %s, \
-             database time %s', r.retention_class_id, c.period_days, r.state, horsies.horsies_uuid_time(r.lower_id), \
-             horsies.horsies_uuid_time(r.upper_id), r.closed_at, r.purged_at, r.dropped_at, horsies.horsies_now()) \
-             FROM horsies.horsies_partition_ranges r \
-             JOIN horsies.horsies_retention_classes c USING (retention_class_id) WHERE r.range_id = $1::int",
+             database time %s', r.retention_class_id, c.period_days, r.state, perennial.perennial_uuid_time(r.lower_id), \
+             perennial.perennial_uuid_time(r.upper_id), r.closed_at, r.purged_at, r.dropped_at, perennial.perennial_now()) \
+             FROM perennial.perennial_partition_ranges r \
+             JOIN perennial.perennial_retention_classes c USING (retention_class_id) WHERE r.range_id = $1::int",
             &[&i32::try_from(range_id).expect("the range id fits i32")],
         )
         .await
@@ -124,7 +124,7 @@ async fn rows_of(url: &str, table: &str, run: uuid::Uuid) -> i64 {
         .expect("connect for the row count");
     let row = client
         .query_one(
-            &format!("SELECT count(*) FROM horsies.{table} WHERE id = $1"),
+            &format!("SELECT count(*) FROM perennial.{table} WHERE id = $1"),
             &[&run],
         )
         .await
@@ -139,7 +139,7 @@ async fn leaf_names(url: &str, pattern: &str) -> BTreeSet<String> {
             "SELECT c.relname FROM pg_inherits i \
              JOIN pg_class c ON c.oid = i.inhrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' AND c.relname LIKE $1",
+             WHERE n.nspname = 'perennial' AND c.relname LIKE $1",
             &[&pattern],
         )
         .await
@@ -153,7 +153,7 @@ async fn leaf_of_row(url: &str, table: &str, run: uuid::Uuid) -> String {
         .expect("connect for the leaf of a row");
     let row = client
         .query_one(
-            &format!("SELECT tableoid::regclass::text FROM horsies.{table} WHERE id = $1"),
+            &format!("SELECT tableoid::regclass::text FROM perennial.{table} WHERE id = $1"),
             &[&run],
         )
         .await
@@ -173,7 +173,7 @@ async fn detach_pending(url: &str, leaf_name: &str) -> bool {
             "SELECT coalesce(bool_or(i.inhdetachpending), false) FROM pg_inherits i \
              JOIN pg_class c ON c.oid = i.inhrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' AND c.relname = $1",
+             WHERE n.nspname = 'perennial' AND c.relname = $1",
             &[&leaf_name],
         )
         .await
@@ -187,7 +187,7 @@ async fn retention_rows(url: &str, class_id: i32) -> (i32, Option<i32>) {
         .expect("connect for the retention class");
     let row = client
         .query_one(
-            "SELECT kind::int, period_days::int FROM horsies.horsies_retention_classes \
+            "SELECT kind::int, period_days::int FROM perennial.perennial_retention_classes \
              WHERE retention_class_id = $1::int",
             &[&class_id],
         )
@@ -243,7 +243,7 @@ async fn waiting_detaches(url: &str) -> Vec<DetachRequest> {
     let rows = client
         .query(
             "SELECT a.pid::text || ' ' || a.query_start::text, a.query FROM pg_stat_activity a \
-             WHERE a.datname = current_database() AND a.query LIKE '%horsies_task_runs_c%DETACH PARTITION%' \
+             WHERE a.datname = current_database() AND a.query LIKE '%perennial_task_runs_c%DETACH PARTITION%' \
              AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid AND NOT l.granted)",
             &[],
         )
@@ -252,7 +252,7 @@ async fn waiting_detaches(url: &str) -> Vec<DetachRequest> {
     rows.iter()
         .filter_map(|row| {
             let query: String = row.get(1);
-            let after = query.split_once("horsies_task_runs_c")?.1;
+            let after = query.split_once("perennial_task_runs_c")?.1;
             let (class_id, rest) = after.split_once(' ')?;
             rest.starts_with("DETACH PARTITION").then(|| DetachRequest {
                 statement: row.get(0),
@@ -274,7 +274,7 @@ async fn read_task_runs_under_a_lock_timeout(url: &str) -> Result<i64, String> {
         .await
         .expect("the reader lock timeout");
     match client
-        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_task_runs", &[])
         .await
     {
         Ok(row) => Ok(row.get(0)),
@@ -512,23 +512,23 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             let parent_uuid = workflow_raw(parent_run.id());
             let child_uuid = workflow_raw(child_run.id());
             let forever_uuid = task_raw(forever_run.id());
-            let task_leaf = leaf_of_row(&url, "horsies_task_runs", short_uuid).await;
-            let (task_class, task_range) = range_of(&url, "horsies_task_runs", short_uuid).await;
+            let task_leaf = leaf_of_row(&url, "perennial_task_runs", short_uuid).await;
+            let (task_class, task_range) = range_of(&url, "perennial_task_runs", short_uuid).await;
             let (keyed_class, keyed_range) =
-                range_of(&url, "horsies_workflow_runs", keyed_uuid).await;
+                range_of(&url, "perennial_workflow_runs", keyed_uuid).await;
             let (family_class, family_range) =
-                range_of(&url, "horsies_workflow_runs", parent_uuid).await;
+                range_of(&url, "perennial_workflow_runs", parent_uuid).await;
             let (child_class, child_range) =
-                range_of(&url, "horsies_workflow_runs", child_uuid).await;
-            let forever_class = class_of(&url, "horsies_task_runs", forever_uuid).await;
+                range_of(&url, "perennial_workflow_runs", child_uuid).await;
+            let forever_class = class_of(&url, "perennial_task_runs", forever_uuid).await;
             let lone_uuid = workflow_raw(lone_run.id());
             let keyed_task_uuid = task_raw(keyed_task_run.id());
             assert_eq!(
-                range_of(&url, "horsies_task_runs", keyed_task_uuid).await,
+                range_of(&url, "perennial_task_runs", keyed_task_uuid).await,
                 (task_class, task_range)
             );
             assert_eq!(
-                range_of(&url, "horsies_workflow_runs", lone_uuid).await,
+                range_of(&url, "perennial_workflow_runs", lone_uuid).await,
                 (family_class, family_range)
             );
             // guarantee: H9
@@ -539,7 +539,7 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             assert_eq!(retention_rows(&url, family_class).await, (1, Some(1)));
             assert_eq!(retention_rows(&url, keyed_class).await, (1, Some(2)));
             assert_eq!(retention_rows(&url, forever_class).await, (2, None));
-            let leaves = leaf_names(&url, &format!("horsies_task_runs_c{task_class}_%")).await;
+            let leaves = leaf_names(&url, &format!("perennial_task_runs_c{task_class}_%")).await;
             assert!(leaves.contains(&task_leaf), "{task_leaf} not in {leaves:?}");
 
             let _advanced = rt
@@ -596,7 +596,7 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
                 .await
                 .expect("the reader transaction begins");
             let _held = reader
-                .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+                .query_one("SELECT count(*) FROM perennial.perennial_task_runs", &[])
                 .await
                 .expect("the reader holds the task table");
             let _advanced = rt
@@ -690,20 +690,20 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             // The purge of the pinned workflow leaf removes the ended tree without a child, row by row. The tree of
             // the parent has an open child, so its ended root stays past its period.
             wait_until(
-                async || row_gone(&url, "horsies_workflow_runs", lone_uuid).await,
+                async || row_gone(&url, "perennial_workflow_runs", lone_uuid).await,
                 PURGE_BOUND,
                 "the ended lone run purged from the pinned leaf",
             )
             .await;
             // guarantee: H1
             assert_eq!(
-                rows_of(&url, "horsies_workflow_runs", lone_uuid).await,
+                rows_of(&url, "perennial_workflow_runs", lone_uuid).await,
                 0,
                 "the ended lone run is in the pinned leaf"
             );
             // guarantee: H9
             assert_eq!(
-                rows_of(&url, "horsies_workflow_runs", parent_uuid).await,
+                rows_of(&url, "perennial_workflow_runs", parent_uuid).await,
                 1,
                 "the parent of an open child was purged"
             );
@@ -765,20 +765,20 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             .await;
             assert_eq!(range_state(&url, family_range).await.0, 2);
 
-            assert_eq!(rows_of(&url, "horsies_task_runs", short_uuid).await, 0);
-            let leaves = leaf_names(&url, &format!("horsies_task_runs_c{task_class}_%")).await;
+            assert_eq!(rows_of(&url, "perennial_task_runs", short_uuid).await, 0);
+            let leaves = leaf_names(&url, &format!("perennial_task_runs_c{task_class}_%")).await;
             // guarantee: H1
             assert!(
                 !leaves.contains(&task_leaf),
                 "{task_leaf} still in {leaves:?}"
             );
-            assert_eq!(rows_of(&url, "horsies_task_runs", forever_uuid).await, 1);
+            assert_eq!(rows_of(&url, "perennial_task_runs", forever_uuid).await, 1);
             let client = ledger::connect(&url)
                 .await
                 .expect("connect for forever ranges");
             let forever_ranges = client
                 .query_one(
-                    "SELECT count(*) FROM horsies.horsies_partition_ranges \
+                    "SELECT count(*) FROM perennial.perennial_partition_ranges \
                      WHERE retention_class_id = $1::int",
                     &[&forever_class],
                 )
@@ -786,9 +786,12 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
                 .expect("the forever class ranges");
             assert_eq!(forever_ranges.get::<_, i64>(0), 0);
             // guarantee: H14
-            assert_eq!(rows_of(&url, "horsies_task_runs", forever_uuid).await, 1);
+            assert_eq!(rows_of(&url, "perennial_task_runs", forever_uuid).await, 1);
 
-            assert_eq!(rows_of(&url, "horsies_workflow_runs", keyed_uuid).await, 0);
+            assert_eq!(
+                rows_of(&url, "perennial_workflow_runs", keyed_uuid).await,
+                0
+            );
             let replay = when_range_open(async || {
                 app.start_keyed(program::keyed_flow_call("keyed"), when.clone())
                     .await
@@ -803,7 +806,10 @@ async fn ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_cl
             }
 
             // The same for a keyed task send: the task record left history with its leaf.
-            assert_eq!(rows_of(&url, "horsies_task_runs", keyed_task_uuid).await, 0);
+            assert_eq!(
+                rows_of(&url, "perennial_task_runs", keyed_task_uuid).await,
+                0
+            );
             let task_replay = when_range_open(async || {
                 app.send_keyed(program::keyed_task_call("keyed-task"), task_when.clone())
                     .await
@@ -921,24 +927,24 @@ async fn ret_01_each_record_lives_its_class_period_body() {
             let forever_uuid = task_raw(forever_run.id());
             let flow_uuid = workflow_raw(flow_run.id());
             // An unset retention takes a class with a period, not forever.
-            let default_class = class_of(&url, "horsies_task_runs", default_uuid).await;
+            let default_class = class_of(&url, "perennial_task_runs", default_uuid).await;
             // guarantee: H14
             assert_eq!(
                 retention_rows(&url, default_class).await.0,
                 PERIOD_CLASS_KIND,
                 "an unset retention is not a period class"
             );
-            let (_, default_range) = range_of(&url, "horsies_task_runs", default_uuid).await;
+            let (_, default_range) = range_of(&url, "perennial_task_runs", default_uuid).await;
             let (_, two_day_range) =
-                range_of(&url, "horsies_task_runs", task_raw(two_day_run.id())).await;
-            let (_, month_range) = range_of(&url, "horsies_task_runs", month_uuid).await;
+                range_of(&url, "perennial_task_runs", task_raw(two_day_run.id())).await;
+            let (_, month_range) = range_of(&url, "perennial_task_runs", month_uuid).await;
             let (_, twenty_five_day_range) = range_of(
                 &url,
-                "horsies_task_runs",
+                "perennial_task_runs",
                 task_raw(twenty_five_day_run.id()),
             )
             .await;
-            let (_, flow_range) = range_of(&url, "horsies_workflow_runs", flow_uuid).await;
+            let (_, flow_range) = range_of(&url, "perennial_workflow_runs", flow_uuid).await;
 
             let selection = Selection {
                 program: Program::RetentionPeriods,
@@ -983,7 +989,7 @@ async fn ret_01_each_record_lives_its_class_period_body() {
             drop_pass_dropped(&url, two_day_range, "the 2-day range dropped").await;
             // guarantee: H1
             assert_eq!(
-                rows_of(&url, "horsies_task_runs", default_uuid).await,
+                rows_of(&url, "perennial_task_runs", default_uuid).await,
                 1,
                 "the default record left inside 7 days: {}",
                 range_facts(&url, default_range).await
@@ -999,14 +1005,14 @@ async fn ret_01_each_record_lives_its_class_period_body() {
             .await;
             // guarantee: H1
             assert_eq!(
-                rows_of(&url, "horsies_task_runs", default_uuid).await,
+                rows_of(&url, "perennial_task_runs", default_uuid).await,
                 0,
                 "the default record is there after 7 days: {}",
                 range_facts(&url, default_range).await
             );
             // guarantee: H14
             assert_eq!(
-                rows_of(&url, "horsies_task_runs", forever_uuid).await,
+                rows_of(&url, "perennial_task_runs", forever_uuid).await,
                 1,
                 "the forever record left"
             );
@@ -1016,7 +1022,7 @@ async fn ret_01_each_record_lives_its_class_period_body() {
             drop_pass_dropped(&url, twenty_five_day_range, "the 25-day range dropped").await;
             // guarantee: H1
             assert_eq!(
-                rows_of(&url, "horsies_task_runs", month_uuid).await,
+                rows_of(&url, "perennial_task_runs", month_uuid).await,
                 1,
                 "a 30-day task record left inside 30 days: {}",
                 range_facts(&url, month_range).await
@@ -1029,7 +1035,7 @@ async fn ret_01_each_record_lives_its_class_period_body() {
             );
             // guarantee: H9
             assert_eq!(
-                rows_of(&url, "horsies_workflow_runs", flow_uuid).await,
+                rows_of(&url, "perennial_workflow_runs", flow_uuid).await,
                 1,
                 "a 30-day workflow run left inside 30 days: {}",
                 range_facts(&url, flow_range).await
@@ -1042,7 +1048,7 @@ async fn ret_01_each_record_lives_its_class_period_body() {
             );
             // guarantee: H14
             assert_eq!(
-                rows_of(&url, "horsies_task_runs", forever_uuid).await,
+                rows_of(&url, "perennial_task_runs", forever_uuid).await,
                 1,
                 "the forever record left"
             );

@@ -77,7 +77,7 @@ pub type Priority = BoundedU32<1, MAX_QUEUE_PRIORITY>;
 /// the policy `INCLUDE_RUNNING`). The cancel statement recorded the attempt as
 /// `CANCELLED` and moved the task to history; what the body returned is
 /// dropped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::EventSchema)]
 pub enum OperatorCancelEnd {
     /// The body and its work ended after the cancel signal, within the
     /// cancel grace.
@@ -94,7 +94,7 @@ pub enum OperatorCancelEnd {
 /// recovery or another claim took the task while the run held it. The worker
 /// wrote nothing for the attempt; recovery or the later claim records the
 /// task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum LostClaimEnd {
     /// The child reported the end of the stopped run, with the start of the
     /// attempt.
@@ -107,7 +107,7 @@ pub enum LostClaimEnd {
 
 /// When the attempt started: the time of the start write that set the task
 /// RUNNING.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum AttemptStart {
     /// The time that the database returned to the child for its start
     /// write.
@@ -117,7 +117,7 @@ pub enum AttemptStart {
 }
 
 /// The stored trace carrier of a task.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum RunTrace {
     /// The carrier text that the send stored on the task row.
     Carrier { text: TraceCarrierText },
@@ -127,7 +127,7 @@ pub enum RunTrace {
 
 /// The state of a task row after the sends of an end write whose span
 /// ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::EventSchema)]
 pub enum SpanEndState {
     /// No send reached the database with a lost answer: each send was not
     /// sent, or the database refused it in a way that may clear. The row is

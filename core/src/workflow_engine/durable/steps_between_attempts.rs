@@ -38,8 +38,8 @@ use crate::workflow_engine::durable::{
 static END_TASK_RUN_BETWEEN_ATTEMPTS: TypedStatement = TypedStatement::new(
     "durable_ending_end_task_run_between_attempts",
     "SELECT e.write_status, e.ended_at, e.next_attempt, e.retry_due_at \
-     FROM horsies.horsies_task_runs t \
-     CROSS JOIN LATERAL horsies.horsies_end_task_run_batch( \
+     FROM perennial.perennial_task_runs t \
+     CROSS JOIN LATERAL perennial.perennial_end_task_run_batch( \
          p_task_run_ids => ARRAY[t.id], \
          p_retention_class_ids => ARRAY[t.retention_class_id], \
          p_ended_bys => ARRAY[$3::smallint], \
@@ -175,7 +175,7 @@ async fn cancel_step_row_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = format!(
-        "UPDATE horsies.{steps_leaf} \
+        "UPDATE perennial.{steps_leaf} \
          SET state = $4, ended_at = $5, ended_rank = $6 \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
            AND state = $7 AND inline_attempt_claim_generation IS NULL \

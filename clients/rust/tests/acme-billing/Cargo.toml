@@ -4,7 +4,7 @@ version = "0.9.0"
 edition = "2024"
 rust-version = "1.91"
 publish = false
-description = "acme-billing on the horsies 0.9.0 Rust client"
+description = "acme-billing on the Perennial 0.9.0 Rust client"
 
 [workspace]
 
@@ -21,14 +21,14 @@ name = "billing-serve-only"
 path = "src/bin/serve_only.rs"
 
 [dependencies]
-horsies = { path = "../../horsies", features = ["tokio-postgres"] }
+perennial-engine = { path = "../../perennial", features = ["tokio-postgres"] }
 serde = { version = "1", features = ["derive"] }
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tokio-postgres = { version = "=0.7.18", features = ["with-uuid-1", "with-chrono-0_4"] }
 
 [dev-dependencies]
-horsies-program-test-support = { path = "../program-support" }
+perennial-program-test-support = { path = "../program-support" }
 
 [lints.rust]
 unused_must_use = "deny"

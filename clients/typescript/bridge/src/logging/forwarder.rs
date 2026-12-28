@@ -33,7 +33,7 @@ use crate::process_core::panic_rule::{background_task_panicked, take_panic_cause
 pub const FORWARD_BATCH: usize = 256;
 
 /// Name of the forwarder thread.
-pub const FORWARDER_THREAD_NAME: &str = "horsies-log-forwarder";
+pub const FORWARDER_THREAD_NAME: &str = "perennial-log-forwarder";
 
 /// Start the forwarder thread. The thread is detached: it runs for the life
 /// of the process.
@@ -139,7 +139,7 @@ fn settle_batch(sink: &LogSink, batch: &[CoreLogRecord], handed: Handed) {
 fn not_taken_notice(format: LogFormatKind, count: usize, reason: &NotTaken) -> String {
     notice_line_in(
         format,
-        format!("horsies: {count} log records go to stderr: {reason}"),
+        format!("perennial: {count} log records go to stderr: {reason}"),
     )
 }
 
@@ -219,7 +219,7 @@ mod tests {
         assert_eq!(
             not_taken_notice(LogFormatKind::TextLogs, 3, &NotTaken::SinkThrew),
             format!(
-                "horsies: 3 log records go to stderr: {}",
+                "perennial: 3 log records go to stderr: {}",
                 NotTaken::SinkThrew
             )
         );
@@ -230,11 +230,11 @@ mod tests {
         ))
         .expect("the JSON notice is one JSON object");
         assert_eq!(value["level"], "WARNING");
-        assert_eq!(value["logger"], "horsies.bridge");
+        assert_eq!(value["logger"], "perennial.bridge");
         assert_eq!(
             value["message"],
             format!(
-                "horsies: 3 log records go to stderr: {}",
+                "perennial: 3 log records go to stderr: {}",
                 NotTaken::SinkThrew
             )
         );

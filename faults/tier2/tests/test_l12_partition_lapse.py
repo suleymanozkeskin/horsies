@@ -18,7 +18,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from faults.tier1.app import instance
 from faults.tier1.app.instance import app, fault_echo
 from faults.tier1.harness.compat_api import Succeeded, is_ok, send_task
@@ -63,7 +63,7 @@ CLIENT_PROXIES: Final[tuple[str, ...]] = (
     'producer-pg',
 )
 DEFAULT_FAKETIME_DIRECT_DB_URL: Final = (
-    'postgresql://horsies:horsies@pg-faketime:5432/horsies_faults'
+    'postgresql://perennial:perennial@pg-faketime:5432/perennial_faults'
     '?application_name=fault_faketime_admin'
 )
 # With daily leaves and no coverage, one leaf fewer than required is ahead after this time.
@@ -86,11 +86,11 @@ _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
 ROLE_SQL: Final = (
     "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'l12_app') THEN "
     "CREATE ROLE l12_app LOGIN PASSWORD 'l12_app'; END IF; END $$",
-    'GRANT CONNECT, TEMP ON DATABASE horsies_faults TO l12_app',
-    'GRANT USAGE ON SCHEMA horsies, public TO l12_app',
-    'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA horsies TO l12_app',
-    'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA horsies TO l12_app',
-    'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA horsies TO l12_app',
+    'GRANT CONNECT, TEMP ON DATABASE perennial_faults TO l12_app',
+    'GRANT USAGE ON SCHEMA perennial, public TO l12_app',
+    'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA perennial TO l12_app',
+    'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA perennial TO l12_app',
+    'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA perennial TO l12_app',
     'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO l12_app',
 )
 
@@ -119,11 +119,11 @@ def _ranges_ahead_min(db_url: str) -> int | None:
                 SELECT MIN(cnt)::int FROM (
                     SELECT c.retention_class_id,
                            COUNT(p.range_id) FILTER (
-                               WHERE horsies.horsies_uuid_time(p.lower_id) > horsies.horsies_now()
+                               WHERE perennial.perennial_uuid_time(p.lower_id) > perennial.perennial_now()
                                  AND p.state = 1
                            )::int AS cnt
-                    FROM horsies.horsies_retention_classes c
-                    LEFT JOIN horsies.horsies_partition_ranges p
+                    FROM perennial.perennial_retention_classes c
+                    LEFT JOIN perennial.perennial_partition_ranges p
                       ON p.retention_class_id = c.retention_class_id
                     WHERE c.kind = 1
                     GROUP BY c.retention_class_id
@@ -138,7 +138,7 @@ def _task_end_outcome(db_url: str, task_id: str) -> int | None:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT outcome FROM horsies.horsies_task_run_ends WHERE task_run_id = %s::uuid',
+                'SELECT outcome FROM perennial.perennial_task_run_ends WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
             row = cur.fetchone()
@@ -148,7 +148,7 @@ def _task_end_outcome(db_url: str, task_id: str) -> int | None:
 def _task_run_count(db_url: str) -> int:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
-            cur.execute('SELECT COUNT(*)::int FROM horsies.horsies_task_runs')
+            cur.execute('SELECT COUNT(*)::int FROM perennial.perennial_task_runs')
             row = cur.fetchone()
     return int(row[0]) if row is not None and row[0] is not None else 0
 
@@ -159,18 +159,18 @@ def _create_l12_role(db_url: str) -> None:
             for statement in ROLE_SQL:
                 cur.execute(statement)
             cur.execute(
-                "SELECT has_schema_privilege('l12_app', 'horsies', 'CREATE')",
+                "SELECT has_schema_privilege('l12_app', 'perennial', 'CREATE')",
             )
             row = cur.fetchone()
             if row is None or bool(row[0]):
-                raise RuntimeError('l12_app unexpectedly has CREATE on schema horsies')
+                raise RuntimeError('l12_app unexpectedly has CREATE on schema perennial')
 
 
 def _worker_row_alive(db_url: str, *, hostname: str, since_utc: datetime) -> bool:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT COUNT(*)::int FROM horsies.horsies_workers '
+                'SELECT COUNT(*)::int FROM perennial.perennial_workers '
                 'WHERE hostname = %s AND booted_at >= %s AND dead_at IS NULL AND stopped_at IS NULL',
                 (hostname, since_utc),
             )
@@ -211,11 +211,11 @@ async def _skew_send(offset_s: int, request: dict[str, Any]) -> dict[str, Any]:
 
 async def _health_future_ranges_failing(db_url: str) -> tuple[bool, str]:
     outcome = await app.ops.health()
-    if not isinstance(outcome, horsies.Found):
+    if not isinstance(outcome, perennial.Found):
         return False, f'health read failed: {outcome!r}'
     for check in outcome.value.checks:
-        if check.name is horsies.HealthCheckName.FUTURE_ID_RANGES:
-            return check.status is horsies.HealthCheckStatus.FAILING, check.detail
+        if check.name is perennial.HealthCheckName.FUTURE_ID_RANGES:
+            return check.status is perennial.HealthCheckStatus.FAILING, check.detail
     return False, 'FUTURE_ID_RANGES check missing'
 
 
@@ -457,7 +457,7 @@ async def test_l12_partition_lapse(tier2_env: Tier2FaultEnv) -> None:
         fault='revoked CREATE and database clock past the leaf horizon',
         invariant='Health alarm fires before lapse; writers return TransientError(ID_RANGE_NOT_OPEN) without corrupting state',
         clients='Python',
-        precondition='Linux Docker host; PostgreSQL with libfaketime; worker connecting as role l12_app without CREATE on schema horsies',
+        precondition='Linux Docker host; PostgreSQL with libfaketime; worker connecting as role l12_app without CREATE on schema perennial',
         verdict=dec.verdict,
         calibrated=(timing.name == 'default-bounds'),
         summary=f'{dec.verdict.value} ({dec.reason}): {dec.fault_proof or setup_error or post_fault_error or ""}',

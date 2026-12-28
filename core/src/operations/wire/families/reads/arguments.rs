@@ -36,7 +36,7 @@ use crate::operations::wire::shape::{
 };
 use crate::operations::wire::write::{RecordOut, WireOut, WriteWire};
 use crate::refusal::{
-    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect,
+    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect,
     RegisteredName,
 };
 use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
@@ -207,7 +207,7 @@ impl From<OutputStartWire> for OutputStart {
 /// Raises the defect of an answer that the wire cannot write: an opaque text
 /// that the core made and cannot encode.
 fn raise_unwritable() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::WireAnswerNotWritable,

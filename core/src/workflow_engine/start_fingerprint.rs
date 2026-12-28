@@ -1,6 +1,6 @@
 //! Pre-codec 128-bit request digest derivation for root workflow starts.
 //!
-//! Computes `horsies_workflow_runs.request_digest` strictly over plain canonical
+//! Computes `perennial_workflow_runs.request_digest` strictly over plain canonical
 //! input bytes and the options that the caller gave, BEFORE any
 //! [`crate::ValueCodec`] encoding. What a definition fills (the version, the
 //! run limit, a retention that the call left out) and the facts of one call
@@ -131,7 +131,7 @@ mod tests {
         );
         assert_eq!(
             compute_workflow_start_digest(&base),
-            Uuid::parse_str("d736a1f1-dcd4-f6c0-2397-da47289149ef").unwrap()
+            Uuid::parse_str("26f429ee-cd87-8294-79b4-d6676d4401b2").unwrap()
         );
 
         let mut delayed = base.clone();
@@ -143,7 +143,7 @@ mod tests {
         );
         assert_eq!(
             compute_workflow_start_digest(&delayed),
-            Uuid::parse_str("fc91d191-5e5f-91a4-b0b3-acd280f7c64d").unwrap()
+            Uuid::parse_str("8efd8020-b347-945b-d674-7c9333fbe861").unwrap()
         );
     }
 }

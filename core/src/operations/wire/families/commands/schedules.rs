@@ -439,7 +439,7 @@ wire_answer_rw!(ScheduleStateRead {
 
 static RETENTION_CLASS_OF: TypedStatement = TypedStatement::new(
     "wire_schedule_retention_class",
-    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
      WHERE family = $1 AND kind = $2 AND period_days IS NOT DISTINCT FROM $3",
     &[
         ParameterType::Int2,
@@ -499,15 +499,15 @@ struct BuiltDefinition {
 
 static TASK_TARGET_RETENTION: TypedStatement = TypedStatement::new(
     "wire_schedule_task_retention",
-    "SELECT kind, retention_class_id FROM horsies.horsies_task_names WHERE name = $1",
+    "SELECT kind, retention_class_id FROM perennial.perennial_task_names WHERE name = $1",
     &[ParameterType::Text],
 );
 
 static WORKFLOW_TARGET_RETENTION: TypedStatement = TypedStatement::new(
     "wire_schedule_workflow_retention",
     "SELECT v.retention_class_id \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_versions v \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = v.workflow_id \
      WHERE wf.name = $1 AND v.version = $2",
     &[ParameterType::Text, ParameterType::Int2],
 );

@@ -79,7 +79,7 @@ async fn a_stop_during_a_tick_ends_the_loop_after_the_fire_under_way() {
     holder.begin().await;
     let held = holder
         .query(
-            "SELECT 1 FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1 FOR UPDATE",
+            "SELECT 1 FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1 FOR UPDATE",
             &[&first],
         )
         .await;
@@ -103,7 +103,7 @@ async fn a_stop_during_a_tick_ends_the_loop_after_the_fire_under_way() {
         .expect("the loop ends")
         .expect("the loop did not panic");
 
-    let runs_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE schedule_name_id = $1";
+    let runs_sql = "SELECT count(*) FROM perennial.perennial_task_runs WHERE schedule_name_id = $1";
     assert_eq!(
         count(&observer, runs_sql, &[&first]).await,
         1,

@@ -20,18 +20,18 @@ from typing import Any, Literal, Never, cast
 import pydantic
 import pytest
 
-import horsies
-import horsies._core as _core
-from horsies import Err, Ok, TaskResult
-from horsies.core.codec import check_wire_type, extract_callable_types
-from horsies._reasons import HorsiesDefect
+import perennial
+import perennial._core as _core
+from perennial import Err, Ok, TaskResult
+from perennial.core.codec import check_wire_type, extract_callable_types
+from perennial._reasons import PerennialDefect
 from tests.codec_support import CodecError, decode_bytes, encode_value
-from horsies.core.compile import wrap_task_body
+from perennial.core.compile import wrap_task_body
 
 # --- the end of a task body that does not return Ok or Err ---------------------------------------------------------
 
 
-class _Why(horsies.Error, code='WHY'):
+class _Why(perennial.Error, code='WHY'):
     reason: str
 
 
@@ -169,7 +169,7 @@ def test_a_body_that_returns_a_subclass_of_ok_ends_as_a_success(end_of: Callable
 def test_a_body_that_returns_stop_requested_ends_with_kind_stop_requested(
     end_of: Callable[[object], dict[str, object]],  # SAFETY: `end_of` gives the end record of a body: a JSON object with values of different types
 ) -> None:
-    stop = horsies.StopRequested(cause=horsies.StopCause.WORKER_DRAINING, requested_at=datetime.now(timezone.utc))
+    stop = perennial.StopRequested(cause=perennial.StopCause.WORKER_DRAINING, requested_at=datetime.now(timezone.utc))
     assert end_of(stop) == {'kind': 'STOP_REQUESTED'}
 
 
@@ -458,25 +458,25 @@ def test_a_type_that_does_not_resolve_is_refused_by_name_at_the_definition() -> 
 
 
 def test_a_task_whose_input_type_does_not_resolve_makes_the_configuration_invalid_and_names_the_type() -> None:
-    @horsies.task(
+    @perennial.task(
         't_unresolved',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timedelta(seconds=5),
         cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(1),
+        retry=perennial.Retry.none(),
+        retention=perennial.Retention.days(1),
     )
-    async def task(attempt: horsies.AsyncAttempt, value: 'NotDefinedHere') -> TaskResult[int]:  # pyright: ignore[reportUndefinedVariable, reportUnknownParameterType]  # noqa: F821  # SAFETY: the annotation `NotDefinedHere` names no class on purpose: the test pins how the decorator reads an unresolved input type
+    async def task(attempt: perennial.AsyncAttempt, value: 'NotDefinedHere') -> TaskResult[int]:  # pyright: ignore[reportUndefinedVariable, reportUnknownParameterType]  # noqa: F821  # SAFETY: the annotation `NotDefinedHere` names no class on purpose: the test pins how the decorator reads an unresolved input type
         return Ok(1)
 
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(task,)), database=horsies.Database(url='postgresql://u@h/d')
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(tasks=(task,)), database=perennial.Database(url='postgresql://u@h/d')
     )
-    assert isinstance(created, Err) and isinstance(created.error, horsies.InvalidConfig)
+    assert isinstance(created, Err) and isinstance(created.error, perennial.InvalidConfig)
     problems = [(p.code, p.subject.text, p.detail) for p in created.error.problems]
     assert problems == [
         (
-            horsies.CheckProblemCode.TYPE_CANNOT_CROSS_WIRE,
+            perennial.CheckProblemCode.TYPE_CANNOT_CROSS_WIRE,
             'task t_unresolved',
             "task t_unresolved.input: type 'NotDefinedHere' cannot cross the wire",
         )
@@ -484,5 +484,5 @@ def test_a_task_whose_input_type_does_not_resolve_makes_the_configuration_invali
 
 
 def test_a_read_with_a_type_that_does_not_resolve_fails_and_does_not_fall_back_to_plain_json() -> None:
-    with pytest.raises(HorsiesDefect, match="unsupported target type 'NotDefinedHere'"):
+    with pytest.raises(PerennialDefect, match="unsupported target type 'NotDefinedHere'"):
         decode_bytes(b'"2026-01-01"', cast('Any', 'NotDefinedHere'))  # SAFETY: a text that names no class stands in for a type, on purpose

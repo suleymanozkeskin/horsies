@@ -348,8 +348,8 @@ fn matching_inputs_sql(leaves: &WorkflowRunLeaves) -> String {
                 s.remaining_members AS remaining, NULL::integer AS name_id, \
                 NULL::uuid AS key_digest, NULL::uuid AS other_run_id, \
                 NULL::bigint AS item_signal_seq \
-         FROM horsies.horsies_workflow_run_open_waits ow \
-         JOIN horsies.{steps} s \
+         FROM perennial.perennial_workflow_run_open_waits ow \
+         JOIN perennial.{steps} s \
            ON s.workflow_run_id = ow.workflow_run_id AND s.step_seq = ow.step_seq \
           AND s.retention_class_id = $2 \
          WHERE ow.workflow_run_id = $1 AND ow.kind IN (6, 13, 14) \
@@ -357,15 +357,15 @@ fn matching_inputs_sql(leaves: &WorkflowRunLeaves) -> String {
          UNION ALL \
          SELECT 2::smallint, sg.signal_seq, NULL, sg.arrived_at, NULL, NULL, NULL, NULL, NULL, \
                 sg.signal_name_id, sg.match_key_digest, NULL, NULL \
-         FROM horsies.{signals} sg \
+         FROM perennial.{signals} sg \
          WHERE sg.workflow_run_id = $1 AND sg.retention_class_id = $2 \
            AND sg.consumed_by_step_seq IS NULL \
          UNION ALL \
          SELECT 3::smallint, i.seq, i.kind, NULL, NULL, NULL, NULL, NULL, NULL, i.step_seq, NULL, \
                 i.other_run_id, i.signal_seq \
-         FROM horsies.horsies_workflow_run_inbox i \
+         FROM perennial.perennial_workflow_run_inbox i \
          WHERE i.workflow_run_id = $1 AND i.kind IN (1, 2, 3, 5, 6) \
-           AND EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_open_waits w \
+           AND EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_open_waits w \
                        WHERE w.workflow_run_id = $1 AND w.kind IN (13, 14)) \
          ORDER BY source, seq",
         steps = leaves.steps,
@@ -429,7 +429,7 @@ pub(crate) async fn read_oldest_signals_in_tx(
 }
 
 /// The statement of [`read_oldest_signals_in_tx`]: for each member one probe of
-/// the index `horsies_workflow_run_signals_buffered`, which holds the unconsumed
+/// the index `perennial_workflow_run_signals_buffered`, which holds the unconsumed
 /// signals of a run by name, match key and `signal_seq`.
 ///
 /// - The probe is a `LATERAL` subquery with a `LIMIT`, which the planner cannot
@@ -450,7 +450,7 @@ fn oldest_signals_sql(signals_leaf: &str) -> String {
     let probe = |match_key: &str| {
         format!(
             "(SELECT sg.signal_seq, sg.arrived_at \
-              FROM horsies.{signals_leaf} sg \
+              FROM perennial.{signals_leaf} sg \
               WHERE sg.workflow_run_id = $1 AND sg.retention_class_id = $2 \
                 AND sg.signal_name_id = member.name_id AND {match_key} \
                 AND sg.consumed_by_step_seq IS NULL \

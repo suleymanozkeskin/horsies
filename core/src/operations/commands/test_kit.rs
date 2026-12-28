@@ -19,7 +19,7 @@ use crate::client::{
 use crate::operations::{
     dispatch, sealed, CallCopy, CallMode, CallName, CallOrigin, CoreOperation, OperationFuture,
 };
-use crate::refusal::{Failure, HorsiesDefect, Refusal};
+use crate::refusal::{Failure, PerennialDefect, Refusal};
 use crate::test_runtime::CrashPoint;
 
 /// A client scope on the migrated test database at `url`.
@@ -52,8 +52,8 @@ pub(crate) async fn sweep_operator_commands(url: &str) {
     let client = crate::test_support::connect(url).await;
     client
         .execute(
-            "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
-             VALUES (horsies.horsies_now() + interval '1 day', 2) \
+            "INSERT INTO perennial.perennial_sweep_marks (deleted_below, record_kind) \
+             VALUES (perennial.perennial_now() + interval '1 day', 2) \
              ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
             &[],
         )
@@ -184,7 +184,7 @@ pub(crate) async fn run_under<O: CoreOperation>(
 }
 
 /// The defect that a panic payload holds.
-pub(crate) fn defect_of(payload: Box<dyn std::any::Any + Send>) -> HorsiesDefect {
+pub(crate) fn defect_of(payload: Box<dyn std::any::Any + Send>) -> PerennialDefect {
     crate::refusal::defect_of_panic(
         payload,
         crate::refusal::DefectSubject::Component(crate::refusal::CoreComponent::Dispatch),

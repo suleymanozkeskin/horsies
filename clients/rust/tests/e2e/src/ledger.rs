@@ -5,7 +5,7 @@
 //! do no I/O, so only task bodies (steps, nodes, hooks) use the ledger. The harness reads the ledger to check the
 //! invariants and to place faults: a body that waits at a gate is inside a known step, and its pid is known.
 //!
-//! Tables (in the scenario database, beside the horsies schema):
+//! Tables (in the scenario database, beside the Perennial schema):
 //! - `e2e_body_starts`: one row per body start.
 //! - `e2e_effects`: one row per business key; the first apply wins.
 //! - `e2e_effect_repeats`: every later apply of a key that already exists, with the operation key that made it.
@@ -203,7 +203,7 @@ pub struct BodyAttempt {
 
 impl BodyAttempt {
     /// The facts of the attempt of an async body.
-    pub fn of_attempt(attempt: &horsies::Attempt) -> BodyAttempt {
+    pub fn of_attempt(attempt: &perennial::Attempt) -> BodyAttempt {
         BodyAttempt {
             operation_key: attempt.operation_key().to_owned(),
             attempt: attempt.number(),
@@ -212,7 +212,7 @@ impl BodyAttempt {
     }
 
     /// The facts of the attempt of a blocking body.
-    pub fn of_blocking_attempt(attempt: &horsies::blocking::Attempt) -> BodyAttempt {
+    pub fn of_blocking_attempt(attempt: &perennial::blocking::Attempt) -> BodyAttempt {
         BodyAttempt {
             operation_key: attempt.operation_key().to_owned(),
             attempt: attempt.number(),

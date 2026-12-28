@@ -1,6 +1,6 @@
 """A hold on the end of a wake-up: a test transaction locks a row that the end needs, so the end stands still before it writes.
 
-`horsies_release_wake_up` (core/baseline/0005_workflow_functions.sql) ends a wake-up that did not end its run. It locks the
+`perennial_release_wake_up` (core/baseline/0005_workflow_functions.sql) ends a wake-up that did not end its run. It locks the
 row of the run, then takes the lock of the run, then locks the queue entry of the wake-up. The end of a task run that is a
 step takes the lock of the run as a shared lock before it writes. So the row that a test holds decides the order of a step
 end and the end of the wake-up:
@@ -24,14 +24,14 @@ from typing import Final, LiteralString
 
 import psycopg
 
-import horsies
+import perennial
 from tests.e2e.scenarios.harness import wait_until
 from tests.ss_support import uuid_of
 
-WAKE_UP_END: Final = 'horsies_release_wake_up'
+WAKE_UP_END: Final = 'perennial_release_wake_up'
 """The SQL function that ends a wake-up whose run goes on."""
 ENTRY_CLAIMED: Final = 2
-"""The state of a queue entry that a worker holds (`horsies_wake_up_queue.state` in core/baseline/0001_schema.sql)."""
+"""The state of a queue entry that a worker holds (`perennial_wake_up_queue.state` in core/baseline/0001_schema.sql)."""
 
 
 class HeldRow(Enum):
@@ -43,10 +43,10 @@ class HeldRow(Enum):
     def lock_statement(self) -> LiteralString:
         match self:
             case HeldRow.WAKE_UP_ENTRY:
-                return 'SELECT 1 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = %s FOR UPDATE'
+                return 'SELECT 1 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = %s FOR UPDATE'
             case HeldRow.RUN:
                 # The weakest row lock that a `FOR UPDATE` waits for: a plain read and an update of the row go on.
-                return 'SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = %s FOR KEY SHARE'
+                return 'SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = %s FOR KEY SHARE'
 
 
 @dataclass(frozen=True)
@@ -60,7 +60,7 @@ class Hold:
 
 
 @contextlib.asynccontextmanager
-async def holding(url: str, run: horsies.AnyWorkflowRunRef, row: HeldRow) -> AsyncGenerator[Hold]:
+async def holding(url: str, run: perennial.AnyWorkflowRunRef, row: HeldRow) -> AsyncGenerator[Hold]:
     """Hold `row` of `run` until the block ends. A run whose queue entry no wake-up has fails: the end that the test wants to
     hold has committed already."""
     async with await psycopg.AsyncConnection.connect(url) as connection:
@@ -68,7 +68,7 @@ async def holding(url: str, run: horsies.AnyWorkflowRunRef, row: HeldRow) -> Asy
         await connection.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
         await connection.execute(row.lock_statement(), (uuid_of(run),))
         cursor = await connection.execute(
-            'SELECT claim_generation FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = %s AND state = %s',
+            'SELECT claim_generation FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = %s AND state = %s',
             (uuid_of(run), ENTRY_CLAIMED),
         )
         entry = await cursor.fetchone()

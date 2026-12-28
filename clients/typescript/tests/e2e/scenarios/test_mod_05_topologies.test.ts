@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -28,7 +28,7 @@ const UNSERVED_ISOLATED_ROUTE = "queue default ISOLATED";
 type AnyRunRef = invariants.AnyTaskRunRef | invariants.AnyWorkflowRunRef;
 
 async function sendFamily(
-  app: H.Horsies,
+  app: H.Perennial,
   family: Family,
   tag: string,
   hold: boolean,
@@ -46,7 +46,7 @@ async function sendFamily(
 }
 
 async function checkAllCompleted(
-  app: H.Horsies,
+  app: H.Perennial,
   runs: Record<string, AnyRunRef>,
 ): Promise<[AnyRunRef, unknown][]> {
   const read: [AnyRunRef, unknown][] = [];

@@ -14,7 +14,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -27,7 +27,7 @@ import {
   scenarioDefinitions,
 } from "./common.ts";
 
-export const BUILD_VARIABLE = "HORSIES_E2E_VER02_BUILD";
+export const BUILD_VARIABLE = "PERENNIAL_E2E_VER02_BUILD";
 export const FIRST_BUILD = 1;
 export const REORDERED_BUILD = 2;
 export const FIXED_BUILD = 3;

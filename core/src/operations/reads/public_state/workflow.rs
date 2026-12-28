@@ -113,7 +113,7 @@ pub enum PublicWorkflowRunEnd {
         data: Option<DecodedValue>,
         ended_at: DateTime<Utc>,
     },
-    /// The run failed with a code that horsies wrote (a built-in code,
+    /// The run failed with a code that Perennial wrote (a built-in code,
     /// `FAILED_BY_OPERATOR`, or `FAILED_BY_RUN`).
     SystemFailure {
         code: StepFailureCode,

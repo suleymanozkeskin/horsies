@@ -21,7 +21,7 @@ import {
   ignore,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 const QUEUE = Queue("we_q", { priority: 1 });
 const LIMIT_A = RunLimit("we_limit_a", { initialMaxOpen: 1, whenFull: "REFUSE" });

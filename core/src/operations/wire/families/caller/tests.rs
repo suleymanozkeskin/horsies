@@ -38,8 +38,8 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 
-fn on_horsies(call: Value) -> Value {
-    let mut args = json!({ "database": { "kind": "horsies" } });
+fn on_perennial(call: Value) -> Value {
+    let mut args = json!({ "database": { "kind": "engine" } });
     args["call"] = call;
     args
 }
@@ -69,13 +69,13 @@ async fn an_unkeyed_wire_send_in_the_callers_transaction_is_written_inline_and_c
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let input = b"{\"c\":1}";
-    let args = on_horsies(send_call(task_item(whole(input))));
+    let args = on_perennial(send_call(task_item(whole(input))));
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     let (answer, _) =
         answered(call_in(&client, "send_task_in_caller", args, input, &mut caller).await);
-    assert_eq!(answer["kind"], "horsies");
+    assert_eq!(answer["kind"], "engine");
     assert_eq!(answer["outcome"]["kind"], "written");
-    assert_eq!(answer["outcome"]["call"]["app_database"], "horsies");
+    assert_eq!(answer["outcome"]["call"]["app_database"], "engine");
     assert_eq!(
         answer["outcome"]["call"]["storage"]["kind"],
         "same_database_inline"
@@ -98,7 +98,7 @@ async fn a_keyed_wire_send_in_the_callers_transaction_is_held_and_its_answer_wai
     let reply = call_in(
         &client,
         "send_task_in_caller",
-        on_horsies(send_call(item)),
+        on_perennial(send_call(item)),
         input,
         &mut caller,
     );
@@ -185,7 +185,7 @@ async fn a_wire_send_on_a_declared_app_database_is_queued_in_its_outbox() {
     let queued: i64 = caller
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies_app_outbox WHERE command_id = $1",
+            "SELECT count(*) FROM perennial_app_outbox WHERE command_id = $1",
             &[&command],
         )
         .await
@@ -200,7 +200,7 @@ async fn an_unkeyed_wire_send_batch_in_the_callers_transaction_writes_every_item
     let client = client_on(fixture.pool.url());
     let values = b"{\"i\":0}{\"i\":1}";
     let items = vec![task_item(slot(0, 7)), task_item(slot(7, 7))];
-    let args = on_horsies(json!({ "task": task("plain_task"), "items": items }));
+    let args = on_perennial(json!({ "task": task("plain_task"), "items": items }));
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     let (answer, _) = answered(
         call_in(
@@ -227,7 +227,7 @@ async fn an_unkeyed_wire_task_rerun_in_the_callers_transaction_is_written_with_i
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let source = failed_task_run(&fixture).await;
-    let args = on_horsies(json!({
+    let args = on_perennial(json!({
         "source": source.to_string(),
         "reason": "rerun in the caller",
     }));
@@ -246,7 +246,7 @@ async fn a_wire_rerun_in_the_callers_transaction_that_names_another_definition_i
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let source = failed_task_run(&fixture).await;
-    let args = on_horsies(json!({
+    let args = on_perennial(json!({
         "source": source.to_string(),
         "reason": "again",
         "task": "another_task",
@@ -261,7 +261,7 @@ async fn a_wire_rerun_in_the_callers_transaction_that_names_another_definition_i
     let h = harness().await;
     let client = client_on(h.db.url());
     let source = failed_run(&h).await;
-    let args = on_horsies(json!({
+    let args = on_perennial(json!({
         "source": source.to_string(),
         "reason": "again",
         "workflow": { "name": GRAPH, "version": 1, "form": { "kind": "graph" } },
@@ -286,14 +286,14 @@ fn on_graph(member: &str, value: Value) -> Value {
         "workflow": { "name": GRAPH, "version": 1, "form": { "kind": "graph" } },
     });
     call[member] = value;
-    on_horsies(call)
+    on_perennial(call)
 }
 
 async fn workflow_runs_of(h: &GraphTestHarness, runs: &[Uuid]) -> i64 {
     crate::test_support::connect(h.db.url())
         .await
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = ANY($1)",
+            "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = ANY($1)",
             &[&runs],
         )
         .await
@@ -371,7 +371,7 @@ async fn a_refused_wire_start_leaves_the_callers_transaction_able_only_to_roll_b
 }
 
 #[tokio::test]
-async fn a_keyed_wire_start_in_the_callers_transaction_is_held_on_the_horsies_database() {
+async fn a_keyed_wire_start_in_the_callers_transaction_is_held_on_the_perennial_database() {
     let h = harness().await;
     let client = client_on(h.db.url());
     let mut item = workflow_item(whole(b"{}"));
@@ -432,7 +432,7 @@ async fn an_unkeyed_wire_workflow_rerun_in_the_callers_transaction_is_written_in
     let h = harness().await;
     let client = client_on(h.db.url());
     let source = failed_run(&h).await;
-    let args = on_horsies(json!({ "source": source.to_string(), "reason": "again" }));
+    let args = on_perennial(json!({ "source": source.to_string(), "reason": "again" }));
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
     let (answer, _) = answered(
         call_in(
@@ -449,7 +449,7 @@ async fn an_unkeyed_wire_workflow_rerun_in_the_callers_transaction_is_written_in
     let reader = crate::test_support::connect(h.db.url()).await;
     let runs: i64 = reader
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run_of(&answer)],
         )
         .await
@@ -464,7 +464,7 @@ async fn a_wire_signal_in_the_callers_transaction_is_held_with_its_transaction_i
     let client = client_on(h.db.url());
     let run = h.start_graph(DURABLE, 1, b"{}").await;
     let payload = b"\"yes\"";
-    let args = on_horsies(json!({
+    let args = on_perennial(json!({
         "run": run.to_string(),
         "workflow": DURABLE, "form": "DURABLE_FUNCTION",
         "signal": { "name": "approval", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } },
@@ -496,7 +496,7 @@ async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_f
     let client = client_on(h.db.url());
     let run = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
     let payload = b"\"yes\"";
-    let args = on_horsies(json!({
+    let args = on_perennial(json!({
         "run": run.to_string(),
         "workflow": DURABLE, "form": "DURABLE_FUNCTION",
         "signal": { "name": "approval", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } },
@@ -521,7 +521,7 @@ async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_f
     let stored: Vec<u8> = crate::test_support::connect(h.db.url())
         .await
         .query_one(
-            "SELECT payload FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            "SELECT payload FROM perennial.perennial_caller_commands WHERE command_id = $1",
             &[&command_id],
         )
         .await
@@ -554,8 +554,8 @@ async fn dropped_run(h: &GraphTestHarness) -> Uuid {
     let purged = crate::test_support::connect(h.db.url())
         .await
         .execute(
-            "UPDATE horsies.horsies_partition_ranges \
-             SET state = 2, closed_at = horsies.horsies_now(), purged_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_partition_ranges \
+             SET state = 2, closed_at = perennial.perennial_now(), purged_at = perennial.perennial_now() \
              WHERE range_id = $1",
             &[&range.range_id],
         )
@@ -571,7 +571,7 @@ async fn a_wire_signal_to_a_run_that_retention_dropped_is_held_and_its_answer_na
     let client = client_on(h.db.url());
     let run = dropped_run(&h).await;
     let payload = b"\"late\"";
-    let args = on_horsies(json!({
+    let args = on_perennial(json!({
         "run": run.to_string(),
         "workflow": DURABLE, "form": "DURABLE_FUNCTION",
         "signal": { "name": "approval", "payload": whole(payload), "match_key": { "declared": "NOT_TAKEN", "key": null } },
@@ -602,13 +602,13 @@ async fn a_wire_signal_to_a_run_that_retention_dropped_is_held_and_its_answer_na
 }
 
 #[tokio::test]
-async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_horsies_database() {
+async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_perennial_database() {
     let h = harness().await;
     let client = client_on(h.db.url());
     let values = b"{}\"go\"";
     let mut item = workflow_item(slot(0, 2));
     item["key"] = key("held-order");
-    let args = on_horsies(json!({
+    let args = on_perennial(json!({
         "workflow": { "name": DURABLE, "version": 1, "form": { "kind": "durable_function" } },
         "item": item,
         "signal": { "name": "approval", "payload": slot(2, 4), "match_key": { "declared": "NOT_TAKEN", "key": null } },
@@ -719,7 +719,7 @@ async fn a_call_after_a_refused_call_in_the_callers_transaction_answers_transact
         .await,
     );
     assert_eq!(first["class"], "InvalidCall", "{first}");
-    let later_args = on_horsies(send_call(task_item(whole(input))));
+    let later_args = on_perennial(send_call(task_item(whole(input))));
     let second = refused(
         call_in(
             &client,
@@ -757,10 +757,10 @@ async fn a_lock_wait_timeout_on_the_callers_connection_answers_caller_transactio
         .expect("set the lock timeout of the caller's transaction");
     let holder = crate::test_support::connect(fixture.pool.url()).await;
     holder
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_task_runs IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("another session holds the table of the runs");
-    let args = on_horsies(send_call(task_item(whole(input))));
+    let args = on_perennial(send_call(task_item(whole(input))));
     let record = refused(call_in(&client, "send_task_in_caller", args, input, &mut caller).await);
     holder
         .batch_execute("ROLLBACK")

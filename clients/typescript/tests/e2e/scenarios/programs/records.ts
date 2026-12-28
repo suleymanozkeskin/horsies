@@ -41,8 +41,8 @@ import {
   type PlainTime,
   type TaskDefinition,
   type Uuid,
-} from "../../../../horsies/src/index.ts";
-import type { NodeOutcome } from "../../../../horsies/src/sets.ts";
+} from "../../../../perennial/src/index.ts";
+import type { NodeOutcome } from "../../../../perennial/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -323,7 +323,7 @@ function rejectionData(error: ReturnType<typeof DataRejected>): DataRejectedData
 }
 
 function checkImport(): ImportIn {
-  // The input that `horsies check` builds the graph with: any valid value.
+  // The input that `perennial check` builds the graph with: any valid value.
   const customer: Customer = {
     customerId: "00000000-0000-0000-0000-000000000001",
     name: "check",

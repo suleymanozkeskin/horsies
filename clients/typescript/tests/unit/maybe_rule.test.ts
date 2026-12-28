@@ -1,5 +1,5 @@
 // The Maybe rule of API v10: the looked-at ledger ends a body that never looked at a Maybe outcome with
-// `UNHANDLED_MAYBE_OUTCOME` (a certain failure keeps `UNHANDLED_FAILED_OUTCOME`), and `check` and `Horsies.create`
+// `UNHANDLED_MAYBE_OUTCOME` (a certain failure keeps `UNHANDLED_FAILED_OUTCOME`), and `check` and `Perennial.create`
 // refuse a retry policy that names `UNHANDLED_MAYBE_OUTCOME` (`RETRY_ON_UNHANDLED_MAYBE_OUTCOME`).
 
 import assert from "node:assert/strict";
@@ -12,16 +12,16 @@ import {
   Definitions,
   Duration,
   h,
-  Horsies,
+  Perennial,
   implement,
   ok,
   PROCESS_LOSS_CODES,
   Retention,
   Retry,
-} from "../../horsies/src/index.ts";
-import { FAILED_OUTCOME_KINDS, makeOutcome, MAYBE_OUTCOME_KINDS, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { bodyOutcomeEndAnswer, judgeBodyEnd } from "../../horsies/src/engine/body_end.ts";
-import type { BodyEndVerdict } from "../../horsies/src/engine/body_end.ts";
+} from "../../perennial/src/index.ts";
+import { FAILED_OUTCOME_KINDS, makeOutcome, MAYBE_OUTCOME_KINDS, OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd } from "../../perennial/src/engine/body_end.ts";
+import type { BodyEndVerdict } from "../../perennial/src/engine/body_end.ts";
 
 const REASON = {
   kind: "LOST_REPLY",
@@ -234,10 +234,10 @@ describe("check refuses a retry policy that names UNHANDLED_MAYBE_OUTCOME", () =
   });
 });
 
-describe("Horsies.create refuses a retry policy that names UNHANDLED_MAYBE_OUTCOME", () => {
+describe("Perennial.create refuses a retry policy that names UNHANDLED_MAYBE_OUTCOME", () => {
   it("gives INVALID_CONFIG with the problem, before it opens a connection", () => {
-    const res = Horsies.create(Definitions({ tasks: [taskWithRetryOn("maybe_create", ["UNHANDLED_MAYBE_OUTCOME"])] }), {
-      database: { url: "postgresql://postgres:secret@127.0.0.1:5432/horsies_test" },
+    const res = Perennial.create(Definitions({ tasks: [taskWithRetryOn("maybe_create", ["UNHANDLED_MAYBE_OUTCOME"])] }), {
+      database: { url: "postgresql://postgres:secret@127.0.0.1:5432/perennial_test" },
     });
 
     assert.equal(res.kind, "ERR");

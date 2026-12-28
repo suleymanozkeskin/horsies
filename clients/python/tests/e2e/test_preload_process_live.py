@@ -15,8 +15,8 @@ from typing import Final
 import psutil
 import pytest
 
-import horsies
-from horsies.core.worker.preload_main import PRELOAD_PROCESS_NAME
+import perennial
+from perennial.core.worker.preload_main import PRELOAD_PROCESS_NAME
 from tests.e2e import preload_apps
 from tests.e2e.test_six_programs_live_worker import producer, running_worker, wait_for_live_worker
 from tests.e2e.test_task_processes_live import alive, sent, until
@@ -35,28 +35,28 @@ CHILD_EXIT_SECONDS: Final = 3.0
 """The longest time from the death of the worker to the end of its child, as for 0.8.2."""
 MODULES_OF_THE_PRELOAD_PROCESS: Final = """
 import importlib, sys
-from horsies.core.worker import preload_main
+from perennial.core.worker import preload_main
 for module in preload_main.LIBRARY_MODULES:
     importlib.import_module(module)
-print(*sorted(name for name in sys.modules if name.split('.')[0] == 'horsies'))
+print(*sorted(name for name in sys.modules if name.split('.')[0] == 'perennial'))
 """
 
 
-async def _report(app: horsies.AsyncHorsies) -> preload_apps.ChildReport:
+async def _report(app: perennial.AsyncPerennial) -> preload_apps.ChildReport:
     ended = await app.wait(await sent(app, preload_apps.report, 'x'), max_wait=WAIT)
-    assert isinstance(ended, horsies.Completed), ended
+    assert isinstance(ended, perennial.Completed), ended
     return ended.value
 
 
-async def _report_after_the_kill(app: horsies.AsyncHorsies) -> preload_apps.ChildReport:
+async def _report_after_the_kill(app: perennial.AsyncPerennial) -> preload_apps.ChildReport:
     """The report of the next child after the test killed the one before. The worker can hand the first run to the dead
     child before it sees the death: that run is lost with a code of its own, and the worker knows the death from then on."""
     ended = await app.wait(await sent(app, preload_apps.report, 'x'), max_wait=WAIT)
     match ended:
-        case horsies.Completed():
+        case perennial.Completed():
             return ended.value
-        case horsies.NotCompleted(
-            reason=horsies.BuiltInFailure(code=horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED)
+        case perennial.NotCompleted(
+            reason=perennial.BuiltInFailure(code=perennial.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED)
         ):
             return await _report(app)
         case _:
@@ -106,7 +106,7 @@ async def test_with_no_preload_each_child_is_a_new_process_and_there_is_no_prelo
 
 def test_an_app_that_leaves_a_thread_at_its_import_is_refused_at_the_start_with_its_cause(db_url: str) -> None:
     ended = subprocess.run(
-        [sys.executable, '-m', 'horsies.core.cli', 'worker', APP_WITH_A_THREAD],
+        [sys.executable, '-m', 'perennial.core.cli', 'worker', APP_WITH_A_THREAD],
         cwd=PYTHON_ROOT,
         env={**os.environ, 'DATABASE_URL': db_url, 'PYTHONPATH': str(PYTHON_ROOT)},
         capture_output=True,

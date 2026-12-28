@@ -1,4 +1,4 @@
-// Runs the real `horsies/no-dropped-result` rule over TypeScript files against the real client types.
+// Runs the real `perennial/no-dropped-result` rule over TypeScript files against the real client types.
 // Usage: node eslint-plugin/tests/lint-client-types.ts <file-or-folder>...  (prints `file:line ruleId messageId` per report).
 // Exit status: 0 no report, 1 reports, 2 a file did not lint.
 
@@ -32,7 +32,7 @@ export interface LintReport {
 
 /** Lints `files` with the real rule. Returns the reports, or throws when a file does not lint. */
 export async function lintFiles(files: readonly string[]): Promise<LintReport[]> {
-  const tmp = mkdtempSync(path.join(os.tmpdir(), "horsies-lint-v10-"));
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "perennial-lint-v10-"));
 
   try {
     const tsconfig = path.join(tmp, "tsconfig.json");
@@ -46,7 +46,7 @@ export async function lintFiles(files: readonly string[]): Promise<LintReport[]>
           module: "ESNext",
           moduleResolution: "bundler",
           allowImportingTsExtensions: true,
-          paths: { horsies: [path.join(TS_ROOT, "horsies/src/index.ts")], pg: [path.join(SPEC_ROOT, "typescript/pg.d.ts")] },
+          paths: { "perennial-engine": [path.join(TS_ROOT, "perennial/src/index.ts")], pg: [path.join(SPEC_ROOT, "typescript/pg.d.ts")] },
           strict: true,
           exactOptionalPropertyTypes: true,
           noEmit: true,
@@ -73,7 +73,7 @@ export async function lintFiles(files: readonly string[]): Promise<LintReport[]>
           throw new Error(`${result.filePath}: ${message.message}`);
         }
 
-        if (message.ruleId === "horsies/no-dropped-result") {
+        if (message.ruleId === "perennial/no-dropped-result") {
           reports.push({ file: result.filePath, line: message.line, messageId: message.messageId ?? "" });
         }
       }

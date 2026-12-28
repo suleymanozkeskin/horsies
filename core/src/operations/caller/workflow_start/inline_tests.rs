@@ -1,5 +1,5 @@
 //! Live PostgreSQL tests of an unkeyed start and start batch in the caller's
-//! transaction on the horsies database: they are written inline, so their runs
+//! transaction on the Perennial database: they are written inline, so their runs
 //! exist when, and only when, the caller commits, a refusal comes before the
 //! commit, and an open caller's transaction makes no worker wait.
 
@@ -146,7 +146,7 @@ async fn seen(h: &GraphTestHarness, runs: &[Uuid]) -> i64 {
     crate::test_support::connect(h.db.url())
         .await
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = ANY($1)",
+            "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = ANY($1)",
             &[&runs],
         )
         .await
@@ -160,8 +160,8 @@ async fn entry_and_end(h: &GraphTestHarness, run: Uuid) -> (Option<i16>, bool) {
         .await
         .query_one(
             "SELECT q.state, w.ended_at IS NOT NULL \
-             FROM horsies.horsies_workflow_runs w \
-             LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = w.id \
+             FROM perennial.perennial_workflow_runs w \
+             LEFT JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = w.id \
              WHERE w.id = $1",
             &[&run],
         )
@@ -189,7 +189,7 @@ async fn a_start_is_written_in_the_callers_transaction_and_runs_after_its_commit
     assert_eq!(seen(&h, &[run]).await, 0, "before the commit");
     caller.commit().await;
     assert_eq!(seen(&h, &[run]).await, 1);
-    assert_eq!(row_count(&h, "horsies_caller_commands").await, 0);
+    assert_eq!(row_count(&h, "perennial_caller_commands").await, 0);
     let _drive = h.drive_until_quiescent(None, 10).await;
     assert_eq!(entry_and_end(&h, run).await, (None, true), "the run ended");
     h.teardown().await;
@@ -203,7 +203,7 @@ async fn a_start_and_a_batch_that_roll_back_leave_no_run() {
     let batch = batch_of(&h, 3);
     let mut runs = ids_of(&batch);
     runs.push(start.workflow_run_id);
-    let before = row_count(&h, "horsies_feed_pending").await;
+    let before = row_count(&h, "perennial_feed_pending").await;
 
     let one = run_driver(&h, &on, start_op(start), false).await;
     let many = run_driver(&h, &on, batch_op(batch), false).await;
@@ -211,8 +211,8 @@ async fn a_start_and_a_batch_that_roll_back_leave_no_run() {
     assert!(matches!(one, Ok(CallerStartAnswer::Written { .. })));
     assert!(matches!(many, Ok(CallerStartBatchAnswer::Written { .. })));
     assert_eq!(seen(&h, &runs).await, 0);
-    assert_eq!(row_count(&h, "horsies_wake_up_queue").await, 0);
-    assert_eq!(row_count(&h, "horsies_feed_pending").await, before);
+    assert_eq!(row_count(&h, "perennial_wake_up_queue").await, 0);
+    assert_eq!(row_count(&h, "perennial_feed_pending").await, before);
     h.teardown().await;
 }
 
@@ -375,7 +375,7 @@ async fn the_route_pair_of_a_new_priority_is_committed_before_the_caller() {
     let pairs: i64 = crate::test_support::connect(h.db.url())
         .await
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_route_priorities WHERE priority = 7",
+            "SELECT count(*) FROM perennial.perennial_route_priorities WHERE priority = 7",
             &[],
         )
         .await

@@ -6,7 +6,7 @@ Each case is a cargo feature `neg_NN_name` of this crate. Its doc line in
 example `(E0308)`. A case passes when `cargo check` of the crate with that one
 feature fails and the output holds the expected code. A case whose doc line
 names no code (a derive error) passes when the check fails with a message that
-holds `HorsiesError` or `error code`.
+holds `PerennialError` or `error code`.
 
 Usage: run_negative.py <cargo-wrapper> [feature ...]
 
@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PACKAGE = "horsies-surface-tests"
+PACKAGE = "perennial-surface-tests"
 
 
 # The doc line of a case names the error code that the rule gives. With the pinned
@@ -50,7 +50,7 @@ def run_case(wrapper: str, feature: str, code: str | None) -> tuple[bool, str]:
         return False, "compiled, but must not"
     if code is not None:
         return (code in output, f"failed without {code}" if code not in output else f"refused with {code}")
-    derive = "HorsiesError" in output or "error code" in output or "code" in output
+    derive = "PerennialError" in output or "error code" in output or "code" in output
     return derive, "refused by the derive" if derive else "failed without a derive message"
 
 

@@ -67,9 +67,9 @@ const LIVE_RUN_STATES: [i16; 2] = [1, 2];
 static LIVE_DURABLE_RUNS: TypedStatement = TypedStatement::new(
     "replay_test_live_runs",
     "SELECT r.id, r.retention_class_id, w.name AS workflow_name, v.version AS workflow_version \
-     FROM horsies.horsies_workflow_runs r \
-     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
-     JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_runs r \
+     JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
+     JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
      WHERE w.form = 2 AND r.state = ANY($1) \
      ORDER BY r.id \
      LIMIT $2",
@@ -79,9 +79,9 @@ static LIVE_DURABLE_RUNS: TypedStatement = TypedStatement::new(
 static LIVE_DURABLE_RUN_COUNT: TypedStatement = TypedStatement::new(
     "replay_test_live_run_count",
     "SELECT count(*) AS live_runs \
-     FROM horsies.horsies_workflow_runs r \
-     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
-     JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_runs r \
+     JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
+     JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
      WHERE w.form = 2 AND r.state = ANY($1)",
     &[ParameterType::Int2Array],
 );

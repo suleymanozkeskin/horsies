@@ -3,8 +3,11 @@
 //! installation reset CLI bridge.
 
 use chrono::{DateTime, Utc};
-use horsies_core::catalog::{CodeEnum, InvalidCallCode};
-use horsies_core::check::{
+use napi::bindgen_prelude::{BigInt, Object};
+use napi::Env;
+use napi_derive::napi;
+use perennial_core::catalog::{CodeEnum, InvalidCallCode};
+use perennial_core::check::{
     check_definitions, format_default_line, render_live_check_found_problems,
     render_live_check_not_run, render_live_check_passed, render_static_check_passed,
     render_static_check_refused, schedule_pattern_text_problems, CheckExitCode,
@@ -12,27 +15,24 @@ use horsies_core::check::{
     CheckReport, CheckReportLine, CheckSeverity, CheckStream, DefinitionInputs, LostWorkerLine,
     NotRunCause,
 };
-use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
-use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
-use horsies_core::host::{
+use perennial_core::client::{ClientFamily, ConnectInputs, PoolProfile};
+use perennial_core::definitions::{fire_times_between, parse_schedule_pattern, WorkflowForm};
+use perennial_core::host::{
     parse_graph_blueprint_data as core_parse_graph_blueprint_data, AppCode, AppCodeParts, AppCodec,
     TaskRegistry, WorkflowCode,
 };
-use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
-use horsies_core::operations::reads::{ChangeSeen, ChangeToken};
-use horsies_core::ops_cli::{
+use perennial_core::operations::caller::{DeferredCallRecord, RunDefinition};
+use perennial_core::operations::reads::{ChangeSeen, ChangeToken};
+use perennial_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
 };
-use horsies_core::text_forms::{
+use perennial_core::text_forms::{
     key_of_text, runs_of_text, subtag_of_text, ChangeTokenText, ChildProcessIncidentIdText,
     FeedPositionText, FeedPositionWithin, LostCallKey, LostCallRuns, LostCallSubtag,
     PageCursorText, QuarantineIdText, TaskRunIdText, WorkerIdText, WorkflowRunIdText,
 };
-use horsies_core::web::TraceLinkTemplate;
-use horsies_core::BASELINE_SQL_FILE_TEXTS;
-use napi::bindgen_prelude::{BigInt, Object};
-use napi::Env;
-use napi_derive::napi;
+use perennial_core::web::TraceLinkTemplate;
+use perennial_core::BASELINE_SQL_FILE_TEXTS;
 use uuid::Uuid;
 
 use crate::build_text::BUILD_TEXT;
@@ -885,8 +885,8 @@ fn parse_native_problems(
             other => return Err(format!("unknown check severity {other:?}")),
         };
         let location = match problem.location_kind.as_deref() {
-            None => horsies_core::check::ProblemLocation::NoSource(
-                horsies_core::check::NoSourceCause::NotCaptured,
+            None => perennial_core::check::ProblemLocation::NoSource(
+                perennial_core::check::NoSourceCause::NotCaptured,
             ),
             Some("AT_SOURCE") => {
                 let file = problem
@@ -899,19 +899,19 @@ fn parse_native_problems(
                 let column = problem
                     .location_column
                     .ok_or_else(|| "an AT_SOURCE problem has no column".to_owned())?;
-                let source = horsies_core::check::SourceLocation::new(file, line, column)
+                let source = perennial_core::check::SourceLocation::new(file, line, column)
                     .map_err(|err| format!("invalid problem source location: {err}"))?;
-                horsies_core::check::ProblemLocation::AtSource(source)
+                perennial_core::check::ProblemLocation::AtSource(source)
             }
             Some("NO_SOURCE") => {
-                let cause = horsies_core::check::NoSourceCause::ALL
+                let cause = perennial_core::check::NoSourceCause::ALL
                     .iter()
                     .copied()
                     .find(|cause| Some(cause.as_text()) == problem.location_cause.as_deref())
                     .ok_or_else(|| {
                         format!("unknown no-source cause {:?}", problem.location_cause)
                     })?;
-                horsies_core::check::ProblemLocation::NoSource(cause)
+                perennial_core::check::ProblemLocation::NoSource(cause)
             }
             Some(other) => return Err(format!("unknown problem location kind {other:?}")),
         };
@@ -1125,7 +1125,7 @@ pub fn baseline_sql_file_texts() -> Envelope<Vec<String>> {
     })
 }
 
-/// Pure static definitions check (`horsies check` and `check(definitions)`).
+/// Pure static definitions check (`perennial check` and `check(definitions)`).
 /// Takes the JSON definitions bundle plus the lists of registered task names
 /// and workflow version keys (`"name@version"`) so core validates every
 /// declaration against registered code without starting the core runtime.
@@ -1192,14 +1192,14 @@ fn build_check_only_app_code(
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
-    use horsies_core::host::{
+    use perennial_core::host::{
         AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildStartHook, DatabaseStepBody,
         DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
         DurableContextHandle, GraphBuildContext, GraphBuildUserError, GraphTextBuilder,
         GraphTextFuture, HostBodyEnd, OperationalCode, RawTaskResult, RegisteredTask, TaskError,
         TaskErrorCode, TaskErrorKind, TaskMetadata, TextGraphBuilder, WorkflowCodeKey,
     };
-    use horsies_core::refusal::RegisteredName;
+    use perennial_core::refusal::RegisteredName;
 
     struct CheckStubTask;
     impl AsyncTaskFn for CheckStubTask {
@@ -1258,8 +1258,8 @@ fn build_check_only_app_code(
             Box::pin(async move {
                 context
                     .settle_body_end(HostBodyEnd::Raised {
-                        error_type: horsies_core::refusal::BoundedText::new("CheckOnly"),
-                        message: horsies_core::refusal::BoundedText::new(
+                        error_type: perennial_core::refusal::BoundedText::new("CheckOnly"),
+                        message: perennial_core::refusal::BoundedText::new(
                             "check-only stub cannot execute",
                         ),
                     })
@@ -1338,7 +1338,7 @@ fn build_check_only_app_code(
 /// The name and the version of a registered key `"name@version"`, or none
 /// when the version is no number or outside the code key: such a version
 /// registers no code (`crate::declared_number::code_key_version`). Pure.
-fn parse_workflow_key(text: &str) -> Option<(String, horsies_core::host::WorkflowVersionNumber)> {
+fn parse_workflow_key(text: &str) -> Option<(String, perennial_core::host::WorkflowVersionNumber)> {
     let (name, version_text) = text.rsplit_once('@')?;
     let version = serde_json::from_str::<crate::declared_number::WideNumber>(version_text).ok()?;
     let version = crate::declared_number::code_key_version(&version.declared())?;

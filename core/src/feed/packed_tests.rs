@@ -1,5 +1,5 @@
 //! The packed layout: round trips, refusals, and the vector file that pins
-//! the bytes of `horsies_feed_event(...)`.
+//! the bytes of `perennial_feed_event(...)`.
 
 use chrono::{DateTime, TimeZone, Utc};
 use serde::Deserialize;
@@ -246,7 +246,7 @@ async fn the_bytes_of_the_sql_function_equal_every_vector_of_the_file() {
         let row = database
             .client()
             .query_one(
-                "SELECT horsies.horsies_feed_event($1::smallint, $2::uuid, $3::uuid, $4::smallint, \
+                "SELECT perennial.perennial_feed_event($1::smallint, $2::uuid, $3::uuid, $4::smallint, \
                  $5::smallint, $6::bigint, $7::timestamptz, $8::bytea, $9::text)",
                 &[
                     &vector.kind,

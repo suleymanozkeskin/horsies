@@ -1,8 +1,8 @@
-// The check of `horsies/no-dropped-result` over the shape test N3, with the v10 types.
+// The check of `perennial/no-dropped-result` over the shape test N3, with the v10 types.
 //
 // The client's ESLint rule (`clients/typescript/eslint-plugin/src/no-dropped-result.ts`) reports an expression
 // statement that is not an assignment and whose value, or awaited value, carries the outcome mark: a property whose key
-// is a `unique symbol` and whose type is the text `"horsies.Result"` (`src/result-brand.ts`, `isBrandProperty`). It
+// is a `unique symbol` and whose type is the text `"perennial.Result"` (`src/result-brand.ts`, `isBrandProperty`). It
 // reads only the mark (no fallback on `kind: "OK"`). It also reports `void <outcome>`: `void` hides an
 // outcome from the type checker, never from the run-time rule, so `ignore(...)` is the one discard. Its message names
 // `ignore(...)`. ESLint and its parser are not installed here, so this script applies the same test with the TypeScript
@@ -15,7 +15,7 @@
 
 import ts from "../../../typescript/node_modules/typescript/lib/typescript.js";
 
-const MARK = "horsies.Result";
+const MARK = "perennial.Result";
 const SHAPE_DIR = new URL("../shape/", import.meta.url).pathname;
 const PROJECT = process.argv[2];
 const CONFIG = PROJECT ?? `${SHAPE_DIR}tsconfig.n3.json`;

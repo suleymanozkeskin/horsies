@@ -1,12 +1,12 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     AttemptCancelled,
     AttemptCompleted,
     AttemptEnded,
-    AttemptEndedByHorsies,
+    AttemptEndedByEngine,
     AttemptFailed,
     AttemptOpen,
     AttemptReleasedAtDrain,
@@ -73,7 +73,7 @@ class TaskEndView:
     readable: bool
 
 
-async def _read_task_name(app: AsyncHorsies, task_ref: TaskRunRef[EncodedValue, EncodedValue, EncodedError]) -> str | None:
+async def _read_task_name(app: AsyncPerennial, task_ref: TaskRunRef[EncodedValue, EncodedValue, EncodedError]) -> str | None:
     match await app.state(task_ref):
         case Found(task_state):
             return task_state.task_name
@@ -82,7 +82,7 @@ async def _read_task_name(app: AsyncHorsies, task_ref: TaskRunRef[EncodedValue, 
 
 
 async def _read_last_attempt(
-    app: AsyncHorsies, task_ref: TaskRunRef[EncodedValue, EncodedValue, EncodedError]
+    app: AsyncPerennial, task_ref: TaskRunRef[EncodedValue, EncodedValue, EncodedError]
 ) -> LastAttemptView:
     match await app.attempts(task_ref):
         case Found(attempts) if attempts:
@@ -101,7 +101,7 @@ async def _read_last_attempt(
                     match attempt_end:
                         case AttemptFailed(error=enc_err):
                             return LastAttemptView(worker_id, enc_err.code, error_data_text(enc_err.data))
-                        case AttemptEndedByHorsies(code=built_in, ended_by=ended_by):
+                        case AttemptEndedByEngine(code=built_in, ended_by=ended_by):
                             return LastAttemptView(worker_id, built_in.value, f"ended by {ended_by.value}")
                         case AttemptCancelled(cause=cause):
                             return LastAttemptView(worker_id, "CANCELLED", cause.value)
@@ -112,7 +112,7 @@ async def _read_last_attempt(
 
 
 async def _read_task_end(
-    app: AsyncHorsies, task_ref: TaskRunRef[EncodedValue, EncodedValue, EncodedError]
+    app: AsyncPerennial, task_ref: TaskRunRef[EncodedValue, EncodedValue, EncodedError]
 ) -> TaskEndView:
     match await app.wait(task_ref, max_wait=TASK_OUTCOME_WAIT):
         case Completed():
@@ -140,7 +140,7 @@ async def _read_task_end(
 
 
 async def inspect_step_task(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     *,
     step_number: int,
     node_id: str | None,
@@ -195,7 +195,7 @@ def _report_of_non_task_step(
 
 
 async def inspect_failed_steps(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     wf_ref: EncodedWorkflowRef,
 ) -> tuple[FailedStepReport, ...]:
     failed: list[FailedStepReport] = []

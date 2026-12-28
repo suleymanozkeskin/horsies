@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -95,34 +95,34 @@ class Closed:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    close_books: horsies.Graph[Books, Closed]
-    extract_ledger: horsies.Task[ExtractIn, Extracted, None]
-    transform_entries: horsies.Task[TransformIn, Transformed, None]
-    load_warehouse: horsies.Task[LoadIn, Loaded, None]
-    reconcile_books: horsies.Task[ReconcileIn, Closed, None]
+    definitions: perennial.Definitions
+    close_books: perennial.Graph[Books, Closed]
+    extract_ledger: perennial.Task[ExtractIn, Extracted, None]
+    transform_entries: perennial.Task[TransformIn, Transformed, None]
+    load_warehouse: perennial.Task[LoadIn, Loaded, None]
+    reconcile_books: perennial.Task[ReconcileIn, Closed, None]
 
 
 @functools.cache
 def program() -> Program:
-    gated_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
-    transform_retry = horsies.Retry.fixed(
-        max_attempts=2, delay=RETRY_DELAY, on=(horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, *LOSS_CODES)
+    gated_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    transform_retry = perennial.Retry.fixed(
+        max_attempts=2, delay=RETRY_DELAY, on=(perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, *LOSS_CODES)
     )
 
-    @horsies.task('mix02_extract_ledger', execution=horsies.Execution.ISOLATED, timeout=GATED_BODY_TIMEOUT, retry=gated_retry)
-    async def extract_ledger(attempt: horsies.AsyncAttempt, value: ExtractIn) -> horsies.TaskResult[Extracted]:
+    @perennial.task('mix02_extract_ledger', execution=perennial.Execution.ISOLATED, timeout=GATED_BODY_TIMEOUT, retry=gated_retry)
+    async def extract_ledger(attempt: perennial.AsyncAttempt, value: ExtractIn) -> perennial.TaskResult[Extracted]:
         await ledger.record_start_async('extract', value.period, facts_of(attempt))
         closed = await ledger.wait_gate_async(EXTRACT_GATE)
         if closed is not None:
             raise RuntimeError(f'extract {value.period}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('extract', value.period, facts_of(attempt))
-        return horsies.Ok(Extracted(period=value.period, rows=ROWS_EXTRACTED))
+        return perennial.Ok(Extracted(period=value.period, rows=ROWS_EXTRACTED))
 
-    @horsies.task(
-        'mix02_transform_entries', execution=horsies.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=transform_retry
+    @perennial.task(
+        'mix02_transform_entries', execution=perennial.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=transform_retry
     )
-    async def transform_entries(attempt: horsies.AsyncAttempt, value: TransformIn) -> horsies.TaskResult[Transformed]:
+    async def transform_entries(attempt: perennial.AsyncAttempt, value: TransformIn) -> perennial.TaskResult[Transformed]:
         await ledger.record_start_async('transform', value.period, facts_of(attempt))
         if attempt.number == 1 and value.block_seconds > 0:
             time.sleep(value.block_seconds)  # blocks the event loop of the shared child on purpose  # noqa: ASYNC251 -- the program under test blocks the loop on purpose
@@ -130,29 +130,29 @@ def program() -> Program:
         if closed is not None:
             raise RuntimeError(f'transform {value.period}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('transform', value.period, facts_of(attempt))
-        return horsies.Ok(Transformed(period=value.period, rows_dropped=ROWS_DROPPED))
+        return perennial.Ok(Transformed(period=value.period, rows_dropped=ROWS_DROPPED))
 
-    @horsies.task('mix02_load_warehouse', execution=horsies.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=gated_retry)
-    def load_warehouse(attempt: horsies.Attempt, value: LoadIn) -> horsies.TaskResult[Loaded]:
+    @perennial.task('mix02_load_warehouse', execution=perennial.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=gated_retry)
+    def load_warehouse(attempt: perennial.Attempt, value: LoadIn) -> perennial.TaskResult[Loaded]:
         ledger.record_start('load', value.period, facts_of(attempt))
         closed = ledger.wait_gate(LOAD_GATE)
         if closed is not None:
             raise RuntimeError(f'load {value.period}: the gate {closed.gate} was never opened')
         ledger.apply_effect('load', value.period, facts_of(attempt))
-        return horsies.Ok(Loaded(period=value.period, per_row=ROWS_LOADED_PER_ROW))
+        return perennial.Ok(Loaded(period=value.period, per_row=ROWS_LOADED_PER_ROW))
 
-    @horsies.task('mix02_reconcile_books', execution=horsies.Execution.ISOLATED, timeout=BODY_TIMEOUT)
-    async def reconcile_books(attempt: horsies.AsyncAttempt, value: ReconcileIn) -> horsies.TaskResult[Closed]:
+    @perennial.task('mix02_reconcile_books', execution=perennial.Execution.ISOLATED, timeout=BODY_TIMEOUT)
+    async def reconcile_books(attempt: perennial.AsyncAttempt, value: ReconcileIn) -> perennial.TaskResult[Closed]:
         await ledger.record_start_async('reconcile', value.period, facts_of(attempt))
         await ledger.apply_effect_async('reconcile', value.period, facts_of(attempt))
         kept = (value.extracted.rows - value.transformed.rows_dropped) * value.loaded.per_row
-        return horsies.Ok(Closed(period=value.period, rows_kept=kept))
+        return perennial.Ok(Closed(period=value.period, rows_kept=kept))
 
-    @horsies.graph(
-        'mix02_close_books', version=1, execution=horsies.Execution.ISOLATED, deadline=WORKFLOW_DEADLINE,
+    @perennial.graph(
+        'mix02_close_books', version=1, execution=perennial.Execution.ISOLATED, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Books(period='check', block_seconds=0.0),),
     )
-    def close_books(g: horsies.GraphBuilder, books: Books) -> horsies.GraphEnd[Closed]:
+    def close_books(g: perennial.GraphBuilder, books: Books) -> perennial.GraphEnd[Closed]:
         extract = g.task('extract', extract_ledger, ExtractIn(period=books.period))
         transform = g.task(
             'transform', transform_entries, TransformIn(period=books.period, block_seconds=books.block_seconds)
@@ -163,11 +163,11 @@ def program() -> Program:
             ReconcileIn(
                 period=books.period, extracted=extract.value(), transformed=transform.value(), loaded=load.value()
             ),
-            waits_for=horsies.AllOf(extract, transform, load),
+            waits_for=perennial.AllOf(extract, transform, load),
         )
-        return g.end(output=reconcile, completes_when=horsies.AllOf(reconcile))
+        return g.end(output=reconcile, completes_when=perennial.AllOf(reconcile))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(extract_ledger, transform_entries, load_warehouse, reconcile_books), workflows=(close_books,)
     )
     return Program(
@@ -180,7 +180,7 @@ ISOLATED_PROCESSES: Final = 3
 SEATS_PER_SHARED_PROCESS: Final = 4
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app`: the worker app of the program (locator `tests.e2e.scenarios.programs.books:app`)."""
     if name == 'app':
         worker = mixed_worker('mix02', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)

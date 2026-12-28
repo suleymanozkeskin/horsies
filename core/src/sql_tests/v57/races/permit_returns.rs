@@ -34,7 +34,7 @@ const TASK: &str = "capped_task";
 /// Returns the permits that the transaction owes, and holds their stripes.
 static RETURN_OWED_PERMITS: TypedStatement = TypedStatement::new(
     "test_return_owed_permits",
-    "SELECT horsies.horsies_return_owed_permits()",
+    "SELECT perennial.perennial_return_owed_permits()",
     &[],
 );
 
@@ -44,7 +44,7 @@ async fn cap_of_2_with_3_in_use(fx: &TaskSendFixture, observer: &Client) {
     let pool_id = fx.ids.queue_permit_pools[QUEUE];
     let _lowered = observer
         .execute(
-            "UPDATE horsies.horsies_queue_permit_pools SET permit_limit = 2, stripe_count = 2 \
+            "UPDATE perennial.perennial_queue_permit_pools SET permit_limit = 2, stripe_count = 2 \
              WHERE pool_id = $1",
             &[&pool_id],
         )
@@ -52,14 +52,14 @@ async fn cap_of_2_with_3_in_use(fx: &TaskSendFixture, observer: &Client) {
         .expect("lower the cap");
     let _deleted = observer
         .execute(
-            "DELETE FROM horsies.horsies_queue_permit_stripes WHERE pool_id = $1",
+            "DELETE FROM perennial.perennial_queue_permit_stripes WHERE pool_id = $1",
             &[&pool_id],
         )
         .await
         .expect("delete the stripes of the fixture");
     let stripes = observer
         .execute(
-            "INSERT INTO horsies.horsies_queue_permit_stripes (pool_id, stripe, capacity, free) \
+            "INSERT INTO perennial.perennial_queue_permit_stripes (pool_id, stripe, capacity, free) \
              SELECT $1, s::int2, 1, 0 FROM generate_series(1, 3) s",
             &[&pool_id],
         )
@@ -75,7 +75,7 @@ async fn end_of_a_run_on(fx: &TaskSendFixture, observer: &Client, stripe: i16) -
     let fence = take_entry(fx, observer, run, 3).await;
     let held = observer
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET queue_stripe = $2 WHERE task_run_id = $1",
+            "UPDATE perennial.perennial_attempt_queue SET queue_stripe = $2 WHERE task_run_id = $1",
             &[&run, &stripe],
         )
         .await
@@ -169,7 +169,7 @@ async fn two_ends_at_once_in_a_pool_one_above_its_cap_give_up_one_permit() {
     let permits = observer
         .query_one(
             "SELECT sum(capacity)::int8, sum(free)::int8 \
-             FROM horsies.horsies_queue_permit_stripes WHERE pool_id = $1",
+             FROM perennial.perennial_queue_permit_stripes WHERE pool_id = $1",
             &[&fx.ids.queue_permit_pools[QUEUE]],
         )
         .await

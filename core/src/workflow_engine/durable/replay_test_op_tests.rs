@@ -249,7 +249,7 @@ async fn journal_size(fx: &DurableFixture) -> (i64, i64) {
         .db
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_steps",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_steps",
             &[],
         )
         .await
@@ -258,7 +258,7 @@ async fn journal_size(fx: &DurableFixture) -> (i64, i64) {
     let runs: i64 = fx
         .db
         .client()
-        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_task_runs", &[])
         .await
         .expect("the task runs")
         .get(0);
@@ -345,7 +345,7 @@ async fn live_family(fx: &DurableFixture) -> Uuid {
     fx.db
         .client()
         .query_one(
-            "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1",
             &[&parent],
         )
         .await

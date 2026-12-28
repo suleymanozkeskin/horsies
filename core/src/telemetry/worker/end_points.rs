@@ -3,13 +3,13 @@
 //!
 //! | Point | Metrics |
 //! |---|---|
-//! | [`WorkerTelemetry::attempt_ended`], a task that reached no child | `horsies.task.claims.released` |
-//! | [`WorkerTelemetry::attempt_ended`], a run | `horsies.task.attempts`, `horsies.task.attempts.end_not_known`, `horsies.task.run.duration` |
-//! | [`WorkerTelemetry::attempt_recorded`] | `horsies.task.record.duration`, `horsies.task.retries` |
-//! | [`WorkerTelemetry::end_retried`] | `horsies.end_path.retries` |
-//! | [`WorkerTelemetry::held_ends_changed`] | `horsies.end_path.held_ends`, `horsies.end_path.held_bytes` |
-//! | [`WorkerTelemetry::held_end_refused`] | `horsies.end_path.held_ends.refused` |
-//! | [`WorkerTelemetry::end_write_span_ended`] | `horsies.end_path.span_ended` |
+//! | [`WorkerTelemetry::attempt_ended`], a task that reached no child | `perennial.task.claims.released` |
+//! | [`WorkerTelemetry::attempt_ended`], a run | `perennial.task.attempts`, `perennial.task.attempts.end_not_known`, `perennial.task.run.duration` |
+//! | [`WorkerTelemetry::attempt_recorded`] | `perennial.task.record.duration`, `perennial.task.retries` |
+//! | [`WorkerTelemetry::end_retried`] | `perennial.end_path.retries` |
+//! | [`WorkerTelemetry::held_ends_changed`] | `perennial.end_path.held_ends`, `perennial.end_path.held_bytes` |
+//! | [`WorkerTelemetry::held_end_refused`] | `perennial.end_path.held_ends.refused` |
+//! | [`WorkerTelemetry::end_write_span_ended`] | `perennial.end_path.span_ended` |
 //!
 //! A run that the stop request of an operator or of a workflow stopped
 //! counts with the outcome `CANCELLED` and no error code. A run that the

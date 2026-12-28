@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, Duration, h, implement, ok, TestRuntime, defineTask } from "../../horsies/src/index.ts";
+import { Definitions, Duration, h, implement, ok, TestRuntime, defineTask } from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TASK = defineTask({ name: "web_rt_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30) });

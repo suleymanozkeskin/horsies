@@ -214,7 +214,7 @@ async fn a_recorded_send_start_refused_start_and_signal_update_the_run_row_with_
     assert!(multixact.is_empty(), "MultiXact records: {multixact:?}");
     assert_eq!(records_of(&parts, "Transaction COMMIT"), CALLS, "{parts}");
     assert!(
-        records_of(&parts, "horsies_workflow_runs HOT_UPDATE") >= CALLS,
+        records_of(&parts, "perennial_workflow_runs HOT_UPDATE") >= CALLS,
         "each call updates the caller's run row: {parts}"
     );
     h.teardown().await;

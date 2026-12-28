@@ -9,8 +9,8 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, Execution, NoError, RunStop, Signal, Task, TaskSpec, Worker,
@@ -127,7 +127,7 @@ macro_rules! async_program {
 
             pub struct Checkpoint;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Checkpoint {
                 const NAME: &'static str = "dur05_checkpoint";
                 type Input = CheckpointIn;
@@ -152,7 +152,7 @@ macro_rules! async_program {
 
             pub struct MeterV2;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for MeterV2 {
                 const NAME: &'static str = "dur05_meter";
                 const VERSION: u16 = 2;
@@ -212,7 +212,7 @@ macro_rules! async_program {
 
             pub struct MeterV1;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for MeterV1 {
                 const NAME: &'static str = "dur05_meter";
                 const VERSION: u16 = 1;
@@ -251,7 +251,7 @@ macro_rules! async_program {
                                     break;
                                 }
                                 let retry =
-                                    matches!(&outcome, Err(horsies::StepError::NotCompleted(_)));
+                                    matches!(&outcome, Err(perennial::StepError::NotCompleted(_)));
                                 if retry {
                                     outcome = ctx
                                         .run_inline_step(Checkpoint::inline_call(CheckpointIn {
@@ -275,10 +275,10 @@ macro_rules! async_program {
                                         }
                                     }
                                 }
-                                Err(horsies::StepError::NotCompleted(failure)) => {
+                                Err(perennial::StepError::NotCompleted(failure)) => {
                                     return Err(failure.into());
                                 }
-                                Err(horsies::StepError::Failed(never)) => match never {},
+                                Err(perennial::StepError::Failed(never)) => match never {},
                             }
                         }
                         match ctx.wait(USAGE.arrival(), USAGE_WINDOW).await {
@@ -316,7 +316,7 @@ macro_rules! async_program {
 
             pub struct Greedy;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Greedy {
                 const NAME: &'static str = "dur05_greedy";
                 const VERSION: u16 = 1;
@@ -344,7 +344,7 @@ macro_rules! async_program {
 
             pub struct GreedyRaised;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for GreedyRaised {
                 const NAME: &'static str = "dur05_greedy";
                 const VERSION: u16 = 1;
@@ -372,7 +372,7 @@ macro_rules! async_program {
 
             pub struct StepsLeftProbe;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for StepsLeftProbe {
                 const NAME: &'static str = "dur05_steps_left_probe";
                 const VERSION: u16 = 1;
@@ -466,7 +466,7 @@ pub mod shared_thread {
 
     pub struct Checkpoint;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Checkpoint {
         const NAME: &'static str = "dur05_checkpoint";
         type Input = CheckpointIn;
@@ -491,7 +491,7 @@ pub mod shared_thread {
 
     pub struct MeterV2;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for MeterV2 {
         const NAME: &'static str = "dur05_meter";
         const VERSION: u16 = 2;
@@ -546,7 +546,7 @@ pub mod shared_thread {
 
     pub struct MeterV1;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for MeterV1 {
         const NAME: &'static str = "dur05_meter";
         const VERSION: u16 = 1;
@@ -582,7 +582,7 @@ pub mod shared_thread {
                         if outcome.is_ok() {
                             break;
                         }
-                        let retry = matches!(&outcome, Err(horsies::StepError::NotCompleted(_)));
+                        let retry = matches!(&outcome, Err(perennial::StepError::NotCompleted(_)));
                         if retry {
                             outcome = ctx.run_inline_step(Checkpoint::inline_call(CheckpointIn {
                                 customer: value.customer.clone(),
@@ -602,10 +602,10 @@ pub mod shared_thread {
                                 Err(refused) => panic!("new_segment refused: {refused:?}"),
                             }
                         }
-                        Err(horsies::StepError::NotCompleted(failure)) => {
+                        Err(perennial::StepError::NotCompleted(failure)) => {
                             return Err(failure.into());
                         }
-                        Err(horsies::StepError::Failed(never)) => match never {},
+                        Err(perennial::StepError::Failed(never)) => match never {},
                     }
                 }
                 match ctx.wait(USAGE.arrival(), USAGE_WINDOW) {
@@ -638,7 +638,7 @@ pub mod shared_thread {
 
     pub struct Greedy;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Greedy {
         const NAME: &'static str = "dur05_greedy";
         const VERSION: u16 = 1;
@@ -666,7 +666,7 @@ pub mod shared_thread {
 
     pub struct GreedyRaised;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for GreedyRaised {
         const NAME: &'static str = "dur05_greedy";
         const VERSION: u16 = 1;
@@ -694,7 +694,7 @@ pub mod shared_thread {
 
     pub struct StepsLeftProbe;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for StepsLeftProbe {
         const NAME: &'static str = "dur05_steps_left_probe";
         const VERSION: u16 = 1;
@@ -814,22 +814,22 @@ pub fn probe_call(mode: Mode, input: ProbeIn) -> DurableFunctionCall<ProbeIn, Pr
     }
 }
 
-pub type MeterRef = horsies::DurableRunRef<MeterIn, MeterOut, NoError>;
-pub type GreedyRef = horsies::DurableRunRef<GreedyIn, GreedyOut, NoError>;
-pub type ProbeRef = horsies::DurableRunRef<ProbeIn, ProbeOut, NoError>;
+pub type MeterRef = perennial::DurableRunRef<MeterIn, MeterOut, NoError>;
+pub type GreedyRef = perennial::DurableRunRef<GreedyIn, GreedyOut, NoError>;
+pub type ProbeRef = perennial::DurableRunRef<ProbeIn, ProbeOut, NoError>;
 
-pub fn meter_ref(id: horsies::WorkflowRunId) -> MeterRef {
+pub fn meter_ref(id: perennial::WorkflowRunId) -> MeterRef {
     shared_async::MeterV1::ref_of(id)
 }
 
-pub fn greedy_ref(id: horsies::WorkflowRunId) -> GreedyRef {
+pub fn greedy_ref(id: perennial::WorkflowRunId) -> GreedyRef {
     shared_async::Greedy::ref_of(id)
 }
 
-pub fn probe_ref(id: horsies::WorkflowRunId) -> ProbeRef {
+pub fn probe_ref(id: perennial::WorkflowRunId) -> ProbeRef {
     shared_async::StepsLeftProbe::ref_of(id)
 }
 
-pub fn meter_v2_ref(id: horsies::WorkflowRunId) -> MeterRef {
+pub fn meter_v2_ref(id: perennial::WorkflowRunId) -> MeterRef {
     shared_async::MeterV2::ref_of(id)
 }

@@ -14,7 +14,7 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::outbox::{
-    call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_retention_of_class,
+    call_answer_outbox, call_answer_perennial, ensure_app_outbox_schema, outbox_retention_of_class,
     outbox_signal_in_tx, outbox_signal_or_start_in_tx, outbox_start_batch_in_tx,
     outbox_start_in_tx, signal_in_caller_tx, signal_or_start_in_caller_tx, AppOutbox,
     AppliedCommandOutcome, CallAnswerOutcome, CallRefusedAtApply, DeferredCallRecord,
@@ -223,7 +223,7 @@ async fn relay(h: &GraphTestHarness, codec: Option<&dyn ValueCodec>) -> RelayPas
 }
 
 async fn answer_of(h: &GraphTestHarness, call: &DeferredCallRecord) -> CallAnswerOutcome {
-    call_answer_horsies(&h.pool, StatementLog::Off, &main_database(), call)
+    call_answer_perennial(&h.pool, StatementLog::Off, &main_database(), call)
         .await
         .expect("answer")
 }
@@ -254,13 +254,13 @@ async fn a_held_signal_writes_one_queued_command_and_the_relay_delivers_it_after
         .await
         .expect("held");
     roll_back(tx, deadline).await.expect("rollback");
-    let commands = "SELECT count(*) FROM horsies.horsies_caller_commands WHERE command_id = $1";
+    let commands = "SELECT count(*) FROM perennial.perennial_caller_commands WHERE command_id = $1";
     assert_eq!(count(&h, commands, rolled.call.command_id).await, 0);
 
     let call = hold_signal(&h, None, &signal).await;
     assert_eq!(answer_of(&h, &call).await, CallAnswerOutcome::NotYetApplied);
     let signals =
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(count(&h, signals, run).await, 0, "the signal is held");
     let report = relay(&h, None).await;
     assert_eq!((report.applied, report.refused.len()), (1, 0));
@@ -335,7 +335,7 @@ async fn a_held_signal_answers_the_first_answer_of_its_own_request_and_duplicate
         })
     );
     let signals =
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(count(&h, signals, run).await, 2, "neither wrote a signal");
 }
 
@@ -410,7 +410,7 @@ async fn a_held_signal_stores_the_refusal_of_its_receiving_run_for_each_cause() 
     let client = crate::test_support::connect(h.db.url()).await;
     let _lowered = client
         .execute(
-            "UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024",
+            "UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024",
             &[],
         )
         .await
@@ -510,7 +510,7 @@ async fn the_values_of_held_signals_are_stored_under_the_call_id_and_encoded_aga
     let client = crate::test_support::connect(h.db.url()).await;
     let stored: Vec<u8> = client
         .query_one(
-            "SELECT payload FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            "SELECT payload FROM perennial.perennial_caller_commands WHERE command_id = $1",
             &[&id],
         )
         .await
@@ -532,7 +532,7 @@ async fn the_values_of_held_signals_are_stored_under_the_call_id_and_encoded_aga
     );
     let row = client
         .query_one(
-            "SELECT payload, match_key_text FROM horsies.horsies_workflow_run_signals \
+            "SELECT payload, match_key_text FROM perennial.perennial_workflow_run_signals \
              WHERE workflow_run_id = $1",
             &[&run],
         )
@@ -621,9 +621,9 @@ async fn a_destroyed_codec_key_answers_value_erased_and_a_relay_without_the_code
         );
     }
     let signals =
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(count(&h, signals, run).await, 0);
-    let runs = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1";
+    let runs = "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1";
     assert_eq!(count(&h, runs, erased_start.command_id).await, 0);
     assert_eq!(count(&h, runs, unreadable_start.command_id).await, 0);
 
@@ -684,7 +684,7 @@ async fn a_held_signal_or_start_starts_one_run_then_signals_the_open_run_and_a_d
         ),
         "got {duplicate:?}"
     );
-    let runs = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1";
+    let runs = "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1";
     assert_eq!(count(&h, runs, second.command_id).await, 0);
     assert_eq!(count(&h, runs, third.command_id).await, 0);
 }
@@ -827,8 +827,8 @@ async fn id_range_purged_before_the_apply_is_stored(h: &GraphTestHarness) {
     let client = crate::test_support::connect(h.db.url()).await;
     let closed = client
         .execute(
-            "UPDATE horsies.horsies_partition_ranges \
-             SET state = 2, closed_at = horsies.horsies_now(), purged_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_partition_ranges \
+             SET state = 2, closed_at = perennial.perennial_now(), purged_at = perennial.perennial_now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.workflow_class_id, &held.command_id],
         )
@@ -859,7 +859,7 @@ async fn a_key_that_moves_during_the_apply_rolls_back_to_the_savepoint_and_the_n
     client.batch_execute("BEGIN").await.expect("begin");
     let _locked = client
         .execute(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
             &[&LOCK_NS_WORKFLOW_RUN, &first_run],
         )
         .await
@@ -874,7 +874,7 @@ async fn a_key_that_moves_during_the_apply_rolls_back_to_the_savepoint_and_the_n
     );
     let _moved_key = client
         .execute(
-            "UPDATE horsies.horsies_idempotency_keys SET subject_id = $2 \
+            "UPDATE perennial.perennial_idempotency_keys SET subject_id = $2 \
              WHERE subject_kind = 2 AND subject_id = $1",
             &[&first_run, &second_run],
         )
@@ -893,7 +893,7 @@ async fn a_key_that_moves_during_the_apply_rolls_back_to_the_savepoint_and_the_n
         "got {answer:?}"
     );
     let signals =
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(
         count(&h, signals, first_run).await,
         1,
@@ -1029,7 +1029,7 @@ async fn held_starts_signals_and_signal_or_start_calls_from_a_separate_app_datab
     assert!(calls_seen.contains(&encoded_run));
     let client = crate::test_support::connect(app_db.url()).await;
     let left: i64 = client
-        .query_one("SELECT count(*) FROM horsies_app_outbox", &[])
+        .query_one("SELECT count(*) FROM perennial_app_outbox", &[])
         .await
         .expect("outbox")
         .get(0);
@@ -1090,7 +1090,7 @@ async fn a_held_signal_to_a_run_that_the_call_does_not_find_admits_the_range_of_
     let classes: Vec<i16> = crate::test_support::connect(h.db.url())
         .await
         .query(
-            "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+            "SELECT retention_class_id FROM perennial.perennial_retention_classes \
              WHERE family = 2 ORDER BY retention_class_id",
             &[],
         )
@@ -1135,7 +1135,7 @@ async fn a_held_signal_to_a_run_that_the_call_does_not_find_admits_the_range_of_
     let entries: Vec<i16> = held
         .call
         .located_entries()
-        .expect("a call on the horsies database has a class for each entry")
+        .expect("a call on the Perennial database has a class for each entry")
         .into_iter()
         .map(|(_, class)| class)
         .collect();
@@ -1157,7 +1157,7 @@ async fn a_held_signal_to_a_run_of_a_class_that_is_not_the_lowest_applies() {
     let lowest: i16 = crate::test_support::connect(h.db.url())
         .await
         .query_one(
-            "SELECT min(retention_class_id) FROM horsies.horsies_retention_classes WHERE family = 2",
+            "SELECT min(retention_class_id) FROM perennial.perennial_retention_classes WHERE family = 2",
             &[],
         )
         .await
@@ -1169,7 +1169,7 @@ async fn a_held_signal_to_a_run_of_a_class_that_is_not_the_lowest_applies() {
     let report = relay(&h, None).await;
     assert_eq!((report.applied, report.refused.len()), (1, 0));
     let signals =
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(
         count(&h, signals, run).await,
         1,

@@ -1,4 +1,4 @@
-"""Typing tests: strict pyright on `horsies/`, the v10 programs and the v10 negative cases, plus async/blocking signature parity."""
+"""Typing tests: strict pyright on `perennial/`, the v10 programs and the v10 negative cases, plus async/blocking signature parity."""
 
 from __future__ import annotations
 
@@ -13,9 +13,9 @@ from typing import Final, NotRequired, TypedDict
 
 import pytest
 
-import horsies
-import horsies._app as _app
-import horsies._blocking as _blocking
+import perennial
+import perennial._app as _app
+import perennial._blocking as _blocking
 
 from tests.spec_paths import SPEC_ROOT as _SPEC_ROOT
 
@@ -52,11 +52,11 @@ def _pyright_config(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 def test_strict_pyright_on_the_package_and_the_programs(tmp_path: pathlib.Path) -> None:
-    """Strict pyright gives 0 errors on `horsies` and on the v10 programs and test files, checked against the real client."""
+    """Strict pyright gives 0 errors on `perennial` and on the v10 programs and test files, checked against the real client."""
     pyright_bin = pathlib.Path(sys.executable).parent / 'pyright'
     assert pyright_bin.exists(), f'pyright not found at {pyright_bin}'
     package = subprocess.run(
-        [str(pyright_bin), '-p', 'pyproject.toml', 'horsies'],
+        [str(pyright_bin), '-p', 'pyproject.toml', 'perennial'],
         cwd=str(_PY_CLIENT_DIR),
         capture_output=True,
         text=True,
@@ -126,12 +126,12 @@ _RETURNED_MAYBE_PROBE = """\
 # pyright: reportUnusedImport=false
 from datetime import timedelta
 
-import horsies
-from horsies import AlreadySent, AsyncAttempt, Execution, KeyConflict, MaybeKeyedSent, MaybeSent, NotSent, Ok, Sent, TaskResult
+import perennial
+from perennial import AlreadySent, AsyncAttempt, Execution, KeyConflict, MaybeKeyedSent, MaybeSent, NotSent, Ok, Sent, TaskResult
 from fixtures import KEY, In, Out, pay
 
 
-@horsies.task("probe", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+@perennial.task("probe", execution=Execution.SHARED, timeout=timedelta(seconds=5))
 async def probe(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
     match await attempt.app.{send}:
         case {sent}:
@@ -180,7 +180,7 @@ def test_v30_a_task_body_that_returns_the_maybe_of_a_keyed_send_is_accepted(tmp_
 
 
 _ASYNC_ONLY: Final[dict[type[object], dict[str, str]]] = {
-    horsies.AsyncAttempt: {
+    perennial.AsyncAttempt: {
         'wait_stop_request': 'a blocking wait would hold the thread of the body: that body reads `stop_request()` between its steps',
     },
 }
@@ -190,16 +190,16 @@ _ASYNC_ONLY: Final[dict[type[object], dict[str, str]]] = {
 @pytest.mark.parametrize(
     ('async_cls', 'blocking_cls'),
     [
-        pytest.param(horsies.AsyncHorsies, horsies.Horsies, id='Horsies'),
-        pytest.param(horsies.AsyncNoWaitApp, horsies.NoWaitApp, id='NoWaitApp'),
-        pytest.param(horsies.AsyncWorkflowContext, horsies.WorkflowContext, id='WorkflowContext'),
-        pytest.param(horsies.AsyncCallerTransaction, horsies.CallerTransaction, id='CallerTransaction'),
-        pytest.param(horsies.AsyncCallsNow, horsies.CallsNow, id='CallsNow'),
-        pytest.param(horsies.AsyncCallsAfterCommit, horsies.CallsAfterCommit, id='CallsAfterCommit'),
-        pytest.param(horsies.AsyncOutboxTransaction, horsies.OutboxTransaction, id='OutboxTransaction'),
-        pytest.param(horsies.AsyncOutboxCallsAfterCommit, horsies.OutboxCallsAfterCommit, id='OutboxCallsAfterCommit'),
-        pytest.param(horsies.AsyncAttempt, horsies.Attempt, id='Attempt'),
-        pytest.param(horsies.AsyncOutputWriter, horsies.OutputWriter, id='OutputWriter'),
+        pytest.param(perennial.AsyncPerennial, perennial.Perennial, id='Perennial'),
+        pytest.param(perennial.AsyncNoWaitApp, perennial.NoWaitApp, id='NoWaitApp'),
+        pytest.param(perennial.AsyncWorkflowContext, perennial.WorkflowContext, id='WorkflowContext'),
+        pytest.param(perennial.AsyncCallerTransaction, perennial.CallerTransaction, id='CallerTransaction'),
+        pytest.param(perennial.AsyncCallsNow, perennial.CallsNow, id='CallsNow'),
+        pytest.param(perennial.AsyncCallsAfterCommit, perennial.CallsAfterCommit, id='CallsAfterCommit'),
+        pytest.param(perennial.AsyncOutboxTransaction, perennial.OutboxTransaction, id='OutboxTransaction'),
+        pytest.param(perennial.AsyncOutboxCallsAfterCommit, perennial.OutboxCallsAfterCommit, id='OutboxCallsAfterCommit'),
+        pytest.param(perennial.AsyncAttempt, perennial.Attempt, id='Attempt'),
+        pytest.param(perennial.AsyncOutputWriter, perennial.OutputWriter, id='OutputWriter'),
         pytest.param(_app.AsyncQueues, _blocking.Queues, id='Queues'),
         pytest.param(_app.AsyncLimits, _blocking.Limits, id='Limits'),
         pytest.param(_app.AsyncSchedules, _blocking.Schedules, id='Schedules'),
@@ -230,18 +230,18 @@ def test_async_and_blocking_method_signature_parity(async_cls: type[object], blo
 @pytest.mark.parametrize(
     ('target', 'kw_only_names'),
     [
-        pytest.param(horsies.AsyncHorsies.create, ('database', 'worker', 'scheduler', 'telemetry', 'value_codec', 'refuse_sends_and_starts'), id='AsyncHorsies.create'),
-        pytest.param(horsies.Horsies.create, ('database', 'worker', 'scheduler', 'telemetry', 'value_codec', 'refuse_sends_and_starts'), id='Horsies.create'),
-        pytest.param(horsies.AsyncHorsies.send, ('delay', 'start_by', 'retention', 'priority'), id='AsyncHorsies.send'),
-        pytest.param(horsies.AsyncHorsies.start, ('delay', 'deadline', 'retention', 'priority'), id='AsyncHorsies.start'),
-        pytest.param(horsies.AsyncHorsies.wait, ('max_wait',), id='AsyncHorsies.wait'),
-        pytest.param(horsies.AsyncHorsies.signal, ('match_key', 'dedup_key'), id='AsyncHorsies.signal'),
-        pytest.param(horsies.Horsies.send, ('delay', 'start_by', 'retention', 'priority'), id='Horsies.send'),
-        pytest.param(horsies.Horsies.start, ('delay', 'deadline', 'retention', 'priority'), id='Horsies.start'),
-        pytest.param(horsies.Horsies.wait, ('max_wait',), id='Horsies.wait'),
-        pytest.param(horsies.task, ('execution', 'timeout', 'retry', 'retention'), id='task'),
-        pytest.param(horsies.durable_function, ('version', 'execution', 'deadline', 'retention'), id='durable_function'),
-        pytest.param(horsies.graph, ('version', 'execution', 'deadline', 'retention', 'check_inputs'), id='graph'),
+        pytest.param(perennial.AsyncPerennial.create, ('database', 'worker', 'scheduler', 'telemetry', 'value_codec', 'refuse_sends_and_starts'), id='AsyncPerennial.create'),
+        pytest.param(perennial.Perennial.create, ('database', 'worker', 'scheduler', 'telemetry', 'value_codec', 'refuse_sends_and_starts'), id='Perennial.create'),
+        pytest.param(perennial.AsyncPerennial.send, ('delay', 'start_by', 'retention', 'priority'), id='AsyncPerennial.send'),
+        pytest.param(perennial.AsyncPerennial.start, ('delay', 'deadline', 'retention', 'priority'), id='AsyncPerennial.start'),
+        pytest.param(perennial.AsyncPerennial.wait, ('max_wait',), id='AsyncPerennial.wait'),
+        pytest.param(perennial.AsyncPerennial.signal, ('match_key', 'dedup_key'), id='AsyncPerennial.signal'),
+        pytest.param(perennial.Perennial.send, ('delay', 'start_by', 'retention', 'priority'), id='Perennial.send'),
+        pytest.param(perennial.Perennial.start, ('delay', 'deadline', 'retention', 'priority'), id='Perennial.start'),
+        pytest.param(perennial.Perennial.wait, ('max_wait',), id='Perennial.wait'),
+        pytest.param(perennial.task, ('execution', 'timeout', 'retry', 'retention'), id='task'),
+        pytest.param(perennial.durable_function, ('version', 'execution', 'deadline', 'retention'), id='durable_function'),
+        pytest.param(perennial.graph, ('version', 'execution', 'deadline', 'retention', 'check_inputs'), id='graph'),
     ],
 )
 def test_keyword_only_options_enforced_in_signatures(target: Callable[..., object], kw_only_names: tuple[str, ...]) -> None:

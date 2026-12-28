@@ -50,10 +50,10 @@ use crate::worker::executor::child_host::{
 };
 
 /// Default OpenTelemetry service name for exported worker-ended spans.
-const SERVICE_NAME: &str = "horsies";
+const SERVICE_NAME: &str = "perennial";
 
 /// Instrumentation scope name for worker-ended attempt spans.
-const TRACER_SCOPE: &str = "horsies.worker";
+const TRACER_SCOPE: &str = "perennial.worker";
 
 /// How long a child waits for the export of its last spans when it stops. The
 /// wait is bounded because an unreachable collector must not hold a child.
@@ -178,7 +178,7 @@ impl EndedSpanMaker for OtlpEndedSpanMaker {
     fn make(&self, attempt: &EndedAttempt<'_>) {
         let parent_cx = self.parent_context(attempt.carrier);
         let tracer = self.provider.tracer(TRACER_SCOPE);
-        let span_name = format!("horsies.task.{}", attempt.task_name);
+        let span_name = format!("perennial.task.{}", attempt.task_name);
         let builder = tracer
             .span_builder(span_name)
             .with_kind(SpanKind::Consumer)
@@ -213,7 +213,10 @@ fn attempt_attributes(attempt: &EndedAttempt<'_>) -> Vec<KeyValue> {
         execution: attempt.execution,
         workflow: attempt.workflow,
     });
-    attrs.push(KeyValue::new("horsies.seat_end", attempt.seat_end.as_str()));
+    attrs.push(KeyValue::new(
+        "perennial.seat_end",
+        attempt.seat_end.as_str(),
+    ));
     attrs.push(KeyValue::new("error.type", attempt.error_code.as_str()));
     attrs
 }
@@ -242,19 +245,19 @@ struct AttemptFacts<'a> {
 fn common_attributes(facts: &AttemptFacts<'_>) -> Vec<KeyValue> {
     let mut attrs = vec![
         id_attribute(
-            "horsies.task.id",
+            "perennial.task.id",
             IdField::TaskRun,
             &FieldForm::Text(facts.task_id.to_string()),
         ),
-        KeyValue::new("horsies.task.name", facts.task_name.to_owned()),
-        KeyValue::new("horsies.queue.name", facts.queue_name.to_owned()),
-        KeyValue::new("horsies.attempt", i64::from(facts.attempt)),
+        KeyValue::new("perennial.task.name", facts.task_name.to_owned()),
+        KeyValue::new("perennial.queue.name", facts.queue_name.to_owned()),
+        KeyValue::new("perennial.attempt", i64::from(facts.attempt)),
         id_attribute(
-            "horsies.worker.id",
+            "perennial.worker.id",
             IdField::Worker,
             &FieldForm::Text(facts.worker_id.to_owned()),
         ),
-        KeyValue::new("horsies.execution", facts.execution.as_str()),
+        KeyValue::new("perennial.execution", facts.execution.as_str()),
     ];
     match facts.workflow {
         RunWorkflow::InWorkflow {
@@ -263,13 +266,16 @@ fn common_attributes(facts: &AttemptFacts<'_>) -> Vec<KeyValue> {
             root_workflow_id,
         } => {
             attrs.push(id_attribute(
-                "horsies.workflow.id",
+                "perennial.workflow.id",
                 IdField::WorkflowRun,
                 &FieldForm::Text(workflow_id.to_string()),
             ));
-            attrs.push(KeyValue::new("horsies.step.seq", i64::from(step_seq.get())));
+            attrs.push(KeyValue::new(
+                "perennial.step.seq",
+                i64::from(step_seq.get()),
+            ));
             attrs.push(id_attribute(
-                "horsies.workflow.root_id",
+                "perennial.workflow.root_id",
                 IdField::WorkflowRun,
                 &FieldForm::Text(root_workflow_id.to_string()),
             ));
@@ -404,7 +410,7 @@ fn flush_until_none_waits(provider: &SdkTracerProvider, state: &Mutex<EarlyFlush
 
 /// How a body ended, for its span.
 struct EndedBody {
-    /// The value of `horsies.attempt.end`.
+    /// The value of `perennial.attempt.end`.
     end: &'static str,
     /// The `error.type` of the span, when the end is an error.
     error_type: Option<String>,
@@ -445,7 +451,7 @@ impl BodySpans for OtlpBodySpans {
         let parent_cx = self.maker.parent_context(run.carrier);
         let tracer = self.maker.provider.tracer(TRACER_SCOPE);
         let builder = tracer
-            .span_builder(format!("horsies.task.{}", run.task_name))
+            .span_builder(format!("perennial.task.{}", run.task_name))
             .with_kind(SpanKind::Consumer)
             .with_attributes(common_attributes(&AttemptFacts {
                 task_id: run.task_id,
@@ -495,7 +501,7 @@ impl BodySpans for OtlpBodySpans {
             );
         };
         let ended = ended_body_of(end);
-        span.set_attribute(KeyValue::new("horsies.attempt.end", ended.end));
+        span.set_attribute(KeyValue::new("perennial.attempt.end", ended.end));
         if let Some(error_type) = ended.error_type {
             span.set_status(Status::error(error_type.clone()));
             span.set_attribute(KeyValue::new("error.type", error_type));
@@ -638,7 +644,7 @@ mod tests {
         let spans = captured.lock().expect("lock spans");
         assert_eq!(spans.len(), 1);
         let span = &spans[0];
-        assert_eq!(span.name, "horsies.task.app.charge");
+        assert_eq!(span.name, "perennial.task.app.charge");
         assert_eq!(
             span.span_context.trace_id().to_string(),
             "4bf92f3577b34da6a3ce929d0e0e4736"
@@ -648,20 +654,20 @@ mod tests {
         assert_eq!(span.end_time, SystemTime::from(ended_at));
         assert_eq!(span.status, Status::error("TASK_TIMEOUT"));
         let attr = |key: &str| attribute_of(span, key);
-        assert_eq!(attr("horsies.task.name").as_deref(), Some("app.charge"));
-        assert_eq!(attr("horsies.queue.name").as_deref(), Some("payments"));
-        assert_eq!(attr("horsies.attempt").as_deref(), Some("2"));
-        assert_eq!(attr("horsies.worker.id").as_deref(), Some("worker-7"));
-        assert_eq!(attr("horsies.execution").as_deref(), Some("ISOLATED"));
+        assert_eq!(attr("perennial.task.name").as_deref(), Some("app.charge"));
+        assert_eq!(attr("perennial.queue.name").as_deref(), Some("payments"));
+        assert_eq!(attr("perennial.attempt").as_deref(), Some("2"));
+        assert_eq!(attr("perennial.worker.id").as_deref(), Some("worker-7"));
+        assert_eq!(attr("perennial.execution").as_deref(), Some("ISOLATED"));
         assert_eq!(attr("error.type").as_deref(), Some("TASK_TIMEOUT"));
         assert_eq!(
-            attr("horsies.workflow.id").as_deref(),
+            attr("perennial.workflow.id").as_deref(),
             Some(run_text(workflow_id).as_str())
         );
-        assert_eq!(attr("horsies.step.seq").as_deref(), Some("3"));
-        assert_eq!(attr("horsies.workflow.node_index"), None);
+        assert_eq!(attr("perennial.step.seq").as_deref(), Some("3"));
+        assert_eq!(attr("perennial.workflow.node_index"), None);
         assert_eq!(
-            attr("horsies.workflow.root_id").as_deref(),
+            attr("perennial.workflow.root_id").as_deref(),
             Some(run_text(root_id).as_str())
         );
 
@@ -739,8 +745,8 @@ mod tests {
             "expected OTLP POST /v1/traces, got: {raw_text}"
         );
         assert!(
-            raw.windows(b"horsies.task.app.charge".len())
-                .any(|w| w == b"horsies.task.app.charge"),
+            raw.windows(b"perennial.task.app.charge".len())
+                .any(|w| w == b"perennial.task.app.charge"),
             "OTLP protobuf payload must contain span name"
         );
     }
@@ -807,28 +813,34 @@ mod tests {
         let exported = captured.lock().expect("lock spans");
         assert_eq!(exported.len(), 1);
         let span = &exported[0];
-        assert_eq!(span.name, "horsies.task.app.charge");
+        assert_eq!(span.name, "perennial.task.app.charge");
         assert_eq!(span.span_context.trace_id().to_string(), SENT_TRACE_ID);
         assert_eq!(span.parent_span_id.to_string(), SENT_SPAN_ID);
         assert_eq!(span.status, Status::Unset);
         assert_eq!(
-            attribute_of(span, "horsies.attempt.end").as_deref(),
+            attribute_of(span, "perennial.attempt.end").as_deref(),
             Some("returned")
         );
         assert_eq!(attribute_of(span, "error.type"), None);
-        assert_eq!(attribute_of(span, "horsies.attempt").as_deref(), Some("2"));
         assert_eq!(
-            attribute_of(span, "horsies.execution").as_deref(),
+            attribute_of(span, "perennial.attempt").as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            attribute_of(span, "perennial.execution").as_deref(),
             Some("SHARED_ASYNC")
         );
         assert_eq!(
-            attribute_of(span, "horsies.workflow.id").as_deref(),
+            attribute_of(span, "perennial.workflow.id").as_deref(),
             Some(run_text(workflow_id).as_str())
         );
-        assert_eq!(attribute_of(span, "horsies.step.seq").as_deref(), Some("3"));
-        assert_eq!(attribute_of(span, "horsies.workflow.node_index"), None);
         assert_eq!(
-            attribute_of(span, "horsies.workflow.root_id").as_deref(),
+            attribute_of(span, "perennial.step.seq").as_deref(),
+            Some("3")
+        );
+        assert_eq!(attribute_of(span, "perennial.workflow.node_index"), None);
+        assert_eq!(
+            attribute_of(span, "perennial.workflow.root_id").as_deref(),
             Some(run_text(root_id).as_str())
         );
         assert!(span.end_time >= span.start_time);
@@ -849,9 +861,9 @@ mod tests {
         let exported = captured.lock().expect("lock spans");
         assert_eq!(exported.len(), 1);
         for key in [
-            "horsies.workflow.id",
-            "horsies.step.seq",
-            "horsies.workflow.root_id",
+            "perennial.workflow.id",
+            "perennial.step.seq",
+            "perennial.workflow.root_id",
         ] {
             assert_eq!(attribute_of(&exported[0], key), None, "{key}");
         }
@@ -887,7 +899,7 @@ mod tests {
             let exported = captured.lock().expect("lock spans");
             assert_eq!(exported.len(), 1, "{end}");
             assert_eq!(
-                attribute_of(&exported[0], "horsies.attempt.end").as_deref(),
+                attribute_of(&exported[0], "perennial.attempt.end").as_deref(),
                 Some(end)
             );
             assert_eq!(
@@ -997,7 +1009,7 @@ mod tests {
         let arrived = tokio::time::timeout(STOP_FLUSH_BOUND, async {
             while !contains_bytes(
                 &received.lock().expect("read received"),
-                b"horsies.task.app.charge",
+                b"perennial.task.app.charge",
             ) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1045,7 +1057,7 @@ mod tests {
 
         let body = received.lock().expect("read received").clone();
         assert!(
-            contains_bytes(&body, b"horsies.task.app.charge"),
+            contains_bytes(&body, b"perennial.task.app.charge"),
             "the collector got no span when the child stopped: {} bytes",
             body.len()
         );
@@ -1170,7 +1182,7 @@ mod tests {
             let seat_end_attribute = span
                 .attributes
                 .iter()
-                .find(|kv| kv.key.as_str() == "horsies.seat_end")
+                .find(|kv| kv.key.as_str() == "perennial.seat_end")
                 .map(|kv| kv.value.as_str().into_owned());
             assert_eq!(seat_end_attribute.as_deref(), Some(seat_end.as_str()));
         }
@@ -1192,7 +1204,8 @@ mod tests {
         let attempt = sample_attempt(&carrier, started_at, ended_at, RunWorkflow::NotInWorkflow);
         let keys = attribute_keys(&span_made_for(&attempt));
         assert!(
-            keys.iter().all(|key| !key.starts_with("horsies.workflow")),
+            keys.iter()
+                .all(|key| !key.starts_with("perennial.workflow")),
             "{keys:?}"
         );
     }

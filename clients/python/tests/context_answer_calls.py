@@ -16,8 +16,8 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Final, Literal, cast
 
-import horsies
-from horsies.core.durable import DurableContextEngine
+import perennial
+from perennial.core.durable import DurableContextEngine
 from tests.json_values import Json
 from tests.wire_answer_calls import (
     AWAITED_REPLY,
@@ -35,39 +35,39 @@ from tests.wire_answer_calls import (
 from tests.wire_answer_samples import WireReplyBytes
 
 _WAIT: Final = timedelta(seconds=1)
-_KEY: Final = horsies.Once('sample key', keep=timedelta(minutes=1))
-_STOP: Final = horsies.RunningSteps.STOP_RUNNING_STEPS
-_PATCH: Final = horsies.Patch('sample_patch')
+_KEY: Final = perennial.Once('sample key', keep=timedelta(minutes=1))
+_STOP: Final = perennial.RunningSteps.STOP_RUNNING_STEPS
+_PATCH: Final = perennial.Patch('sample_patch')
 _STARTED_TASK: Final = uuid.UUID('0192f6b0-0000-7000-8000-0000000000d1')
 _STARTED_CHILD: Final = uuid.UUID('0192f6b0-0000-7000-8000-0000000000d2')
 
 
-@horsies.database_step_task('sample_database_step', timeout=timedelta(seconds=10))
-async def sample_database_step(tx: horsies.AsyncCallerTransaction[Any], value: int) -> horsies.DatabaseStepResult[int, SampleError]:
+@perennial.database_step_task('sample_database_step', timeout=timedelta(seconds=10))
+async def sample_database_step(tx: perennial.AsyncCallerTransaction[Any], value: int) -> perennial.DatabaseStepResult[int, SampleError]:
     _ = tx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-_LIMIT: Final = horsies.RunLimit('sample_limit', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
+_LIMIT: Final = perennial.RunLimit('sample_limit', initial_max_open=1, when_full=perennial.WhenFull.REFUSE)
 
 
-@horsies.task('sample_limited_task', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=10), run_limit=_LIMIT)
-async def sample_limited_task(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int, SampleError]:
+@perennial.task('sample_limited_task', execution=perennial.Execution.SHARED, timeout=timedelta(seconds=10), run_limit=_LIMIT)
+async def sample_limited_task(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int, SampleError]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'sample_limited_flow',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(hours=1),
     signals=(SampleSignal,),
     run_limit=_LIMIT,
 )
-async def sample_limited_flow(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int, SampleError]:
+async def sample_limited_flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int, SampleError]:
     _ = ctx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 ERASED: Final = b'erased'
@@ -80,11 +80,11 @@ ENCODED: Final = b'encoded '
 class SampleCodec:
     """A value codec. The TypeScript test has the same one."""
 
-    def encode(self, data: bytes, context: horsies.CodecContext) -> bytes:
+    def encode(self, data: bytes, context: perennial.CodecContext) -> bytes:
         _ = context
         return ENCODED + data
 
-    def decode(self, data: bytes, context: horsies.CodecContext) -> bytes | None:
+    def decode(self, data: bytes, context: perennial.CodecContext) -> bytes | None:
         _ = context
         return None if data == ERASED else data.removeprefix(ENCODED)
 
@@ -120,7 +120,7 @@ class ContextStandIn:
         return self._next()
 
 
-type Body = Callable[[horsies.AsyncWorkflowContext], Awaitable[object]]
+type Body = Callable[[perennial.AsyncWorkflowContext], Awaitable[object]]
 
 type MemberKind = Literal[
     'STEP',
@@ -178,23 +178,23 @@ _QUESTION: Final = _answer(
 
 
 # SAFETY: a wait member of any kind: `wait_first` and `wait_all` have one overload for each count of members, and each test passes the count that the call takes.
-type Member = Callable[[horsies.AsyncWorkflowContext], Awaitable[Any]]
+type Member = Callable[[perennial.AsyncWorkflowContext], Awaitable[Any]]
 
 
-async def _task_step(ctx: horsies.AsyncWorkflowContext) -> object:
+async def _task_step(ctx: perennial.AsyncWorkflowContext) -> object:
     return await ctx.start_step(sample_task, 1)
 
 
-async def _durable_child(ctx: horsies.AsyncWorkflowContext) -> object:
-    return await ctx.start_child(sample_flow, 1, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+async def _durable_child(ctx: perennial.AsyncWorkflowContext) -> object:
+    return await ctx.start_child(sample_flow, 1, when_parent_ends=perennial.ChildAtParentEnd.CANCEL)
 
 
-async def _graph_child(ctx: horsies.AsyncWorkflowContext) -> object:
-    return await ctx.start_child(sample_graph, 1, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+async def _graph_child(ctx: perennial.AsyncWorkflowContext) -> object:
+    return await ctx.start_child(sample_graph, 1, when_parent_ends=perennial.ChildAtParentEnd.CANCEL)
 
 
-def _change[A](member: horsies.WaitAllMember[A]) -> Member:
-    async def make(ctx: horsies.AsyncWorkflowContext) -> object:
+def _change[A](member: perennial.WaitAllMember[A]) -> Member:
+    async def make(ctx: perennial.AsyncWorkflowContext) -> object:
         _ = ctx
         return member
 
@@ -210,7 +210,7 @@ class _SampleMember:
     before: tuple[WireReplyBytes, ...] = ()
 
 
-def _change_member[A](kind: MemberKind, member: horsies.WaitAllMember[A]) -> _SampleMember:
+def _change_member[A](kind: MemberKind, member: perennial.WaitAllMember[A]) -> _SampleMember:
     return _SampleMember(kind, _change(member))
 
 
@@ -218,76 +218,76 @@ _MEMBERS: Final[Mapping[str, _SampleMember]] = {
     'task step': _SampleMember('STEP', _task_step, (_TASK_STEP,)),
     'durable child': _SampleMember('STEP', _durable_child, (_CHILD_STEP,)),
     'graph child': _SampleMember('STEP', _graph_child, (_CHILD_STEP,)),
-    'end of a task run': _change_member('TASK_END', horsies.ChangeOf.end(TASK_RUN)),
-    'end of a durable run': _change_member('WORKFLOW_END', horsies.ChangeOf.end(FLOW_RUN)),
-    'end of a graph run': _change_member('WORKFLOW_END', horsies.ChangeOf.end(GRAPH_RUN)),
-    'state of a durable run': _change_member('WORKFLOW_STATE', horsies.ChangeOf.state(FLOW_RUN)),
-    'state of a graph run': _change_member('WORKFLOW_STATE', horsies.ChangeOf.state(GRAPH_RUN)),
-    'published by a task run': _change_member('TASK_PUBLISHED', horsies.ChangeOf.published(TASK_RUN, PRICE)),
-    'published by a durable run': _change_member('WORKFLOW_PUBLISHED', horsies.ChangeOf.published(FLOW_RUN, PRICE)),
-    'published by a graph run': _change_member('WORKFLOW_PUBLISHED', horsies.ChangeOf.published(GRAPH_RUN, PRICE)),
-    'reply': _change_member('REPLY', horsies.ChangeOf.reply(AWAITED_REPLY)),
+    'end of a task run': _change_member('TASK_END', perennial.ChangeOf.end(TASK_RUN)),
+    'end of a durable run': _change_member('WORKFLOW_END', perennial.ChangeOf.end(FLOW_RUN)),
+    'end of a graph run': _change_member('WORKFLOW_END', perennial.ChangeOf.end(GRAPH_RUN)),
+    'state of a durable run': _change_member('WORKFLOW_STATE', perennial.ChangeOf.state(FLOW_RUN)),
+    'state of a graph run': _change_member('WORKFLOW_STATE', perennial.ChangeOf.state(GRAPH_RUN)),
+    'published by a task run': _change_member('TASK_PUBLISHED', perennial.ChangeOf.published(TASK_RUN, PRICE)),
+    'published by a durable run': _change_member('WORKFLOW_PUBLISHED', perennial.ChangeOf.published(FLOW_RUN, PRICE)),
+    'published by a graph run': _change_member('WORKFLOW_PUBLISHED', perennial.ChangeOf.published(GRAPH_RUN, PRICE)),
+    'reply': _change_member('REPLY', perennial.ChangeOf.reply(AWAITED_REPLY)),
 }
 """The members that both waits take, by their name."""
 
 def _wait_first_of(member: _SampleMember) -> ContextCall:
-    async def body(ctx: horsies.AsyncWorkflowContext) -> object:
+    async def body(ctx: perennial.AsyncWorkflowContext) -> object:
         waited = await member.make(ctx)
-        return await ctx.wait_first(horsies.Named('signal', SampleSignal.arrival()), horsies.Named('waited', waited), until=_WAIT)
+        return await ctx.wait_first(perennial.Named('signal', SampleSignal.arrival()), perennial.Named('waited', waited), until=_WAIT)
 
     return ContextCall(body, member.before, members=('SIGNAL', member.kind))
 
 
-def _wait_first_arrival(kind: MemberKind, arrival: horsies.SignalArrival[Any]) -> ContextCall:
-    async def body(ctx: horsies.AsyncWorkflowContext) -> object:
-        task_end = horsies.ChangeOf.end(TASK_RUN)
-        return await ctx.wait_first(horsies.Named('waited', arrival), horsies.Named('task_end', task_end), until=_WAIT)
+def _wait_first_arrival(kind: MemberKind, arrival: perennial.SignalArrival[Any]) -> ContextCall:
+    async def body(ctx: perennial.AsyncWorkflowContext) -> object:
+        task_end = perennial.ChangeOf.end(TASK_RUN)
+        return await ctx.wait_first(perennial.Named('waited', arrival), perennial.Named('task_end', task_end), until=_WAIT)
 
     return ContextCall(body, members=(kind, 'TASK_END'))
 
 
 def _wait_first_list_of(member: _SampleMember) -> ContextCall:
-    async def body(ctx: horsies.AsyncWorkflowContext) -> object:
+    async def body(ctx: perennial.AsyncWorkflowContext) -> object:
         waited = await member.make(ctx)
         return await ctx.wait_first_list([waited], until=_WAIT)
 
     return ContextCall(body, member.before, members=(member.kind,))
 
 
-def _wait_arrival(kind: MemberKind, arrival: horsies.SignalArrival[Any]) -> ContextCall:
-    async def body(ctx: horsies.AsyncWorkflowContext) -> object:
+def _wait_arrival(kind: MemberKind, arrival: perennial.SignalArrival[Any]) -> ContextCall:
+    async def body(ctx: perennial.AsyncWorkflowContext) -> object:
         return await ctx.wait(arrival, until=_WAIT)
 
     return ContextCall(body, members=(kind,))
 
 
 def _wait_all_of(member: _SampleMember) -> ContextCall:
-    async def body(ctx: horsies.AsyncWorkflowContext) -> object:
+    async def body(ctx: perennial.AsyncWorkflowContext) -> object:
         waited = await member.make(ctx)
-        return await ctx.wait_all(waited, on_signal=(SampleSignal.arrival(), horsies.EndRequest.arrival()), until=_WAIT)
+        return await ctx.wait_all(waited, on_signal=(SampleSignal.arrival(), perennial.EndRequest.arrival()), until=_WAIT)
 
     return ContextCall(body, member.before, members=(member.kind,), early=('SIGNAL', 'END_REQUEST'))
 
 
 def _wait_all_list_of(member: _SampleMember) -> ContextCall:
-    async def body(ctx: horsies.AsyncWorkflowContext) -> object:
+    async def body(ctx: perennial.AsyncWorkflowContext) -> object:
         waited = await member.make(ctx)
         return await ctx.wait_all_list([waited], on_signal=(SampleSignal.arrival(),), until=_WAIT)
 
     return ContextCall(body, member.before, members=(member.kind,), early=('SIGNAL',))
 
 
-async def _reply(ctx: horsies.AsyncWorkflowContext) -> object:
+async def _reply(ctx: perennial.AsyncWorkflowContext) -> object:
     received = await ctx.wait(SampleQuestion.arrival(), until=_WAIT)
-    assert isinstance(received, horsies.SignalReceived), received
+    assert isinstance(received, perennial.SignalReceived), received
     return await ctx.reply(received, 1)
 
 
-async def _stop_steps(ctx: horsies.AsyncWorkflowContext) -> object:
+async def _stop_steps(ctx: perennial.AsyncWorkflowContext) -> object:
     return await ctx.stop_steps(await ctx.start_step(sample_task, 1))
 
 
-async def _of_context(read: Callable[[horsies.AsyncWorkflowContext], object], ctx: horsies.AsyncWorkflowContext) -> object:
+async def _of_context(read: Callable[[perennial.AsyncWorkflowContext], object], ctx: perennial.AsyncWorkflowContext) -> object:
     """The outcome of a member of the context that is no coroutine."""
     return read(ctx)
 
@@ -296,7 +296,7 @@ CONTEXT_CALLS: Final[Mapping[str, Mapping[str, ContextCall]]] = {
     'run_step': {'ctx.run_step': ContextCall(lambda ctx: ctx.run_step(sample_task, 1))},
     'start_step': {'ctx.start_step': ContextCall(lambda ctx: ctx.start_step(sample_task, 1))},
     'start_steps': {
-        'ctx.start_steps': ContextCall(lambda ctx: ctx.start_steps(sample_task, [horsies.StepItem(1), horsies.StepItem(2)])),
+        'ctx.start_steps': ContextCall(lambda ctx: ctx.start_steps(sample_task, [perennial.StepItem(1), perennial.StepItem(2)])),
     },
     'run_inline_step': {'ctx.run_inline_step': ContextCall(lambda ctx: ctx.run_inline_step(sample_task, 1))},
     'run_database_step': {'ctx.run_database_step': ContextCall(lambda ctx: ctx.run_database_step(sample_database_step, 1))},
@@ -356,16 +356,16 @@ CONTEXT_CALLS: Final[Mapping[str, Mapping[str, ContextCall]]] = {
         'ctx.cancel (workflow)': ContextCall(lambda ctx: ctx.cancel(FLOW_RUN, running_steps=_STOP, reason='a reason')),
         'ctx.pause': ContextCall(lambda ctx: ctx.pause(FLOW_RUN, reason='a reason')),
         'ctx.resume': ContextCall(lambda ctx: ctx.resume(FLOW_RUN, reason='a reason')),
-        'ctx.unblock': ContextCall(lambda ctx: ctx.unblock(FLOW_RUN, quarantine=horsies.QuarantineId(1), reason='a reason')),
+        'ctx.unblock': ContextCall(lambda ctx: ctx.unblock(FLOW_RUN, quarantine=perennial.QuarantineId(1), reason='a reason')),
         'ctx.fail': ContextCall(lambda ctx: ctx.fail(FLOW_RUN, running_steps=_STOP, reason='a reason')),
         'ctx.move_to_version': ContextCall(lambda ctx: ctx.move_to_version(FLOW_RUN, version=1, reason='a reason')),
     },
     'cancel_task_run': {
         'ctx.cancel (task, stop if running)': ContextCall(
-            lambda ctx: ctx.cancel(TASK_RUN, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='a reason')
+            lambda ctx: ctx.cancel(TASK_RUN, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='a reason')
         ),
         'ctx.cancel (task, only if not running)': ContextCall(
-            lambda ctx: ctx.cancel(TASK_RUN, scope=horsies.CancelScope.ONLY_IF_NOT_RUNNING, reason='a reason')
+            lambda ctx: ctx.cancel(TASK_RUN, scope=perennial.CancelScope.ONLY_IF_NOT_RUNNING, reason='a reason')
         ),
     },
     'read_other_run': {
@@ -379,10 +379,10 @@ CONTEXT_CALLS: Final[Mapping[str, Mapping[str, ContextCall]]] = {
     'wait_first': {
         'ctx.wait (signal)': _wait_arrival('SIGNAL', SampleSignal.arrival()),
         'ctx.wait (question)': _wait_arrival('SIGNAL', SampleQuestion.arrival()),
-        'ctx.wait (end request)': _wait_arrival('END_REQUEST', horsies.EndRequest.arrival()),
+        'ctx.wait (end request)': _wait_arrival('END_REQUEST', perennial.EndRequest.arrival()),
         'ctx.wait_first (signal)': _wait_first_arrival('SIGNAL', SampleSignal.arrival()),
         'ctx.wait_first (question)': _wait_first_arrival('SIGNAL', SampleQuestion.arrival()),
-        'ctx.wait_first (end request)': _wait_first_arrival('END_REQUEST', horsies.EndRequest.arrival()),
+        'ctx.wait_first (end request)': _wait_first_arrival('END_REQUEST', perennial.EndRequest.arrival()),
         **{f'ctx.wait_first ({name})': _wait_first_of(member) for name, member in _MEMBERS.items()},
         'ctx.wait_first_list (task step)': _wait_first_list_of(_MEMBERS['task step']),
     },
@@ -399,7 +399,7 @@ CONTEXT_CALLS: Final[Mapping[str, Mapping[str, ContextCall]]] = {
 }
 
 
-def context_over(replies: Replies) -> horsies.AsyncWorkflowContext:
+def context_over(replies: Replies) -> perennial.AsyncWorkflowContext:
     # SAFETY: the context uses only the members of the core context that the stand-in has
     core = cast('Any', ContextStandIn(replies))
-    return horsies.AsyncWorkflowContext(DurableContextEngine(core, 'sample_flow', value_codec=SampleCodec()))
+    return perennial.AsyncWorkflowContext(DurableContextEngine(core, 'sample_flow', value_codec=SampleCodec()))

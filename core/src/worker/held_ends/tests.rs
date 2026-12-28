@@ -486,8 +486,8 @@ async fn a_send_that_waited_in_the_database_starts_the_self_stop_time_again() {
 
 /// The gauges follow each hold and each release of an end, also of ends in
 /// their first send, and a refusal at the byte bound counts
-/// (`horsies.end_path.held_ends`, `horsies.end_path.held_bytes`,
-/// `horsies.end_path.held_ends.refused`).
+/// (`perennial.end_path.held_ends`, `perennial.end_path.held_bytes`,
+/// `perennial.end_path.held_ends.refused`).
 #[test]
 fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts() {
     use crate::telemetry::catalog::MetricId;

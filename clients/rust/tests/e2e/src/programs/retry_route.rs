@@ -15,9 +15,9 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    Execution, HorsiesError, IsolatedProcesses, NoError, Queue, Retry, RunStop,
+    Execution, IsolatedProcesses, NoError, PerennialError, Queue, Retry, RunStop,
     SharedAsyncProcesses, StepError, Task, TaskCall, TaskRunId, TaskRunRef, TaskSpec, Worker,
     WorkflowContext, WorkflowPolicy,
 };
@@ -53,15 +53,15 @@ pub struct Routed {
     pub key: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum TryLater {
-    #[horsies(code = "RETRY_ROUTE_TRY_LATER")]
+    #[perennial(code = "RETRY_ROUTE_TRY_LATER")]
     TryLater { key: String },
 }
 
 pub struct RoutedStep;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RoutedStep {
     const NAME: &'static str = "retry_route_routed";
     type Input = RouteIn;
@@ -127,7 +127,7 @@ async_effect_task!(
 
 pub struct RunRouted;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for RunRouted {
     const NAME: &'static str = "retry_route_run_routed";
     const VERSION: u16 = 1;

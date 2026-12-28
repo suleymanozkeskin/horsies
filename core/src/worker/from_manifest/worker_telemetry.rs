@@ -287,7 +287,8 @@ mod tests {
             program: "/bin/true".into(),
             args: Vec::new(),
         };
-        let mut document = worker_document_on("postgresql://horsies@127.0.0.1:1/horsies", &command);
+        let mut document =
+            worker_document_on("postgresql://perennial@127.0.0.1:1/perennial", &command);
         document["metrics_endpoint"] =
             json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": 9100});
         document["handlers"] = json!({"kind": "HANDLERS", "handlers": [

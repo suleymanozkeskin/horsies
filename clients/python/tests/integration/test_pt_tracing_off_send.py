@@ -30,28 +30,28 @@ except ImportError:
 else:
     raise SystemExit('the finder did not block opentelemetry')
 
-import horsies
+import perennial
 
-@horsies.task(
+@perennial.task(
     'pt_echo',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=5),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(1),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
 )
-async def echo(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
-    return horsies.Ok(value)
+async def echo(attempt: perennial.AsyncAttempt, value: str) -> perennial.TaskResult[str]:
+    return perennial.Ok(value)
 
 async def main(url):
-    defs = horsies.Definitions(tasks=(echo,))
-    created = await horsies.TestRuntime.create(defs, url=url)
-    assert isinstance(created, horsies.Ok), created
+    defs = perennial.Definitions(tasks=(echo,))
+    created = await perennial.TestRuntime.create(defs, url=url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         sent = await rt.app.send(echo, 'hello')
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         idle = await rt.run_until_idle(max_items=200)
-        assert isinstance(idle, horsies.Ok), idle
+        assert isinstance(idle, perennial.Ok), idle
         ended = await rt.app.wait(sent.run, max_wait=timedelta(seconds=5))
         print('END=' + repr(ended))
 

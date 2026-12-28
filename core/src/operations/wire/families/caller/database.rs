@@ -1,5 +1,5 @@
 //! The database of a call in the caller's transaction on the wire:
-//! `{"kind": "horsies"}` (v9 `app.transaction(conn)`) or
+//! `{"kind": "engine"}` (v9 `app.transaction(conn)`) or
 //! `{"kind": "app", "name": name}` (v9 `app.transaction(conn,
 //! database=name)`), and the name that a held call record holds for it.
 
@@ -27,21 +27,21 @@ use crate::operations::wire::scalars::Text;
 use crate::operations::wire::shape::{WireShape, WireType, WireVariant};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
-    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
+    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
     RefusalKind,
 };
 use serde_json::Value;
 
 /// The name that the record of a held call holds for a call on the
-/// horsies database (v9 names no database for `app.transaction(conn)`). An
+/// Perennial database (v9 names no database for `app.transaction(conn)`). An
 /// app database of the same name is told apart by the storage of the record.
-pub const HORSIES_DATABASE_RECORD_NAME: &str = "horsies";
+pub const ENGINE_DATABASE_RECORD_NAME: &str = "engine";
 
 /// The database that the caller's connection is on, as the call names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerDatabaseWire {
-    /// The horsies database.
-    Horsies,
+    /// The Perennial database.
+    Engine,
     /// The app database of this name in the configuration of the client.
     App(String),
 }
@@ -51,7 +51,7 @@ impl WireShape for CallerDatabaseWire {
         tag: TAG,
         variants: &[
             WireVariant {
-                tag: "horsies",
+                tag: "engine",
                 fields: &[],
             },
             WireVariant {
@@ -65,7 +65,7 @@ impl WireShape for CallerDatabaseWire {
 impl ReadWire for CallerDatabaseWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         match union_tag(from, Self::SHAPE)? {
-            "horsies" => Ok(Self::Horsies),
+            "engine" => Ok(Self::Engine),
             "app" => inner::<Text<APP_DATABASE_NAME_MAX_BYTES>>(from, "name")
                 .map(|name| Self::App(name.0)),
             _ => Err(from.shape(ShapeCause::VariantUnknown)),
@@ -76,7 +76,7 @@ impl ReadWire for CallerDatabaseWire {
 impl WriteWire for CallerDatabaseWire {
     fn write(&self, out: &mut WireOut) -> Value {
         match self {
-            Self::Horsies => tagged_json("horsies", Vec::new()),
+            Self::Engine => tagged_json("engine", Vec::new()),
             Self::App(name) => tagged_json(
                 "app",
                 vec![(
@@ -88,11 +88,11 @@ impl WriteWire for CallerDatabaseWire {
     }
 }
 
-/// The record name of a call on the horsies database.
-pub fn horsies_record_name() -> AppDatabaseName {
-    match AppDatabaseName::parse(HORSIES_DATABASE_RECORD_NAME) {
+/// The record name of a call on the Perennial database.
+pub fn engine_record_name() -> AppDatabaseName {
+    match AppDatabaseName::parse(ENGINE_DATABASE_RECORD_NAME) {
         Ok(name) => name,
-        Err(_) => HorsiesDefect {
+        Err(_) => PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::Dispatch),
             cause: DefectCause::ContractBroken {
                 what: ContractDefect::ConstantOutsideItsBound,
@@ -110,7 +110,7 @@ pub struct ResolvedDatabase {
 }
 
 /// The database that `wire` names, in the configuration of `checked`: the
-/// horsies database, an entry that shares it, or the outbox of a separate
+/// Perennial database, an entry that shares it, or the outbox of a separate
 /// app database.
 ///
 /// Errors: `InvalidCall(APP_DATABASE_NOT_IN_CONFIG, database)` for a name
@@ -120,10 +120,10 @@ pub fn resolve_database(
     wire: &CallerDatabaseWire,
 ) -> Result<ResolvedDatabase, Failure> {
     let name = match wire {
-        CallerDatabaseWire::Horsies => {
+        CallerDatabaseWire::Engine => {
             return Ok(ResolvedDatabase {
-                database: CallerDatabase::Horsies,
-                record_name: horsies_record_name(),
+                database: CallerDatabase::Engine,
+                record_name: engine_record_name(),
             })
         }
         CallerDatabaseWire::App(name) => name,
@@ -144,7 +144,7 @@ pub fn resolve_database(
         })?;
     let record_name = declared.name().clone();
     let database = match declared.location() {
-        AppDatabaseLocation::SameAsHorsiesDatabase => CallerDatabase::Horsies,
+        AppDatabaseLocation::SameAsEngineDatabase => CallerDatabase::Engine,
         AppDatabaseLocation::Separate(separate) => {
             CallerDatabase::App(AppOutbox::of_declaration(record_name.clone(), separate))
         }
@@ -155,12 +155,12 @@ pub fn resolve_database(
     })
 }
 
-/// The name that a call answered by this client on the horsies database
+/// The name that a call answered by this client on the Perennial database
 /// must hold: the record's own name when the configuration declares it as
-/// an entry that shares the horsies database, else
-/// [`HORSIES_DATABASE_RECORD_NAME`]. A record of another name is then the
+/// an entry that shares the Perennial database, else
+/// [`ENGINE_DATABASE_RECORD_NAME`]. A record of another name is then the
 /// refusal `CALL_OF_ANOTHER_DATABASE` of the answer.
-pub fn expected_horsies_name(
+pub fn expected_perennial_name(
     checked: &CheckedClient,
     call: &DeferredCallRecord,
 ) -> AppDatabaseName {
@@ -169,7 +169,7 @@ pub fn expected_horsies_name(
         .app_databases
         .app_databases()
         .declared(call.app_database.as_str())
-        .map(|declared| declared.location().is_same_as_horsies_database());
+        .map(|declared| declared.location().is_same_as_engine_database());
     match (call.storage, shared) {
         (DeferredCallStorage::SameDbInline | DeferredCallStorage::SameDbHeld, Ok(true)) => {
             call.app_database.clone()
@@ -180,6 +180,6 @@ pub fn expected_horsies_name(
             | DeferredCallStorage::SeparateAppOutbox,
             Ok(false) | Err(_),
         )
-        | (DeferredCallStorage::SeparateAppOutbox, Ok(true)) => horsies_record_name(),
+        | (DeferredCallStorage::SeparateAppOutbox, Ok(true)) => engine_record_name(),
     }
 }

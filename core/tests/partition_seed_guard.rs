@@ -20,24 +20,24 @@
 //! - Task family (`covered_task_range`, `CoveredTaskRange`; a workflow range covers
 //!   these tables too, for the task runs of a workflow class: `covered_workflow_range`,
 //!   `CoveredWorkflowRange`):
-//!   - `horsies_task_runs`: key `id`
-//!   - `horsies_task_run_ends`, `horsies_task_run_superseded_attempts`,
-//!     `horsies_task_run_output`, `horsies_task_run_published_values`,
-//!     `horsies_attempt_drain_releases`:
+//!   - `perennial_task_runs`: key `id`
+//!   - `perennial_task_run_ends`, `perennial_task_run_superseded_attempts`,
+//!     `perennial_task_run_output`, `perennial_task_run_published_values`,
+//!     `perennial_attempt_drain_releases`:
 //!     key `task_run_id`
 //! - Workflow family (`covered_workflow_range`, `CoveredWorkflowRange`):
-//!   - `horsies_workflow_runs`: key `id`
-//!   - `horsies_workflow_run_steps`, `horsies_workflow_run_step_outcomes`,
-//!     `horsies_workflow_run_signals`, `horsies_workflow_run_signal_replies`,
-//!     `horsies_workflow_run_published_values`, `horsies_workflow_run_wake_ups`,
-//!     `horsies_workflow_run_events`: key `workflow_run_id`
+//!   - `perennial_workflow_runs`: key `id`
+//!   - `perennial_workflow_run_steps`, `perennial_workflow_run_step_outcomes`,
+//!     `perennial_workflow_run_signals`, `perennial_workflow_run_signal_replies`,
+//!     `perennial_workflow_run_published_values`, `perennial_workflow_run_wake_ups`,
+//!     `perennial_workflow_run_events`: key `workflow_run_id`
 //! - Feed family (`covered_feed_leaf`, `CoveredFeedLeaf`):
-//!   - `horsies_feed_events`: key `position`
+//!   - `perennial_feed_events`: key `position`
 //!
 //! A key value is the database clock when it is a zero-argument call to
-//! `uuidv7()`, `horsies_now()`, `now()`, `statement_timestamp()`,
+//! `uuidv7()`, `perennial_now()`, `now()`, `statement_timestamp()`,
 //! `transaction_timestamp()`, `clock_timestamp()`, or
-//! `horsies_clock_timestamp()`, or `CURRENT_TIMESTAMP`, `NULL`, or a `CASE`
+//! `perennial_clock_timestamp()`, or `CURRENT_TIMESTAMP`, `NULL`, or a `CASE`
 //! whose results are all of these. Any other key value (a parameter,
 //! `uuidv7(interval ...)`, arithmetic on the clock, a literal position, a
 //! column) requires a guard. The function that holds the literal, or, for the
@@ -87,12 +87,12 @@ const OTHER_GUARD_FILES: [&str; 2] = [
 /// `uuidv7(interval '-1 hour')`) are NOT clock expressions and require a guard.
 const CLOCK_FUNCTIONS: [&str; 7] = [
     "uuidv7",
-    "horsies_now",
+    "perennial_now",
     "now",
     "statement_timestamp",
     "transaction_timestamp",
     "clock_timestamp",
-    "horsies_clock_timestamp",
+    "perennial_clock_timestamp",
 ];
 
 /// A partitioned family of tables.
@@ -147,79 +147,79 @@ struct PartitionedTable {
 const PARTITIONED_TABLES: [PartitionedTable; 15] = [
     // Task family (6 tables)
     PartitionedTable {
-        parent: "horsies_task_runs",
+        parent: "perennial_task_runs",
         family: Family::Task,
         key: "id",
     },
     PartitionedTable {
-        parent: "horsies_task_run_ends",
+        parent: "perennial_task_run_ends",
         family: Family::Task,
         key: "task_run_id",
     },
     PartitionedTable {
-        parent: "horsies_task_run_superseded_attempts",
+        parent: "perennial_task_run_superseded_attempts",
         family: Family::Task,
         key: "task_run_id",
     },
     PartitionedTable {
-        parent: "horsies_task_run_output",
+        parent: "perennial_task_run_output",
         family: Family::Task,
         key: "task_run_id",
     },
     PartitionedTable {
-        parent: "horsies_task_run_published_values",
+        parent: "perennial_task_run_published_values",
         family: Family::Task,
         key: "task_run_id",
     },
     PartitionedTable {
-        parent: "horsies_attempt_drain_releases",
+        parent: "perennial_attempt_drain_releases",
         family: Family::Task,
         key: "task_run_id",
     },
     // Workflow family (8 tables)
     PartitionedTable {
-        parent: "horsies_workflow_runs",
+        parent: "perennial_workflow_runs",
         family: Family::Workflow,
         key: "id",
     },
     PartitionedTable {
-        parent: "horsies_workflow_run_steps",
+        parent: "perennial_workflow_run_steps",
         family: Family::Workflow,
         key: "workflow_run_id",
     },
     PartitionedTable {
-        parent: "horsies_workflow_run_step_outcomes",
+        parent: "perennial_workflow_run_step_outcomes",
         family: Family::Workflow,
         key: "workflow_run_id",
     },
     PartitionedTable {
-        parent: "horsies_workflow_run_signals",
+        parent: "perennial_workflow_run_signals",
         family: Family::Workflow,
         key: "workflow_run_id",
     },
     PartitionedTable {
-        parent: "horsies_workflow_run_signal_replies",
+        parent: "perennial_workflow_run_signal_replies",
         family: Family::Workflow,
         key: "workflow_run_id",
     },
     PartitionedTable {
-        parent: "horsies_workflow_run_published_values",
+        parent: "perennial_workflow_run_published_values",
         family: Family::Workflow,
         key: "workflow_run_id",
     },
     PartitionedTable {
-        parent: "horsies_workflow_run_wake_ups",
+        parent: "perennial_workflow_run_wake_ups",
         family: Family::Workflow,
         key: "workflow_run_id",
     },
     PartitionedTable {
-        parent: "horsies_workflow_run_events",
+        parent: "perennial_workflow_run_events",
         family: Family::Workflow,
         key: "workflow_run_id",
     },
     // Feed family (1 table)
     PartitionedTable {
-        parent: "horsies_feed_events",
+        parent: "perennial_feed_events",
         family: Family::Feed,
         key: "position",
     },
@@ -1436,21 +1436,21 @@ fn finding_lines(tally: &Tally) -> Vec<usize> {
 
 /// Unguarded seeds of test code, one per line from line 5 to line 16.
 const UNGUARDED: &str = r#"
-const PARENT: &str = "horsies_workflow_runs";
+const PARENT: &str = "perennial_workflow_runs";
 #[cfg(test)]
 mod tests {
-    fn a() { query("INSERT INTO horsies_task_runs (id, task_name_id) VALUES (uuidv7(interval '-5 minutes'), $1)"); }
-    fn b(id: Uuid) { query("INSERT INTO horsies_task_run_ends (task_run_id, attempt) VALUES ($1, 1)").bind(id); }
+    fn a() { query("INSERT INTO perennial_task_runs (id, task_name_id) VALUES (uuidv7(interval '-5 minutes'), $1)"); }
+    fn b(id: Uuid) { query("INSERT INTO perennial_task_run_ends (task_run_id, attempt) VALUES ($1, 1)").bind(id); }
     fn c() { query(&format!("UPDATE {PARENT} SET state = 2, id = $2 WHERE id = $1")); }
-    fn d() { query("insert into public.horsies_task_runs_c1_l0 (id, task_name_id) select t.task_run_id, 1 from horsies_attempt_queue t"); }
-    fn e() { query("UPDATE horsies_workflow_run_steps SET workflow_run_id = CASE WHEN $2 THEN uuidv7() ELSE $3 END"); }
-    fn f() { query("CREATE FUNCTION g() RETURNS void LANGUAGE sql AS $$ INSERT INTO horsies_workflow_run_events (workflow_run_id) VALUES (uuidv7(interval '-1 day')) $$"); }
-    fn g() { query("INSERT INTO horsies_task_runs SELECT * FROM other"); }
+    fn d() { query("insert into public.perennial_task_runs_c1_l0 (id, task_name_id) select t.task_run_id, 1 from perennial_attempt_queue t"); }
+    fn e() { query("UPDATE perennial_workflow_run_steps SET workflow_run_id = CASE WHEN $2 THEN uuidv7() ELSE $3 END"); }
+    fn f() { query("CREATE FUNCTION g() RETURNS void LANGUAGE sql AS $$ INSERT INTO perennial_workflow_run_events (workflow_run_id) VALUES (uuidv7(interval '-1 day')) $$"); }
+    fn g() { query("INSERT INTO perennial_task_runs SELECT * FROM other"); }
     fn h() { query("UPDATE {UNKNOWN_TABLE} SET id = $1"); }
-    fn i() { let _covered = covered_task_range(&pool, at).await; query("UPDATE horsies_workflow_runs SET id = $1"); }
-    fn j() { query("INSERT INTO horsies_feed_events (position, event_count) VALUES (42, 1)"); }
-    fn k() { query("COPY horsies_feed_events FROM STDIN"); }
-    fn l() { query("MERGE INTO horsies_task_run_output USING src ON false WHEN NOT MATCHED THEN DO NOTHING"); }
+    fn i() { let _covered = covered_task_range(&pool, at).await; query("UPDATE perennial_workflow_runs SET id = $1"); }
+    fn j() { query("INSERT INTO perennial_feed_events (position, event_count) VALUES (42, 1)"); }
+    fn k() { query("COPY perennial_feed_events FROM STDIN"); }
+    fn l() { query("MERGE INTO perennial_task_run_output USING src ON false WHEN NOT MATCHED THEN DO NOTHING"); }
 }
 "#;
 
@@ -1470,7 +1470,7 @@ fn each_planted_unguarded_seed_is_found() {
 const UNGUARDED_ITEM: &str = r#"
 #[cfg(test)]
 mod tests {
-    const RUN_SQL: &str = "INSERT INTO horsies_task_runs (id, retention_class_id) VALUES ($1, $2)";
+    const RUN_SQL: &str = "INSERT INTO perennial_task_runs (id, retention_class_id) VALUES ($1, $2)";
     async fn guarded(at: DateTime<Utc>) { let covered = covered_task_range(&pool, at).await; run(RUN_SQL, covered.id()); }
     async fn unguarded(id: Uuid) { run(RUN_SQL, id); }
 }
@@ -1485,24 +1485,24 @@ fn an_item_that_one_unguarded_function_runs_is_found() {
 
 /// Seeds that keep the rule, and seeds outside test code.
 const KEPT: &str = r#"
-const TASK_RUNS: &str = "horsies_task_runs";
-fn product() { query("INSERT INTO horsies_task_runs (id, retention_class_id) VALUES ($1, $2)"); }
+const TASK_RUNS: &str = "perennial_task_runs";
+fn product() { query("INSERT INTO perennial_task_runs (id, retention_class_id) VALUES ($1, $2)"); }
 #[cfg(test)]
 mod tests {
-    fn a() { query("INSERT INTO horsies_task_runs (id, retention_class_id) VALUES (uuidv7(), $1), (horsies_now(), $2)"); }
+    fn a() { query("INSERT INTO perennial_task_runs (id, retention_class_id) VALUES (uuidv7(), $1), (perennial_now(), $2)"); }
     fn b() { query(&format!("INSERT INTO {TASK_RUNS} (id, retention_class_id) VALUES (CURRENT_TIMESTAMP, $1)")); }
-    fn c() { query("INSERT INTO horsies_workflow_runs (id, retention_class_id) SELECT CASE WHEN $2 = 'NOW' THEN uuidv7() ELSE NULL END, 1 FROM horsies_workers"); }
-    async fn d(at: DateTime<Utc>) { let covered = covered_workflow_range(&pool, at).await; query("UPDATE horsies_workflow_runs SET id = $2 WHERE id = $1").bind(covered.id()); }
-    async fn e(covered: CoveredTaskRange) { query("INSERT INTO horsies_task_run_output (task_run_id, seq) VALUES ($1, 1)").bind(covered.id()); }
-    async fn f(covered: CoveredFeedLeaf) { query("INSERT INTO horsies_feed_events (position, event_count) VALUES ($1, 1)").bind(covered.position()); }
-    fn g() { query("UPDATE horsies_workflow_runs SET state = 2 WHERE id = $1"); }
-    fn h() { query("INSERT INTO horsies_workflow_run_inbox (workflow_run_id, inbox_seq) VALUES ($1, $2)"); }
-    fn i() { query("INSERT INTO horsies_feed_pending (seq, event_count) VALUES ($1, $2)"); }
-    fn j() { query("SELECT 1 FROM horsies_workers FOR UPDATE; -- INSERT INTO horsies_task_runs (id) VALUES ($1)"); }
-    fn k() { query("INSERT INTO horsies_workers (worker_id, detail) VALUES ($1, 'it''s INSERT INTO horsies_task_runs (id) VALUES ($2)')"); }
-    fn l() { query("INSERT INTO horsies_task_runs (id) VALUES (horsies_clock_timestamp())"); }
+    fn c() { query("INSERT INTO perennial_workflow_runs (id, retention_class_id) SELECT CASE WHEN $2 = 'NOW' THEN uuidv7() ELSE NULL END, 1 FROM perennial_workers"); }
+    async fn d(at: DateTime<Utc>) { let covered = covered_workflow_range(&pool, at).await; query("UPDATE perennial_workflow_runs SET id = $2 WHERE id = $1").bind(covered.id()); }
+    async fn e(covered: CoveredTaskRange) { query("INSERT INTO perennial_task_run_output (task_run_id, seq) VALUES ($1, 1)").bind(covered.id()); }
+    async fn f(covered: CoveredFeedLeaf) { query("INSERT INTO perennial_feed_events (position, event_count) VALUES ($1, 1)").bind(covered.position()); }
+    fn g() { query("UPDATE perennial_workflow_runs SET state = 2 WHERE id = $1"); }
+    fn h() { query("INSERT INTO perennial_workflow_run_inbox (workflow_run_id, inbox_seq) VALUES ($1, $2)"); }
+    fn i() { query("INSERT INTO perennial_feed_pending (seq, event_count) VALUES ($1, $2)"); }
+    fn j() { query("SELECT 1 FROM perennial_workers FOR UPDATE; -- INSERT INTO perennial_task_runs (id) VALUES ($1)"); }
+    fn k() { query("INSERT INTO perennial_workers (worker_id, detail) VALUES ($1, 'it''s INSERT INTO perennial_task_runs (id) VALUES ($2)')"); }
+    fn l() { query("INSERT INTO perennial_task_runs (id) VALUES (perennial_clock_timestamp())"); }
 }
-fn after_the_test_module() { query("UPDATE horsies_workflow_runs SET id = $1"); }
+fn after_the_test_module() { query("UPDATE perennial_workflow_runs SET id = $1"); }
 "#;
 
 #[test]

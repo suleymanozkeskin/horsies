@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, cast
 
-from horsies import Ok
-from horsies.core.compile import wrap_task_body
+from perennial import Ok
+from perennial.core.compile import wrap_task_body
 
 ROW_TIME = 0.001
 ROWS = 400

@@ -8,7 +8,7 @@ import { defineConfig } from 'vite';
 /**
  * The SPA is served from an arbitrary mount path (`/`, `/monitoring`, …), so
  * asset URLs are emitted relative and resolve against the `<base href>` the
- * server injects alongside `window.__HORSIES_UI__`.
+ * server injects alongside `window.__PERENNIAL_UI__`.
  */
 export default defineConfig({
   base: './',
@@ -20,13 +20,13 @@ export default defineConfig({
   },
   build: {
     // Ignored by git. `scripts/write-core-dist.mjs` brings the committed build
-    // that horsies-core embeds, `core/webui-dist`, to the same content.
+    // that perennial-core embeds, `core/webui-dist`, to the same content.
     outDir: 'dist',
   },
   server: {
     port: 5273,
     proxy: {
-      // `horsies web --database-url …` running alongside the dev server.
+      // `perennial web --database-url …` running alongside the dev server.
       '/api': {
         target: 'http://127.0.0.1:8600',
         changeOrigin: true,

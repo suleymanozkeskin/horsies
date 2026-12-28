@@ -1,4 +1,4 @@
-//! Plain domain records of durable order. No horsies name.
+//! Plain domain records of durable order. No Perennial name.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

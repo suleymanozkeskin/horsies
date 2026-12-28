@@ -37,7 +37,7 @@ macro_rules! sql_missing_class_partitions {
             "(SELECT count(*)::integer FROM unnest(",
             $tables,
             "::text[]) AS fact(table_name) \
-              WHERE to_regclass('horsies.' || fact.table_name || '_c' || ",
+              WHERE to_regclass('perennial.' || fact.table_name || '_c' || ",
             $class,
             ") IS NULL)"
         )

@@ -10,8 +10,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -25,12 +25,12 @@ const QUERIES = defineTask({ name: "queries_its_pool", input: h.none(), output: 
 
 const SCRIPT = [
   `import pg from ${JSON.stringify(PG_URL)};`,
-  `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-  `const pool = new pg.Pool({ connectionString: process.env.HORSIES_CLI_DB_URL, allowExitOnIdle: true });`,
+  `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+  `const pool = new pg.Pool({ connectionString: process.env.PERENNIAL_CLI_DB_URL, allowExitOnIdle: true });`,
   `const queries = defineTask({ name: "queries_its_pool", input: h.none(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(40), retry: Retry.none(), retention: Retention.days(1) });`,
   `const definitions = Definitions({ tasks: [implement(queries, async () => { const answer = await pool.query("SELECT 7 AS number"); return ok(answer.rows[0].number); })] });`,
-  `const created = Horsies.create(definitions, {`,
-  `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+  `const created = Perennial.create(definitions, {`,
+  `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
   `  worker: { name: "pool-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) } },`,
   `});`,
   `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
@@ -42,7 +42,7 @@ const SCRIPT = [
 describe("a body that uses a pool of `pg` with `allowExitOnIdle`", () => {
   for (const [runtime, runtimePath] of Object.entries(RUNTIMES)) {
     test(`ends at its return, and does not wait for the idle timer of the pool [${runtime}]`, async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-pool-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-pool-"));
 
       try {
         await withTempDatabase(`pool_${runtime}`, async (databaseUrl) => {
@@ -51,11 +51,11 @@ describe("a body that uses a pool of `pg` with `allowExitOnIdle`", () => {
           writeFileSync(scriptPath, SCRIPT, "utf8");
 
           const worker = spawnWorker([scriptPath], databaseUrl, {}, runtimePath);
-          const created = Horsies.create(Definitions({ tasks: [implement(QUERIES, async () => ok(0))] }), { database: { url: databaseUrl } });
+          const created = Perennial.create(Definitions({ tasks: [implement(QUERIES, async () => ok(0))] }), { database: { url: databaseUrl } });
 
           assert.ok(created.kind === "OK", JSON.stringify(created));
 
-          const app: Horsies = created.value;
+          const app: Perennial = created.value;
 
           try {
             await untilLive(app, worker.stderr);

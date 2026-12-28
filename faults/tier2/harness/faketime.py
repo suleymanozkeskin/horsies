@@ -156,7 +156,7 @@ def scrape_redesigned_recovery_totals(
 
 @dataclass(frozen=True, slots=True)
 class ScheduleSlotRow:
-    """One scheduled task run observed in ``horsies_task_runs`` and ``horsies_task_run_ends``."""
+    """One scheduled task run observed in ``perennial_task_runs`` and ``perennial_task_run_ends``."""
 
     task_id: str
     sent_at: datetime
@@ -347,7 +347,7 @@ class PostJumpSlotsUnread:
 type PostJumpSlotWaitResult = PostJumpSlotsReached | PostJumpSlotsTimedOut | PostJumpSlotsUnread
 
 
-DOMAIN_SCHEDULE_FIRE_ID: Final = b'horsies:0.9:schedule_fire_id'
+DOMAIN_SCHEDULE_FIRE_ID: Final = b'perennial:0.9:schedule_fire_id'
 _SCHEDULE_SLOT_STATUS_BY_OUTCOME: Final = {1: 'COMPLETED', 2: 'FAILED', 3: 'CANCELLED', 4: 'EXPIRED'}
 
 
@@ -390,7 +390,7 @@ def fetch_schedule_slot_rows(
                 """
                 SELECT
                     t.id::text,
-                    horsies.horsies_uuid_time(t.id) AS fire_time,
+                    perennial.perennial_uuid_time(t.id) AS fire_time,
                     COALESCE(
                         CASE e.outcome
                             WHEN 1 THEN 'COMPLETED'
@@ -400,10 +400,10 @@ def fetch_schedule_slot_rows(
                         END,
                         'PENDING'
                     ) AS status
-                FROM horsies.horsies_task_runs t
-                JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id
-                JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id
-                LEFT JOIN horsies.horsies_task_run_ends e ON e.task_run_id = t.id
+                FROM perennial.perennial_task_runs t
+                JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id
+                JOIN perennial.perennial_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id
+                LEFT JOIN perennial.perennial_task_run_ends e ON e.task_run_id = t.id
                 WHERE n.name = %s
                   AND sn.name = %s
                   AND t.origin = 2

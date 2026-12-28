@@ -263,7 +263,7 @@ struct FeedShape {
 async fn read_feed_shape(client: &Client) -> FeedShape {
     let rows = client
         .query(
-            "SELECT position, xact_id, event_count, events FROM horsies.horsies_feed_events ORDER BY position",
+            "SELECT position, xact_id, event_count, events FROM perennial.perennial_feed_events ORDER BY position",
             &[],
         )
         .await

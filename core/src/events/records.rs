@@ -13,7 +13,7 @@ use super::feed_values::FeedEventNotice;
 /// its child processes; each of them reaches the handlers. A transaction of an
 /// external client process (a send, a start, a signal, an operator command)
 /// is not written by the worker, and it reaches the feed read only.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub struct FeedNotice {
     /// The feed event.
     pub event: FeedEventNotice,

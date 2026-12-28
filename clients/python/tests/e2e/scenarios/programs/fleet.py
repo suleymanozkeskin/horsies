@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -44,7 +44,7 @@ INLINE_GATED_TIMEOUT: Final = timedelta(seconds=45)
 """The timeout of the inline step: below the 60 s wake-up time limit (a configuration rule), far above its work."""
 ISOLATED_PROCESSES: Final = 6
 SEATS_PER_SHARED_PROCESS: Final = 8
-STATUS: Final = horsies.PublishedValue('ctl06_status', str)
+STATUS: Final = perennial.PublishedValue('ctl06_status', str)
 
 MEMBER_STEP_NUMBERS: Final = {'sweeper': 1, 'listener': 2, 'idler': 3}
 """The step of the supervisor that started each member."""
@@ -53,9 +53,9 @@ STATE_STEP: Final = 9
 PUBLISHED_STEP: Final = 10
 
 
-@horsies.signal('ctl06_wake', buffer_limit=2)
+@perennial.signal('ctl06_wake', buffer_limit=2)
 @dataclass(frozen=True)
-class Wake(horsies.Signal):
+class Wake(perennial.Signal):
     note: str
 
 
@@ -71,21 +71,21 @@ class Supervised:
     cancel_result: str
 
 
-class StatusMissing(horsies.Error, code='LISTENER_STATUS_MISSING'):
+class StatusMissing(perennial.Error, code='LISTENER_STATUS_MISSING'):
     label: str
 
 
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    supervisor: horsies.DurableFunction[Label, Supervised, StatusMissing]
-    sweeper: horsies.DurableFunction[Label, Done, Any]
-    listener: horsies.DurableFunction[Label, Done, Any]
-    idler: horsies.DurableFunction[Label, Done, Any]
-    tidy: horsies.Task[Label, Done, Any]
-    hold: horsies.Task[Label, Done, Any]
-    checkpoint: horsies.Task[Label, Done, Any]
+    definitions: perennial.Definitions
+    supervisor: perennial.DurableFunction[Label, Supervised, StatusMissing]
+    sweeper: perennial.DurableFunction[Label, Done, Any]
+    listener: perennial.DurableFunction[Label, Done, Any]
+    idler: perennial.DurableFunction[Label, Done, Any]
+    tidy: perennial.Task[Label, Done, Any]
+    hold: perennial.Task[Label, Done, Any]
+    checkpoint: perennial.Task[Label, Done, Any]
 
 
 @functools.cache
@@ -96,149 +96,149 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
     assert mode in (Mode.ISOLATED, Mode.SHARED_ASYNC), mode
     execution = mode.execution
     hold = gated_task(
-        'ctl06_hold', 'hold', mode, retry=horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+        'ctl06_hold', 'hold', mode, retry=perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
     )
 
-    @horsies.task('ctl06_tidy', execution=execution, timeout=BODY_TIMEOUT)
-    async def tidy(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('ctl06_tidy', execution=execution, timeout=BODY_TIMEOUT)
+    async def tidy(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('tidy', value.label, facts_of(attempt))
         await ledger.apply_effect_async('tidy', value.label, facts_of(attempt))
-        return horsies.Ok(Done(stage='tidy', label=value.label))
+        return perennial.Ok(Done(stage='tidy', label=value.label))
 
-    loss_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    loss_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
     if inline_checkpoint:
 
-        @horsies.task(
-            'ctl06_checkpoint', execution=horsies.Execution.SHARED, timeout=INLINE_GATED_TIMEOUT, retry=loss_retry
+        @perennial.task(
+            'ctl06_checkpoint', execution=perennial.Execution.SHARED, timeout=INLINE_GATED_TIMEOUT, retry=loss_retry
         )
-        async def checkpoint(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+        async def checkpoint(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
             await ledger.record_start_async('checkpoint', value.label, facts_of(attempt))
             closed = await ledger.wait_gate_async(f'checkpoint:{value.label}')
             if closed is not None:
                 raise RuntimeError(f'checkpoint {value.label}: the gate {closed.gate} was never opened')
             await ledger.apply_effect_async('checkpoint', value.label, facts_of(attempt))
-            return horsies.Ok(Done(stage='checkpoint', label=value.label))
+            return perennial.Ok(Done(stage='checkpoint', label=value.label))
 
     else:
         checkpoint = gated_task('ctl06_checkpoint', 'checkpoint', mode, retry=loss_retry)
 
-    @horsies.durable_function('ctl06_sweeper', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def sweeper(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+    @perennial.durable_function('ctl06_sweeper', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def sweeper(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
         await ctx.sleep(SWEEPER_SLEEP)
         match await ctx.run_step(tidy, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'ctl06_listener', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Wake,),
         published=(STATUS,),
     )
-    async def listener(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+    async def listener(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
         await ctx.publish(STATUS, 'waiting')
         match await ctx.wait(Wake.arrival(), until=WAKE_WINDOW):
-            case horsies.SignalReceived():
+            case perennial.SignalReceived():
                 pass
-            case horsies.TimeReached():
+            case perennial.TimeReached():
                 raise RuntimeError(f'{value.label}: no Wake within the bound')
         await ctx.publish(STATUS, 'woken')
         match await ctx.run_step(hold, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.durable_function('ctl06_idler', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def idler(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+    @perennial.durable_function('ctl06_idler', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def idler(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
         await ctx.sleep(IDLER_SLEEP)
-        return horsies.Ok(Done(stage='idler', label=value.label))
+        return perennial.Ok(Done(stage='idler', label=value.label))
 
     # The check scans the text of a durable body: the inline call and the queued call of the checkpoint are two
     # definitions of the supervisor, as the check of a task that one body runs inline and queued would refuse.
     if inline_checkpoint:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'ctl06_supervisor', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
             other_targets=(sweeper, listener, idler),
         )
         async def supervisor(
-            ctx: horsies.AsyncWorkflowContext, value: Label
-        ) -> horsies.WorkflowResult[Supervised, StatusMissing]:
+            ctx: perennial.AsyncWorkflowContext, value: Label
+        ) -> perennial.WorkflowResult[Supervised, StatusMissing]:
             sweeping = await ctx.start(sweeper, Label(label=f'{value.label}:sweeper'))
             listening = await ctx.start(listener, Label(label=f'{value.label}:listener'))
             idling = await ctx.start(idler, Label(label=f'{value.label}:idler'))
             match sweeping:
-                case horsies.Started(run=sweeper_run):
+                case perennial.Started(run=sweeper_run):
                     pass
-                case horsies.NotStarted() as failure:
+                case perennial.NotStarted() as failure:
                     return failure
             match listening:
-                case horsies.Started(run=listener_run):
+                case perennial.Started(run=listener_run):
                     pass
-                case horsies.NotStarted() as failure:
+                case perennial.NotStarted() as failure:
                     return failure
             match idling:
-                case horsies.Started(run=idler_run):
+                case perennial.Started(run=idler_run):
                     pass
-                case horsies.NotStarted() as failure:
+                case perennial.NotStarted() as failure:
                     return failure
             match await ctx.pause(sweeper_run, reason='fleet: pause the sweeper'):
-                case horsies.Applied():
+                case perennial.Applied():
                     pause_result = 'APPLIED'
-                case horsies.AlreadyInTargetState():
+                case perennial.AlreadyInTargetState():
                     pause_result = 'ALREADY_IN_TARGET_STATE'
-                case horsies.NotApplied() as failure:
+                case perennial.NotApplied() as failure:
                     return failure
             if supervisor_signals:
                 match await ctx.signal(listener_run, Wake(note='fleet')):
-                    case horsies.Signaled():
+                    case perennial.Signaled():
                         signal_result = 'SIGNALED'
-                    case horsies.NotSignaled() as failure:
+                    case perennial.NotSignaled() as failure:
                         return failure
             else:
                 signal_result = 'ABSENT'
             match await ctx.run_inline_step(checkpoint, value):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
             match await ctx.resume(sweeper_run, reason='fleet: resume the sweeper'):
-                case horsies.Applied():
+                case perennial.Applied():
                     resume_result = 'APPLIED'
-                case horsies.AlreadyInTargetState():
+                case perennial.AlreadyInTargetState():
                     resume_result = 'ALREADY_IN_TARGET_STATE'
-                case horsies.NotApplied() as failure:
+                case perennial.NotApplied() as failure:
                     return failure
             match await ctx.request_end(idler_run, window=END_WINDOW, reason='fleet: end the idler'):
-                case horsies.EndRequestRecorded():
+                case perennial.EndRequestRecorded():
                     end_request_result = 'END_REQUEST_RECORDED'
-                case horsies.EarlierEndRequestKept():
+                case perennial.EarlierEndRequestKept():
                     end_request_result = 'EARLIER_END_REQUEST_KEPT'
-                case horsies.NotApplied() as failure:
+                case perennial.NotApplied() as failure:
                     return failure
             match await ctx.state(sweeper_run):
-                case horsies.Found() as found:
+                case perennial.Found() as found:
                     sweeper_state = str(found.value.state)
-                case horsies.NotRead() as failure:
+                case perennial.NotRead() as failure:
                     return failure
             match await ctx.published(listener_run, STATUS):
-                case horsies.Published(value=status):
+                case perennial.Published(value=status):
                     pass
-                case horsies.NotPublishedYet():
-                    return horsies.Err(StatusMissing(label=value.label))
-                case horsies.NotRead() as failure:
+                case perennial.NotPublishedYet():
+                    return perennial.Err(StatusMissing(label=value.label))
+                case perennial.NotRead() as failure:
                     return failure
             match await ctx.cancel(
-                listener_run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='fleet: cancel the listener'
+                listener_run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='fleet: cancel the listener'
             ):
-                case horsies.Applied():
+                case perennial.Applied():
                     cancel_result = 'APPLIED'
-                case horsies.AlreadyInTargetState():
+                case perennial.AlreadyInTargetState():
                     cancel_result = 'ALREADY_IN_TARGET_STATE'
-                case horsies.NotApplied() as failure:
+                case perennial.NotApplied() as failure:
                     return failure
-            return horsies.Ok(
+            return perennial.Ok(
                 Supervised(
                     label=value.label, listener_status=status, pause_result=pause_result,
                     signal_result=signal_result, resume_result=resume_result,
@@ -250,87 +250,87 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
 
     else:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'ctl06_supervisor', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
             other_targets=(sweeper, listener, idler),
         )
         async def supervisor(
-            ctx: horsies.AsyncWorkflowContext, value: Label
-        ) -> horsies.WorkflowResult[Supervised, StatusMissing]:
+            ctx: perennial.AsyncWorkflowContext, value: Label
+        ) -> perennial.WorkflowResult[Supervised, StatusMissing]:
             sweeping = await ctx.start(sweeper, Label(label=f'{value.label}:sweeper'))
             listening = await ctx.start(listener, Label(label=f'{value.label}:listener'))
             idling = await ctx.start(idler, Label(label=f'{value.label}:idler'))
             match sweeping:
-                case horsies.Started(run=sweeper_run):
+                case perennial.Started(run=sweeper_run):
                     pass
-                case horsies.NotStarted() as failure:
+                case perennial.NotStarted() as failure:
                     return failure
             match listening:
-                case horsies.Started(run=listener_run):
+                case perennial.Started(run=listener_run):
                     pass
-                case horsies.NotStarted() as failure:
+                case perennial.NotStarted() as failure:
                     return failure
             match idling:
-                case horsies.Started(run=idler_run):
+                case perennial.Started(run=idler_run):
                     pass
-                case horsies.NotStarted() as failure:
+                case perennial.NotStarted() as failure:
                     return failure
             match await ctx.pause(sweeper_run, reason='fleet: pause the sweeper'):
-                case horsies.Applied():
+                case perennial.Applied():
                     pause_result = 'APPLIED'
-                case horsies.AlreadyInTargetState():
+                case perennial.AlreadyInTargetState():
                     pause_result = 'ALREADY_IN_TARGET_STATE'
-                case horsies.NotApplied() as failure:
+                case perennial.NotApplied() as failure:
                     return failure
             if supervisor_signals:
                 match await ctx.signal(listener_run, Wake(note='fleet')):
-                    case horsies.Signaled():
+                    case perennial.Signaled():
                         signal_result = 'SIGNALED'
-                    case horsies.NotSignaled() as failure:
+                    case perennial.NotSignaled() as failure:
                         return failure
             else:
                 signal_result = 'ABSENT'
             match await ctx.run_step(checkpoint, value):
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
             match await ctx.resume(sweeper_run, reason='fleet: resume the sweeper'):
-                case horsies.Applied():
+                case perennial.Applied():
                     resume_result = 'APPLIED'
-                case horsies.AlreadyInTargetState():
+                case perennial.AlreadyInTargetState():
                     resume_result = 'ALREADY_IN_TARGET_STATE'
-                case horsies.NotApplied() as failure:
+                case perennial.NotApplied() as failure:
                     return failure
             match await ctx.request_end(idler_run, window=END_WINDOW, reason='fleet: end the idler'):
-                case horsies.EndRequestRecorded():
+                case perennial.EndRequestRecorded():
                     end_request_result = 'END_REQUEST_RECORDED'
-                case horsies.EarlierEndRequestKept():
+                case perennial.EarlierEndRequestKept():
                     end_request_result = 'EARLIER_END_REQUEST_KEPT'
-                case horsies.NotApplied() as failure:
+                case perennial.NotApplied() as failure:
                     return failure
             match await ctx.state(sweeper_run):
-                case horsies.Found() as found:
+                case perennial.Found() as found:
                     sweeper_state = str(found.value.state)
-                case horsies.NotRead() as failure:
+                case perennial.NotRead() as failure:
                     return failure
             match await ctx.published(listener_run, STATUS):
-                case horsies.Published(value=status):
+                case perennial.Published(value=status):
                     pass
-                case horsies.NotPublishedYet():
-                    return horsies.Err(StatusMissing(label=value.label))
-                case horsies.NotRead() as failure:
+                case perennial.NotPublishedYet():
+                    return perennial.Err(StatusMissing(label=value.label))
+                case perennial.NotRead() as failure:
                     return failure
             match await ctx.cancel(
-                listener_run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='fleet: cancel the listener'
+                listener_run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='fleet: cancel the listener'
             ):
-                case horsies.Applied():
+                case perennial.Applied():
                     cancel_result = 'APPLIED'
-                case horsies.AlreadyInTargetState():
+                case perennial.AlreadyInTargetState():
                     cancel_result = 'ALREADY_IN_TARGET_STATE'
-                case horsies.NotApplied() as failure:
+                case perennial.NotApplied() as failure:
                     return failure
-            return horsies.Ok(
+            return perennial.Ok(
                 Supervised(
                     label=value.label, listener_status=status, pause_result=pause_result,
                     signal_result=signal_result, resume_result=resume_result,
@@ -340,7 +340,7 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
             )
 
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(tidy, hold, checkpoint), workflows=(supervisor, sweeper, listener, idler)
     )
     return Program(
@@ -349,7 +349,7 @@ def program(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) ->
     )
 
 
-def _app(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) -> horsies.AsyncHorsies:
+def _app(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: bool) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'ctl06-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     prog = program(mode, supervisor_signals=supervisor_signals, inline_checkpoint=inline_checkpoint)
     return worker_app(prog.definitions, worker)
@@ -362,7 +362,7 @@ def locator_name(mode: Mode, *, supervisor_signals: bool, inline_checkpoint: boo
     return f'app_{mode.value}__{who}__{kind}'
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         for supervisor_signals in (True, False):
             for inline_checkpoint in (True, False):

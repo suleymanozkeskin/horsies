@@ -2,14 +2,14 @@
 
 - ``L20`` (``task-end-survives-outage/sigterm-in-outage``): ``SIGTERM`` sent 1s into a short
   ``db.refuse`` outage (fast 3s / default-bounds 15s) while 4 ``ISOLATED`` tasks hold their ends
-  in parent ``HeldEnds`` (verified via public ``horsies_finalize_held_ends == 4`` and
+  in parent ``HeldEnds`` (verified via public ``perennial_finalize_held_ends == 4`` and
   ``pg_stat_activity`` worker/session backend count == 0). Proves the worker enters its stopping
   state (public ``/livez`` / ``/readyz``) without exiting early, keeps all held ends alive through
   the remainder of the outage, commits every result once with exact value match after restore, and
   exits ``0`` within the derived ``StopBounds::worker_stop`` bound with zero restarts.
 - ``L21`` (``task-end-survives-outage/past-regain-bound``): ``db.refuse`` held longer than the
   worker's derived liveness regain bound ``RB`` while the worker holds ONLY finished ends
-  (``horsies_finalize_held_ends == live_tasks_at_fault == 2``, zero running child bodies). Strictly
+  (``perennial_finalize_held_ends == live_tasks_at_fault == 2``, zero running child bodies). Strictly
   requires BOTH:
   (a) the worker exits ``79`` (``LIVENESS_LOCK_LOST_EXIT_CODE``) within
       ``[RB - LIVENESS_PROBE_INTERVAL - margin, RB + WATCH_INTERVAL + margin]``;
@@ -217,7 +217,7 @@ def _scrape_held_and_ended_bodies(
     *,
     task_name: str,
 ) -> tuple[bool, int, int]:
-    """Scrape ``horsies_finalize_held_ends`` and ``horsies_task_run_duration_seconds_count`` in one GET."""
+    """Scrape ``perennial_finalize_held_ends`` and ``perennial_task_run_duration_seconds_count`` in one GET."""
     try:
         text = client.get_metrics_text()
         return (
@@ -760,7 +760,7 @@ async def test_l20_sigterm_in_outage(fault_env: FaultEnv) -> None:
                 reaper_running_after = reaper_after.running
                 reaper_restart_delta = reaper_after.restart_count - reaper_restart_base
 
-                # Verify every task outcome via public TaskHandle.get_async and horsies.monitoring.
+                # Verify every task outcome via public TaskHandle.get_async and perennial.monitoring.
                 terminal_wait_s = max(
                     TERMINAL_WAIT_MIN_S,
                     timing.check_interval_s + TERMINAL_WAIT_MARGIN_S,
@@ -1303,7 +1303,7 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
                         expectation=ExitExpectation.FAIL_CLOSED,
                     )
 
-                # Wait for peer reaper recovery via public TaskHandle.get_async and horsies.monitoring.
+                # Wait for peer reaper recovery via public TaskHandle.get_async and perennial.monitoring.
                 recovery_wait_s = (
                     max(owner_gone_span_s, timing.running_stale_s)
                     + timing.check_interval_s

@@ -11,7 +11,7 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
 import * as helpers from "./helpers.ts";
@@ -52,11 +52,11 @@ async function countRows(url: string, sql: string): Promise<number> {
 }
 
 const outboxRows = (appUrl: string): Promise<number> =>
-  countRows(appUrl, "SELECT count(*)::int AS n FROM public.horsies_app_outbox");
+  countRows(appUrl, "SELECT count(*)::int AS n FROM public.perennial_app_outbox");
 
 /** One application transaction on the app database: `body` makes the held calls; the transaction then commits. */
 async function inAppTransaction(
-  app: H.Horsies,
+  app: H.Perennial,
   appUrl: string,
   body: (tx: H.OutboxTransaction<Client>) => Promise<Held>,
 ): Promise<Held> {
@@ -85,7 +85,7 @@ async function inAppTransaction(
 }
 
 /** The answer of a held call once it is not pending: before that it reads not committed yet or not applied yet. */
-async function answerOf(app: H.Horsies, call: H.HeldCall, wanted: string, what: string): Promise<Answer> {
+async function answerOf(app: H.Perennial, call: H.HeldCall, wanted: string, what: string): Promise<Answer> {
   const read = app.heldAnswer as unknown as (call: H.HeldCall) => Promise<Answer>;
 
   return await harness.waitUntil(
@@ -109,7 +109,7 @@ describe("TXN-03 the payout desk", () => {
         await setupConnection.query("CREATE TABLE e2e_payouts (ref text NOT NULL)");
         await setupConnection.end();
 
-        const created = H.Horsies.create(prog.definitions, {
+        const created = H.Perennial.create(prog.definitions, {
           database: { url },
           appDatabases: [{ name: PAYOUTS_DATABASE, url: appUrl, relayWake: { kind: "POLL", every: POLL_EVERY } }],
         });
@@ -124,7 +124,7 @@ describe("TXN-03 the payout desk", () => {
         const app = created.value;
 
         try {
-          // A short worker with no app database installs the horsies schema, so the application can install the
+          // A short worker with no app database installs the Perennial schema, so the application can install the
           // outbox table before the relaying worker starts.
           const setup = workers.start("rerun_desk:shared_async", {
             name: "setup",

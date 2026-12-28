@@ -1,4 +1,4 @@
-//! The metrics of horsies, and the trace carrier of a send.
+//! The metrics of Perennial, and the trace carrier of a send.
 //!
 //! - [`catalog`]: every metric once, as data: name, kind, unit, help text,
 //!   labels.

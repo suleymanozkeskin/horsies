@@ -11,8 +11,8 @@ _PROBE_HEAD = """\
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AllOf, AsyncAttempt, AsyncWorkflowContext, Execution, GraphBuilder, GraphEnd, Ok, Retention, TaskResult, WorkflowResult
+import perennial
+from perennial import AllOf, AsyncAttempt, AsyncWorkflowContext, Execution, GraphBuilder, GraphEnd, Ok, Retention, TaskResult, WorkflowResult
 
 
 @dataclass(frozen=True)
@@ -25,29 +25,29 @@ class TextIn:
     text: str
 
 
-@horsies.task("make_text", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+@perennial.task("make_text", execution=Execution.SHARED, timeout=timedelta(seconds=5))
 async def make_text(attempt: AsyncAttempt, value: IntIn) -> TaskResult[str]:
     return Ok(str(value.n))
 
 
-@horsies.task("make_int", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+@perennial.task("make_int", execution=Execution.SHARED, timeout=timedelta(seconds=5))
 async def make_int(attempt: AsyncAttempt, value: IntIn) -> TaskResult[int]:
     return Ok(value.n)
 
 
-@horsies.task("take_int", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+@perennial.task("take_int", execution=Execution.SHARED, timeout=timedelta(seconds=5))
 async def take_int(attempt: AsyncAttempt, value: IntIn) -> TaskResult[int]:
     return Ok(value.n)
 
 
-@horsies.durable_function("child_int", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5))
+@perennial.durable_function("child_int", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5))
 async def child_int(ctx: AsyncWorkflowContext, value: IntIn) -> WorkflowResult[int]:
     return Ok(value.n)
 
 """
 
 _TASK_INPUT = """\
-@horsies.graph("g", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5), retention=Retention.days(1), check_inputs=(IntIn(n=1),))
+@perennial.graph("g", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5), retention=Retention.days(1), check_inputs=(IntIn(n=1),))
 def g_task_input(g: GraphBuilder, data: IntIn) -> GraphEnd[int]:
     first = g.{producer}("first", {producer_task}, data)
     second = g.task("second", take_int, IntIn(n=first.value()), waits_for=AllOf(first))
@@ -55,7 +55,7 @@ def g_task_input(g: GraphBuilder, data: IntIn) -> GraphEnd[int]:
 """
 
 _CHILD_INPUT = """\
-@horsies.graph("g", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5), retention=Retention.days(1), check_inputs=(IntIn(n=1),))
+@perennial.graph("g", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5), retention=Retention.days(1), check_inputs=(IntIn(n=1),))
 def g_child_input(g: GraphBuilder, data: IntIn) -> GraphEnd[int]:
     first = g.task("first", {producer_task}, data)
     inner = g.child("inner", child_int, IntIn(n=first.value()), waits_for=AllOf(first))
@@ -63,7 +63,7 @@ def g_child_input(g: GraphBuilder, data: IntIn) -> GraphEnd[int]:
 """
 
 _OUTPUT_TYPE = """\
-@horsies.graph("g", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5), retention=Retention.days(1), check_inputs=(IntIn(n=1),))
+@perennial.graph("g", version=1, execution=Execution.SHARED, deadline=timedelta(minutes=5), retention=Retention.days(1), check_inputs=(IntIn(n=1),))
 def g_output(g: GraphBuilder, data: IntIn) -> GraphEnd[int]:
     only = g.task("only", {producer_task}, data)
     return g.end(output=only, completes_when=AllOf(only))

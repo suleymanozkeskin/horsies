@@ -1,6 +1,6 @@
-// The commands of the `horsies` bin and the worker processes that they start, in real processes: the exit status of
+// The commands of the `perennial` bin and the worker processes that they start, in real processes: the exit status of
 // `check` and `worker`, a module that throws, the log format and the metrics endpoint of a live worker, and the runtime
-// flags of the worker that its children keep. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// flags of the worker that its children keep. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -11,7 +11,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from "../../perennial/src/index.ts";
 import { BIN_PATH, spawnWorker, TS_ROOT, untilLive, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -35,21 +35,21 @@ function isJsonObject(line: string): boolean {
   }
 }
 
-const HORSIES_INDEX = path.join(TS_ROOT, "horsies/src/index.ts");
+const PERENNIAL_INDEX = path.join(TS_ROOT, "perennial/src/index.ts");
 
 const TASK_SOURCE = `const task = defineTask({ name: "cmd_task", input: h.none(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10), retention: Retention.days(1) });`;
 
-/** A module that exports `definitions` and an `app` whose database is HORSIES_CLI_DB_URL, with a worker or without. */
+/** A module that exports `definitions` and an `app` whose database is PERENNIAL_CLI_DB_URL, with a worker or without. */
 function moduleSource(withWorker: boolean): string {
   const worker = withWorker
     ? `worker: { name: "cmd-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) } },`
     : "";
 
   return [
-    `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX)};`,
+    `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from ${JSON.stringify(PERENNIAL_INDEX)};`,
     TASK_SOURCE,
     `export const definitions = Definitions({ tasks: [implement(task, async () => ok(null))] });`,
-    `const created = Horsies.create(definitions, { database: { url: process.env.HORSIES_CLI_DB_URL ?? "" }, ${worker} });`,
+    `const created = Perennial.create(definitions, { database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" }, ${worker} });`,
     `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
     `export const app = created.value;`,
     "",
@@ -57,7 +57,7 @@ function moduleSource(withWorker: boolean): string {
 }
 
 function inFolder<T>(label: string, body: (directory: string) => Promise<T> | T): Promise<T> {
-  const directory = mkdtempSync(path.join(tmpdir(), `horsies-${label}-`));
+  const directory = mkdtempSync(path.join(tmpdir(), `perennial-${label}-`));
 
   return Promise.resolve(body(directory)).finally(() => {
     rmSync(directory, { recursive: true, force: true });
@@ -69,13 +69,13 @@ function runBin(args: readonly string[], databaseUrl: string): { readonly status
     cwd: TS_ROOT,
     encoding: "utf8",
     timeout: COMMAND_BOUND_MS,
-    env: { ...process.env, HORSIES_CLI_DB_URL: databaseUrl },
+    env: { ...process.env, PERENNIAL_CLI_DB_URL: databaseUrl },
   });
 
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-const UNREACHABLE_DATABASE = "postgresql://postgres@127.0.0.1:1/horsies_tsr2_nothing_listens";
+const UNREACHABLE_DATABASE = "postgresql://postgres@127.0.0.1:1/perennial_tsr2_nothing_listens";
 
 describe("the check command: the end of the command", () => {
   test("a module that throws a text instead of an error is written, and the command ends with 6 (APP_IMPORT_RAISED)", async () => {
@@ -117,7 +117,7 @@ describe("the check command: the end of the command", () => {
       const result = runBin(["worker", modulePath], UNREACHABLE_DATABASE);
 
       assert.equal(result.status, 2, result.stderr);
-      assert.match(result.stderr, /no Horsies 'app' export found/u);
+      assert.match(result.stderr, /no Perennial 'app' export found/u);
     });
   }, LIVE_TEST_TIMEOUT_MS);
 
@@ -208,7 +208,7 @@ async function untilBody(url: string, ready: (body: string) => boolean): Promise
 /** The source of a worker script that adds `telemetrySource` to its configuration. */
 function scriptWithTelemetry(tasksSource: string, telemetrySource: string): string {
   const base = workerScriptSource(tasksSource);
-  const marker = `database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`;
+  const marker = `database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`;
 
   assert.ok(base.includes(marker));
 
@@ -233,7 +233,7 @@ describe("a live worker: the configuration of its telemetry", () => {
         writeFileSync(scriptPath, scriptWithTelemetry(ECHO_TASKS, `{ metrics: { port: ${String(port)} } }`), "utf8");
 
         const worker = spawnWorker([scriptPath], databaseUrl, {}, NODE_RUNTIME);
-        const client = Horsies.create(ECHO_DEFINITIONS, { database: { url: databaseUrl } });
+        const client = Perennial.create(ECHO_DEFINITIONS, { database: { url: databaseUrl } });
 
         assert.ok(client.kind === "OK");
 
@@ -242,7 +242,7 @@ describe("a live worker: the configuration of its telemetry", () => {
 
           const body = await untilBody(`http://localhost:${String(port)}/metrics`, (text) => text.includes("# TYPE"));
 
-          assert.match(body, /^# TYPE horsies_/mu, body.slice(0, 400));
+          assert.match(body, /^# TYPE perennial_/mu, body.slice(0, 400));
         } finally {
           worker.child.kill("SIGKILL");
           await client.value.close();
@@ -260,7 +260,7 @@ describe("a live worker: the configuration of its telemetry", () => {
 
         const child = spawn(NODE_RUNTIME, [scriptPath], {
           cwd: TS_ROOT,
-          env: { ...process.env, HORSIES_CLI_DB_URL: UNREACHABLE_DATABASE },
+          env: { ...process.env, PERENNIAL_CLI_DB_URL: UNREACHABLE_DATABASE },
           stdio: ["ignore", "pipe", "pipe"],
         });
 
@@ -314,7 +314,7 @@ const implementations = [implement(task, async () => ok(process.execArgv.join(" 
         writeFileSync(scriptPath, workerScriptSource(FLAG_TASKS), "utf8");
 
         const worker = spawnWorker([FLAG, scriptPath], databaseUrl, {}, NODE_RUNTIME);
-        const client = Horsies.create(FLAG_DEFINITIONS, { database: { url: databaseUrl } });
+        const client = Perennial.create(FLAG_DEFINITIONS, { database: { url: databaseUrl } });
 
         assert.ok(client.kind === "OK");
 
@@ -369,7 +369,7 @@ describe("an entry that a child cannot run again is refused when the worker star
           cwd: TS_ROOT,
           encoding: "utf8",
           timeout: COMMAND_BOUND_MS,
-          env: { ...process.env, HORSIES_CLI_DB_URL: databaseUrl },
+          env: { ...process.env, PERENNIAL_CLI_DB_URL: databaseUrl },
         });
 
         assert.equal(result.status, 7, result.stderr);
@@ -390,7 +390,7 @@ describe("an entry that a child cannot run again is refused when the worker star
           cwd: directory,
           encoding: "utf8",
           timeout: COMMAND_BOUND_MS,
-          env: { ...process.env, HORSIES_CLI_DB_URL: databaseUrl },
+          env: { ...process.env, PERENNIAL_CLI_DB_URL: databaseUrl },
         });
 
         assert.equal(result.status, 7, result.stderr);

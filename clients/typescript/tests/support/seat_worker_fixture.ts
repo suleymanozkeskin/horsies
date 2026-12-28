@@ -7,8 +7,8 @@
 
 import { parentPort, workerData } from "node:worker_threads";
 
-import { Definitions, Duration, Retention, Retry, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
-import { serveSeatWorker } from "../../horsies/src/engine/seat_worker.ts";
+import { Definitions, Duration, Retention, Retry, defineTask, h, implement, ok } from "../../perennial/src/index.ts";
+import { serveSeatWorker } from "../../perennial/src/engine/seat_worker.ts";
 
 const HOLD = defineTask({
   name: "hold",

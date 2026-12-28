@@ -251,7 +251,7 @@ pub fn decode_input_envelope(
 
 /// The input and options texts that a version-1 rerun envelope frames.
 ///
-/// The move to history writes the envelope with `horsies_encode_rerun_input`
+/// The move to history writes the envelope with `perennial_encode_rerun_input`
 /// (baseline migration): `{"input":<input>,"options":<task_options or null>}`,
 /// the stored texts framed byte for byte. A rerun takes both spans as written.
 #[derive(Debug, Clone, PartialEq, Eq)]

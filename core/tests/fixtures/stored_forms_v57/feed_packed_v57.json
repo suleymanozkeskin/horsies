@@ -1,5 +1,5 @@
 {
-  "form": "The packed feed event (design 6.6): the bytes of `horsies_feed_event(kind, subject, other, code, detail, number, at, data, reason)`, big endian. head: kind int2, subject uuid, other uuid (the zero UUID: none), code int2, detail int2, number int8, at int8 (microseconds from 2000-01-01 UTC), then data length int2 and data, then reason length int2 and reason (UTF-8). `at` is shown as UTC text with microseconds; `subject`, `other` and `reason` are null when none.",
+  "form": "The packed feed event (design 6.6): the bytes of `perennial_feed_event(kind, subject, other, code, detail, number, at, data, reason)`, big endian. head: kind int2, subject uuid, other uuid (the zero UUID: none), code int2, detail int2, number int8, at int8 (microseconds from 2000-01-01 UTC), then data length int2 and data, then reason length int2 and reason (UTF-8). `at` is shown as UTC text with microseconds; `subject`, `other` and `reason` are null when none.",
   "vectors": [
     {
       "name": "kind_1_task_run_sent",

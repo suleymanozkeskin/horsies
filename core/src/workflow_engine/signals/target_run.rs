@@ -30,7 +30,7 @@ use crate::refusal::RegisteredName;
 
 static LOCK_RUN_EXCLUSIVE: TypedStatement = TypedStatement::new(
     "signals_lock_run_exclusive",
-    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
@@ -48,7 +48,7 @@ static LOCK_KEY_SHARED: TypedStatement = TypedStatement::new(
 
 static RUN_LOCK_KEYS: TypedStatement = TypedStatement::new(
     "signals_run_lock_keys",
-    "SELECT u.id, horsies.horsies_workflow_run_lock_key(u.id) AS lock_key \
+    "SELECT u.id, perennial.perennial_workflow_run_lock_key(u.id) AS lock_key \
      FROM unnest($1::uuid[]) AS u(id)",
     &[ParameterType::UuidArray],
 );
@@ -60,12 +60,12 @@ static RUN_LOCK_KEYS: TypedStatement = TypedStatement::new(
 /// `$9`: the priority that the start of the run gave, or none.
 static ARM_RUN_WAKE: TypedStatement = TypedStatement::new(
     "signals_arm_run_wake",
-    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, \
+    "SELECT perennial.perennial_arm_wake_up($1, $2, r.route_id, \
          coalesce($9::smallint, v.wake_up_priority), \
          CASE WHEN $7::boolean THEN coalesce($8::timestamptz, 'infinity'::timestamptz) \
-              ELSE horsies.horsies_now() END, $5, $6) AS status \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_claim_routes r \
+              ELSE perennial.perennial_now() END, $5, $6) AS status \
+     FROM perennial.perennial_workflow_versions v \
+     JOIN perennial.perennial_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = v.workflow_version_id \
       AND r.queue_id = v.wake_up_queue_id \
@@ -88,11 +88,11 @@ static ARM_RUN_WAKE: TypedStatement = TypedStatement::new(
 /// time. No row: the run has no waiting entry, and it gets none.
 static REROUTE_WAITING_ENTRY: TypedStatement = TypedStatement::new(
     "signals_reroute_waiting_entry",
-    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, \
+    "SELECT perennial.perennial_arm_wake_up($1, $2, r.route_id, \
          coalesce($5::smallint, v.wake_up_priority), q.due_at) AS status \
-     FROM horsies.horsies_wake_up_queue q \
-     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = $3 \
-     JOIN horsies.horsies_claim_routes r \
+     FROM perennial.perennial_wake_up_queue q \
+     JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = $3 \
+     JOIN perennial.perennial_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = v.workflow_version_id \
       AND r.queue_id = v.wake_up_queue_id \
@@ -217,14 +217,14 @@ pub(crate) async fn workflow_run_leaves_in(
     let id = location.workflow_run_id;
     let leaf = |table: &str| retention_leaf_name(table, id, class_id, meta);
     let leaves = WorkflowRunLeaves {
-        run: leaf("horsies_workflow_runs")?,
-        steps: leaf("horsies_workflow_run_steps")?,
-        outcomes: leaf("horsies_workflow_run_step_outcomes")?,
-        signals: leaf("horsies_workflow_run_signals")?,
-        replies: leaf("horsies_workflow_run_signal_replies")?,
-        events: leaf("horsies_workflow_run_events")?,
-        published: leaf("horsies_workflow_run_published_values")?,
-        wake_ups: leaf("horsies_workflow_run_wake_ups")?,
+        run: leaf("perennial_workflow_runs")?,
+        steps: leaf("perennial_workflow_run_steps")?,
+        outcomes: leaf("perennial_workflow_run_step_outcomes")?,
+        signals: leaf("perennial_workflow_run_signals")?,
+        replies: leaf("perennial_workflow_run_signal_replies")?,
+        events: leaf("perennial_workflow_run_events")?,
+        published: leaf("perennial_workflow_run_published_values")?,
+        wake_ups: leaf("perennial_workflow_run_wake_ups")?,
     };
     match hold_leaf_in(tx, log, &leaves.run, deadline).await? {
         LeafPresence::Present => Ok(Some(leaves)),
@@ -335,9 +335,9 @@ pub(crate) async fn read_target_run_facts_in(
                 w.root_workflow_run_id, w.wake_up_placement, w.start_priority, w.run_limit_id, \
                 w.limit_key_digest, w.end_window_ends_at, w.ended_at, \
                 w.wake_up_generation IS NOT NULL AS began \
-         FROM horsies.{} w \
-         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         FROM perennial.{} w \
+         JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
          WHERE w.id = $1 AND w.retention_class_id = $2{lock_clause}",
         leaves.run
     );
@@ -586,7 +586,7 @@ pub(crate) async fn arm_run_wake_in_tx(
     }
 }
 
-/// The answer of `horsies_arm_wake_up`: what the call did to the run's entry.
+/// The answer of `perennial_arm_wake_up`: what the call did to the run's entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArmAnswer {
     /// The run had no entry: one was inserted.
@@ -613,7 +613,7 @@ impl ArmAnswer {
             "PARKED_FOR_LIMIT" => Ok(Self::WaitsForLimitPlace),
             other => Err(RowDecodeError::Shape {
                 statement: ARM_RUN_WAKE.name(),
-                reason: format!("unknown horsies_arm_wake_up status {other:?}"),
+                reason: format!("unknown perennial_arm_wake_up status {other:?}"),
             }),
         }
     }
@@ -621,7 +621,7 @@ impl ArmAnswer {
 
 static WORKFLOW_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
     "signals_workflow_family_classes",
-    "SELECT retention_class_id FROM horsies.horsies_retention_classes WHERE family = 2 \
+    "SELECT retention_class_id FROM perennial.perennial_retention_classes WHERE family = 2 \
      ORDER BY retention_class_id",
     &[],
 );
@@ -645,7 +645,7 @@ pub(crate) async fn locate_run_in_tx(
             continue;
         };
         let sql = format!(
-            "SELECT 1 AS present FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
+            "SELECT 1 AS present FROM perennial.{} WHERE id = $1 AND retention_class_id = $2",
             leaves.run
         );
         let found = query_unnamed_in(

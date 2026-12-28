@@ -197,8 +197,8 @@ async fn pool_permits(client: &Client, bounded: Bounded) -> Option<PoolPermits> 
     client
         .query_opt(
             "SELECT sum(s.capacity)::int8, sum(s.free)::int8 \
-             FROM horsies.horsies_queue_permit_pools p \
-             JOIN horsies.horsies_queue_permit_stripes s ON s.pool_id = p.pool_id \
+             FROM perennial.perennial_queue_permit_pools p \
+             JOIN perennial.perennial_queue_permit_stripes s ON s.pool_id = p.pool_id \
              WHERE p.kind = $1 GROUP BY p.pool_id",
             &[&kind],
         )
@@ -213,7 +213,7 @@ async fn pool_permits(client: &Client, bounded: Bounded) -> Option<PoolPermits> 
 async fn declare_dead(client: &Client, worker_id: i32) {
     let declared = client
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1",
             &[&worker_id],
         )
@@ -374,15 +374,15 @@ async fn an_added_cluster_cap_counts_the_runs_that_run_already() {
 async fn insert_claimed_wake_up(client: &Client, route_id: i32, worker_id: i32) {
     let inserted = client
         .execute(
-            "INSERT INTO horsies.horsies_wake_up_queue ( \
+            "INSERT INTO perennial.perennial_wake_up_queue ( \
                  workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, parked_at, \
                  claim_generation, limit_wait_seq, deadline, route_id, worker_id, run_limit_id, \
                  priority, state, retention_class_id, queue_stripe, cluster_stripe \
              ) \
-             SELECT $1, NULL, horsies.horsies_now(), NULL, horsies.horsies_now(), NULL, \
-                    nextval('horsies.horsies_claim_generation'), NULL, NULL, $2, $3, NULL, \
+             SELECT $1, NULL, perennial.perennial_now(), NULL, perennial.perennial_now(), NULL, \
+                    nextval('perennial.perennial_claim_generation'), NULL, NULL, $2, $3, NULL, \
                     50, 2, c.retention_class_id, NULL, NULL \
-             FROM horsies.horsies_retention_classes c WHERE c.family = 2 LIMIT 1",
+             FROM perennial.perennial_retention_classes c WHERE c.family = 2 LIMIT 1",
             &[&Uuid::new_v4(), &route_id, &worker_id],
         )
         .await
@@ -455,7 +455,7 @@ async fn a_registration_that_changes_no_cap_waits_for_no_stripe() {
     holder.batch_execute("BEGIN").await.expect("begin");
     let held = holder
         .query(
-            "SELECT stripe FROM horsies.horsies_queue_permit_stripes WHERE pool_id = $1 FOR UPDATE",
+            "SELECT stripe FROM perennial.perennial_queue_permit_stripes WHERE pool_id = $1 FOR UPDATE",
             &[&first.queue_permit_pools[CAPPED.name]],
         )
         .await
@@ -510,7 +510,7 @@ async fn return_by(fx: &TaskSendFixture, client: &Client, path: ReturnPath, held
         ReturnPath::WakeUp => {
             let _returned = client
                 .execute(
-                    "SELECT horsies.horsies_return_wake_up_permits($1, $2, $3)",
+                    "SELECT perennial.perennial_return_wake_up_permits($1, $2, $3)",
                     &[&held.route_id, &held.queue_stripe, &held.cluster_stripe],
                 )
                 .await
@@ -523,7 +523,7 @@ async fn return_by(fx: &TaskSendFixture, client: &Client, path: ReturnPath, held
 async fn end_completed(fx: &TaskSendFixture, client: &Client, held: &ClaimedAttempt) {
     let begun = client
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET state = 3, begun_at = claimed_at \
+            "UPDATE perennial.perennial_attempt_queue SET state = 3, begun_at = claimed_at \
              WHERE task_run_id = $1 AND state = 2",
             &[&held.task_run_id],
         )
@@ -564,8 +564,8 @@ async fn a_return_above_a_lowered_cap_frees_no_permit(path: ReturnPath) {
     // The second permit, which no path here returns.
     let taken = client
         .execute(
-            "UPDATE horsies.horsies_queue_permit_stripes s SET free = 0 \
-             FROM horsies.horsies_queue_permit_pools p \
+            "UPDATE perennial.perennial_queue_permit_stripes s SET free = 0 \
+             FROM perennial.perennial_queue_permit_pools p \
              WHERE p.pool_id = s.pool_id AND p.kind = 1 AND s.free > 0",
             &[],
         )
@@ -688,7 +688,7 @@ async fn the_count_for_a_new_pool_reads_the_claimed_wake_ups_by_their_index() {
         let sql = count_running_sql(QueueTable::WakeUps, owner);
         let plan = plan_in_a_core_session(&client, &sql).await;
         assert!(
-            reads_index(&plan, "horsies_wake_up_queue_claimed_by_worker"),
+            reads_index(&plan, "perennial_wake_up_queue_claimed_by_worker"),
             "{plan:#?}"
         );
     }
@@ -698,8 +698,8 @@ async fn the_count_for_a_new_pool_reads_the_claimed_wake_ups_by_their_index() {
 async fn told_permits(client: &Client) -> Vec<String> {
     client
         .query(
-            "WITH told AS (DELETE FROM horsies.horsies_notice_outbox \
-                 WHERE channel LIKE 'horsies\\_permits\\_%' RETURNING id, channel) \
+            "WITH told AS (DELETE FROM perennial.perennial_notice_outbox \
+                 WHERE channel LIKE 'perennial\\_permits\\_%' RETURNING id, channel) \
              SELECT channel FROM told ORDER BY id",
             &[],
         )
@@ -717,8 +717,8 @@ async fn a_changed_cap_tells_that_permits_are_free(bounded: Bounded) {
     let fx = TaskSendFixture::new().await;
     let client = connect(&fx).await;
     let channel = match bounded {
-        Bounded::Queue => format!("horsies_permits_queue_{}", fx.ids.queues[queue.name]),
-        Bounded::Cluster => "horsies_permits_cluster".to_owned(),
+        Bounded::Queue => format!("perennial_permits_queue_{}", fx.ids.queues[queue.name]),
+        Bounded::Cluster => "perennial_permits_cluster".to_owned(),
     };
     let _first = register(&fx, queue, bounded, Some(4)).await;
     let _made = told_permits(&client).await;
@@ -760,6 +760,6 @@ async fn a_lowered_cap_with_no_free_permit_and_a_return_above_it_tell_nothing() 
     let queue_id = fx.ids.queues[CAPPED.name];
     assert_eq!(
         told_permits(&client).await,
-        [format!("horsies_permits_queue_{queue_id}")]
+        [format!("perennial_permits_queue_{queue_id}")]
     );
 }

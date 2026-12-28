@@ -4,20 +4,20 @@
 
 use std::time::{Duration, Instant};
 
-use horsies::{
+use perennial::{
     DurableFunction, Graph, HeldAnswer, Once, Reason, ReasonCode, RunRef, SignalOrStartOutcome,
     WaitAnswer,
 };
-use horsies_test_worker::harness::Suite;
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::workflow::{
+use perennial_test_worker::harness::Suite;
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::workflow::{
     ApprovalMsg, DiamondGraph, DurableApprovalInput, DurableApprovalWf, MaybeFailInput,
     WF_APPROVAL, WfCode,
 };
 use serial_test::serial;
 use uuid::Uuid;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 /// The claim poll of a worker (`CLAIM_POLL_INTERVAL` of the core): its claim turns drain every owed notice at least
 /// this often.
 const CLAIM_POLL: Duration = Duration::from_secs(5);
@@ -114,15 +114,15 @@ async fn a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_s
 
 /// The runs that one transaction of [`starts_in_a_transaction`] wrote.
 struct WrittenRuns {
-    approval: horsies::DurableRunRef<DurableApprovalInput, String, WfCode>,
-    graphs: Vec<horsies::GraphRunRef<MaybeFailInput, i64>>,
+    approval: perennial::DurableRunRef<DurableApprovalInput, String, WfCode>,
+    graphs: Vec<perennial::GraphRunRef<MaybeFailInput, i64>>,
 }
 
 /// One transaction with a start, a held signal to its run and a batch of two starts, on the connection `caller`. It
 /// commits, or it rolls back.
 async fn starts_in_a_transaction(
     suite: &Suite,
-    caller: &mut horsies_test_support::tokio_postgres::Client,
+    caller: &mut perennial_test_support::tokio_postgres::Client,
     commit: bool,
 ) -> WrittenRuns {
     let mut transaction = caller
@@ -229,7 +229,10 @@ async fn a_start_and_a_start_batch_in_a_transaction_run_after_its_commit_and_nev
         assert_no_run(&suite, run).await;
     }
     let runs: i64 = caller
-        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_workflow_runs",
+            &[],
+        )
         .await
         .expect("count the workflow runs")
         .get(0);
@@ -262,12 +265,12 @@ async fn two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow()
     // Exactly one concurrent start makes the run; the other names it.
     let (made, named) = match (&a, &b) {
         (
-            horsies::KeyedStartOutcome::Started(made),
-            horsies::KeyedStartOutcome::AlreadyStarted(named),
+            perennial::KeyedStartOutcome::Started(made),
+            perennial::KeyedStartOutcome::AlreadyStarted(named),
         )
         | (
-            horsies::KeyedStartOutcome::AlreadyStarted(named),
-            horsies::KeyedStartOutcome::Started(made),
+            perennial::KeyedStartOutcome::AlreadyStarted(named),
+            perennial::KeyedStartOutcome::Started(made),
         ) => (made, named),
         _ => panic!("expected one Started and one AlreadyStarted, got {a:?} and {b:?}"),
     };
@@ -291,12 +294,12 @@ async fn two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow()
         ),
     );
     let outcomes = [
-        matches!(c1, horsies::KeyedStartOutcome::Started(_)),
-        matches!(c2, horsies::KeyedStartOutcome::Started(_)),
+        matches!(c1, perennial::KeyedStartOutcome::Started(_)),
+        matches!(c2, perennial::KeyedStartOutcome::Started(_)),
     ];
     let conflicts = [
-        matches!(c1, horsies::KeyedStartOutcome::KeyConflict(_)),
-        matches!(c2, horsies::KeyedStartOutcome::KeyConflict(_)),
+        matches!(c1, perennial::KeyedStartOutcome::KeyConflict(_)),
+        matches!(c2, perennial::KeyedStartOutcome::KeyConflict(_)),
     ];
     assert_eq!(
         outcomes.into_iter().filter(|x| *x).count(),
@@ -312,7 +315,10 @@ async fn two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow()
     let rows: i64 = suite
         .client()
         .await
-        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_workflow_runs",
+            &[],
+        )
         .await
         .expect("count workflow runs")
         .get(0);

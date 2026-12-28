@@ -1,7 +1,7 @@
 // A number of a declaration reaches the core's check as the app wrote it, and the check is the one owner of its bound:
 // a fraction, a whole number beyond the signed 64-bit range, a number that is not finite, and a task option outside
 // its bound (a retry wait below one second, a jitter above 100, a timeout below one second) are each one problem at
-// `check` and at `Horsies.create`, with the field and the number in the detail and the code of its cause (the spec,
+// `check` and at `Perennial.create`, with the field and the number in the detail and the code of its cause (the spec,
 // `model/catalog.toml`): `VALUE_OUT_OF_BOUND` for a number outside its bound, `DURATION_NOT_ABOVE_ZERO` for a length
 // at or below zero, `DURATION_NOT_WHOLE_DAYS` for a number of days with a fraction. Before, the bridge read such a
 // number into a narrow type (a `ClientDefect` thrown) or turned a refused option into empty stored options (an
@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { check, Duration, Horsies } from "../../horsies/src/index.ts";
+import { check, Duration, Perennial } from "../../perennial/src/index.ts";
 import {
   clusterCases,
   definitionsCases,
@@ -23,10 +23,10 @@ import {
 } from "../support/declared_numbers.ts";
 import type { RefusedDeclaration } from "../support/declared_numbers.ts";
 
-const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/horsies_never_opened?connect_timeout=1";
+const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/perennial_never_opened?connect_timeout=1";
 
 /** A worker that can serve every declaration of the cases (tasks and workflows). */
-function worker(): Parameters<typeof Horsies.create>[1]["worker"] {
+function worker(): Parameters<typeof Perennial.create>[1]["worker"] {
   return {
     name: "wide-numbers",
     sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },
@@ -43,12 +43,12 @@ function problemsOfCheck(declaration: RefusedDeclaration): readonly (readonly [s
   return checked.kind === "ERR" ? checked.error.problems.map((p) => [p.code, p.subject.text, p.detail] as const) : [];
 }
 
-/** The code, the subject and the detail of each problem of `Horsies.create`, with or without a worker. */
+/** The code, the subject and the detail of each problem of `Perennial.create`, with or without a worker. */
 function problemsOfCreate(
   declaration: RefusedDeclaration,
   withWorker: boolean,
 ): readonly (readonly [string, string, string])[] {
-  const created = Horsies.create(declaration.definitions, {
+  const created = Perennial.create(declaration.definitions, {
     database: { url: UNREACHABLE_URL },
     ...(withWorker ? { worker: worker() } : {}),
   });

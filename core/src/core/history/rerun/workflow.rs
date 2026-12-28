@@ -83,7 +83,7 @@ pub(crate) use in_step::{
     prepare_workflow_rerun_for_relay, prepare_workflow_rerun_in_tx, RelayedWorkflowRerun,
 };
 
-/// `horsies_operator_commands.kind` of a workflow run rerun.
+/// `perennial_operator_commands.kind` of a workflow run rerun.
 pub const OPERATOR_COMMAND_WORKFLOW_RERUN: i16 = 12;
 
 static READ_SOURCE_CHECKOUT: TypedStatement =
@@ -91,11 +91,11 @@ static READ_SOURCE_CHECKOUT: TypedStatement =
 
 static INSERT_WORKFLOW_RERUN_COMMAND: TypedStatement = TypedStatement::new(
     "workflow_rerun_insert_operator_command",
-    "INSERT INTO horsies.horsies_operator_commands ( \
+    "INSERT INTO perennial.perennial_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, \
          subject_number, issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) \
-     VALUES ($1, $2, NULL, horsies.horsies_now(), NULL, NULL, 12::smallint, 3::smallint, $3, $4)",
+     VALUES ($1, $2, NULL, perennial.perennial_now(), NULL, NULL, 12::smallint, 3::smallint, $3, $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Uuid,
@@ -526,11 +526,11 @@ async fn read_source_row_in(
                 w.input, w.segment, w.limit_key_digest, wv.version, wf.name AS workflow_name, \
                 rl.name AS run_limit_name, wv.run_limit_scope, rl.key_field AS run_limit_key_field, \
                 sn.name AS schedule_name \
-         FROM horsies.{run_leaf} w \
-         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
-         LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
-         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
+         FROM perennial.{run_leaf} w \
+         JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
+         LEFT JOIN perennial.perennial_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
+         LEFT JOIN perennial.perennial_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     );
     let rows = query_unnamed_in(
@@ -561,7 +561,7 @@ fn source_value<'row, T: tokio_postgres::types::FromSql<'row>>(
 /// stored scope and key field. Pure.
 ///
 /// Errors: a scope outside its CHECK, or an input-field limit with no key field
-/// (`horsies_run_limits_scope_matches_key_field`).
+/// (`perennial_run_limits_scope_matches_key_field`).
 fn source_keying(
     run: &str,
     limit_name: &str,
@@ -841,7 +841,7 @@ fn is_command_row_conflict(failure: &StatementFailure) -> bool {
             ..
         } => {
             server.code().code() == "23505"
-                && server.constraint() == Some("horsies_operator_commands_pkey")
+                && server.constraint() == Some("perennial_operator_commands_pkey")
         }
         StatementFailure::StatementRefused { .. }
         | StatementFailure::NotSent { .. }

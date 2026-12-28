@@ -14,7 +14,7 @@
 macro_rules! range_of_id {
     ($class:literal, $id:literal) => {
         concat!(
-            "LATERAL (SELECT r.* FROM horsies.horsies_partition_ranges r \
+            "LATERAL (SELECT r.* FROM perennial.perennial_partition_ranges r \
              WHERE r.retention_class_id = ",
             $class,
             " AND r.lower_id <= ",

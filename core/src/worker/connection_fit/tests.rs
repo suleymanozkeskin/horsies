@@ -333,7 +333,7 @@ fn comparison_and_boot_connection_log_levels() {
     assert!(errors[1].message.starts_with("worker_profiles['zeta']:"));
     assert_eq!(
         errors[0].code,
-        Some(HorsiesErrorCode::CheckWorkerConnections)
+        Some(EngineErrorCode::CheckWorkerConnections)
     );
 }
 
@@ -432,7 +432,7 @@ async fn a_server_refusal_makes_the_connection_limit_unreadable_with_its_sqlstat
     let url = crate::test_support::migrated_database_url().await;
     let missing = crate::test_support::with_database(
         &url,
-        &format!("horsies_missing_{}", uuid::Uuid::new_v4().simple()),
+        &format!("perennial_missing_{}", uuid::Uuid::new_v4().simple()),
     );
     let pool = core_pool_for(&missing, Duration::from_secs(10));
 

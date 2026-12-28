@@ -20,7 +20,7 @@ from typing import Literal
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e import integration_behaviour_apps as apps
 from tests.e2e.test_cluster_live import _locator, _sent, _wait_for_workers
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
@@ -85,33 +85,33 @@ def http_get(port: int, path: str, host: str = 'localhost') -> HttpAnswered | Ht
         return HttpNotReached(cause=str(error))
 
 
-async def _worker_facts(app: horsies.AsyncHorsies) -> list[horsies.WorkerFacts]:
+async def _worker_facts(app: perennial.AsyncPerennial) -> list[perennial.WorkerFacts]:
     health = await app.ops.health()
     # guarantee: L16
-    assert isinstance(health, horsies.Found), health
-    return [w for w in health.value.workers if isinstance(w, horsies.WorkerFacts)]
+    assert isinstance(health, perennial.Found), health
+    return [w for w in health.value.workers if isinstance(w, perennial.WorkerFacts)]
 
 
 async def _until_task_state[In, T, E](
-    app: horsies.AsyncHorsies, run: horsies.TaskRunRef[In, T, E], code: horsies.TaskRunStateCode, *, seconds: float
+    app: perennial.AsyncPerennial, run: perennial.TaskRunRef[In, T, E], code: perennial.TaskRunStateCode, *, seconds: float
 ) -> None:
     deadline = time.monotonic() + seconds
     last: object = None
     while time.monotonic() < deadline:
         found = await app.state(run)
-        assert isinstance(found, horsies.Found), found
+        assert isinstance(found, perennial.Found), found
         last = found.value.state
-        if isinstance(last, horsies.TaskRunOpen) and last.code is code:
+        if isinstance(last, perennial.TaskRunOpen) and last.code is code:
             return
         await asyncio.sleep(0.05)
     raise AssertionError(f'the run is not {code} within {seconds}s: {last}')
 
 
 async def _facts_until(
-    app: horsies.AsyncHorsies, condition: Callable[[horsies.WorkerFacts], bool], *, seconds: float = 60
-) -> horsies.WorkerFacts:
+    app: perennial.AsyncPerennial, condition: Callable[[perennial.WorkerFacts], bool], *, seconds: float = 60
+) -> perennial.WorkerFacts:
     deadline = time.monotonic() + seconds
-    last: list[horsies.WorkerFacts] = []
+    last: list[perennial.WorkerFacts] = []
     while time.monotonic() < deadline:
         last = await _worker_facts(app)
         for facts in last:
@@ -142,7 +142,7 @@ async def test_the_database_time_that_a_live_app_reads_is_the_time_of_the_databa
             found = await app.ops.database_time()
             after = datetime.now(timezone.utc)
     # guarantee: O3
-    assert isinstance(found, horsies.Found), found
+    assert isinstance(found, perennial.Found), found
     # guarantee: O6
     assert before - timedelta(seconds=5) <= found.value <= after + timedelta(seconds=5), found
 
@@ -157,11 +157,11 @@ async def test_the_worker_that_ran_a_task_is_listed_in_the_health_report_with_it
             out = await _end(app, run)
             attempts = await app.attempts(run)
             # guarantee: O14
-            assert isinstance(attempts, horsies.Found) and len(attempts.value) == 1, attempts
+            assert isinstance(attempts, perennial.Found) and len(attempts.value) == 1, attempts
             ran_on = attempts.value[0].worker
             facts = await _facts_until(app, lambda f: f.id == ran_on and f.pid > 0)
-    assert out == horsies.Completed(2)
-    assert 'default' in facts.queues and facts.state is horsies.WorkerStateCode.LIVE, facts
+    assert out == perennial.Completed(2)
+    assert 'default' in facts.queues and facts.state is perennial.WorkerStateCode.LIVE, facts
 
 
 @pytest.mark.e2e
@@ -179,23 +179,23 @@ async def test_the_snapshot_of_a_worker_with_isolated_and_shared_children_counts
     assert (facts.seats_isolated, facts.seats_shared_async, facts.seats_shared_thread) == (1, 8, 0), facts
     assert facts.seats_total == 9 and facts.seats_down == 0, facts
     # Each child process by its mode: the running task is on one of the two shared children, and no run is stuck.
-    shared = [child for child in facts.child_processes if child.execution is horsies.ExecutionKind.SHARED_ASYNC]
-    isolated = [child for child in facts.child_processes if child.execution is horsies.ExecutionKind.ISOLATED]
+    shared = [child for child in facts.child_processes if child.execution is perennial.ExecutionKind.SHARED_ASYNC]
+    isolated = [child for child in facts.child_processes if child.execution is perennial.ExecutionKind.ISOLATED]
     # guarantee: O6
     assert sorted(child.occupants for child in shared) == [0, 1], f'occupants of the serving shared children: {facts.child_processes}'
     # guarantee: O6
     assert [child.occupants for child in isolated] == [0], facts.child_processes
     for child in facts.child_processes:
         # guarantee: O6
-        assert (child.state, child.stuck, child.drain) == ('SERVING', 0, horsies.NoDrainClock()), child
+        assert (child.state, child.stuck, child.drain) == ('SERVING', 0, perennial.NoDrainClock()), child
     assert fleet_status == 200, (fleet_status, fleet_body[:500])
-    in_use = sorted(line for line in fleet_body.decode().splitlines() if line.startswith('horsies_fleet_seats_in_use{'))
+    in_use = sorted(line for line in fleet_body.decode().splitlines() if line.startswith('perennial_fleet_seats_in_use{'))
     # The fleet gauge counts the seats from the occupants of the snapshots: one busy shared async seat.
     # guarantee: O6
     assert in_use == [
-        'horsies_fleet_seats_in_use{execution="ISOLATED"} 0',
-        'horsies_fleet_seats_in_use{execution="SHARED_ASYNC"} 1',
-        'horsies_fleet_seats_in_use{execution="SHARED_THREAD"} 0',
+        'perennial_fleet_seats_in_use{execution="ISOLATED"} 0',
+        'perennial_fleet_seats_in_use{execution="SHARED_ASYNC"} 1',
+        'perennial_fleet_seats_in_use{execution="SHARED_THREAD"} 0',
     ], f'fleet seats in use: {in_use}'
 
 
@@ -210,7 +210,7 @@ async def test_the_snapshot_of_a_worker_shows_a_draining_child_with_its_stuck_ru
             # Both sleeps pass the drain limit, so both runs are on the child for the whole drain.
             seconds = apps.DRAIN_LIMIT.total_seconds() + 30
             neighbour = await _sent(app, apps.thread_neighbour, seconds)
-            await _until_task_state(app, neighbour, horsies.TaskRunStateCode.RUNNING, seconds=30)
+            await _until_task_state(app, neighbour, perennial.TaskRunStateCode.RUNNING, seconds=30)
             _ = await _sent(app, apps.thread_past_its_timeout, seconds)
             facts = await _facts_until(
                 app,
@@ -219,12 +219,12 @@ async def test_the_snapshot_of_a_worker_shows_a_draining_child_with_its_stuck_ru
             )
     draining = [child for child in facts.child_processes if child.state == 'DRAINING']
     # guarantee: O6
-    assert len(draining) == 1 and draining[0].execution is horsies.ExecutionKind.SHARED_THREAD, facts.child_processes
+    assert len(draining) == 1 and draining[0].execution is perennial.ExecutionKind.SHARED_THREAD, facts.child_processes
     # guarantee: O6
     assert (draining[0].occupants, draining[0].stuck) == (2, 1), draining[0]
     clock = draining[0].drain
     # guarantee: O6
-    assert isinstance(clock, horsies.DrainClockRunning), draining[0]
+    assert isinstance(clock, perennial.DrainClockRunning), draining[0]
     # guarantee: O6
     assert abs((clock.deadline - clock.started_at) - apps.DRAIN_LIMIT) < timedelta(seconds=1), clock
 
@@ -248,17 +248,17 @@ async def test_a_worker_with_only_shared_children_runs_shared_tasks_and_leaves_a
             state = await app.state(isolated)
             live = await app.ops.check_live()
             workers = [(w.id.to_text(), w.state, getattr(w, 'profile', None)) for w in (await _worker_facts(app))]
-    assert isinstance(shared_out, horsies.Completed), shared_out
-    assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
-    assert state.value.state.code is horsies.TaskRunStateCode.WAITING, state
-    assert isinstance(live, horsies.LiveCheckReport), live
-    assert horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE in {p.code for p in (*live.problems, *live.findings)}, (live, workers)
+    assert isinstance(shared_out, perennial.Completed), shared_out
+    assert isinstance(state, perennial.Found) and isinstance(state.value.state, perennial.TaskRunOpen), state
+    assert state.value.state.code is perennial.TaskRunStateCode.WAITING, state
+    assert isinstance(live, perennial.LiveCheckReport), live
+    assert perennial.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE in {p.code for p in (*live.problems, *live.findings)}, (live, workers)
 
 
-async def _until_no_worker_serves_isolated(app: horsies.AsyncHorsies, *, seconds: float = 90) -> None:
+async def _until_no_worker_serves_isolated(app: perennial.AsyncPerennial, *, seconds: float = 90) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        live = [w for w in await _worker_facts(app) if w.state is horsies.WorkerStateCode.LIVE]
+        live = [w for w in await _worker_facts(app) if w.state is perennial.WorkerStateCode.LIVE]
         if live and all(w.seats_isolated == 0 for w in live):
             return
         await asyncio.sleep(0.5)
@@ -280,7 +280,7 @@ async def test_the_snapshot_of_a_worker_counts_the_attempt_that_it_claimed_and_d
             waiting = await _sent(app, apps.slow, apps.Slow(str(tmp_path / 'waiting'), 0.1))
 
             # The precondition: the second run is claimed and not begun, so it waits in the claim-ahead place.
-            await _until_task_state(app, waiting, horsies.TaskRunStateCode.CLAIMED, seconds=15)
+            await _until_task_state(app, waiting, perennial.TaskRunStateCode.CLAIMED, seconds=15)
             facts = await _facts_until(app, lambda f: f.attempts_running == 1, seconds=50)
     # guarantee: O6
     assert facts.attempts_claimed == 1, facts
@@ -295,7 +295,7 @@ async def test_a_worker_without_the_body_of_a_task_reports_it_and_the_run_waits_
     async with _running_worker(_locator('ig_one_child_app'), db_url):  # registers every task, then stops
         async with _producer(apps.IG_DEFS, db_url) as app:
             await _wait_for_workers(app, 1)
-    without_body = _running_worker(_locator('ig_without_quick_app'), db_url, extra_env={'HORSIES_METRICS_PORT': str(port)})
+    without_body = _running_worker(_locator('ig_without_quick_app'), db_url, extra_env={'PERENNIAL_METRICS_PORT': str(port)})
     async with without_body:
         async with _producer(apps.IG_DEFS, db_url) as app:
             run = await _sent(app, apps.isolated_quick, 1)
@@ -308,20 +308,20 @@ async def test_a_worker_without_the_body_of_a_task_reports_it_and_the_run_waits_
             async with _running_worker(_locator('ig_one_child_app'), db_url):
                 ended = await app.wait(run, max_wait=timedelta(seconds=60))
                 attempts = await app.attempts(run)
-    assert isinstance(ended, horsies.Completed), ended
-    assert isinstance(attempts, horsies.Found) and len(attempts.value) == 1, attempts
+    assert isinstance(ended, perennial.Completed), ended
+    assert isinstance(attempts, perennial.Found) and len(attempts.value) == 1, attempts
     assert isinstance(metrics, HttpAnswered), metrics
-    released = re.search(r'^horsies_task_claims_released_total\{reason="no_body"\} (\d+)$', metrics.body.decode(), re.MULTILINE)
+    released = re.search(r'^perennial_task_claims_released_total\{reason="no_body"\} (\d+)$', metrics.body.decode(), re.MULTILINE)
     assert released is not None and int(released[1]) >= 1, metrics
     # guarantee: O6
     assert facts.tasks_without_body == ('ig_isolated_quick',) and facts.tasks_without_body_count == 1, facts
-    assert isinstance(health, horsies.Found), health
-    missing = [check for check in health.value.checks if check.name is horsies.HealthCheckName.TASK_BODY_MISSING]
+    assert isinstance(health, perennial.Found), health
+    missing = [check for check in health.value.checks if check.name is perennial.HealthCheckName.TASK_BODY_MISSING]
     # guarantee: O6
-    assert [check.status for check in missing] == [horsies.HealthCheckStatus.FAILING], health.value.checks
+    assert [check.status for check in missing] == [perennial.HealthCheckStatus.FAILING], health.value.checks
     assert 'ig_isolated_quick' in missing[0].detail, missing
     # The run is released, not failed: it waits for a worker that has the body.
-    assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
+    assert isinstance(state, perennial.Found) and isinstance(state.value.state, perennial.TaskRunOpen), state
 
 
 # --- the metrics endpoint
@@ -369,7 +369,7 @@ async def test_a_busy_metrics_port_leaves_the_worker_running_tasks_and_the_endpo
     holders = _hold_port_on_localhost()
     port = int(holders[0].getsockname()[1])
     try:
-        async with _running_worker(_locator('ig_metrics_app'), db_url, extra_env={'HORSIES_METRICS_PORT': str(port)}):
+        async with _running_worker(_locator('ig_metrics_app'), db_url, extra_env={'PERENNIAL_METRICS_PORT': str(port)}):
             async with _producer(apps.IG_DEFS, db_url) as app:
                 await _wait_for_workers(app, 1)
                 first = await _end(app, await _sent(app, apps.isolated_quick, 1))
@@ -382,9 +382,9 @@ async def test_a_busy_metrics_port_leaves_the_worker_running_tasks_and_the_endpo
     finally:
         for holder in holders:
             holder.close()
-    assert (first, second) == (horsies.Completed(2), horsies.Completed(3))
+    assert (first, second) == (perennial.Completed(2), perennial.Completed(3))
     assert down.telemetry_state == 'DOWN' and serving.telemetry_state == 'SERVING'
-    assert isinstance(answer, HttpAnswered) and answer.status == 200 and b'horsies_' in answer.body, answer
+    assert isinstance(answer, HttpAnswered) and answer.status == 200 and b'perennial_' in answer.body, answer
 
 
 def _address_of_this_machine() -> str:
@@ -404,7 +404,7 @@ async def test_the_probes_of_a_worker_answer_on_the_host_of_its_metrics_endpoint
     db_url: str, host: str, is_reached_from_outside: bool
 ) -> None:
     port, outside = free_port(), _address_of_this_machine()
-    settings = {'HORSIES_METRICS_PORT': str(port), 'HORSIES_METRICS_HOST': host}
+    settings = {'PERENNIAL_METRICS_PORT': str(port), 'PERENNIAL_METRICS_HOST': host}
     async with _running_worker(_locator('ig_metrics_app'), db_url, extra_env=settings):
         async with _producer(apps.IG_DEFS, db_url) as app:
             await _wait_for_workers(app, 1)
@@ -421,7 +421,7 @@ async def test_a_slow_scrape_client_holds_the_endpoint_without_stopping_tasks_an
     db_url: str,
 ) -> None:
     port = free_port()
-    async with _running_worker(_locator('ig_metrics_app'), db_url, extra_env={'HORSIES_METRICS_PORT': str(port)}):
+    async with _running_worker(_locator('ig_metrics_app'), db_url, extra_env={'PERENNIAL_METRICS_PORT': str(port)}):
         async with _producer(apps.IG_DEFS, db_url) as app:
             await _wait_for_workers(app, 1)
             await _facts_until(app, lambda f: f.telemetry_state == 'SERVING', seconds=60)
@@ -447,10 +447,10 @@ async def test_a_slow_scrape_client_holds_the_endpoint_without_stopping_tasks_an
             answer = await asyncio.to_thread(http_get, port, '/metrics')
             after = await _end(app, await _sent(app, apps.isolated_quick, 2))
     assert isinstance(over_closed, ClosedByTheServer), ('a connection over the bound was not closed at once', over_closed)
-    assert during == horsies.Completed(2) and after == horsies.Completed(3)
+    assert during == perennial.Completed(2) and after == perennial.Completed(3)
     assert all(isinstance(end, ClosedByTheServer) for end in closed), closed
     assert closed_after <= ENDPOINT_REQUEST_TIMEOUT_S + 6.0
-    assert isinstance(answer, HttpAnswered) and answer.status == 200 and b'horsies_' in answer.body, answer
+    assert isinstance(answer, HttpAnswered) and answer.status == 200 and b'perennial_' in answer.body, answer
 
 
 # --- the trace exporter
@@ -515,13 +515,13 @@ def _collector_that_never_answers() -> Generator[tuple[int, list[socket.socket]]
 async def test_tasks_complete_and_the_worker_stops_in_time_when_the_trace_collector_is_absent(db_url: str) -> None:
     endpoint = f'http://127.0.0.1:{free_port()}/v1/traces'
     async with _running_worker(
-        _locator('ig_collector_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}
+        _locator('ig_collector_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}
     ) as worker:
         async with _producer(apps.IG_DEFS, db_url) as app:
             await _wait_for_workers(app, 1)
             outs = [await _end(app, await _sent(app, apps.isolated_quick, n)) for n in range(3)]
         stop_seconds = await _stop_seconds(worker)
-    assert outs == [horsies.Completed(n + 1) for n in range(3)], outs
+    assert outs == [perennial.Completed(n + 1) for n in range(3)], outs
     assert worker.returncode == 0 and stop_seconds <= STOP_BOUND_S, (worker.returncode, stop_seconds)
 
 
@@ -533,13 +533,13 @@ async def test_tasks_complete_and_the_worker_stops_in_time_when_the_trace_collec
     with _collector_that_never_answers() as (port, _accepted):
         endpoint = f'http://127.0.0.1:{port}/v1/traces'
         async with _running_worker(
-            _locator('ig_collector_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}
+            _locator('ig_collector_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}
         ) as worker:
             async with _producer(apps.IG_DEFS, db_url) as app:
                 await _wait_for_workers(app, 1)
                 outs = [await _end(app, await _sent(app, apps.isolated_quick, n)) for n in range(3)]
             stop_seconds = await _stop_seconds(worker)
-    assert outs == [horsies.Completed(n + 1) for n in range(3)], outs
+    assert outs == [perennial.Completed(n + 1) for n in range(3)], outs
     assert worker.returncode == 0 and stop_seconds <= STOP_BOUND_S, (worker.returncode, stop_seconds)
 
 
@@ -548,7 +548,7 @@ async def test_tasks_complete_and_the_worker_stops_in_time_when_the_trace_collec
 async def test_a_worker_tries_to_export_the_spans_of_its_attempts_to_the_collector(db_url: str) -> None:
     with _collector_that_never_answers() as (port, accepted):
         endpoint = f'http://127.0.0.1:{port}/v1/traces'
-        async with _running_worker(_locator('ig_collector_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('ig_collector_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.IG_DEFS, db_url) as app:
                 await _wait_for_workers(app, 1)
                 _ = await _end(app, await _sent(app, apps.isolated_quick, 1))

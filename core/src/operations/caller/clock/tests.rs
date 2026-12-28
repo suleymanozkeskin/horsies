@@ -1,5 +1,5 @@
 //! Tests of the installation check of a call in the caller's transaction. Two
-//! databases with the same registrations stand for two horsies installations:
+//! databases with the same registrations stand for two Perennial installations:
 //! one is the client's, and the caller's connection is on the other.
 
 #![deny(
@@ -73,7 +73,7 @@ fn keyed_start(h: &GraphTestHarness) -> StartWorkflowInCaller {
 async fn rerun(h: &GraphTestHarness) -> RerunWorkflowRunInCaller {
     let source = failed_run(h).await;
     let request = rerun_request(h, source, RerunKey::Unkeyed);
-    RerunWorkflowRunInCaller::new(request, CallerDatabase::Horsies, main_database())
+    RerunWorkflowRunInCaller::new(request, CallerDatabase::Engine, main_database())
 }
 
 fn signal(h: &GraphTestHarness) -> SignalWorkflowInCaller {
@@ -91,7 +91,7 @@ fn signal(h: &GraphTestHarness) -> SignalWorkflowInCaller {
         dedup: SignalDedup::ByRequestId,
         request_id: mint_workflow_id().expect("a request id"),
     };
-    SignalWorkflowInCaller::on_horsies(request, SignalTargetKnowledge::Located, main_database())
+    SignalWorkflowInCaller::on_perennial(request, SignalTargetKnowledge::Located, main_database())
         .expect("a valid signal")
 }
 
@@ -111,7 +111,7 @@ fn signal_or_start(h: &GraphTestHarness) -> SignalOrStartWorkflowInCaller {
         version: 1,
         form: WorkflowForm::DurableFunction,
     };
-    SignalOrStartWorkflowInCaller::on_horsies(request, definition, main_database())
+    SignalOrStartWorkflowInCaller::on_perennial(request, definition, main_database())
         .expect("a valid call")
 }
 
@@ -153,9 +153,9 @@ async fn assert_refused_on<O: CallerOperation>(
     let rows: i64 = caller
         .client()
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies.horsies_task_runs) \
-                  + (SELECT count(*) FROM horsies.horsies_workflow_runs) \
-                  + (SELECT count(*) FROM horsies.horsies_caller_commands)",
+            "SELECT (SELECT count(*) FROM perennial.perennial_task_runs) \
+                  + (SELECT count(*) FROM perennial.perennial_workflow_runs) \
+                  + (SELECT count(*) FROM perennial.perennial_caller_commands)",
             &[],
         )
         .await
@@ -190,7 +190,7 @@ async fn a_database_that_records_no_installation_is_not_the_one_of_the_client() 
     let _deleted = other
         .db
         .client()
-        .execute("DELETE FROM horsies.horsies_installation", &[])
+        .execute("DELETE FROM perennial.perennial_installation", &[])
         .await
         .expect("delete the row");
 

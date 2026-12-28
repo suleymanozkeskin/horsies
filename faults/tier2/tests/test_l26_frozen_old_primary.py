@@ -25,7 +25,7 @@ Proves ``sync-replication-no-loss/frozen-old-primary`` (calibrated on ``default-
 - All pre-failover synchronous commits (plain task, keyed send + replay, completed workflow)
   are preserved on timeline 2, all held ends (2 tasks + 1 in-flight workflow) complete once
   with exact results (proven held during the pause on ``default-bounds``: every read of
-  ``horsies_finalize_held_ends`` summed over the ``worker`` and ``reaper`` containers, both of
+  ``perennial_finalize_held_ends`` summed over the ``worker`` and ``reaper`` containers, both of
   which serve the held runs' queue, reads 3 from ``FINALIZING_MARKER_END`` + slack after the
   gates to the repoint; on ``fast``,
   ``outage_tolerance=8s <= FINALIZING_MARKER_BOUND=10s``, so the row still detects any
@@ -50,7 +50,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance as tier1_instance
 from faults.tier1.app.instance import (
@@ -217,7 +217,7 @@ def _wait_standby_flushed_to_primary(
     return False
 
 
-async def _read_task_detail_retry(target_app: horsies.AsyncHorsies, task_id: Any) -> TaskDetail | None:
+async def _read_task_detail_retry(target_app: perennial.AsyncPerennial, task_id: Any) -> TaskDetail | None:
     deadline = time.monotonic() + READ_RETRY_TIMEOUT_S
     last_err: BaseException | None = None
     while True:
@@ -230,7 +230,7 @@ async def _read_task_detail_retry(target_app: horsies.AsyncHorsies, task_id: Any
             await asyncio.sleep(READ_RETRY_SLEEP_S)
 
 
-async def _read_wf_detail_retry(target_app: horsies.AsyncHorsies, workflow_id: Any) -> WorkflowRunDetail | None:
+async def _read_wf_detail_retry(target_app: perennial.AsyncPerennial, workflow_id: Any) -> WorkflowRunDetail | None:
     deadline = time.monotonic() + READ_RETRY_TIMEOUT_S
     last_err: BaseException | None = None
     while True:
@@ -260,7 +260,7 @@ async def summarize_inflight_workflow_outcome(
     expected_output: str,
     read_node_task: Callable[[str], Awaitable[TaskDetail | None]],
 ) -> InflightWorkflowOutcomeSummary:
-    """Extract L26's in-flight workflow checks from public ``horsies`` workflow models."""
+    """Extract L26's in-flight workflow checks from public ``perennial`` workflow models."""
     completed = wf_detail.run.status == 'COMPLETED'
     completed_nodes = sum(
         1 for node in wf_detail.nodes if node.node_status == 'COMPLETED'
@@ -274,7 +274,7 @@ async def summarize_inflight_workflow_outcome(
         if node_task is None or len(node_task.attempts) != 1:
             duplicate_node_runs += 1
     output_exact = (
-        isinstance(wf_read, horsies.Completed)
+        isinstance(wf_read, perennial.Completed)
         and wf_read.value == expected_output
     )
     return InflightWorkflowOutcomeSummary(
@@ -336,7 +336,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
-    probe_app: horsies.AsyncHorsies | None = None
+    probe_app: perennial.AsyncPerennial | None = None
     worker_id = ''
     reaper_id = ''
     worker_restart_base = 0
@@ -467,9 +467,9 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             sent_keyed = await app.send_keyed(
                 fault_echo,
                 {'label': pre_keyed_label},
-                key=horsies.Once(pre_keyed_key, keep=timedelta(hours=1)),
+                key=perennial.Once(pre_keyed_key, keep=timedelta(hours=1)),
             )
-            if not isinstance(sent_keyed, horsies.Sent):
+            if not isinstance(sent_keyed, perennial.Sent):
                 raise _PreFaultSetupError(f'pre-failover keyed send failed: {sent_keyed}')
             pre_keyed_handle = TaskHandle(sent_keyed.run)
             expected_task_ids.append(str(pre_keyed_handle.task_id))
@@ -490,7 +490,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                     hold_timeout_s=hold_timeout_s,
                 ),
             )
-            if not isinstance(started_pre_wf, horsies.Started):
+            if not isinstance(started_pre_wf, perennial.Started):
                 raise _PreFaultSetupError(f'pre-failover workflow start failed: {started_pre_wf}')
             pre_wf_handle = WorkflowHandle(started_pre_wf.run)
             expected_workflow_ids.append(str(pre_wf_handle.workflow_id))
@@ -534,7 +534,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                     hold_timeout_s=hold_timeout_s,
                 ),
             )
-            if not isinstance(started_inf, horsies.Started):
+            if not isinstance(started_inf, perennial.Started):
                 raise _PreFaultSetupError(f'L26 inflight workflow start failed: {started_inf}')
             inflight_wf_handle = WorkflowHandle(started_inf.run)
             expected_workflow_ids.append(str(inflight_wf_handle.workflow_id))
@@ -548,20 +548,20 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             # 5. Build and warm a single-connection (pool_size=1) producer handle over producer-pg
             #    so it holds one established TCP socket before pause, and so Probe 2 cleanly
             #    separates connection discard from reuse.
-            created_probe = horsies.AsyncHorsies.create(
+            created_probe = perennial.AsyncPerennial.create(
                 tier1_instance.definitions,
-                database=horsies.Database(
+                database=perennial.Database(
                     url=tier2_env.producer_proxy_db_url,
                     pool_size=1,
                     acquire_timeout=timedelta(seconds=bounds.probe_pool_timeout_s),
                 ),
                 give_up_after=timedelta(0),
             )
-            if not isinstance(created_probe, horsies.Ok):
+            if not isinstance(created_probe, perennial.Ok):
                 raise _PreFaultSetupError(f'probe_app create refused: {created_probe.error}')
             probe_app = created_probe.value
             warmup_send = await probe_app.send(fault_echo, {'label': f'l26_warmup_{run_id[-6:]}'})
-            if not isinstance(warmup_send, horsies.Sent):
+            if not isinstance(warmup_send, perennial.Sent):
                 raise _PreFaultSetupError(f'probe_app warmup send failed: {warmup_send}')
             warmup_handle = TaskHandle(warmup_send.run)
             expected_task_ids.append(str(warmup_handle.task_id))
@@ -634,7 +634,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                             cause_class='TimeoutError',
                         )
                     elapsed = round(time.monotonic() - t0, 3)
-                    if isinstance(res, horsies.Sent):
+                    if isinstance(res, perennial.Sent):
                         expected_task_ids.append(db_uuid_of(res.run))
                         return _FrozenProbeOutcome(
                             elapsed_s=elapsed,
@@ -769,7 +769,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 post_reaper_generation = r_post.generation
 
                 post_send = await probe_app.send(fault_echo, {'label': post_repoint_label})
-                if isinstance(post_send, horsies.Sent):
+                if isinstance(post_send, perennial.Sent):
                     post_repoint_same_handle_send_ok = True
                     post_handle = TaskHandle(post_send.run)
                     expected_task_ids.append(str(post_handle.task_id))
@@ -780,7 +780,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                     )
                     post_repoint_task_completed = post_detail.task_row.status == 'COMPLETED'
                     post_repoint_task_exact = (
-                        isinstance(post_read, horsies.Completed)
+                        isinstance(post_read, perennial.Completed)
                         and post_read.value == post_repoint_label
                     )
 
@@ -792,12 +792,12 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 replay_keyed = await app.send_keyed(
                     fault_echo,
                     {'label': pre_keyed_label},
-                    key=horsies.Once(pre_keyed_key, keep=timedelta(hours=1)),
+                    key=perennial.Once(pre_keyed_key, keep=timedelta(hours=1)),
                 )
                 pre_keyed_send_preserved = (
                     p_keyed is not None
                     and p_keyed.task_row.status == 'COMPLETED'
-                    and isinstance(replay_keyed, horsies.AlreadySent)
+                    and isinstance(replay_keyed, perennial.AlreadySent)
                     and db_uuid_of(replay_keyed.run) == str(pre_keyed_handle.task_id)
                 )
                 tier2_env.register_keyed_send(pre_keyed_key, [str(pre_keyed_handle.task_id)])
@@ -823,7 +823,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                     if h_detail.task_row.status == 'COMPLETED':
                         held_tasks_completed_count += 1
                     if (
-                        isinstance(h_read, horsies.Completed)
+                        isinstance(h_read, perennial.Completed)
                         and h_read.value == f'{lbl}:H'
                     ):
                         held_tasks_exact_result_count += 1

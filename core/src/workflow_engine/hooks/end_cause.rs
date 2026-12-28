@@ -312,7 +312,7 @@ pub(crate) async fn read_run_ending_events_in(
          FROM unnest($1::uuid[]) AS r(id) \
          CROSS JOIN LATERAL ( \
              SELECT ev.code, ev.operator_reason \
-             FROM horsies.{events_leaf} AS ev \
+             FROM perennial.{events_leaf} AS ev \
              WHERE ev.workflow_run_id = r.id AND ev.retention_class_id = $2 AND ev.kind = $3 \
                AND ev.code = ANY($4::int2[]) \
              ORDER BY ev.seq DESC LIMIT 1 \

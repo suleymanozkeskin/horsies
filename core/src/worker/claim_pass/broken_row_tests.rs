@@ -119,8 +119,8 @@ async fn end_of(h: &GraphTestHarness, run: Uuid) -> (i16, i16, String, bool) {
         h.db.client()
             .query_one(
                 "SELECT e.outcome, e.ended_by, ec.code, e.final_attempt IS NOT NULL \
-                 FROM horsies.horsies_task_run_ends e \
-                 JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+                 FROM perennial.perennial_task_run_ends e \
+                 JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
                  WHERE e.task_run_id = $1",
                 &[&run],
             )
@@ -149,7 +149,7 @@ async fn hook_run_of_an_ended_run(h: &GraphTestHarness) -> Uuid {
 async fn task_run_of(h: &GraphTestHarness, run: Uuid) -> Uuid {
     h.db.client()
         .query_one(
-            "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -177,7 +177,7 @@ async fn a_hook_run_with_a_broken_reference_ends_and_the_run_claimed_with_it_beg
     let good = hook_run_of_an_ended_run(&h).await;
     change_one_row(
         h.db.client(),
-        "UPDATE horsies.horsies_task_runs SET input = '\\x7b7d' WHERE id = $1",
+        "UPDATE perennial.perennial_task_runs SET input = '\\x7b7d' WHERE id = $1",
         &[&broken],
     )
     .await;
@@ -186,15 +186,16 @@ async fn a_hook_run_with_a_broken_reference_ends_and_the_run_claimed_with_it_beg
 
     assert_only_the_broken_run_is_counted(&pass, good, broken);
     assert_eq!(end_of(&h, broken).await, unreadable_end());
-    let message: String =
-        h.db.client()
-            .query_one(
-                "SELECT error_message FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
-                &[&broken],
-            )
-            .await
-            .expect("the end of the hook run")
-            .get(0);
+    let message: String = h
+        .db
+        .client()
+        .query_one(
+            "SELECT error_message FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
+            &[&broken],
+        )
+        .await
+        .expect("the end of the hook run")
+        .get(0);
     assert_eq!(
         message,
         format!(
@@ -245,7 +246,7 @@ async fn a_step_task_run_with_no_step_number_ends_its_step_and_the_hook_of_the_s
     let client = h.db.client();
     let owner: Uuid = client
         .query_one(
-            "SELECT workflow_run_id FROM horsies.horsies_task_runs WHERE id = $1",
+            "SELECT workflow_run_id FROM perennial.perennial_task_runs WHERE id = $1",
             &[&broken],
         )
         .await
@@ -253,7 +254,7 @@ async fn a_step_task_run_with_no_step_number_ends_its_step_and_the_hook_of_the_s
         .get(0);
     change_one_row(
         client,
-        "UPDATE horsies.horsies_task_runs SET step_seq = 0 WHERE id = $1",
+        "UPDATE perennial.perennial_task_runs SET step_seq = 0 WHERE id = $1",
         &[&broken],
     )
     .await;
@@ -270,11 +271,11 @@ async fn a_step_task_run_with_no_step_number_ends_its_step_and_the_hook_of_the_s
     let ended = client
         .query_one(
             "SELECT s.state, ec.code, r.state \
-             FROM horsies.horsies_workflow_run_steps s \
-             JOIN horsies.horsies_workflow_runs r ON r.id = s.workflow_run_id \
-             JOIN horsies.horsies_workflow_run_step_outcomes o \
+             FROM perennial.perennial_workflow_run_steps s \
+             JOIN perennial.perennial_workflow_runs r ON r.id = s.workflow_run_id \
+             JOIN perennial.perennial_workflow_run_step_outcomes o \
                ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
-             JOIN horsies.horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
+             JOIN perennial.perennial_error_codes ec ON ec.error_code_id = o.error_code_id \
              WHERE s.workflow_run_id = $1 AND s.step_seq = 1",
             &[&owner],
         )
@@ -316,13 +317,13 @@ async fn a_run_with_a_broken_superseded_row_ends_at_its_second_failed_begin() {
     let client = h.db.client();
     lift_checks(
         client,
-        "horsies_task_run_superseded_attempts",
-        &["horsies_task_run_superseded_attempts_ended_how_known"],
+        "perennial_task_run_superseded_attempts",
+        &["perennial_task_run_superseded_attempts_ended_how_known"],
     )
     .await;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_task_run_superseded_attempts SET ended_how = 99 \
+        "UPDATE perennial.perennial_task_run_superseded_attempts SET ended_how = 99 \
          WHERE task_run_id = $1",
         &[&broken],
     )
@@ -333,7 +334,7 @@ async fn a_run_with_a_broken_superseded_row_ends_at_its_second_failed_begin() {
     assert_only_the_broken_run_is_counted(&pass, good, broken);
     change_one_row(
         client,
-        "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+        "UPDATE perennial.perennial_attempt_queue SET due_at = perennial.perennial_now() \
          WHERE task_run_id = $1 AND state = 1 AND attempt = 2 AND failed_begins = 1",
         &[&broken],
     )

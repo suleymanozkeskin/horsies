@@ -1,6 +1,6 @@
 ---
 title: Defining Tasks
-summary: Define a task with impl Task or impl BlockingTask and #[horsies::task], choose its execution mode, timeout, cancel grace and retry policy, and read the facts of its attempt.
+summary: Define a task with impl Task or impl BlockingTask and #[perennial::task], choose its execution mode, timeout, cancel grace and retry policy, and read the facts of its attempt.
 related: [errors, sending-tasks, ../configuration/app-config, ../../workers/execution-modes, ../../tasks/retry-policy, ../../concepts/fencing-token]
 tags: [rust, task, attribute, execution, retry, Attempt, StopRequestAnswer, fencing token]
 ---
@@ -8,7 +8,7 @@ tags: [rust, task, attribute, execution, retry, Attempt, StopRequestAnswer, fenc
 # Defining Tasks
 
 A task is a type that implements `Task` (an `async fn` body) or `BlockingTask` (a `fn` body). The impl must carry
-`#[horsies::task]`.
+`#[perennial::task]`.
 
 The attribute takes no arguments. It writes the hidden trait item `TASK_ATTRIBUTE` and puts
 `#[deny(unused_must_use)]` on the body function `run`. A task body that drops an outcome therefore does not compile,
@@ -20,7 +20,7 @@ error that names the missing item `TASK_ATTRIBUTE`. That error means the attribu
 ```rust
 use std::time::Duration;
 
-use horsies::{Attempt, AttemptStop, Execution, HorsiesError, Queue, Retention, Retry, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, PerennialError, Queue, Retention, Retry, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,9 +34,9 @@ pub struct Receipt {
     pub receipt_id: String,
 }
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum ChargeError {
-    #[horsies(code = "CARD_DECLINED")]
+    #[perennial(code = "CARD_DECLINED")]
     CardDeclined { decline_code: String },
 }
 
@@ -44,7 +44,7 @@ pub const PAYMENTS: Queue = Queue::new("payments", 10);
 
 pub struct ChargeCard;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ChargeCard {
     const NAME: &'static str = "charge_card";
     type Input = ChargeInput;
@@ -70,17 +70,17 @@ impl Task for ChargeCard {
 
 Rules of a definition:
 
-- `#[horsies::task]` goes above `impl Task for ...` or `impl BlockingTask for ...`. `NAME` is the task name. `Input`, `Output` and `Error` are associated types.
-- A task body is `async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>` for `Task`, and `fn run(attempt: horsies::blocking::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>` for `BlockingTask`.
+- `#[perennial::task]` goes above `impl Task for ...` or `impl BlockingTask for ...`. `NAME` is the task name. `Input`, `Output` and `Error` are associated types.
+- A task body is `async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>` for `Task`, and `fn run(attempt: perennial::blocking::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>` for `BlockingTask`.
 - A task returns `Ok(value)` or `Err(error.into())`. The body does not panic for an expected failure.
-- A declared error is an enum with `#[derive(HorsiesError, Serialize, Deserialize)]`. Each variant has `#[horsies(code = "CODE")]`, and the code is unique in the enum. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `horsies check` with `ERROR_CODE_RESERVED`. The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`. A task with no declared error has `type Error = NoError`.
+- A declared error is an enum with `#[derive(PerennialError, Serialize, Deserialize)]`. Each variant has `#[perennial(code = "CODE")]`, and the code is unique in the enum. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `perennial check` with `ERROR_CODE_RESERVED`. The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`. A task with no declared error has `type Error = NoError`.
 - `Err(AttemptStop::Failed(error))` and `Err(error.into())` are the same. `AttemptStop` also holds the failed outcome of a call (`CallFailed`) and a stop (`Stopped`).
 - Required: `NAME`, the execution word and the timeout (`TaskSpec::new(execution, timeout)`, 1 s to 49.7 days). Defaults: `Queue::DEFAULT`, `Retry::none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s, `output_limit` 1 GiB for each attempt. A length is whole microseconds.
 - A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire types: the input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static` (the `Value` bound). Values are stored as JSON. A type that does not meet the bound does not compile. A value that serde cannot encode is refused at the call with `InvalidCall`.
-- `Serialize` and `Deserialize` of a type must be inverse: a value that is written and read gives an equal value. `#[serde(skip)]`, `#[serde(from = "..")]` or an own `Deserialize` can break this. A reader then gets another value, with no error. horsies cannot see it from the type and does not compare the values.
+- `Serialize` and `Deserialize` of a type must be inverse: a value that is written and read gives an equal value. `#[serde(skip)]`, `#[serde(from = "..")]` or an own `Deserialize` can break this. A reader then gets another value, with no error. Perennial cannot see it from the type and does not compare the values.
 - A run ref is a value too: a field can have the type `TaskRunRef<..>`, `DurableRunRef<..>` or `GraphRunRef<..>`, `EncodedWorkflowRunRef` for a workflow run of either form, or `AnyRunRef` for a run of any kind. A task run ref is stored as `{"id":"tr_...","task_name":"pay"}`, a workflow run ref as `{"id":"wr_...","form":"DURABLE_FUNCTION","workflow_name":"order","workflow_version":3}`, with `"form":"GRAPH"` for a graph run. A fact that a ref made with `of_id` does not know is `null`. A field of one kind refuses the ref of another kind.
-- Change a stored type with care: add a field with `#[serde(default)]`. serde refuses a stored value that lacks a field with no default. It ignores a field that the type does not have, so a renamed field with a default loses the old value with no error. See [Change a Stored Type](/horsies/operations/deploying-code-changes/#change-a-stored-type).
+- Change a stored type with care: add a field with `#[serde(default)]`. serde refuses a stored value that lacks a field with no default. It ignores a field that the type does not have, so a renamed field with a default loses the old value with no error. See [Change a Stored Type](/perennial/operations/deploying-code-changes/#change-a-stored-type).
 
 List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`. A send of a task that is not listed compiles and passes `create` and `check`; the core refuses it at send time with the `DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. A definition that another definition uses must be listed: `check` refuses it otherwise.
 
@@ -94,7 +94,7 @@ List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`.
 | `Execution::Shared` | `BlockingTask` | A thread seat of a shared child process. Many runs share one process. |
 | `Execution::Isolated` | `Task` or `BlockingTask` | A child process that serves one attempt at a time. |
 
-The timeout is the second argument of `TaskSpec::new` or `BlockingTaskSpec::new`: 1 s to 49.7 days. An attempt over the timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process. The worker profile must have a seat group for each mode that its tasks use, or an isolated group (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+The timeout is the second argument of `TaskSpec::new` or `BlockingTaskSpec::new`: 1 s to 49.7 days. An attempt over the timeout ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and Perennial kills its child process. The worker profile must have a seat group for each mode that its tasks use, or an isolated group (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 
 A body reads a stop request with `attempt.stop_request()`. `TaskSpec::cancel_grace(Duration)` sets how long the body then has to stop. The default is 5 s. What stops it depends on the seat:
 
@@ -102,14 +102,14 @@ A body reads a stop request with `attempt.stop_request()`. `TaskSpec::cancel_gra
 |---|---|---|---|
 | Shared async | The child drops the future when the grace passes. | As after a cancel. | The worker waits for the body, up to `shutdown_wait_limit`. |
 | Shared thread | The body runs on: a thread cannot be cancelled. Its `timeout` still applies. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
-| Isolated | The child process is killed when the grace passes (`OnStopRequest::KillAfterGrace`, the default). With `OnStopRequest::LeaveToBody` the body stops itself: it must call `attempt.stop_request()` or `attempt.wait_stop_request()`, and `horsies::check` lists a body that calls neither with the finding `STOP_REQUEST_NOT_READ`. | As after a cancel. With `OnStopRequest::LeaveToBody` the child process is killed 5 s after the timeout. The attempt ends with `TASK_TIMEOUT`. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Isolated | The child process is killed when the grace passes (`OnStopRequest::KillAfterGrace`, the default). With `OnStopRequest::LeaveToBody` the body stops itself: it must call `attempt.stop_request()` or `attempt.wait_stop_request()`, and `perennial::check` lists a body that calls neither with the finding `STOP_REQUEST_NOT_READ`. | As after a cancel. With `OnStopRequest::LeaveToBody` the child process is killed 5 s after the timeout. The attempt ends with `TASK_TIMEOUT`. | The worker waits for the body, up to `shutdown_wait_limit`. |
 
 A request does not interrupt an `.await`. An `async fn` body waits for a request with `attempt.wait_stop_request().await`, which gives the `StopRequested`, and at once when a request came before. With no stop request the future does not end, so wait beside the work with `tokio::select!`:
 
 ```rust
 use std::time::Duration;
 
-use horsies::{Attempt, AttemptStop, NoError};
+use perennial::{Attempt, AttemptStop, NoError};
 
 /// Sleeps for `length`, for example the time of a `Retry-After` header, and ends early at a stop request.
 async fn sleep_or_stop(attempt: &Attempt, length: Duration) -> Result<(), AttemptStop<NoError>> {
@@ -124,16 +124,16 @@ A blocking body has no such wait. It sleeps in short parts and calls `attempt.st
 
 A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). A task with `Execution::Shared` takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 
-horsies does not wait for a task that a body starts with `tokio::spawn`: the attempt ends without it. Await it in the body. For work that goes on after the attempt, send another task with `attempt.app()`.
+Perennial does not wait for a task that a body starts with `tokio::spawn`: the attempt ends without it. Await it in the body. For work that goes on after the attempt, send another task with `attempt.app()`.
 
 ```rust
 use std::time::Duration;
 
-use horsies::{AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, OnStopRequest, Task, TaskSpec};
+use perennial::{AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, OnStopRequest, Task, TaskSpec};
 
 pub struct ResizeImage;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for ResizeImage {
     const NAME: &'static str = "resize_image";
     type Input = ChargeInput;
@@ -144,14 +144,14 @@ impl BlockingTask for ResizeImage {
         BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(60))
     }
 
-    fn run(_attempt: horsies::blocking::Attempt, input: ChargeInput) -> Result<i64, AttemptStop<NoError>> {
+    fn run(_attempt: perennial::blocking::Attempt, input: ChargeInput) -> Result<i64, AttemptStop<NoError>> {
         Ok(input.cents * 2)
     }
 }
 
 pub struct RenderReport;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RenderReport {
     const NAME: &'static str = "render_report";
     type Input = ChargeInput;
@@ -164,7 +164,7 @@ impl Task for RenderReport {
             .on_stop_request(OnStopRequest::KillAfterGrace)
     }
 
-    async fn run(_attempt: horsies::Attempt, input: ChargeInput) -> Result<i64, AttemptStop<NoError>> {
+    async fn run(_attempt: perennial::Attempt, input: ChargeInput) -> Result<i64, AttemptStop<NoError>> {
         Ok(input.cents)
     }
 }
@@ -173,7 +173,7 @@ impl Task for RenderReport {
 - Shared async: do not block the runtime thread. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`). Put blocking work in a `BlockingTask`.
 - Shared thread: a blocking body cannot be cancelled in place.
 - Isolated: the process is the boundary. An operator cancel or the timeout kills the child after the cancel grace; a lost claim kills it after the grace, or at once when no grace is set.
-- A task body runs in a child process. A child process is the same binary, started again with child arguments. See [Worker Setup](/horsies/rust/workers/worker-setup/).
+- A task body runs in a child process. A child process is the same binary, started again with child arguments. See [Worker Setup](/perennial/rust/workers/worker-setup/).
 
 ## Retry
 
@@ -182,11 +182,11 @@ impl Task for RenderReport {
 ```rust
 use std::time::Duration;
 
-use horsies::{PROCESS_LOSS_CODES, Retry};
+use perennial::{PROCESS_LOSS_CODES, Retry};
 
 pub struct SyncLedger;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SyncLedger {
     const NAME: &'static str = "sync_ledger";
     type Input = ChargeInput;
@@ -216,7 +216,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 - `.on(Error::CODE)` lists a declared error of this task. `.on_built_in(codes)` lists built-in codes. Each call adds to the list. `on` takes only a code of the task's own error type, so a foreign code does not compile. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are the two codes of an attempt over its timeout, `TaskTimeout` and `TaskStuck`: a body that does not stop ends with the second one, so write `.on_built_in(TIMEOUT_CODES)` to retry after every timeout.
 - A policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 - `StoredInputUnreadable`, `TaskRunRecordUnreadable`, `TaskRunBeginRefused`, `ResultTooLarge`, `StepInputRefused`, `RunLimitFull`, `ChildDepthLimitReached` and `SignalWaitTimedOut` are refused in a policy (`RETRY_CODE_NOT_DECLARED_BY_TASK`).
-- A shared child process can die with several tasks in it. A task that was lost with its shared child (`ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`) runs again only when its retry policy lists that code. Otherwise the run ends failed. After a crash, the next attempt and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
+- A shared child process can die with several tasks in it. A task that was lost with its shared child (`ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`) runs again only when its retry policy lists that code. Otherwise the run ends failed. After a crash, the next attempt and the next wake-up of a workflow run in an isolated child. A worker with shared groups only starts one isolated child for this work, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs).
 - `UnhandledFailedOutcome` and `UnhandledMaybeOutcome` are written for Python and TypeScript bodies. A Rust body cannot end that way: the compiler refuses a body that does not look at an outcome.
 - `attempt.operation_key()` is the same in every attempt of a run and is the idempotency key for an outside system. `attempt.fencing_token()` grows with every attempt; pass it only to a store that refuses a lower token.
 
@@ -225,7 +225,7 @@ pub fn steady_policy() -> Retry<ChargeError> {
 ```rust
 use std::time::Duration;
 
-use horsies::{Cap, Execution, NoError, Queue, RunLimit, Task, TaskSpec, WhenFull};
+use perennial::{Cap, Execution, NoError, Queue, RunLimit, Task, TaskSpec, WhenFull};
 
 pub const BULK: Queue = Queue::new("bulk", 80).cap(Cap::AtMost(20));
 
@@ -233,7 +233,7 @@ pub const PER_ACCOUNT: RunLimit = RunLimit::new("per_account", 2, WhenFull::Wait
 
 pub struct SyncAccount;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SyncAccount {
     const NAME: &'static str = "sync_account";
     type Input = ChargeInput;
@@ -259,7 +259,7 @@ impl Task for SyncAccount {
 
 ## The attempt
 
-The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, `horsies::blocking::Attempt` for `fn`.
+The first argument of a body is the attempt: `perennial::Attempt` for `async fn`, `perennial::blocking::Attempt` for `fn`.
 
 | Member | Meaning |
 |---|---|
@@ -281,13 +281,13 @@ A body that sees a stop request returns the `StopRequested` that it got: `Err(re
 ```rust
 use std::time::Duration;
 
-use horsies::{Attempt, AttemptStop, Execution, NoError, OnStopRequest, PublishedValue, StopRequestAnswer, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, NoError, OnStopRequest, PublishedValue, StopRequestAnswer, Task, TaskSpec};
 
 pub const PROGRESS: PublishedValue<u32> = PublishedValue::new("progress");
 
 pub struct ImportRows;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ImportRows {
     const NAME: &'static str = "import_rows";
     type Input = ChargeInput;
@@ -316,7 +316,7 @@ impl Task for ImportRows {
 
 ### The returned value
 
-A value that a body returned belongs to horsies until the end of the run is stored. Other code must not change it. Rust moves the value out of the body, so this matters only for a value that shares its content, such as an `Arc<Mutex<T>>`: return a copy of the content when other code can still write to it.
+A value that a body returned belongs to Perennial until the end of the run is stored. Other code must not change it. Rust moves the value out of the body, so this matters only for a value that shares its content, such as an `Arc<Mutex<T>>`: return a copy of the content when other code can still write to it.
 
 ### Work that a body starts
 
@@ -328,12 +328,12 @@ An attempt ends after its body returned and the work that it started ended. Star
 - The answer is `Err(SpawnRefused)` when the attempt ended (`AttemptEnded`), and when it has 10,000 pieces of work alive (`TooMuchWork`).
 - The test runtime follows the same rules, also for the stand-in of a task.
 
-A plain `tokio::spawn` starts work that belongs to no attempt. horsies does not wait for it and does not stop it.
+A plain `tokio::spawn` starts work that belongs to no attempt. Perennial does not wait for it and does not stop it.
 
 A task that uses a published value lists it in `.publish(VALUE)` of its spec. Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`.
 
 ## Checks and the test runtime
 
-`horsies::check(&definitions)` is a pure function. It checks the definitions, retry policies, run-limit keys and the bodies that `#[horsies::workflow]` scanned. It gives `Result<CheckPassed, InvalidConfig>`.
+`perennial::check(&definitions)` is a pure function. It checks the definitions, retry policies, run-limit keys and the bodies that `#[perennial::workflow]` scanned. It gives `Result<CheckPassed, InvalidConfig>`.
 
-`TestRuntime::run(definitions, TestSettings::new(url), async |rt| { .. }).await` runs the engine in the test process on a real PostgreSQL test database, with a clock that the test moves. `rt.run_until_idle(max_items)` runs every due item; `rt.clock().advance(by)` makes retries and delays due. See [Testing](/horsies/rust/operations/testing/).
+`TestRuntime::run(definitions, TestSettings::new(url), async |rt| { .. }).await` runs the engine in the test process on a real PostgreSQL test database, with a clock that the test moves. `rt.run_until_idle(max_items)` runs every due item; `rt.clock().advance(by)` makes retries and delays due. See [Testing](/perennial/rust/operations/testing/).

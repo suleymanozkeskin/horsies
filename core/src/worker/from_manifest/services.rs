@@ -9,7 +9,7 @@
 //!   and run beside the claim loop until the serve stop; the coordinator
 //!   closes their pools at its shutdown.
 //! - The stop notice router reads the payloads of the stop notice channel
-//!   (`horsies_task_cancel`) and rings the seat of the running attempt that
+//!   (`perennial_task_cancel`) and rings the seat of the running attempt that
 //!   a notice names; a reconnect of the listener, an overflow, an unreadable
 //!   notice and each committed beat poll the stop states of every held
 //!   attempt, so a lost notice delays a stop by at most one beat interval.
@@ -133,7 +133,7 @@ pub(super) struct RelayStart<'a> {
 }
 
 /// Checks the installation id of each separate app database of `start`
-/// against the horsies database `horsies_pool`, with no URL comparison, and
+/// against the Perennial database `perennial_pool`, with no URL comparison, and
 /// makes an outbox with no owner belong to this installation
 /// ([`take_outbox`]). The databases are asked side by side, each for at most
 /// [`APP_DATABASE_START_WAIT`], and the pool of each is closed after its read.
@@ -142,7 +142,7 @@ pub(super) struct RelayStart<'a> {
 /// relay checks the owner of the outbox before it takes a call.
 pub(super) async fn check_app_database_installations(
     start: &RelayStart<'_>,
-    horsies_pool: &Arc<CorePool>,
+    perennial_pool: &Arc<CorePool>,
 ) -> Vec<AppDatabaseInstallationCheck> {
     let environment = match ConnectionEnvironment::capture() {
         Ok(environment) => environment,
@@ -168,11 +168,13 @@ pub(super) async fn check_app_database_installations(
             &environment,
         );
         let outbox = AppOutbox::of_declaration(database.clone(), declared);
-        let (database, horsies_pool, log) = (database.clone(), Arc::clone(horsies_pool), start.log);
+        let (database, perennial_pool, log) =
+            (database.clone(), Arc::clone(perennial_pool), start.log);
         let _task = asked.spawn(async move {
             let outcome = match pool {
                 Ok(pool) => {
-                    let check = check_app_database_installation(&horsies_pool, &pool, &outbox, log);
+                    let check =
+                        check_app_database_installation(&perennial_pool, &pool, &outbox, log);
                     let checked = tokio::time::timeout(APP_DATABASE_START_WAIT, check).await;
                     pool.close();
                     checked.unwrap_or_else(|_elapsed| AppDatabaseInstallationOutcome::Unreachable {
@@ -197,13 +199,13 @@ pub(super) async fn check_app_database_installations(
 /// The check of one separate app database `app_pool` with its `outbox`: the
 /// installation ids of the two databases, then the owner of the outbox.
 async fn check_app_database_installation(
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     app_pool: &CorePool,
     outbox: &AppOutbox,
     log: StatementLog,
 ) -> AppDatabaseInstallationOutcome {
     let unreachable = |cause: String| AppDatabaseInstallationOutcome::Unreachable { cause };
-    let distinct = match compare_installations(horsies_pool, app_pool).await {
+    let distinct = match compare_installations(perennial_pool, app_pool).await {
         Ok(InstallationComparison::Same { installation_id }) => {
             return AppDatabaseInstallationOutcome::Same { installation_id }
         }
@@ -212,7 +214,7 @@ async fn check_app_database_installation(
         Err(cause) => return unreachable(cause.to_string()),
     };
     let owned = match read_outbox_owner(app_pool, outbox, log).await {
-        Ok(owner) => take_outbox(horsies_pool, app_pool, outbox, owner, log).await,
+        Ok(owner) => take_outbox(perennial_pool, app_pool, outbox, owner, log).await,
         Err(cause) => Err(cause),
     };
     match owned {
@@ -403,7 +405,7 @@ mod tests {
     /// of them takes one bound, not one per database, and keeps the name order.
     #[tokio::test]
     async fn app_databases_that_never_answer_hold_the_installation_check_for_one_bound() {
-        let horsies = TestDatabase::create_empty().await;
+        let perennial = TestDatabase::create_empty().await;
         let (first, second) = (SilentServer::start().await, SilentServer::start().await);
         let polled = |url: &str| {
             AppDatabaseLocation::Separate(SeparateAppDatabase::new(
@@ -421,15 +423,15 @@ mod tests {
         .expect("app databases");
         let start = RelayStart {
             app_databases: &app_databases,
-            process_config: &PostgresConfig::from_database_url(horsies.url()),
+            process_config: &PostgresConfig::from_database_url(perennial.url()),
             profile: &WorkerProfile::default(),
             workload: WorkerWorkloadKind::TasksOnly,
             loops: LoopWork::NoLoops,
             log: StatementLog::Off,
         };
-        let horsies_pool = Arc::new(session_core_pool_for_test_url(horsies.url(), 2));
+        let perennial_pool = Arc::new(session_core_pool_for_test_url(perennial.url(), 2));
         let started = Instant::now();
-        let checks = check_app_database_installations(&start, &horsies_pool).await;
+        let checks = check_app_database_installations(&start, &perennial_pool).await;
         let waited = started.elapsed();
         let names: Vec<&str> = checks.iter().map(|check| check.database.as_str()).collect();
         assert_eq!(names, ["billing", "stock"]);
@@ -444,8 +446,8 @@ mod tests {
             waited >= APP_DATABASE_START_WAIT && waited < APP_DATABASE_START_WAIT * 2,
             "the check waited {waited:?}; one bound is {APP_DATABASE_START_WAIT:?}"
         );
-        horsies_pool.close();
-        horsies.drop().await;
+        perennial_pool.close();
+        perennial.drop().await;
     }
 
     fn router_of(task: JoinHandle<StopRoutes>) -> StopNoticeRouter {

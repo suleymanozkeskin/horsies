@@ -374,13 +374,13 @@ impl StepNow {
         let client = crate::test_support::connect(url).await;
         let row = client
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_steps s \
+                "SELECT EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_steps s \
                                 WHERE s.workflow_run_id = $1 AND s.step_seq = 1 \
                                   AND s.ended_at IS NOT NULL), \
-                     (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts a \
-                      JOIN horsies.horsies_task_runs t ON t.id = a.task_run_id \
+                     (SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts a \
+                      JOIN perennial.perennial_task_runs t ON t.id = a.task_run_id \
                       WHERE t.workflow_run_id = $1), \
-                     EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue q \
+                     EXISTS (SELECT 1 FROM perennial.perennial_wake_up_queue q \
                              WHERE q.workflow_run_id = $1 AND q.state = 2)",
                 &[&run],
             )
@@ -492,8 +492,8 @@ async fn the_retry_delay_of_an_inline_attempt_counts_beside_the_host_code_that_i
         .client()
         .query_one(
             "SELECT a.ended_at, a.retry_due_at \
-             FROM horsies.horsies_task_run_superseded_attempts a \
-             JOIN horsies.horsies_task_runs t ON t.id = a.task_run_id \
+             FROM perennial.perennial_task_run_superseded_attempts a \
+             JOIN perennial.perennial_task_runs t ON t.id = a.task_run_id \
              WHERE t.workflow_run_id = $1",
             &[&run],
         )

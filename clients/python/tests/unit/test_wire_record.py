@@ -10,9 +10,9 @@ from typing import Any, get_type_hints
 
 import pytest
 
-import horsies
-from horsies._catalog import wire_context, wire_ops
-from horsies._catalog.wire_common import WireRecord
+import perennial
+from perennial._catalog import wire_context, wire_ops
+from perennial._catalog.wire_common import WireRecord
 
 
 class Page(WireRecord):
@@ -50,15 +50,15 @@ def test_a_copy_of_a_record_is_equal_to_it() -> None:
 
 def test_a_record_that_is_made_without_a_member_is_a_defect() -> None:
     page: Any = Page
-    with pytest.raises(horsies.HorsiesDefect, match=r"without its member 'size'"):
+    with pytest.raises(perennial.PerennialDefect, match=r"without its member 'size'"):
         page(after='next')
 
 
 def test_a_write_to_a_record_is_a_defect() -> None:
     page: Any = Page(size=5)
-    with pytest.raises(horsies.HorsiesDefect, match=r"its member 'size' was written"):
+    with pytest.raises(perennial.PerennialDefect, match=r"its member 'size' was written"):
         page.size = 6
-    with pytest.raises(horsies.HorsiesDefect, match=r"its member 'size' was deleted"):
+    with pytest.raises(perennial.PerennialDefect, match=r"its member 'size' was deleted"):
         del page.size
     assert page.size == 5
 

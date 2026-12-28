@@ -3,14 +3,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { failedCommand, failedWrite, isMaybeWrittenKind, maybeWrittenRuns, notWrittenKindOf } from "../../horsies/src/api/write_outcomes.ts";
-import type { FailedWriteSpec, MaybeWrittenKind, NotWrittenKind } from "../../horsies/src/api/write_outcomes.ts";
-import { REPLY_LOST, makeLostReply } from "../../horsies/src/engine/results.ts";
-import type { MaybeSent, TaskRunId } from "../../horsies/src/index.ts";
-import type { SendOutcome } from "../../horsies/src/sets.ts";
-import type { HeldSendAnswer } from "../../horsies/src/sets.ts";
-import type { WireRefusal } from "../../horsies/src/engine/results.ts";
+import { OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { failedCommand, failedWrite, isMaybeWrittenKind, maybeWrittenRuns, notWrittenKindOf } from "../../perennial/src/api/write_outcomes.ts";
+import type { FailedWriteSpec, MaybeWrittenKind, NotWrittenKind } from "../../perennial/src/api/write_outcomes.ts";
+import { REPLY_LOST, makeLostReply } from "../../perennial/src/engine/results.ts";
+import type { MaybeSent, TaskRunId } from "../../perennial/src/index.ts";
+import type { SendOutcome } from "../../perennial/src/sets.ts";
+import type { HeldSendAnswer } from "../../perennial/src/sets.ts";
+import type { WireRefusal } from "../../perennial/src/engine/results.ts";
 import { appOver } from "../support/wire_answer_calls.ts";
 
 const SUBJECT = { call: "SEND" } as const;
@@ -82,7 +82,7 @@ describe("failed writes", () => {
 
     assert.equal(outcome.kind, "KEY_CONFLICT");
     assert.equal(outcome.run, RUN);
-    assert.throws(() => failedWrite(conflict, specOf(undefined, false)), { name: "HorsiesDefect" });
+    assert.throws(() => failedWrite(conflict, specOf(undefined, false)), { name: "PerennialDefect" });
   });
 
   it("a failed outcome made in a body is in its ledger until the body reads its kind", () => {
@@ -131,7 +131,7 @@ describe("the kinds of a write that may have happened", () => {
   }
 
   it("a write of one run that names no run is a defect", () => {
-    assert.throws(() => maybeWrittenRuns("MAYBE_SENT", [], (run) => run, "app.repeat"), { name: "HorsiesDefect" });
+    assert.throws(() => maybeWrittenRuns("MAYBE_SENT", [], (run) => run, "app.repeat"), { name: "PerennialDefect" });
   });
 
   it("app.repeat refuses an outcome that is no lost write", async () => {
@@ -139,6 +139,6 @@ describe("the kinds of a write that may have happened", () => {
     // The call of a program with no type check: the type of `app.repeat` does not take a `MAYBE_APPLIED`.
     const applied = failedCommand(makeLostReply(SUBJECT, "lost", { retry: "SAME_CALL_READS_THE_STATE", why: REPLY_LOST, text: "t", runs: [] }), "app.pause", undefined);
 
-    await assert.rejects(async () => Reflect.apply(app.repeat, app, [applied]), { name: "HorsiesDefect", message: /MAYBE_APPLIED is not a lost write/ });
+    await assert.rejects(async () => Reflect.apply(app.repeat, app, [applied]), { name: "PerennialDefect", message: /MAYBE_APPLIED is not a lost write/ });
   });
 });

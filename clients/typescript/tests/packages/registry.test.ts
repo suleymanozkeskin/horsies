@@ -9,13 +9,13 @@ import type { AddressInfo } from "node:net";
 import { answerOf, packumentOf, registryEntriesOf, requestTargetOf, uplinkAnswerOf } from "./registry.ts";
 
 const ENTRY = {
-  name: "@horsies/native-linux-x64-gnu",
+  name: "perennial-engine-linux-x64-gnu",
   version: "0.8.1",
-  filename: "horsies-native-linux-x64-gnu-0.8.1.tgz",
+  filename: "perennial-engine-linux-x64-gnu-0.8.1.tgz",
   integrity: "sha512-abc",
   shasum: "0123",
   files: ["package.json"],
-  manifest: { name: "@horsies/native-linux-x64-gnu", version: "0.8.1", os: ["linux"], cpu: ["x64"], libc: ["glibc"] },
+  manifest: { name: "perennial-engine-linux-x64-gnu", version: "0.8.1", os: ["linux"], cpu: ["x64"], libc: ["glibc"] },
 };
 
 describe("registryEntriesOf", () => {
@@ -50,9 +50,9 @@ describe("packumentOf", () => {
       versions: {
         "0.8.1": {
           ...ENTRY.manifest,
-          _id: "@horsies/native-linux-x64-gnu@0.8.1",
+          _id: "perennial-engine-linux-x64-gnu@0.8.1",
           dist: {
-            tarball: "http://127.0.0.1:4873/-/tarballs/horsies-native-linux-x64-gnu-0.8.1.tgz",
+            tarball: "http://127.0.0.1:4873/-/tarballs/perennial-engine-linux-x64-gnu-0.8.1.tgz",
             integrity: "sha512-abc",
             shasum: "0123",
           },
@@ -64,13 +64,13 @@ describe("packumentOf", () => {
 
 describe("requestTargetOf", () => {
   test("a scoped name with an encoded or a plain slash, and a plain name", () => {
-    assert.deepEqual(requestTargetOf("/@horsies%2fnative-linux-x64-gnu"), { kind: "packument", name: "@horsies/native-linux-x64-gnu" });
-    assert.deepEqual(requestTargetOf("/@horsies/native-linux-x64-gnu"), { kind: "packument", name: "@horsies/native-linux-x64-gnu" });
-    assert.deepEqual(requestTargetOf("/horsies?write=true"), { kind: "packument", name: "horsies" });
+    assert.deepEqual(requestTargetOf("/@types%2fnode"), { kind: "packument", name: "@types/node" });
+    assert.deepEqual(requestTargetOf("/perennial-engine-linux-x64-gnu"), { kind: "packument", name: "perennial-engine-linux-x64-gnu" });
+    assert.deepEqual(requestTargetOf("/perennial-engine?write=true"), { kind: "packument", name: "perennial-engine" });
   });
 
   test("a tarball path", () => {
-    assert.deepEqual(requestTargetOf("/-/tarballs/horsies-0.8.1.tgz"), { kind: "tarball", filename: "horsies-0.8.1.tgz" });
+    assert.deepEqual(requestTargetOf("/-/tarballs/perennial-engine-0.8.1.tgz"), { kind: "tarball", filename: "perennial-engine-0.8.1.tgz" });
   });
 
   test("any other path is unknown", () => {
@@ -81,17 +81,17 @@ describe("requestTargetOf", () => {
 });
 
 describe("answerOf", () => {
-  const packuments = new Map([["horsies", '{"name":"horsies"}']]);
-  const tarballs = new Map([["horsies-0.8.1.tgz", new Uint8Array([1, 2])]]);
+  const packuments = new Map([["perennial-engine", '{"name":"perennial-engine"}']]);
+  const tarballs = new Map([["perennial-engine-0.8.1.tgz", new Uint8Array([1, 2])]]);
 
   test("a known package document and a known tarball", () => {
-    assert.deepEqual(answerOf({ kind: "packument", name: "horsies" }, packuments, tarballs), {
+    assert.deepEqual(answerOf({ kind: "packument", name: "perennial-engine" }, packuments, tarballs), {
       status: 200,
       contentType: "application/json",
-      body: '{"name":"horsies"}',
+      body: '{"name":"perennial-engine"}',
     });
 
-    assert.equal(answerOf({ kind: "tarball", filename: "horsies-0.8.1.tgz" }, packuments, tarballs).status, 200);
+    assert.equal(answerOf({ kind: "tarball", filename: "perennial-engine-0.8.1.tgz" }, packuments, tarballs).status, 200);
   });
 
   test("an unknown name, an unknown tarball and an unknown path are 404", () => {

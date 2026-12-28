@@ -1,11 +1,11 @@
-// A worker process of the live tests of how a body ends. The variable `HORSIES_BODY_END_PLAN` holds the plan of its stage as
+// A worker process of the live tests of how a body ends. The variable `PERENNIAL_BODY_END_PLAN` holds the plan of its stage as
 // JSON.
 
-import { Duration, Horsies } from "../../horsies/src/index.ts";
-import type { Worker, WorkflowPolicy } from "../../horsies/src/index.ts";
+import { Duration, Perennial } from "../../perennial/src/index.ts";
+import type { Worker, WorkflowPolicy } from "../../perennial/src/index.ts";
 import { definitionsOf, SEATS_PER_PROCESS, WAKE_UP_TIME_LIMIT_MS, type Stage, type StagePlan } from "../support/body_end_cases.ts";
 
-const plan = JSON.parse(process.env["HORSIES_BODY_END_PLAN"] ?? "") as StagePlan;
+const plan = JSON.parse(process.env["PERENNIAL_BODY_END_PLAN"] ?? "") as StagePlan;
 const SEATS = { seatsPerProcess: SEATS_PER_PROCESS[plan.stage], maxDrainTime: Duration.seconds(20) } as const;
 
 /** What a stage needs of its worker. */
@@ -55,8 +55,8 @@ const PROFILES: Readonly<Record<Stage, Profile>> = {
 
 const { wakeUpTimeLimit, wakeUpTimeSlice, linger, ...processes } = PROFILES[plan.stage];
 
-const created = Horsies.create(definitionsOf(plan), {
-  database: { url: process.env["HORSIES_CLI_DB_URL"] ?? "" },
+const created = Perennial.create(definitionsOf(plan), {
+  database: { url: process.env["PERENNIAL_CLI_DB_URL"] ?? "" },
   worker: {
     name: "body-ends",
     ...processes,

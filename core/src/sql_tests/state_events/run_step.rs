@@ -78,7 +78,7 @@ impl RunWorld {
             .db
             .client()
             .query_one(
-                "SELECT outcome FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+                "SELECT outcome FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
                 &[&task],
             )
             .await

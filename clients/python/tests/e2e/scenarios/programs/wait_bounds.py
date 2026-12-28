@@ -28,7 +28,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Final, LiteralString, Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -61,7 +61,7 @@ ISOLATED_PROCESSES: Final = 6
 SEATS_PER_SHARED_PROCESS: Final = 6
 """A seat for each body that can run at once: three desks, the courier, the open step and a tick."""
 
-POSITION: Final = horsies.PublishedValue('dur01_courier_position', int)
+POSITION: Final = perennial.PublishedValue('dur01_courier_position', int)
 
 
 class Awaited(Enum):
@@ -72,9 +72,9 @@ class Awaited(Enum):
     PUBLISHED_VALUE = 'PUBLISHED_VALUE'
 
 
-@horsies.signal('dur01_call', buffer_limit=SIGNAL_BUFFER)
+@perennial.signal('dur01_call', buffer_limit=SIGNAL_BUFFER)
 @dataclass(frozen=True)
-class Call(horsies.Signal):
+class Call(perennial.Signal):
     note: str
 
 
@@ -100,19 +100,19 @@ class Delivered:
     desk: str
 
 
-def answer_of[A](first: horsies.First[LiteralString, A] | horsies.TimeReached) -> A | horsies.TimeReached:
+def answer_of[A](first: perennial.First[LiteralString, A] | perennial.TimeReached) -> A | perennial.TimeReached:
     """The answer of the member that came first, without its name."""
-    return first if isinstance(first, horsies.TimeReached) else first.answer
+    return first if isinstance(first, perennial.TimeReached) else first.answer
 
 
 def describe(answer: object) -> str:  # SAFETY: `answer` is the answer of a wait of any member kind; the function matches its class before it reads it
     """The text of a wait's answer that `DeskOut` carries."""
     match answer:
-        case horsies.TimeReached():
+        case perennial.TimeReached():
             return 'TIME_REACHED'
-        case horsies.SignalReceived(payload=Call(note=note)):
+        case perennial.SignalReceived(payload=Call(note=note)):
             return f'CALL {note}'
-        case horsies.EndRequested():
+        case perennial.EndRequested():
             return 'END_REQUESTED'
         case _:
             return f'OTHER {answer!r}'
@@ -121,37 +121,37 @@ def describe(answer: object) -> str:  # SAFETY: `answer` is the answer of a wait
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    desk: horsies.DurableFunction[DeskIn, DeskOut, Never]
-    stand: horsies.Task[Label, Done, Never]
-    courier: horsies.Task[CourierIn, Delivered, Never]
+    definitions: perennial.Definitions
+    desk: perennial.DurableFunction[DeskIn, DeskOut, Never]
+    stand: perennial.Task[Label, Done, Never]
+    courier: perennial.Task[CourierIn, Delivered, Never]
 
 
-@horsies.task('dur01_tick', execution=horsies.Execution.SHARED, timeout=BODY_TIMEOUT)
-async def tick(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Label]:
-    return horsies.Ok(value)
+@perennial.task('dur01_tick', execution=perennial.Execution.SHARED, timeout=BODY_TIMEOUT)
+async def tick(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Label]:
+    return perennial.Ok(value)
 
 
-def _courier(mode: Mode) -> horsies.Task[CourierIn, Delivered, Never]:
+def _courier(mode: Mode) -> perennial.Task[CourierIn, Delivered, Never]:
     if mode.blocking:
 
-        @horsies.task('dur01_courier', execution=mode.execution, timeout=GATED_BODY_TIMEOUT, published=(POSITION,))
-        def courier(attempt: horsies.Attempt, value: CourierIn) -> horsies.TaskResult[Delivered]:
+        @perennial.task('dur01_courier', execution=mode.execution, timeout=GATED_BODY_TIMEOUT, published=(POSITION,))
+        def courier(attempt: perennial.Attempt, value: CourierIn) -> perennial.TaskResult[Delivered]:
             closed = ledger.wait_gate(COURIER_GATE)
             if closed is not None:
                 raise RuntimeError(f'courier {value.desk}: the gate {closed.gate} was never opened')
             attempt.publish(POSITION, 1)
-            return horsies.Ok(Delivered(desk=value.desk))
+            return perennial.Ok(Delivered(desk=value.desk))
 
         return courier
 
-    @horsies.task('dur01_courier', execution=mode.execution, timeout=GATED_BODY_TIMEOUT, published=(POSITION,))
-    async def async_courier(attempt: horsies.AsyncAttempt, value: CourierIn) -> horsies.TaskResult[Delivered]:
+    @perennial.task('dur01_courier', execution=mode.execution, timeout=GATED_BODY_TIMEOUT, published=(POSITION,))
+    async def async_courier(attempt: perennial.AsyncAttempt, value: CourierIn) -> perennial.TaskResult[Delivered]:
         closed = await ledger.wait_gate_async(COURIER_GATE)
         if closed is not None:
             raise RuntimeError(f'courier {value.desk}: the gate {closed.gate} was never opened')
         await attempt.publish(POSITION, 1)
-        return horsies.Ok(Delivered(desk=value.desk))
+        return perennial.Ok(Delivered(desk=value.desk))
 
     return async_courier
 
@@ -163,11 +163,11 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur01_desk', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Call,),
             other_targets=(courier,),
         )
-        def desk(ctx: horsies.WorkflowContext, value: DeskIn) -> horsies.WorkflowResult[DeskOut]:
+        def desk(ctx: perennial.WorkflowContext, value: DeskIn) -> perennial.WorkflowResult[DeskOut]:
             match value.awaited:
                 case Awaited.SIGNAL:
                     first = describe(ctx.wait(Call.arrival(), until=SHORT_BOUND))
@@ -175,28 +175,28 @@ def program(mode: Mode) -> Program:
                 case Awaited.END_REQUEST:
                     open_step = ctx.start_step(stand, Label(label=value.awaited.value))
                     first = describe(answer_of(ctx.wait_first(
-                        horsies.Named('end_request', horsies.EndRequest.arrival()), horsies.Named('step', open_step), until=SHORT_BOUND
+                        perennial.Named('end_request', perennial.EndRequest.arrival()), perennial.Named('step', open_step), until=SHORT_BOUND
                     )))
                     second = describe(answer_of(ctx.wait_first(
-                        horsies.Named('end_request', horsies.EndRequest.arrival()), horsies.Named('step', open_step), until=FAR_BOUND
+                        perennial.Named('end_request', perennial.EndRequest.arrival()), perennial.Named('step', open_step), until=FAR_BOUND
                     )))
                 case Awaited.PUBLISHED_VALUE:
                     match ctx.send(courier, CourierIn(desk=value.awaited.value)):
-                        case horsies.Sent(sent):
+                        case perennial.Sent(sent):
                             pass
                         case refused:
                             raise AssertionError(f'send refused: {refused}')
-                    first = describe(ctx.wait(horsies.ChangeOf.published(sent, POSITION), until=SHORT_BOUND))
+                    first = describe(ctx.wait(perennial.ChangeOf.published(sent, POSITION), until=SHORT_BOUND))
                     second = describe(ctx.wait(Call.arrival(), until=FAR_BOUND))
-            return horsies.Ok(DeskOut(awaited=value.awaited, first_wait=first, second_wait=second))
+            return perennial.Ok(DeskOut(awaited=value.awaited, first_wait=first, second_wait=second))
 
     else:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur01_desk', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Call,),
             other_targets=(courier,),
         )
-        async def desk(ctx: horsies.AsyncWorkflowContext, value: DeskIn) -> horsies.WorkflowResult[DeskOut]:
+        async def desk(ctx: perennial.AsyncWorkflowContext, value: DeskIn) -> perennial.WorkflowResult[DeskOut]:
             match value.awaited:
                 case Awaited.SIGNAL:
                     first = describe(await ctx.wait(Call.arrival(), until=SHORT_BOUND))
@@ -204,32 +204,32 @@ def program(mode: Mode) -> Program:
                 case Awaited.END_REQUEST:
                     open_step = await ctx.start_step(stand, Label(label=value.awaited.value))
                     first = describe(answer_of(await ctx.wait_first(
-                        horsies.Named('end_request', horsies.EndRequest.arrival()), horsies.Named('step', open_step), until=SHORT_BOUND
+                        perennial.Named('end_request', perennial.EndRequest.arrival()), perennial.Named('step', open_step), until=SHORT_BOUND
                     )))
                     second = describe(answer_of(await ctx.wait_first(
-                        horsies.Named('end_request', horsies.EndRequest.arrival()), horsies.Named('step', open_step), until=FAR_BOUND
+                        perennial.Named('end_request', perennial.EndRequest.arrival()), perennial.Named('step', open_step), until=FAR_BOUND
                     )))
                 case Awaited.PUBLISHED_VALUE:
                     match await ctx.send(courier, CourierIn(desk=value.awaited.value)):
-                        case horsies.Sent(sent):
+                        case perennial.Sent(sent):
                             pass
                         case refused:
                             raise AssertionError(f'send refused: {refused}')
-                    first = describe(await ctx.wait(horsies.ChangeOf.published(sent, POSITION), until=SHORT_BOUND))
+                    first = describe(await ctx.wait(perennial.ChangeOf.published(sent, POSITION), until=SHORT_BOUND))
                     second = describe(await ctx.wait(Call.arrival(), until=FAR_BOUND))
-            return horsies.Ok(DeskOut(awaited=value.awaited, first_wait=first, second_wait=second))
+            return perennial.Ok(DeskOut(awaited=value.awaited, first_wait=first, second_wait=second))
 
-    definitions = horsies.Definitions(tasks=(stand, courier, tick), workflows=(desk,))
+    definitions = perennial.Definitions(tasks=(stand, courier, tick), workflows=(desk,))
     return Program(mode=mode, definitions=definitions, desk=desk, stand=stand, courier=courier)
 
 
-def _app(mode: Mode, linger: timedelta) -> horsies.AsyncHorsies:
-    worker = horsies.Worker(
+def _app(mode: Mode, linger: timedelta) -> perennial.AsyncPerennial:
+    worker = perennial.Worker(
         f'dur01-bounds-{mode.value}',
-        isolated=horsies.IsolatedProcesses(count=ISOLATED_PROCESSES),
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
-        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, linger=linger),
+        isolated=perennial.IsolatedProcesses(count=ISOLATED_PROCESSES),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
+        shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, linger=linger),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -239,7 +239,7 @@ def _app(mode: Mode, linger: timedelta) -> horsies.AsyncHorsies:
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>` and `app_long_linger_<mode>`: the async worker apps of a mode (isolated, shared_async, shared_thread)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

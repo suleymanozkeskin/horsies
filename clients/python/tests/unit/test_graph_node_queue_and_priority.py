@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import pytest
 
-from horsies import AllOf, CheckPassed, Err, GraphBuilder, GraphEnd, InvalidConfig, Ok, Queue
+from perennial import AllOf, CheckPassed, Err, GraphBuilder, GraphEnd, InvalidConfig, Ok, Queue
 from tests.unit.test_graph_builder import _Q, _StepIn, _build_graph_json, _g_child, _g_step
 from tests.unit.test_pt_graph_check import _check, _graph, _problems
 

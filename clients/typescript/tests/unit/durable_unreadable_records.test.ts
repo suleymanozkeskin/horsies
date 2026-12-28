@@ -1,22 +1,22 @@
 // A value that a durable function reads back and that does not fit the declared type of the code that runs now: the wake-up
 // ends as an unreadable record that names the record, the type and the cause. It is never an answer that the types of the
 // call do not list, and never the code raise of the body. A body that catches the signal of the record does not change this
-// end. A scripted core gives the wire answers. Needs the addon for the ids: set HORSIES_NATIVE_ADDON_PATH.
+// end. A scripted core gives the wire answers. Needs the addon for the ids: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { WireJsonObject, WireSlot } from "../../horsies/src/_catalog/wire_common.ts";
-import { durableBodyAnswer, encodeDurableResultToNativeAnswer } from "../../horsies/src/engine/app.ts";
-import type { NativeDurableAnswer } from "../../horsies/src/engine/bridge.ts";
-import { ChangeOf, decodeStepOutcome, DurableLedger, HorsiesSuspendSignal, UnreadableRecordSignal } from "../../horsies/src/engine/context.ts";
-import type { WorkflowContextWithLedger } from "../../horsies/src/engine/context.ts";
-import { defineDurableFunction, defineError, definePublishedValue, defineTask } from "../../horsies/src/engine/definitions.ts";
-import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import type { CodecContext, ValueCodec } from "../../horsies/src/engine/types.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import type { WireJsonObject, WireSlot } from "../../perennial/src/_catalog/wire_common.ts";
+import { durableBodyAnswer, encodeDurableResultToNativeAnswer } from "../../perennial/src/engine/app.ts";
+import type { NativeDurableAnswer } from "../../perennial/src/engine/bridge.ts";
+import { ChangeOf, decodeStepOutcome, DurableLedger, PerennialSuspendSignal, UnreadableRecordSignal } from "../../perennial/src/engine/context.ts";
+import type { WorkflowContextWithLedger } from "../../perennial/src/engine/context.ts";
+import { defineDurableFunction, defineError, definePublishedValue, defineTask } from "../../perennial/src/engine/definitions.ts";
+import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import type { CodecContext, ValueCodec } from "../../perennial/src/engine/types.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { scriptedContext, scriptedContextWith, storedPlain } from "../support/fake_durable_core.ts";
 import type { ScriptedAnswer } from "../support/fake_durable_core.ts";
 
@@ -368,7 +368,7 @@ describe("a failed step whose error the task declares no more", () => {
     ]);
   });
 
-  test("a failure of horsies stays the NOT_COMPLETED of the step", () => {
+  test("a failure of Perennial stays the NOT_COMPLETED of the step", () => {
     const outcome = decodeStepOutcome<number, never>(failedWith("UNHANDLED_EXCEPTION"), h.int(), [DECLINED], undefined, undefined);
 
     assert.equal(outcome.kind, "NOT_COMPLETED");
@@ -434,7 +434,7 @@ describe("the answer of a wake-up whose body read every record", () => {
 
   test("is SUSPENDED for the suspend of the core", async () => {
     const suspended = await durableBodyAnswer(new DurableLedger(), () => "the body of a test", async () => {
-      throw new HorsiesSuspendSignal();
+      throw new PerennialSuspendSignal();
     });
 
     assert.deepEqual(suspended, { kind: "SUSPENDED" });

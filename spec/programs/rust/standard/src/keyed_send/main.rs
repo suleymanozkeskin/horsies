@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use horsies::{Client, HorsiesError, KeyedSendOutcome, Once, Reason, Task, WaitAnswer, WaitError};
+use perennial::{
+    Client, KeyedSendOutcome, Once, PerennialError, Reason, Task, WaitAnswer, WaitError,
+};
 
 use crate::keyed_send::app::{build_app, exit_with};
 use crate::keyed_send::domain::{ReportFormat, ReportInput};

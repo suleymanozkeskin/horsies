@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from horsies.core.settings import (
+from perennial.core.settings import (
     APP_LOCATOR_VARIABLE,
     app_locator_from_environment,
     app_locator_of_the_worker_command,

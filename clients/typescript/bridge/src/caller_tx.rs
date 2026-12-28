@@ -1,4 +1,4 @@
-//! `JsCallerTransaction`: implements `horsies_core::client::CallerTransaction`
+//! `JsCallerTransaction`: implements `perennial_core::client::CallerTransaction`
 //! by dispatching each `CallerStatement` to the TypeScript caller-connection
 //! callback via `JsCallback`.
 
@@ -6,12 +6,12 @@ use std::future::Future;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use horsies_core::client::{
+use napi::bindgen_prelude::{BigInt, FnArgs, Function, Uint8Array};
+use napi_derive::napi;
+use perennial_core::client::{
     BoundedRows, CallerResult, CallerRow, CallerStatement, CallerTransaction, CallerType, RowShape,
     SqlStateOf, StatementValue,
 };
-use napi::bindgen_prelude::{BigInt, FnArgs, Function, Uint8Array};
-use napi_derive::napi;
 use uuid::Uuid;
 
 use crate::call::callback::{CallbackFailure, CallbackWait, JsCallback, NotRunCause};
@@ -282,7 +282,7 @@ fn decode_caller_answer(
     answer: NativeCallerAnswer,
     stmt_name: &'static str,
     shape: RowShape,
-    columns: &[horsies_core::client::CallerColumn],
+    columns: &[perennial_core::client::CallerColumn],
 ) -> Result<CallerResult, JsDriverError> {
     if !answer.ok {
         return Err(JsDriverError {
@@ -325,7 +325,7 @@ fn decode_caller_answer(
 
 fn decode_rows(
     raw_rows: Vec<Vec<NativeCallerCell>>,
-    columns: &[horsies_core::client::CallerColumn],
+    columns: &[perennial_core::client::CallerColumn],
 ) -> Result<Vec<CallerRow>, JsDriverError> {
     let mut out = Vec::with_capacity(raw_rows.len());
     for raw_row in raw_rows {

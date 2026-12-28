@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, Config, Database, Definitions, InvalidConfig, ScheduleSet, Scheduler,
     SharedAsyncProcesses, SharedProcessSpec, Worker,
 };
@@ -18,7 +18,7 @@ pub fn definitions() -> Definitions {
         .schedules(ScheduleSet::new("driver-payouts").schedule(weekly_payout_schedule()))
 }
 
-/// Builds one of the high-availability scheduler + worker nodes. Horsies fires each Monday 06:00 fire time once
+/// Builds one of the high-availability scheduler + worker nodes. Perennial fires each Monday 06:00 fire time once
 /// across all schedulers.
 pub fn create_ha_scheduler_node(
     database_url: &str,

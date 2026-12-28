@@ -183,24 +183,24 @@ fn inline_attempt_sql(leaves: &InlineAttemptLeaves) -> String {
                 a.attempt AS last_superseded_attempt, a.retry_due_at, \
                 w.worker_id AS wake_up_worker_id, \
                 EXISTS ( \
-                    SELECT 1 FROM horsies.{ends} e \
+                    SELECT 1 FROM perennial.{ends} e \
                     WHERE e.task_run_id = $4 AND e.retention_class_id = $3 \
                 ) AS ended, \
                 s.state = 3 AS step_is_open \
-         FROM horsies.{steps} s \
+         FROM perennial.{steps} s \
          LEFT JOIN LATERAL ( \
-             SELECT l.attempt, l.retry_due_at FROM horsies.{superseded} l \
+             SELECT l.attempt, l.retry_due_at FROM perennial.{superseded} l \
              WHERE l.task_run_id = $4 AND l.retention_class_id = $3 \
              ORDER BY l.attempt DESC LIMIT 1 \
          ) a ON true \
-         LEFT JOIN horsies.horsies_wake_up_queue w \
+         LEFT JOIN perennial.perennial_wake_up_queue w \
            ON w.workflow_run_id = s.workflow_run_id \
           AND w.claim_generation = s.inline_attempt_claim_generation \
          WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.retention_class_id = $3",
         in_drop_order = leaves_in_drop_order(&[
-            ("horsies_task_run_ends", &leaves.ends),
-            ("horsies_task_run_superseded_attempts", &leaves.superseded),
-            ("horsies_workflow_run_steps", &leaves.steps),
+            ("perennial_task_run_ends", &leaves.ends),
+            ("perennial_task_run_superseded_attempts", &leaves.superseded),
+            ("perennial_workflow_run_steps", &leaves.steps),
         ]),
         steps = leaves.steps,
         superseded = leaves.superseded,
@@ -237,9 +237,9 @@ pub(super) async fn read_inline_attempt_in(
     let step_leaf = |table: &str| retention_leaf_name(table, owner.workflow_run_id, class_id, meta);
     let run_leaf = |table: &str| retention_leaf_name(table, task_run_id, class_id, meta);
     let leaves = InlineAttemptLeaves {
-        steps: step_leaf("horsies_workflow_run_steps")?,
-        superseded: run_leaf("horsies_task_run_superseded_attempts")?,
-        ends: run_leaf("horsies_task_run_ends")?,
+        steps: step_leaf("perennial_workflow_run_steps")?,
+        superseded: run_leaf("perennial_task_run_superseded_attempts")?,
+        ends: run_leaf("perennial_task_run_ends")?,
     };
     let rows = match probe_with_savepoint(
         tx,

@@ -31,7 +31,7 @@ use crate::worker::executor::protocol::{
     RawFrame, RunLease, BAD_PARENT_FRAME_EXIT_CODE, PARENT_GONE_EXIT_CODE,
 };
 
-const CONTROL_THREAD_NAME: &str = "horsies-child-control";
+const CONTROL_THREAD_NAME: &str = "perennial-child-control";
 
 /// Why a blocking frame read ended without a frame.
 #[derive(Debug)]

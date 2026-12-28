@@ -1,4 +1,4 @@
-//! The PostgreSQL schema that holds every object of a horsies database.
+//! The PostgreSQL schema that holds every object of a Perennial database.
 
 #![deny(
     clippy::too_many_lines,
@@ -9,28 +9,28 @@
     clippy::unused_result_ok
 )]
 
-/// The text of [`HORSIES_SCHEMA`], for a script that is put together when the core is compiled.
-macro_rules! horsies_schema {
+/// The text of [`PERENNIAL_SCHEMA`], for a script that is put together when the core is compiled.
+macro_rules! perennial_schema {
     () => {
-        "horsies"
+        "perennial"
     };
 }
 
-/// The text of [`HORSIES_SEARCH_PATH`], for such a script.
-macro_rules! horsies_search_path {
+/// The text of [`PERENNIAL_SEARCH_PATH`], for such a script.
+macro_rules! perennial_search_path {
     () => {
-        concat!($crate::db::horsies_schema!(), ", pg_temp")
+        concat!($crate::db::perennial_schema!(), ", pg_temp")
     };
 }
-pub(crate) use {horsies_schema, horsies_search_path};
+pub(crate) use {perennial_schema, perennial_search_path};
 
-/// The schema of every horsies object. The install creates it; each core
-/// statement names its objects with it (`horsies.horsies_task_runs`); each
+/// The schema of every Perennial object. The install creates it; each core
+/// statement names its objects with it (`perennial.perennial_task_runs`); each
 /// baseline function binds its search path to it; runtime DDL creates in it.
 /// A catalog read that needs the schema as a value binds this constant.
-pub const HORSIES_SCHEMA: &str = horsies_schema!();
+pub const PERENNIAL_SCHEMA: &str = perennial_schema!();
 
 /// The search path that each baseline function binds, that an install transaction has, and that
-/// the sessions of the core keep: [`HORSIES_SCHEMA`], then `pg_temp`, so a temporary relation
+/// the sessions of the core keep: [`PERENNIAL_SCHEMA`], then `pg_temp`, so a temporary relation
 /// never takes the place of a baseline name.
-pub(crate) const HORSIES_SEARCH_PATH: &str = horsies_search_path!();
+pub(crate) const PERENNIAL_SEARCH_PATH: &str = perennial_search_path!();

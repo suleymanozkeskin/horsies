@@ -12,7 +12,7 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   Retry,
   defineTask,
@@ -21,9 +21,9 @@ import {
   ok,
   type TaskRunRef,
   type WorkerFacts,
-} from "../../horsies/src/index.ts";
-import type { SendOutcome } from "../../horsies/src/sets.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import type { SendOutcome } from "../../perennial/src/sets.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertKind } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -52,16 +52,16 @@ const SENDER_DEFS = Definitions({
 
 function workerSource(): string {
   return [
-    `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const quick = defineTask({ name: "ts_telemetry_quick", input: h.int(), output: h.int(), execution: "ISOLATED", timeout: Duration.seconds(30), cancelGrace: Duration.seconds(1), retry: Retry.none(), retention: Retention.days(1) });`,
     `const definitions = Definitions({ tasks: [implement(quick, async (_attempt, input) => ok(input + 1))] });`,
     `const telemetry = {};`,
-    `const metricsPort = process.env.HORSIES_E2E_METRICS_PORT;`,
+    `const metricsPort = process.env.PERENNIAL_E2E_METRICS_PORT;`,
     `if (metricsPort !== undefined && metricsPort !== "") { telemetry.metrics = { port: Number(metricsPort) }; }`,
-    `const otlpEndpoint = process.env.HORSIES_E2E_OTLP_ENDPOINT;`,
+    `const otlpEndpoint = process.env.PERENNIAL_E2E_OTLP_ENDPOINT;`,
     `if (otlpEndpoint !== undefined && otlpEndpoint !== "") { telemetry.otlpTraceEndpoint = otlpEndpoint; }`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: {`,
     `    name: "ts-telemetry-worker",`,
     `    isolated: { count: 1 },`,
@@ -102,7 +102,7 @@ async function untilSent<R>(call: () => Promise<SendOutcome<R>>): Promise<R> {
   }
 }
 
-async function waitQuick(client: Horsies, input: number): Promise<number> {
+async function waitQuick(client: Perennial, input: number): Promise<number> {
   const run: TaskRunRef<number, number, never> = await untilSent(() => client.send(QUICK_TASK, input));
   const ended = assertKind(await client.wait(run, { maxWait: Duration.seconds(30) }), "COMPLETED");
 
@@ -110,7 +110,7 @@ async function waitQuick(client: Horsies, input: number): Promise<number> {
 }
 
 async function factsUntil(
-  client: Horsies,
+  client: Perennial,
   predicate: (facts: WorkerFacts) => boolean,
   seconds: number,
 ): Promise<WorkerFacts> {
@@ -315,9 +315,9 @@ function serverEndOf(socket: Socket, seconds: number): Promise<ServerEnd> {
 async function withTelemetryWorker(
   label: string,
   extraEnvironment: Record<string, string>,
-  body: (client: Horsies, worker: ReturnType<typeof spawnWorker>) => Promise<void>,
+  body: (client: Perennial, worker: ReturnType<typeof spawnWorker>) => Promise<void>,
 ): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-telemetry-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-telemetry-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -326,7 +326,7 @@ async function withTelemetryWorker(
       writeFileSync(scriptPath, workerSource(), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl, extraEnvironment);
-      const created = Horsies.create(SENDER_DEFS, { database: { url: databaseUrl } });
+      const created = Perennial.create(SENDER_DEFS, { database: { url: databaseUrl } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -361,7 +361,7 @@ describe("telemetry faults on live workers", () => {
     try {
       await withTelemetryWorker(
         "telemetry_busy_port",
-        { HORSIES_E2E_METRICS_PORT: String(hold.port) },
+        { PERENNIAL_E2E_METRICS_PORT: String(hold.port) },
         async (client) => {
           assert.equal(await waitQuick(client, 1), 2);
           const down = await factsUntil(client, (facts) => facts.telemetryState === "DOWN", SNAPSHOT_WAIT_S);
@@ -377,7 +377,7 @@ describe("telemetry faults on live workers", () => {
 
           if (answer.answered) {
             assert.equal(answer.status, 200, answer.body);
-            assert.ok(answer.body.includes("horsies_"), answer.body);
+            assert.ok(answer.body.includes("perennial_"), answer.body);
           }
         },
       );
@@ -389,7 +389,7 @@ describe("telemetry faults on live workers", () => {
   test("a slow scrape client holds the endpoint without stopping tasks and every bound holds", async () => {
     const port = await freePort();
 
-    await withTelemetryWorker("telemetry_slow_scrape", { HORSIES_E2E_METRICS_PORT: String(port) }, async (client) => {
+    await withTelemetryWorker("telemetry_slow_scrape", { PERENNIAL_E2E_METRICS_PORT: String(port) }, async (client) => {
       await factsUntil(client, (facts) => facts.telemetryState === "SERVING", SERVING_WAIT_S);
 
       const held: Socket[] = [];
@@ -426,7 +426,7 @@ describe("telemetry faults on live workers", () => {
 
         if (answer.answered) {
           assert.equal(answer.status, 200, answer.body);
-          assert.ok(answer.body.includes("horsies_"), answer.body);
+          assert.ok(answer.body.includes("perennial_"), answer.body);
         }
 
         assert.equal(await waitQuick(client, 2), 3);
@@ -441,7 +441,7 @@ describe("telemetry faults on live workers", () => {
   test("tasks complete and the worker stops in time when the trace collector is absent", async () => {
     const endpoint = `http://127.0.0.1:${String(await freePort())}/v1/traces`;
 
-    await withTelemetryWorker("telemetry_absent_collector", { HORSIES_E2E_OTLP_ENDPOINT: endpoint }, async (client, worker) => {
+    await withTelemetryWorker("telemetry_absent_collector", { PERENNIAL_E2E_OTLP_ENDPOINT: endpoint }, async (client, worker) => {
       const outs: number[] = [];
 
       for (let input = 0; input < 3; input += 1) {
@@ -480,7 +480,7 @@ describe("telemetry faults on live workers", () => {
     const endpoint = `http://127.0.0.1:${String(address.port)}/v1/traces`;
 
     try {
-      await withTelemetryWorker("telemetry_hung_collector", { HORSIES_E2E_OTLP_ENDPOINT: endpoint }, async (client, worker) => {
+      await withTelemetryWorker("telemetry_hung_collector", { PERENNIAL_E2E_OTLP_ENDPOINT: endpoint }, async (client, worker) => {
         const outs: number[] = [];
 
         for (let input = 0; input < 3; input += 1) {

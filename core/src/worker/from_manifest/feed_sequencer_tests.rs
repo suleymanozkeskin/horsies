@@ -276,7 +276,7 @@ fn counter_total(watched: &WatchedTelemetry, metric: MetricId) -> u64 {
 }
 
 /// The loop moves groups that writers committed, counts their kinds under
-/// `horsies.feed.events`, and stops at its stop token.
+/// `perennial.feed.events`, and stops at its stop token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_loop_moves_the_pending_groups_counts_their_kinds_and_stops_at_its_stop() {
     let fx = feed_fixture().await;
@@ -343,7 +343,7 @@ fn times_run(capture: &LogCapture, statement: &str) -> usize {
     capture
         .events()
         .iter()
-        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.target == "perennial.sql")
         .filter(|event| event.field("statement") == Some(statement))
         .count()
 }

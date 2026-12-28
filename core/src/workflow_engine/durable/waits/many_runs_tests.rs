@@ -58,14 +58,15 @@ pub(super) const WAITER: &str = "dur.many";
 /// The least count of other runs that one transaction does not lock.
 pub(super) const MANY: usize = FRONTIER_TARGETS_MAXIMUM + 1;
 
-pub(super) const CHANGE_ITEMS: &str = "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
+pub(super) const CHANGE_ITEMS: &str =
+    "SELECT count(*) FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 AND kind = 5";
 const WAITER_ROWS: &str =
-    "SELECT count(*) FROM horsies.horsies_run_change_waiters WHERE waiter_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_run_change_waiters WHERE waiter_run_id = $1";
 const STORED_ANSWERS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_wait_answers WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_run_wait_answers WHERE workflow_run_id = $1";
 const STEPS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1";
 
 fn waiter() -> WorkflowSpecConfig {
     WorkflowSpecConfig {
@@ -496,8 +497,8 @@ async fn a_run_that_goes_away_between_the_call_and_its_read_answers_with_its_ref
     suspends(&h, first_of(&members, &seen)).await;
     let gone = MANY / 2;
     for statement in [
-        "DELETE FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
-        "DELETE FROM horsies.horsies_task_runs WHERE id = $1",
+        "DELETE FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+        "DELETE FROM perennial.perennial_task_runs WHERE id = $1",
     ] {
         let deleted =
             h.db.client()
@@ -720,7 +721,7 @@ async fn a_target_is_confirmed_only_when_it_is_unchanged_and_free_and_has_its_wa
     let _changed =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workflow_runs SET state_change_seq = 2 WHERE id = $1",
+                "UPDATE perennial.perennial_workflow_runs SET state_change_seq = 2 WHERE id = $1",
                 &[&targets[1].workflow_run_id],
             )
             .await
@@ -732,7 +733,7 @@ async fn a_target_is_confirmed_only_when_it_is_unchanged_and_free_and_has_its_wa
     let open = writer.transaction().await.expect("the writer begins");
     let _held = open
         .query(
-            "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
             &[&held.task_run_id],
         )
         .await

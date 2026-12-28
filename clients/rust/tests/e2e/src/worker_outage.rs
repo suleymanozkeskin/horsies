@@ -219,7 +219,7 @@ async fn forward_requests(
     called: &AtomicBool,
 ) {
     let mut texts = watching.map(|commit| {
-        TextsInOrder::new(vec![format!("horsies.{}(", commit.function).into_bytes()])
+        TextsInOrder::new(vec![format!("perennial.{}(", commit.function).into_bytes()])
     });
     let mut piece = vec![0_u8; READ_BYTES];
     loop {

@@ -1,6 +1,6 @@
 // The palette of one case mode: the same definitions for every case of that mode, with its logs.
 
-import { Definitions } from "../../../horsies/src/index.ts";
+import { Definitions } from "../../../perennial/src/index.ts";
 
 import { buildWorkflows } from "./interpreter.ts";
 import type { WorkflowSet } from "./interpreter.ts";

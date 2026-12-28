@@ -14,9 +14,9 @@
 //! - A lost connection is `TransientError(DATABASE_CONNECTION_LOST)`: the same
 //!   install again finds what the first one wrote, or writes it.
 //! - A name that the app does not declare is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`.
-//!   An entry that shares the horsies database, or an app database whose
-//!   installation id is the horsies database's, is
-//!   `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`. The schema must exist;
+//!   An entry that shares the Perennial database, or an app database whose
+//!   installation id is the Perennial database's, is
+//!   `DeployError(APP_DATABASE_IS_ENGINE_DATABASE)`. The schema must exist;
 //!   the install does not create it.
 
 #![deny(
@@ -68,8 +68,8 @@ impl InstallOutbox {
     /// `checked`. Pure: reads no file and opens no connection.
     ///
     /// Errors: `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)` for a name that the
-    /// app does not declare, and `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`
-    /// for an entry that is the horsies database itself.
+    /// app does not declare, and `DeployError(APP_DATABASE_IS_ENGINE_DATABASE)`
+    /// for an entry that is the Perennial database itself.
     pub fn of_client(checked: &CheckedClient, name: &str) -> Result<Self, Failure> {
         let databases = checked.config().app_databases.app_databases();
         let declared = databases.declared(name).map_err(|error| {
@@ -82,10 +82,10 @@ impl InstallOutbox {
             )
         })?;
         match declared.location() {
-            AppDatabaseLocation::SameAsHorsiesDatabase => Err(Failure::refused(
-                RefusalKind::Deploy(DeployCode::AppDatabaseIsHorsiesDatabase),
+            AppDatabaseLocation::SameAsEngineDatabase => Err(Failure::refused(
+                RefusalKind::Deploy(DeployCode::AppDatabaseIsEngineDatabase),
                 &format!(
-                    "app database {:?} shares the horsies database; it has no outbox table to install",
+                    "app database {:?} shares the Perennial database; it has no outbox table to install",
                     declared.name().as_str()
                 ),
             )),
@@ -128,8 +128,8 @@ impl InstallOutbox {
 /// Errors: the code sets of the call's refusal set.
 fn install_failure(error: OutboxError, site: &crate::operations::CallSite) -> Failure {
     match error {
-        OutboxError::SeparateDatabaseIsHorsiesDatabase { .. } => Failure::refused(
-            RefusalKind::Deploy(DeployCode::AppDatabaseIsHorsiesDatabase),
+        OutboxError::SeparateDatabaseIsEngineDatabase { .. } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::AppDatabaseIsEngineDatabase),
             &error.to_string(),
         ),
         OutboxError::AppOutboxSchemaOld { detail } => Failure::refused(
@@ -216,7 +216,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::DatabaseInstallationTableMissing,
     RefusalCode::SessionUrlKeepsNoSessionState,
     RefusalCode::AppDatabaseReadRefused,
-    RefusalCode::AppDatabaseIsHorsiesDatabase,
+    RefusalCode::AppDatabaseIsEngineDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,
     RefusalCode::AppDatabaseOutboxOfAnotherInstallation,
     RefusalCode::TextSizeOutOfRange,

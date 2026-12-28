@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { RunLimit, type RunLimitInternal } from "../../horsies/src/engine/definitions.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
-import { limitKeyJsonText, runLimitOrRefusal } from "../../horsies/src/engine/run_limit_key.ts";
+import { RunLimit, type RunLimitInternal } from "../../perennial/src/engine/definitions.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
+import { limitKeyJsonText, runLimitOrRefusal } from "../../perennial/src/engine/run_limit_key.ts";
 
 const FIXTURE = new URL("../../../../core/tests/fixtures/key_text/vectors.json", import.meta.url);
 
@@ -35,7 +35,7 @@ describe("golden key text vectors", () => {
 
   for (const vector of refused) {
     it(`refuses the key kind of ${vector.name}`, () => {
-      assert.throws(() => limitKeyJsonText(KEYED, { key: vector.value }, "test"), HorsiesDefect);
+      assert.throws(() => limitKeyJsonText(KEYED, { key: vector.value }, "test"), PerennialDefect);
     });
   }
 });
@@ -58,7 +58,7 @@ describe("the run limit of a send", () => {
   it("is a defect, and no refusal, for a limit that names no key field", () => {
     const { _keyField: _removed, ...noField } = KEYED;
 
-    assert.throws(() => runLimitOrRefusal(noField, { key: "a" }, "test"), HorsiesDefect);
+    assert.throws(() => runLimitOrRefusal(noField, { key: "a" }, "test"), PerennialDefect);
   });
 });
 
@@ -69,12 +69,12 @@ describe("the key field of an input", () => {
   });
 
   it("refuses an integer outside that range", () => {
-    assert.throws(() => limitKeyJsonText(KEYED, { key: 2n ** 63n }, "test"), HorsiesDefect);
+    assert.throws(() => limitKeyJsonText(KEYED, { key: 2n ** 63n }, "test"), PerennialDefect);
   });
 
   it("refuses an input that does not have it, by its name", () => {
     for (const input of [{ other: "a" }, { key: undefined }, "a", null]) {
-      assert.throws(() => limitKeyJsonText(KEYED, input, "test"), (error) => error instanceof HorsiesDefect && error.message.includes("input field key"));
+      assert.throws(() => limitKeyJsonText(KEYED, input, "test"), (error) => error instanceof PerennialDefect && error.message.includes("input field key"));
     }
   });
 });

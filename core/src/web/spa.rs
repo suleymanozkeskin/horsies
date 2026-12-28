@@ -13,8 +13,8 @@ use super::trace_link::TraceLink;
 
 static EMBEDDED_UI: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/webui-dist");
 
-pub const ASSETS_MISSING_DETAIL: &str = "horsies web UI assets are not built. \
-     Run: cd webui && bun install && bun run build, then rebuild horsies-core";
+pub const ASSETS_MISSING_DETAIL: &str = "Perennial web UI assets are not built. \
+     Run: cd webui && bun install && bun run build, then rebuild perennial-core";
 
 /// The settings of the page. `trace_link` is the link of a task's trace id
 /// in the task detail, which `/api/meta` reports.
@@ -62,7 +62,7 @@ impl MemoryAssets {
             "index.html".to_owned(),
             Asset {
                 bytes: Cow::Borrowed(
-                    b"<!doctype html><html><head><title>horsies</title></head><body></body></html>",
+                    b"<!doctype html><html><head><title>perennial</title></head><body></body></html>",
                 ),
                 content_type: "text/html".to_owned(),
             },
@@ -70,7 +70,7 @@ impl MemoryAssets {
         files.insert(
             "assets/app.js".to_owned(),
             Asset {
-                bytes: Cow::Borrowed(b"console.log('horsies')"),
+                bytes: Cow::Borrowed(b"console.log('perennial')"),
                 content_type: "text/javascript".to_owned(),
             },
         );
@@ -141,7 +141,7 @@ pub(crate) fn inject(index_html: &str, base_path: &str, custom_css_url: Option<&
         "<base href=\"{}\">",
         escape_html_attribute(&base_href(&base_path)),
     );
-    let mut block = format!("<script>window.__HORSIES_UI__ = {runtime}</script>");
+    let mut block = format!("<script>window.__PERENNIAL_UI__ = {runtime}</script>");
     if let Some(url) = custom_css_url {
         block.push_str(&format!(
             "<link rel=\"stylesheet\" href=\"{}\">",
@@ -312,7 +312,7 @@ mod tests {
     fn the_config_and_the_link_stay_last_in_the_head_after_the_assets() {
         let page = inject(BUILT_PAGE, "/", Some("/brand.css"));
         let last_asset_at = page.rfind("./assets/").expect("the page names its assets");
-        let config_at = page.find("window.__HORSIES_UI__").expect("the config");
+        let config_at = page.find("window.__PERENNIAL_UI__").expect("the config");
         let link_at = page.find("/brand.css").expect("the link");
         let head_close_at = page.find("</head>").expect("the page keeps its head");
         assert!(last_asset_at < config_at && config_at < link_at, "{page}");
@@ -365,10 +365,10 @@ mod tests {
     fn normal_url_and_mount_path_are_unchanged() {
         let page = inject(
             EMPTY_PAGE,
-            "/horsies/ui",
+            "/perennial/ui",
             Some("https://cdn.example.com/a-b.css?v=1"),
         );
-        assert!(page.contains("<base href=\"/horsies/ui/\">"));
+        assert!(page.contains("<base href=\"/perennial/ui/\">"));
         assert!(
             page.contains("<link rel=\"stylesheet\" href=\"https://cdn.example.com/a-b.css?v=1\">")
         );
@@ -378,7 +378,7 @@ mod tests {
     fn a_custom_stylesheet_link_follows_the_config_and_comes_before_the_closing_head_tag() {
         let page = inject(EMPTY_PAGE, "/", Some("/brand/override.css"));
         let config_at = page
-            .find("window.__HORSIES_UI__")
+            .find("window.__PERENNIAL_UI__")
             .expect("the config is injected");
         let link_at = page.find("override.css").expect("the link is injected");
         let head_close_at = page.find("</head>").expect("the page keeps its head");
@@ -393,7 +393,7 @@ mod tests {
         assert!(!page.contains("<link"), "{page}");
         assert!(!page.contains("stylesheet"), "{page}");
         assert!(page.contains("<base href=\"/\">"), "{page}");
-        assert!(page.contains("window.__HORSIES_UI__"), "{page}");
+        assert!(page.contains("window.__PERENNIAL_UI__"), "{page}");
         let with_css = inject(EMPTY_PAGE, "/", Some("/a.css"));
         assert!(with_css.contains("<link rel=\"stylesheet\" href=\"/a.css\">"));
     }

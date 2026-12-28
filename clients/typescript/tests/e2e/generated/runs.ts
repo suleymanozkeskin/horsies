@@ -1,6 +1,6 @@
 // Finding the runs of a case by their path through the public app surfaces.
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import type { Palette } from "./palette.ts";
 import { MAX_RUNS } from "./bounds.ts";
@@ -297,7 +297,7 @@ async function discoverHookRuns(
     } catch (error) {
       const name = error instanceof Error ? error.name : "";
 
-      if (error instanceof H.HorsiesDefect || name === "HorsiesDefect" || error instanceof TypeError || error instanceof RangeError) {
+      if (error instanceof H.PerennialDefect || name === "PerennialDefect" || error instanceof TypeError || error instanceof RangeError) {
         continue;
       }
 

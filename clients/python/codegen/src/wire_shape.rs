@@ -1,5 +1,5 @@
 //! Recursive Python dataclass, encoder, and decoder code generation over
-//! `horsies_core::operations::wire::shape::WireType`.
+//! `perennial_core::operations::wire::shape::WireType`.
 //!
 //! Each `Record` becomes a frozen record class; each `Tagged` union becomes one
 //! class per variant plus a PEP 695 union alias. Every generated name is derived
@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies_core::operations::wire::shape::{Presence, WireField, WireType, WireVariant};
+use perennial_core::operations::wire::shape::{Presence, WireField, WireType, WireVariant};
 
 use crate::python_text::{pascal_case, python_field_name, string_literal};
 

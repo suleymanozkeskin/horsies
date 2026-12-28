@@ -8,7 +8,7 @@ import {
   type Definitions as DefinitionsType,
   type TaskDefinition,
   type TaskImplementation,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as helpersN from "../helpers_n.ts";
 import {

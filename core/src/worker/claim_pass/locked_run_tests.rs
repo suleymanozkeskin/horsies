@@ -67,7 +67,7 @@ async fn a_locked_run_does_not_hold_back_the_other_wake_ups_of_a_claim() {
     holder.batch_execute("BEGIN").await.expect("begin");
     let _held = holder
         .execute(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
             &[&LOCK_NS_WORKFLOW_RUN, &locked],
         )
         .await
@@ -101,8 +101,8 @@ async fn a_locked_run_does_not_hold_back_the_other_wake_ups_of_a_claim() {
     assert_eq!(given_back, WakeUpReleaseOutcome::Released);
     let row = holder
         .query_one(
-            "SELECT state, worker_id, due_at > horsies.horsies_now() + interval '30 minutes' \
-             FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state, worker_id, due_at > perennial.perennial_now() + interval '30 minutes' \
+             FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&locked],
         )
         .await

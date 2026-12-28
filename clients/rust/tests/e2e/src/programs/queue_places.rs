@@ -11,13 +11,13 @@
 //!
 //! The tasks run on isolated seats and the wake-ups on shared async seats. The worker `ClaimsAhead` has one task seat and
 //! claims one task ahead of it; the worker `FreeTaskSeats` has `FREE_TASK_SEATS` task seats and claims nothing ahead.
-//! They keep the default liveness of horsies: no scenario of this program ends a worker.
+//! They keep the default liveness of perennial: no scenario of this program ends a worker.
 
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, Cap, Definitions,
     DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution,
     IsolatedProcesses, NoError, OnStopRequest, Queue, RunStop, SharedAsyncProcesses, Signal, Task,
@@ -80,7 +80,7 @@ pub const GO: Signal<Go, Infallible> = Signal::new("queue_places_go", 1);
 
 pub struct HoldPlace;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for HoldPlace {
     const NAME: &'static str = "queue_places_hold_place";
     type Input = PlaceIn;
@@ -126,7 +126,7 @@ async_effect_task!(
 
 pub struct HoldAPlaceAwake;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for HoldAPlaceAwake {
     const NAME: &'static str = "queue_places_hold_a_place_awake";
     const VERSION: u16 = 1;
@@ -166,7 +166,7 @@ macro_rules! wait_for_go_on {
     ($struct:ident, $name:literal, $queue:expr) => {
         pub struct $struct;
 
-        #[horsies::workflow]
+        #[perennial::workflow]
         impl DurableFunction for $struct {
             const NAME: &'static str = $name;
             const VERSION: u16 = 1;

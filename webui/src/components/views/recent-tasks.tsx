@@ -391,8 +391,8 @@ function FirstVisit(): ReactNode {
           <NoRows noun="no run was sent" filter={null} />
         ) : (
           <div className="flex flex-col items-start gap-2 text-sm">
-            <Hint text="Python: horsies worker module:app. TypeScript: horsies worker app.ts. In Rust, the worker is a program of your own that serves the app.">
-              <code className="font-mono">horsies worker &lt;app&gt;</code>
+            <Hint text="Python: perennial worker module:app. TypeScript: perennial worker app.ts. In Rust, the worker is a program of your own that serves the app.">
+              <code className="font-mono">perennial worker &lt;app&gt;</code>
             </Hint>
             <span className="text-muted-foreground">no worker is up, and no run was sent</span>
           </div>

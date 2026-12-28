@@ -19,13 +19,13 @@ use crate::db::CorePool;
 use crate::workflow_engine::leaf_answer::READ_LEAVES_NOW;
 
 /// The table of the run rows.
-pub(crate) const RUNS: &str = "horsies_workflow_runs";
+pub(crate) const RUNS: &str = "perennial_workflow_runs";
 
 /// The leaf of [`RUNS`] that holds the row of `run`.
 pub(crate) async fn leaf_of(client: &Client, run: Uuid) -> String {
     client
         .query_one(
-            "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
+            "SELECT c.relname::text FROM perennial.perennial_workflow_runs r \
              JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
             &[&run],
         )
@@ -40,7 +40,7 @@ async fn is_there(client: &Client, leaf: &str) -> bool {
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM pg_class c \
                  JOIN pg_namespace n ON n.oid = c.relnamespace \
-                 WHERE n.nspname = 'horsies' AND c.relname = $1::text)",
+                 WHERE n.nspname = 'perennial' AND c.relname = $1::text)",
             &[&leaf],
         )
         .await
@@ -54,7 +54,7 @@ async fn is_there(client: &Client, leaf: &str) -> bool {
 pub(crate) async fn take_the_feed_table_away(client: &Client) {
     client
         .batch_execute(
-            "ALTER TABLE horsies.horsies_feed_pending RENAME TO horsies_feed_pending_gone",
+            "ALTER TABLE perennial.perennial_feed_pending RENAME TO perennial_feed_pending_gone",
         )
         .await
         .expect("rename the table of the feed groups");
@@ -84,13 +84,13 @@ pub(crate) fn assert_no_read_of_the_leaves(pool: &CorePool) {
 pub(crate) async fn repeat_the_end_of_a_step(client: &Client, run: Uuid, step_seq: i32) {
     let written = client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+            "INSERT INTO perennial.perennial_workflow_run_inbox ( \
                  workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
                  kind, outcome_kind, command, fact_kind, ending_task_policy \
-             ) SELECT i.workflow_run_id, nextval('horsies.horsies_workflow_run_inbox_seq'), \
+             ) SELECT i.workflow_run_id, nextval('perennial.perennial_workflow_run_inbox_seq'), \
                  i.other_run_id, i.signal_seq, i.step_seq, \
                  i.kind, i.outcome_kind, i.command, i.fact_kind, i.ending_task_policy \
-             FROM horsies.horsies_workflow_run_inbox i \
+             FROM perennial.perennial_workflow_run_inbox i \
              WHERE i.workflow_run_id = $1 AND i.kind = 1 AND i.step_seq = $2",
             &[&run, &step_seq],
         )
@@ -111,7 +111,7 @@ pub(crate) async fn drop_leaf(client: &Client, run: Uuid, table: &str) {
     let leaf = format!("{table}{class_and_period}");
     assert!(is_there(client, &leaf).await, "{leaf} is there");
     client
-        .batch_execute(&format!("DROP TABLE horsies.{leaf} CASCADE"))
+        .batch_execute(&format!("DROP TABLE perennial.{leaf} CASCADE"))
         .await
         .expect("drop the leaf");
     assert!(!is_there(client, &leaf).await, "{leaf} is gone");

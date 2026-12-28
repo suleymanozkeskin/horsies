@@ -1,22 +1,24 @@
 //! `CoreClient` and `CoreStopSignal`: N-API wrappers around
-//! `horsies_core::client::ClientCore` (or `TestRuntime.app()`).
+//! `perennial_core::client::ClientCore` (or `TestRuntime.app()`).
 
 use std::sync::Arc;
 
-use horsies_core::check::{check_client, ClientInputs, LostWorkerLine};
-use horsies_core::client::{
-    CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily, CloseOutcome, GiveUpAfter,
-    ServeStopped, WorkerStopCause,
-};
-use horsies_core::host::{AppCode, ServedApp};
-use horsies_core::operations::wire::{AppCall, WireReply};
-use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal};
-use horsies_core::testing::TestRuntime;
 use napi::bindgen_prelude::{
     check_status, sys, BigInt, FnArgs, Function, Object, ToNapiValue, Uint8Array,
 };
 use napi::Env;
 use napi_derive::napi;
+use perennial_core::check::{check_client, ClientInputs, LostWorkerLine};
+use perennial_core::client::{
+    CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily, CloseOutcome, GiveUpAfter,
+    ServeStopped, WorkerStopCause,
+};
+use perennial_core::host::{AppCode, ServedApp};
+use perennial_core::operations::wire::{AppCall, WireReply};
+use perennial_core::refusal::{
+    CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
+};
+use perennial_core::testing::TestRuntime;
 use tokio::sync::RwLock;
 
 use crate::app_code::{
@@ -42,7 +44,7 @@ enum ClientTarget {
 }
 
 fn test_runtime_closed_defect() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::TestRuntime),
         cause: DefectCause::ClientUsedAfterClose,
     }
@@ -147,7 +149,7 @@ impl CoreClient {
     }
 }
 
-/// Pure synchronous client creation (`Horsies.create`): validates config and
+/// Pure synchronous client creation (`Perennial.create`): validates config and
 /// definitions via `check_client`, then constructs `ClientCore` with no I/O.
 #[napi(ts_return_type = "NativeEnvelope<NativeClientCreateOutcome>")]
 pub fn create_core_client(
@@ -342,7 +344,7 @@ impl CoreClient {
         )
     }
 
-    /// The findings of the check of the config of the app: `horsies check` lists them.
+    /// The findings of the check of the config of the app: `perennial check` lists them.
     #[napi(ts_return_type = "NativeEnvelope<ReadonlyArray<NativeCheckProblem>>")]
     pub fn config_findings(&self) -> Envelope<Vec<NativeCheckProblem>> {
         sync_call("CoreClient.config_findings", || {
@@ -369,7 +371,7 @@ impl CoreClient {
     ) -> Envelope<()> {
         sync_call("CoreClient.register_notice_handler", || {
             let ClientTarget::Standalone(client) = &self.target else {
-                HorsiesDefect {
+                PerennialDefect {
                     subject: DefectSubject::Component(CoreComponent::ClientHandle),
                     cause: DefectCause::NoticeHandlerWithoutWorker,
                 }

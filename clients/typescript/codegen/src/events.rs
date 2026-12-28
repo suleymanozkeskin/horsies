@@ -1,10 +1,10 @@
-//! Renders `src/_catalog/events.ts` from `horsies_core::events::EVENT_CONTRACT`
+//! Renders `src/_catalog/events.ts` from `perennial_core::events::EVENT_CONTRACT`
 //! (event contract 29): `EVENT_CONTRACT_VERSION`, closed value types, flat event
 //! interfaces, `AnyEvent`, `EVENT_TYPES`, `EventDecodeError`, and `decodeEvent`.
 
 use std::collections::BTreeSet;
 
-use horsies_core::events::{
+use perennial_core::events::{
     CodeUnion, EventContract, EventField, EventType, FieldAccess, NamedShape, NamedType, ValueForm,
     VariantType, EVENT_CONTRACT, MAX_REFUSED_NAME_CHARS,
 };

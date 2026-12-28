@@ -1,11 +1,11 @@
-//! Parse JSON client configuration from TypeScript into `horsies_core::client`
+//! Parse JSON client configuration from TypeScript into `perennial_core::client`
 //! boundary structs.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use horsies_core::client::{
+use perennial_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
     DatabaseSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings, LogFormat,
     MetricsEndpoint, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports,
@@ -14,10 +14,10 @@ use horsies_core::client::{
     SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
     WorkflowPolicySettings,
 };
-use horsies_core::host::{AppCodec, ChildCommand};
-use horsies_core::manifest::core_database_url;
-use horsies_core::telemetry::listen::{ListenHost, ListenPort};
-use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
+use perennial_core::host::{AppCodec, ChildCommand};
+use perennial_core::manifest::core_database_url;
+use perennial_core::telemetry::listen::{ListenHost, ListenPort};
+use perennial_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 use serde::Deserialize;
 
 use crate::process_core::worker_end::self_stop_exit;
@@ -51,8 +51,8 @@ pub struct DatabaseDto {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AppDatabaseDto {
-    #[serde(rename = "SAME_AS_HORSIES_DATABASE")]
-    SameAsHorsiesDatabase,
+    #[serde(rename = "SAME_AS_ENGINE_DATABASE")]
+    SameAsEngineDatabase,
     #[serde(rename = "SEPARATE")]
     Separate {
         url: String,
@@ -199,10 +199,10 @@ fn convert_client_config(
         sends_and_starts,
         process_exit: self_stop_exit(),
         give_up_after: match dto.give_up_after_micros {
-            Some(micros) => horsies_core::client::GiveUpAfter::from_micros(micros),
-            None => horsies_core::client::GiveUpAfter::default(),
+            Some(micros) => perennial_core::client::GiveUpAfter::from_micros(micros),
+            None => perennial_core::client::GiveUpAfter::default(),
         },
-        sites: horsies_core::client::ConfigSites::not_captured(),
+        sites: perennial_core::client::ConfigSites::not_captured(),
     })
 }
 
@@ -231,7 +231,7 @@ fn convert_app_databases(
     let mut entries = BTreeMap::new();
     for (name, dto) in raw {
         let manifest = match dto {
-            AppDatabaseDto::SameAsHorsiesDatabase => AppDatabaseManifest::SameAsHorsiesDatabase,
+            AppDatabaseDto::SameAsEngineDatabase => AppDatabaseManifest::SameAsEngineDatabase,
             AppDatabaseDto::Separate {
                 url,
                 schema,
@@ -405,7 +405,7 @@ fn convert_telemetry_settings(dto: TelemetryDto) -> Result<TelemetrySettings, St
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::client::{ExitDrain, ProcessExit};
+    use perennial_core::client::{ExitDrain, ProcessExit};
 
     use super::*;
 
@@ -434,7 +434,7 @@ mod tests {
         assert!(matches!(parsed.sends_and_starts, SendsAndStarts::Allowed));
         assert_eq!(
             parsed.give_up_after,
-            horsies_core::client::GiveUpAfter::default()
+            perennial_core::client::GiveUpAfter::default()
         );
         // A worker that stops itself writes its log, then ends its process.
         assert!(matches!(
@@ -468,7 +468,7 @@ mod tests {
                 .expect("a config with a give_up_after parses");
             assert_eq!(
                 parsed.give_up_after,
-                horsies_core::client::GiveUpAfter::from_micros(micros)
+                perennial_core::client::GiveUpAfter::from_micros(micros)
             );
         }
     }

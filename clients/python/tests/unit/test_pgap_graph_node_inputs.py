@@ -15,8 +15,8 @@ from zoneinfo import ZoneInfo
 import pydantic
 import pytest
 
-import horsies
-from horsies import AllOf, GraphBuilder, GraphEnd
+import perennial
+from perennial import AllOf, GraphBuilder, GraphEnd
 from tests.unit.test_graph_builder import _StepIn, _build_graph_json, _g_step
 from tests.unit.test_pt_graph_check import _check, _graph, _problems
 
@@ -42,30 +42,30 @@ class Basket:
     labels: dict[str, list[int]] = field(default_factory=lambda: {})
 
 
-@horsies.task(
+@perennial.task(
     'pgap_wire',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=datetime.timedelta(seconds=10),
     cancel_grace=datetime.timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def _wire_task(attempt: horsies.AsyncAttempt, value: Wire) -> horsies.TaskResult[int]:
+async def _wire_task(attempt: perennial.AsyncAttempt, value: Wire) -> perennial.TaskResult[int]:
     _ = (attempt, value)
-    return horsies.Ok(1)
+    return perennial.Ok(1)
 
 
-@horsies.task(
+@perennial.task(
     'pgap_basket',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=datetime.timedelta(seconds=10),
     cancel_grace=datetime.timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def _basket_task(attempt: horsies.AsyncAttempt, value: Basket) -> horsies.TaskResult[int]:
+async def _basket_task(attempt: perennial.AsyncAttempt, value: Basket) -> perennial.TaskResult[int]:
     _ = (attempt, value)
-    return horsies.Ok(1)
+    return perennial.Ok(1)
 
 
 class OpenNote(pydantic.BaseModel):
@@ -73,29 +73,29 @@ class OpenNote(pydantic.BaseModel):
     label: str
 
 
-@horsies.task(
+@perennial.task(
     'pgap_open',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=datetime.timedelta(seconds=10),
     cancel_grace=datetime.timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def _open_task(attempt: horsies.AsyncAttempt, value: OpenNote) -> horsies.TaskResult[int]:
+async def _open_task(attempt: perennial.AsyncAttempt, value: OpenNote) -> perennial.TaskResult[int]:
     _ = (attempt, value)
-    return horsies.Ok(1)
+    return perennial.Ok(1)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'pgap_wire_child',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=datetime.timedelta(minutes=5),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
 )
-async def _wire_child(ctx: horsies.AsyncWorkflowContext, value: Wire) -> horsies.WorkflowResult[int]:
+async def _wire_child(ctx: perennial.AsyncWorkflowContext, value: Wire) -> perennial.WorkflowResult[int]:
     _ = (ctx, value)
-    return horsies.Ok(1)
+    return perennial.Ok(1)
 
 
 # The expected texts are written out by hand from the wire rules: UTC ISO text for an aware datetime, the digits of a
@@ -200,7 +200,7 @@ def test_a_node_input_with_a_member_that_its_type_does_not_name_is_a_builder_ref
         return g.end(output=node, completes_when=AllOf(node))
 
     place = r'\[entry 1\]' if kind == 'pydantic' else r'\[entry 2\]'
-    with pytest.raises(horsies.HorsiesDefect, match=f'{place}: the member is not named by its type'):
+    with pytest.raises(perennial.PerennialDefect, match=f'{place}: the member is not named by its type'):
         _ = _build_graph_json(_graph('pgap_open_input', build), _StepIn(label='x', value=1))
 
 
@@ -220,14 +220,14 @@ def test_a_graph_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_raised_
         return g.end(output=node, completes_when=AllOf(node))
 
     result = _check(_graph('pgap_surrogate_name\ud800', build))
-    assert isinstance(result, horsies.Err), result
-    assert isinstance(result.error, horsies.InvalidConfig), result
+    assert isinstance(result, perennial.Err), result
+    assert isinstance(result.error, perennial.InvalidConfig), result
     problems = [(p.code, p.subject.text) for p in result.error.problems]
-    assert problems == [(horsies.CheckProblemCode.TEXT_NOT_UTF8, 'workflow name')]
+    assert problems == [(perennial.CheckProblemCode.TEXT_NOT_UTF8, 'workflow name')]
 
 
 def test_a_schedule_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_raised_error() -> None:
-    schedule = horsies.Schedule(
+    schedule = perennial.Schedule(
         'pgap_schedule\ud800',
         target=_wire_task,
         input=Wire(
@@ -239,12 +239,12 @@ def test_a_schedule_name_with_a_lone_surrogate_is_a_check_problem_and_not_a_rais
             day=datetime.date(2026, 1, 1),
             span=datetime.timedelta(seconds=1),
         ),
-        pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+        pattern=perennial.SchedulePattern.daily(hour=3, minute=0),
         timezone=ZoneInfo('UTC'),
         catch_up=1,
     )
-    result = horsies.check(horsies.Definitions(tasks=(_wire_task,), schedules=horsies.ScheduleSet('test', (schedule,))))
-    assert isinstance(result, horsies.Err), result
-    assert isinstance(result.error, horsies.InvalidConfig), result
+    result = perennial.check(perennial.Definitions(tasks=(_wire_task,), schedules=perennial.ScheduleSet('test', (schedule,))))
+    assert isinstance(result, perennial.Err), result
+    assert isinstance(result.error, perennial.InvalidConfig), result
     problems = [(p.code, p.subject.text) for p in result.error.problems]
-    assert problems == [(horsies.CheckProblemCode.TEXT_NOT_UTF8, 'schedule name')]
+    assert problems == [(perennial.CheckProblemCode.TEXT_NOT_UTF8, 'schedule name')]

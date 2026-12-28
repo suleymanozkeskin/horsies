@@ -1,4 +1,4 @@
-//! The relay's resolution of version 4 outbox rows: names on the horsies
+//! The relay's resolution of version 4 outbox rows: names on the Perennial
 //! database, an unknown name as an apply refusal read with `call_answer`, and
 //! the source or target of a rerun or signal read at the relay.
 
@@ -74,7 +74,7 @@ impl ValueCodec for EmptyObjectCodec {
 /// The refusal record that the wire `call_answer` of `record` answers.
 /// Set in the process that
 /// [`the_outbox_names_tests_run_in_a_process_of_their_own`] starts.
-const OWN_PROCESS_ENV: &str = "HORSIES_TEST_OUTBOX_NAMES_OWN_PROCESS";
+const OWN_PROCESS_ENV: &str = "PERENNIAL_TEST_OUTBOX_NAMES_OWN_PROCESS";
 
 /// Whether this process is the one that
 /// [`the_outbox_names_tests_run_in_a_process_of_their_own`] started. A test of
@@ -131,7 +131,7 @@ fn answer_client(url: &str, manifest: AppDatabasesManifest) -> ClientCore {
 }
 
 async fn overwrite_task_source_input(fixture: &TaskSendFixture, id: Uuid, input: Vec<u8>) {
-    sql::query("UPDATE horsies.horsies_task_runs SET input = $2 WHERE id = $1")
+    sql::query("UPDATE perennial.perennial_task_runs SET input = $2 WHERE id = $1")
         .bind(id)
         .bind(input)
         .execute(&fixture.pool)
@@ -142,7 +142,7 @@ async fn overwrite_task_source_input(fixture: &TaskSendFixture, id: Uuid, input:
 async fn overwrite_workflow_source_input(h: &GraphTestHarness, id: Uuid, input: Vec<u8>) {
     h.db.client()
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET input = $2 WHERE id = $1",
+            "UPDATE perennial.perennial_workflow_runs SET input = $2 WHERE id = $1",
             &[&id, &input],
         )
         .await
@@ -150,7 +150,8 @@ async fn overwrite_workflow_source_input(h: &GraphTestHarness, id: Uuid, input: 
 }
 
 const APP_DATABASE: &str = "orders_app";
-const UNREACHABLE_HORSIES: &str = "postgresql://postgres@127.0.0.1:1/horsies_unreachable_for_tests";
+const UNREACHABLE_PERENNIAL: &str =
+    "postgresql://postgres@127.0.0.1:1/perennial_unreachable_for_tests";
 
 struct AppOutboxFixture {
     db: TestDatabase,
@@ -259,7 +260,7 @@ async fn a_names_form_outbox_send_of_an_unknown_task_is_refused_at_apply_and_rea
     let app = AppOutboxFixture::new().await;
     let mut defs = outbox_definitions();
     defs.tasks[0].name = "ghost_task".to_owned();
-    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let input = b"{\"ghost\":1}";
     let call = json!({
         "task": task("ghost_task"),
@@ -339,7 +340,7 @@ async fn an_outbox_send_of_a_task_with_broken_options_stays_queued_and_the_next_
     let mut behind = defs.tasks[0].clone();
     behind.name = "shared_task".to_owned();
     defs.tasks.push(behind);
-    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let input = b"{}";
     for name in ["plain_task", "shared_task"] {
         let call = json!({ "task": task(name), "item": task_item(whole(input)) });
@@ -350,11 +351,11 @@ async fn an_outbox_send_of_a_task_with_broken_options_stays_queued_and_the_next_
     }
     sql::query(
         "WITH broken AS ( \
-             INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
+             INSERT INTO perennial.perennial_task_options (options_id, options_digest, options) \
              VALUES (9999, gen_random_uuid(), convert_to('no options', 'UTF8')) \
              RETURNING options_id \
          ) \
-         UPDATE horsies.horsies_task_names SET options_id = (SELECT options_id FROM broken) \
+         UPDATE perennial.perennial_task_names SET options_id = (SELECT options_id FROM broken) \
          WHERE name = 'plain_task'",
     )
     .execute(&fx.pool)
@@ -384,12 +385,12 @@ async fn an_outbox_task_send_with_no_retention_takes_the_registered_task_class()
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         outbox_definitions(),
     );
     sql::query(
-        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+        "UPDATE perennial.perennial_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
     )
     .bind(fx.period_30d_class)
     .execute(&fx.pool)
@@ -415,12 +416,13 @@ async fn an_outbox_task_send_with_no_retention_takes_the_registered_task_class()
     .await
     .expect("the relay applies the task send");
     assert_eq!((report.applied, report.refused.len()), (1, 0));
-    let stored_class: i16 =
-        sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
-            .bind(record.command_id)
-            .fetch_one(&fx.pool)
-            .await
-            .expect("read the task run retention class");
+    let stored_class: i16 = sql::query_scalar(
+        "SELECT retention_class_id FROM perennial.perennial_task_runs WHERE id = $1",
+    )
+    .bind(record.command_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("read the task run retention class");
     assert_eq!(stored_class, fx.period_30d_class);
     app.close().await;
 }
@@ -444,14 +446,14 @@ async fn an_outbox_workflow_start_with_no_retention_takes_the_registered_version
     .await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         durable_definitions(),
     );
     let class_30: i16 =
         h.db.client()
             .query_one(
-                "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+                "SELECT retention_class_id FROM perennial.perennial_retention_classes \
              WHERE family = 2 AND kind = 1 AND period_days = 30",
                 &[],
             )
@@ -460,9 +462,9 @@ async fn an_outbox_workflow_start_with_no_retention_takes_the_registered_version
             .get(0);
     h.db.client()
         .execute(
-            "UPDATE horsies.horsies_workflow_versions v \
+            "UPDATE perennial.perennial_workflow_versions v \
              SET retention_class_id = $1 \
-             FROM horsies.horsies_workflows w \
+             FROM perennial.perennial_workflows w \
              WHERE w.workflow_id = v.workflow_id AND w.name = $2 AND v.version = 1",
             &[&class_30, &DURABLE],
         )
@@ -494,7 +496,7 @@ async fn an_outbox_workflow_start_with_no_retention_takes_the_registered_version
     let stored_class: i16 =
         h.db.client()
             .query_one(
-                "SELECT retention_class_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT retention_class_id FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&record.command_id],
             )
             .await
@@ -513,7 +515,7 @@ async fn names_form_outbox_task_send_batch_and_rerun_resolve_names_and_apply() {
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         outbox_definitions(),
     );
@@ -650,7 +652,7 @@ async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_ap
     let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         durable_definitions(),
     );
@@ -793,7 +795,7 @@ async fn an_outbox_signal_or_start_whose_key_names_a_lost_run_stays_queued_and_t
     let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
     let app = AppOutboxFixture::new().await;
     let definitions = durable_definitions();
-    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), definitions);
+    let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), definitions);
     let mut item = workflow_item(slot(0, 2));
     item["key"] = key("one-key");
     let signal_or_start = json!({
@@ -810,7 +812,7 @@ async fn an_outbox_signal_or_start_whose_key_names_a_lost_run_stays_queued_and_t
     let lost = first.command_id;
     change_one_row(
         h.db.client(),
-        "DELETE FROM horsies.horsies_workflow_runs WHERE id = $1",
+        "DELETE FROM perennial.perennial_workflow_runs WHERE id = $1",
         &[&lost],
     )
     .await;
@@ -832,7 +834,7 @@ async fn an_outbox_signal_or_start_whose_key_names_a_lost_run_stays_queued_and_t
         failure.cause.to_string(),
         format!(
             "workflow run {lost}, which the key of command {} names, has no row in \
-             horsies_workflow_runs",
+             perennial_workflow_runs",
             broken.command_id
         )
     );
@@ -855,7 +857,7 @@ async fn a_names_form_outbox_workflow_rerun_applies_with_the_one_connection_of_i
     for version in &mut defs.workflow_versions {
         version.signals.clear();
     }
-    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let source = failed_run(&h).await;
     let rerun = json!({
         "source": source.to_string(),
@@ -904,7 +906,7 @@ async fn an_outbox_task_rerun_of_an_erased_source_answers_apply_refused_run_valu
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         outbox_definitions(),
     );
@@ -957,7 +959,7 @@ async fn an_outbox_workflow_rerun_of_an_erased_source_answers_apply_refused_run_
     for version in &mut defs.workflow_versions {
         version.signals.clear();
     }
-    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let source = failed_run(&h).await;
     overwrite_workflow_source_input(&h, source, vec![CODEC_HEADER_CUSTOM, 0]).await;
     let rerun = json!({
@@ -1002,7 +1004,7 @@ async fn an_outbox_task_send_or_batch_whose_input_decode_is_erased_answers_value
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions_and_codec(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         outbox_definitions(),
         Arc::new(NeverDecodesCodec),
@@ -1078,7 +1080,7 @@ async fn an_outbox_start_or_batch_whose_input_decode_is_erased_answers_value_era
     .await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions_and_codec(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         outbox_definitions(),
         Arc::new(NeverDecodesCodec),
@@ -1153,7 +1155,7 @@ async fn an_outbox_task_rerun_of_an_open_absent_source_answers_run_not_found() {
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         outbox_definitions(),
     );
@@ -1204,7 +1206,7 @@ async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found
     for version in &mut defs.workflow_versions {
         version.signals.clear();
     }
-    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let missing = mint_workflow_id().expect("an id");
     let rerun = json!({
         "source": missing.to_string(),
@@ -1253,7 +1255,7 @@ async fn an_outbox_workflow_rerun_whose_source_input_a_relay_cannot_decode_waits
     for version in &mut defs.workflow_versions {
         version.signals.clear();
     }
-    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let source = failed_run(&h).await;
     overwrite_workflow_source_input(&h, source, vec![CODEC_HEADER_CUSTOM, 0]).await;
     let rerun = json!({
@@ -1309,7 +1311,7 @@ async fn an_outbox_workflow_rerun_whose_prepare_refuses_the_input_answers_apply_
     for version in &mut defs.workflow_versions {
         version.signals.clear();
     }
-    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let source = failed_run(&h).await;
     let mut oversized = Vec::with_capacity(DEFAULT_STORED_VALUE_LIMIT_BYTES as usize + 2);
     oversized.push(CODEC_HEADER_PLAIN);
@@ -1351,10 +1353,10 @@ async fn an_outbox_workflow_rerun_whose_prepare_refuses_the_input_answers_apply_
     h.teardown().await;
 }
 
-/// One relay pass over the outbox of `app`, on the horsies pool `horsies`.
-async fn relay_pass(horsies: &CorePool, app: &AppOutboxFixture) -> RelayPassReport {
+/// One relay pass over the outbox of `app`, on the Perennial pool `perennial`.
+async fn relay_pass(perennial: &CorePool, app: &AppOutboxFixture) -> RelayPassReport {
     relay_app_outbox(
-        horsies,
+        perennial,
         &app.pool,
         &app.outbox,
         StatementLog::Off,
@@ -1375,7 +1377,7 @@ async fn an_outbox_task_rerun_that_names_another_task_is_refused_and_its_answer_
     let app = AppOutboxFixture::new().await;
     let mut defs = outbox_definitions();
     defs.tasks[0].name = "another_task".to_owned();
-    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let source = failed_task_run(&fx).await;
     let call = json!({ "source": source.to_string(), "reason": "again", "task": "another_task" });
     let (record, answer) = app
@@ -1400,7 +1402,7 @@ async fn an_outbox_workflow_rerun_that_names_another_workflow_is_refused_and_its
     let h = crate::operations::sends::workflow_start::fixture::harness().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         outbox_definitions(),
     );
@@ -1432,7 +1434,7 @@ async fn an_outbox_task_rerun_stays_queued_when_the_read_of_its_source_loses_its
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         outbox_definitions(),
     );
@@ -1473,7 +1475,7 @@ async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_is_not_found() {
     let fx = TaskSendFixture::new().await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         outbox_definitions(),
     );
@@ -1551,7 +1553,7 @@ async fn an_outbox_rerun_of_a_failed_hook_task_run_takes_the_class_of_its_task()
     let source = failed_hook_run(&h).await;
     let app = AppOutboxFixture::new().await;
     let client = client_with_definitions(
-        UNREACHABLE_HORSIES,
+        UNREACHABLE_PERENNIAL,
         app.manifest.clone(),
         outbox_definitions(),
     );
@@ -1575,7 +1577,7 @@ async fn an_outbox_rerun_of_a_failed_hook_task_run_takes_the_class_of_its_task()
     let class: i16 =
         h.db.client()
             .query_one(
-                "SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1",
+                "SELECT retention_class_id FROM perennial.perennial_task_runs WHERE id = $1",
                 &[&record.command_id],
             )
             .await
@@ -1600,7 +1602,7 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_is_not_found
     for version in &mut defs.workflow_versions {
         version.signals.clear();
     }
-    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let client = client_with_definitions(UNREACHABLE_PERENNIAL, app.manifest.clone(), defs);
     let source = failed_run(&h).await;
     let absent =
         crate::core::history::identity::uuid7::mint_workflow_id().expect("mint absent wf id");

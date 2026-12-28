@@ -1,4 +1,4 @@
-//! Parse Python configuration dicts into `horsies_core::client` boundary structs.
+//! Parse Python configuration dicts into `perennial_core::client` boundary structs.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use horsies_core::check::{DefinitionSite, SourceLocation};
-use horsies_core::client::{
+use perennial_core::check::{DefinitionSite, SourceLocation};
+use perennial_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
     ConfigSites, DatabaseSettings, DatabaseStepConnectionsSetting, ExitDrain,
     IsolatedProcessesSettings, LogFormat, MetricsEndpoint, NamedSite, OtlpEndpoint,
@@ -26,10 +26,10 @@ use horsies_core::client::{
     SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
     WorkflowPolicySettings,
 };
-use horsies_core::host::{AppCodec, ChildCommand};
-use horsies_core::manifest::core_database_url;
-use horsies_core::telemetry::listen::{ListenHost, ListenPort};
-use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
+use perennial_core::host::{AppCodec, ChildCommand};
+use perennial_core::manifest::core_database_url;
+use perennial_core::telemetry::listen::{ListenHost, ListenPort};
+use perennial_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList};
@@ -65,8 +65,8 @@ pub fn parse_client_config(
         // record reaches its output before the exit.
         process_exit: ProcessExit::Immediate(ExitDrain::WithHost(Arc::new(drain_before_exit))),
         give_up_after: match opt_u64(config, "give_up_after_micros")? {
-            Some(microseconds) => horsies_core::client::GiveUpAfter::from_micros(microseconds),
-            None => horsies_core::client::GiveUpAfter::default(),
+            Some(microseconds) => perennial_core::client::GiveUpAfter::from_micros(microseconds),
+            None => perennial_core::client::GiveUpAfter::default(),
         },
         sites: parse_config_sites(opt_dict(config, "sites")?.as_ref())?,
     })
@@ -199,7 +199,7 @@ fn parse_app_databases(
 
 fn parse_app_database_entry(name: &str, dict: &Bound<'_, PyDict>) -> PyResult<AppDatabaseManifest> {
     match req_str(dict, "kind")?.as_str() {
-        "SAME_AS_HORSIES_DATABASE" => Ok(AppDatabaseManifest::SameAsHorsiesDatabase),
+        "SAME_AS_ENGINE_DATABASE" => Ok(AppDatabaseManifest::SameAsEngineDatabase),
         "SEPARATE" => {
             let database_url = core_database_url(&req_str(dict, "url")?);
             let schema_text = req_str(dict, "schema")?;

@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpers from "./helpers.ts";
@@ -54,7 +54,7 @@ async function waitAllStarted(url: string, what: string): Promise<void> {
 }
 
 /** The run opened its waitAll step and its first wake-up ended SUSPENDED: the wait holds the run. */
-async function waitSuspendedInWait(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<void> {
+async function waitSuspendedInWait(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<void> {
   await harness.waitUntil(
     async () => ((await helpers.suspendedInStepOfKind(app, run, "WAIT_FOR_ALL")) ? true : undefined),
     { bound: harness.STEP_BOUND, what: "the run suspended in waitAll" },
@@ -62,7 +62,7 @@ async function waitSuspendedInWait(app: H.Horsies, run: invariants.AnyWorkflowRu
 }
 
 async function taskRefs(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
 ): Promise<Map<string, invariants.AnyTaskRunRef>> {
   const refs = new Map<string, invariants.AnyTaskRunRef>();
@@ -83,7 +83,7 @@ async function taskRefs(
 }
 
 async function checkLoadEnd(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   run: invariants.AnyWorkflowRunRef,
   end: invariants.WaitLike,
@@ -379,8 +379,8 @@ describe("DUR-07 the wait_all load point of one thousand members", () => {
           assert.ok(attemptFirst !== undefined && attemptSecond !== undefined, `${key}: missing attempt`);
           assert.equal(attemptFirst.kind, "ENDED", `${key}: ${JSON.stringify(attemptFirst)}`);
           assert.ok(attemptFirst.kind === "ENDED", `${key}: ${JSON.stringify(attemptFirst)}`);
-          assert.equal(attemptFirst.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${key}: ${JSON.stringify(attemptFirst)}`);
-          assert.ok(attemptFirst.end.kind === "ATTEMPT_ENDED_BY_HORSIES", `${key}: ${JSON.stringify(attemptFirst)}`);
+          assert.equal(attemptFirst.end.kind, "ATTEMPT_ENDED_BY_ENGINE", `${key}: ${JSON.stringify(attemptFirst)}`);
+          assert.ok(attemptFirst.end.kind === "ATTEMPT_ENDED_BY_ENGINE", `${key}: ${JSON.stringify(attemptFirst)}`);
           assert.equal(attemptFirst.end.code, "ATTEMPT_LOST_WITH_WORKER", `${key}: ${JSON.stringify(attemptFirst)}`);
           assert.ok(
             invariants.isSameId(attemptFirst.worker, killedWorker),

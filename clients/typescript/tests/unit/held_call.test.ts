@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { makeHeldCall, heldCallOfAnswer } from "../../horsies/src/engine/ids.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
+import { makeHeldCall, heldCallOfAnswer } from "../../perennial/src/engine/ids.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
 
 const SEND_CALL = {
   text: "held:text",
@@ -29,14 +29,14 @@ describe("held call", () => {
   test("a call that the core held with another verb is a defect that names both", () => {
     assert.throws(
       () => heldCallOfAnswer(SEND_CALL, { verb: "SEND", runsOf: { kind: "TASK", taskName: "pay" } }, "tx.now.send"),
-      (error: unknown) => error instanceof HorsiesDefect && /SEND.*SEND_KEYED/.test(error.message),
+      (error: unknown) => error instanceof PerennialDefect && /SEND.*SEND_KEYED/.test(error.message),
     );
   });
 
   test("a call that the core held with another definition is a defect", () => {
     assert.throws(
       () => heldCallOfAnswer(SEND_CALL, { verb: "SEND_KEYED", runsOf: { kind: "TASK", taskName: "ship" } }, "tx.afterCommit.sendKeyed"),
-      (error: unknown) => error instanceof HorsiesDefect && /pay/.test(error.message),
+      (error: unknown) => error instanceof PerennialDefect && /pay/.test(error.message),
     );
   });
 });

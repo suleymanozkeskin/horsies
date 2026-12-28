@@ -30,10 +30,10 @@ const MISSED: i32 = 20;
 /// Each statement that writes attempt entries takes 0.3 seconds more: a
 /// database that answers slowly.
 const SLOW_RUN_WRITES: &str = "\
-CREATE FUNCTION horsies.test_slow_run_write() RETURNS trigger LANGUAGE plpgsql AS $$ \
+CREATE FUNCTION perennial.test_slow_run_write() RETURNS trigger LANGUAGE plpgsql AS $$ \
 BEGIN PERFORM pg_sleep(0.3); RETURN NULL; END $$; \
-CREATE TRIGGER test_slow_run_write AFTER INSERT ON horsies.horsies_attempt_queue \
-FOR EACH STATEMENT EXECUTE FUNCTION horsies.test_slow_run_write();";
+CREATE TRIGGER test_slow_run_write AFTER INSERT ON perennial.perennial_attempt_queue \
+FOR EACH STATEMENT EXECUTE FUNCTION perennial.test_slow_run_write();";
 
 #[tokio::test(start_paused = true)]
 async fn a_fire_transaction_takes_one_more_fire_time_while_half_of_its_time_is_left() {

@@ -46,7 +46,7 @@ async fn release_unreached(fx: &TaskSendFixture, claimed: &ClaimedAttempt) {
 
 async fn deadline_of_the_entry(fx: &TaskSendFixture, task_run_id: Uuid) -> Option<DateTime<Utc>> {
     crate::test_support::sql::query_scalar(
-        "SELECT deadline FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        "SELECT deadline FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(task_run_id)
     .fetch_one(&fx.pool)
@@ -60,7 +60,10 @@ async fn the_start_deadline_applies_again_after_an_unreached_claim_and_not_after
     let client = crate::test_support::connect(fx.pool.url()).await;
     let route = default_isolated_route(&fx, &client).await;
     let start_by: DateTime<Utc> = client
-        .query_one("SELECT horsies.horsies_now() + interval '10 minutes'", &[])
+        .query_one(
+            "SELECT perennial.perennial_now() + interval '10 minutes'",
+            &[],
+        )
         .await
         .expect("the clock")
         .get(0);

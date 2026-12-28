@@ -2,7 +2,7 @@
 
 The probe runs in a new process with only the repository root on
 ``PYTHONPATH``, as a harness starts a process, and with ``-P``, as the
-``horsies`` script runs. It first removes ``clients/python/``
+``perennial`` script runs. It first removes ``clients/python/``
 from ``sys.path``: an editable install of the client puts that folder there
 already, and a wheel install does not, so the probe tests the package root
 alone.

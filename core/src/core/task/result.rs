@@ -400,7 +400,7 @@ mod tests {
         for text in [
             r#"{"__h_task_result__":true,"ok":{"__h_task_result__":true},"err":null}"#,
             r#"{"__h_task_result__":true,"ok":[{"__builtin_task_code__":"X"}],"err":null}"#,
-            r#"{"__h_task_result__":true,"ok":{"a":{"__horsies_x":1}},"err":null}"#,
+            r#"{"__h_task_result__":true,"ok":{"a":{"__perennial_x":1}},"err":null}"#,
         ] {
             assert!(
                 serde_json::from_str::<TaskResult<serde_json::Value>>(text).is_err(),

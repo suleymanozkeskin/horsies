@@ -1,0 +1,106 @@
+//! A process that a worker started as its child program.
+//!
+//! The v9 Rust API has no entry point for a child process: a worker starts this same binary with child arguments, the
+//! binary runs its `main`, creates a [`Client`](crate::Client), optionally registers notice handlers via
+//! `client.ops().on_notice(...)`, and calls `client.serve()` or `perennial::cli::run(client)`. `detect_child_mode` runs in
+//! `Client::create` so bad child arguments fail immediately while valid child processes retain their [`PendingChild`]
+//! until `serve()` or `cli::run` starts the child host with any registered notice handlers. A program that ends before
+//! that reports its failed boot ([`child_boot`](crate::child_boot)).
+
+use perennial_core::host::{
+    AppCode, AppCodeParts, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
+    ChildMode, ChildStartHook, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
+    HostCoreWatch, ServedApp, child_mode, run_child_host,
+};
+use perennial_core::process_exit::ProcessExit;
+
+use crate::child_boot::HostStart;
+use crate::client::Config;
+use crate::compile::{PanicStrategy, compile};
+use crate::registry::Registry;
+
+/// The exit status of a child process that its arguments or its definitions refuse.
+const CHILD_REFUSED_EXIT_CODE: i32 = 2;
+
+/// Child host state captured during `Client::create` when the process was started in child mode,
+/// ready to run when `Client::serve()` or `cli::run` is called (after any `ops().on_notice(...)` registrations).
+pub(crate) struct PendingChild {
+    args: ChildArgs,
+    parts: AppCodeParts,
+    start_hook: ChildStartHook,
+}
+
+/// Checks whether this process was spawned in child mode. Bad child arguments exit immediately;
+/// a valid child process returns `Some(PendingChild)` to be served in `Client::serve()` or `cli::run`.
+pub(crate) fn detect_child_mode(registry: &Registry, config: &Config) -> Option<PendingChild> {
+    match child_mode(std::env::args_os()) {
+        ChildMode::Worker => None,
+        ChildMode::Child(args) => {
+            crate::child_boot::watch(args);
+            let child_start = config
+                .worker
+                .as_ref()
+                .and_then(|worker| worker.child_process_start.as_ref());
+            let compiled = compile(
+                registry,
+                config.value_codec.as_ref(),
+                child_start,
+                PanicStrategy::of_this_build(),
+            );
+            let start_hook = crate::bodies::child_start_hook_of(child_start);
+            Some(PendingChild {
+                args,
+                parts: compiled.parts,
+                start_hook,
+            })
+        }
+        ChildMode::BadArguments(refused) => {
+            eprintln!("the child arguments are refused: {refused}");
+            std::process::exit(CHILD_REFUSED_EXIT_CODE)
+        }
+    }
+}
+
+/// Runs the child host on a thread of its own (outside any runtime of the caller) with the
+/// registered notice handlers and ends the process with its exit status. `served_app` is the app that
+/// the client of this program serves: a child of another app takes no work.
+pub(crate) fn serve_child(
+    pending: PendingChild,
+    handlers: EventHandlerSet,
+    served_app: ServedApp,
+) -> ! {
+    let app = ChildApp {
+        code: AppCode::new(pending.parts),
+        host: ChildHostFacts {
+            hostname: std::env::var("HOSTNAME").unwrap_or_else(|_| "perennial-child".to_owned()),
+            log_setup: ChildLogSetup::NoSetup,
+            body_scope: BodyScopeSource::WorkerSetting,
+            handler_child: HandlerChildApp {
+                handlers,
+                start_hook: pending.start_hook,
+                ended_spans: HandlerSpanSource::WorkerSetting,
+            },
+            event_loop: EventLoopWatch::RuntimeOnly,
+            exit: ProcessExit::Standard,
+            host_core: HostCoreWatch::NoHostCore,
+            served_app,
+        },
+    };
+    let args = pending.args;
+    let served = std::thread::Builder::new()
+        .name("perennial-child-host".to_owned())
+        .spawn(move || match crate::child_boot::start_host() {
+            HostStart::MayStart => run_child_host(app, args).exit_code(),
+            HostStart::ProcessEnds => CHILD_REFUSED_EXIT_CODE,
+        });
+    let code = match served.map(std::thread::JoinHandle::join) {
+        Ok(Ok(code)) => code,
+        Ok(Err(_panicked)) => CHILD_REFUSED_EXIT_CODE,
+        Err(spawn_failed) => {
+            eprintln!("the child host does not start: {spawn_failed}");
+            crate::child_boot::note_host_thread_refused(&spawn_failed);
+            CHILD_REFUSED_EXIT_CODE
+        }
+    };
+    std::process::exit(code)
+}

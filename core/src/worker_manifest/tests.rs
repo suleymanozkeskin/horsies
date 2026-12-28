@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::core::config::child_sizing::parent_pool_connections;
-use crate::core::error::{HorsiesError, HorsiesErrorCode};
+use crate::core::error::{EngineErrorCode, PerennialError};
 
 /// A profile with every setting of every kind of child.
 pub(crate) fn full_profile() -> Value {
@@ -49,7 +49,7 @@ pub(crate) fn full_profile() -> Value {
 /// A profile of `count` isolated children. Its per-pass claim limit is
 /// `count` tasks: the claim check refuses a limit above the capacity of the
 /// worker (Python `profile_claim_errors`,
-/// `clients/python/horsies/core/models/worker_profile.py:1012-1039`), and the 5 tasks of
+/// `clients/python/perennial/core/models/worker_profile.py:1012-1039`), and the 5 tasks of
 /// [`full_profile`] are above a capacity of fewer than 5 seats.
 fn isolated_profile(count: u32) -> Value {
     let mut profile = full_profile();
@@ -109,13 +109,13 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
         "child_launch": {
             "command": {
                 "program": "/usr/bin/python3",
-                "args": ["-X", "dev", "-m", "horsies.core.worker.child_main"]
+                "args": ["-X", "dev", "-m", "perennial.core.worker.child_main"]
             },
             "preload": {
                 "kind": "COMMAND",
                 "command": {
                     "program": "/usr/bin/python3",
-                    "args": ["-X", "dev", "-m", "horsies.core.worker.preload_main"]
+                    "args": ["-X", "dev", "-m", "perennial.core.worker.preload_main"]
                 }
             },
             "program": {
@@ -124,7 +124,7 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
                 "imports": ["app.tasks"],
                 "sys_path_roots": ["/srv/app"],
                 "parent_sys_path": ["/srv/app", "/usr/lib/python3.13"],
-                "parent_argv": ["horsies", "worker", "app.main:app", "--profile", "batch"]
+                "parent_argv": ["perennial", "worker", "app.main:app", "--profile", "batch"]
             },
             "log_level": "INFO",
             "start_hook": {"kind": "NO_START_HOOK"}
@@ -575,9 +575,9 @@ fn no_name_and_an_unknown_name_are_refused_with_the_defined_names() {
         panic!("expected NotGiven, got {not_given:?}");
     };
     assert_eq!(defined, &["batch", "small"]);
-    let [error]: [HorsiesError; 1] = not_given.errors().try_into().expect("one error");
+    let [error]: [PerennialError; 1] = not_given.errors().try_into().expect("one error");
     assert_eq!(error.message, "--profile is required");
-    assert_eq!(error.code, Some(HorsiesErrorCode::CliInvalidArgs));
+    assert_eq!(error.code, Some(EngineErrorCode::CliInvalidArgs));
     assert_eq!(
         error.notes,
         [
@@ -588,13 +588,13 @@ fn no_name_and_an_unknown_name_are_refused_with_the_defined_names() {
     );
     assert_eq!(
         error.help_text.as_deref(),
-        Some("start the worker with: horsies worker <app> --profile batch")
+        Some("start the worker with: perennial worker <app> --profile batch")
     );
 
     let unknown = parsed(&manifest(&profiles, &named("large")))
         .selected_profile()
         .expect_err("large is not a profile of the set");
-    let [error]: [HorsiesError; 1] = unknown.errors().try_into().expect("one error");
+    let [error]: [PerennialError; 1] = unknown.errors().try_into().expect("one error");
     assert_eq!(error.message, "unknown worker profile 'large'");
     assert_eq!(error.notes, ["defined profiles: batch, small"]);
 }
@@ -604,7 +604,7 @@ fn an_app_with_no_profiles_is_told_how_to_add_one() {
     let refused = parsed(&manifest(&json!({}), &named("default")))
         .selected_profile()
         .expect_err("the set is empty");
-    let [error]: [HorsiesError; 1] = refused.errors().try_into().expect("one error");
+    let [error]: [PerennialError; 1] = refused.errors().try_into().expect("one error");
     assert_eq!(
         error.notes,
         ["the app defines no worker profiles: AppConfig.worker_profiles is empty"]
@@ -614,7 +614,7 @@ fn an_app_with_no_profiles_is_told_how_to_add_one() {
         Some(
             "add a profile to the app config, for example:\n  AppConfig(..., worker_profiles={\n      \
              'default': WorkerProfile(isolated=IsolatedChildren(count=4)),\n  })\nthen start the \
-             worker with: horsies worker <app> --profile default"
+             worker with: perennial worker <app> --profile default"
         )
     );
 }
@@ -931,7 +931,7 @@ fn the_preload_launch_parses_in_both_forms() {
             assert_eq!(command.program, "/usr/bin/python3");
             assert_eq!(
                 command.args,
-                ["-X", "dev", "-m", "horsies.core.worker.preload_main"]
+                ["-X", "dev", "-m", "perennial.core.worker.preload_main"]
             );
         }
         PreloadLaunch::NoPreloadProgram => panic!("the fixture has a preload command"),

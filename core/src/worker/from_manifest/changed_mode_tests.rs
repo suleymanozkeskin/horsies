@@ -49,7 +49,7 @@ async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) 
         worker: WorkerIdentity {
             pid: 1,
             hostname: "old-build-host".to_owned(),
-            process_name: "horsies-worker".to_owned(),
+            process_name: "perennial-worker".to_owned(),
             capabilities: vec![1, 2, 3],
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,

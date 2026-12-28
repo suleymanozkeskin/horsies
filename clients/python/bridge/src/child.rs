@@ -1,5 +1,5 @@
 //! Child process entry (`serve_child_blocking`) and `CoreHostLoop` wrapping
-//! `horsies_core::host::{run_child_host, HostLoop}`.
+//! `perennial_core::host::{run_child_host, HostLoop}`.
 //!
 //! A worker child writes the log of `Telemetry.logs` of its app
 //! ([`start_child_log`]).
@@ -21,13 +21,13 @@ use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
-use horsies_core::host::{
+use perennial_core::host::{
     child_mode, run_child_host, AppCode, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts,
     ChildLogSetup, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
     HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram, LoopSpanDefect,
     CHILD_MODE_ARGUMENT,
 };
-use horsies_core::process_exit::{ExitDrain, ProcessExit};
+use perennial_core::process_exit::{ExitDrain, ProcessExit};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -46,7 +46,7 @@ fn span_err(err: LoopSpanDefect) -> PyErr {
 }
 
 /// The Python object that answers the questions of the core about the loop
-/// (`horsies/core/worker/child_loop.py`, `LoopOfTheChild`).
+/// (`perennial/core/worker/child_loop.py`, `LoopOfTheChild`).
 struct PyLoopProgram {
     object: Py<PyAny>,
 }
@@ -85,7 +85,7 @@ impl HostLoopProgram for PyLoopProgram {
 }
 
 /// Event loop watchdog handle driven from the Python child's `asyncio` loop.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct CoreHostLoop {
     inner: Arc<HostLoop>,
 }
@@ -144,7 +144,7 @@ impl CoreHostLoop {
 
 fn build_child_args(socket_fd: i32, worker_pid: u32) -> PyResult<ChildArgs> {
     let args = [
-        OsString::from("horsies-child"),
+        OsString::from("perennial-child"),
         OsString::from(CHILD_MODE_ARGUMENT),
         OsString::from(socket_fd.to_string()),
         OsString::from(worker_pid.to_string()),
@@ -206,7 +206,7 @@ fn start_child_log(output: RecordOutput) {
         Err(failure) => {
             let _write_failure_ignored = writeln!(
                 std::io::stderr(),
-                "horsies: the log forwarder of this child could not start: {}",
+                "perennial: the log forwarder of this child could not start: {}",
                 failure.cause
             );
         }
@@ -295,7 +295,7 @@ pub fn serve_child_blocking(
 mod tests {
     use std::time::Duration;
 
-    use horsies_core::text_forms::TaskRunIdText;
+    use perennial_core::text_forms::TaskRunIdText;
     use uuid::Uuid;
 
     use super::*;
@@ -303,7 +303,7 @@ mod tests {
 
     /// The environment variable that marks the run of the test in its own
     /// process.
-    const CHILD_ENV: &str = "HORSIES_TEST_JSON_CHILD_LOG";
+    const CHILD_ENV: &str = "PERENNIAL_TEST_JSON_CHILD_LOG";
 
     /// A worker child with JSON lines writes the record of a thread that has
     /// no dispatcher of its own (a thread of the child host) as one JSON line
@@ -317,7 +317,7 @@ mod tests {
             start_child_log(RecordOutput::JsonLines);
             std::thread::spawn(move || {
                 tracing::warn!(
-                    target: "horsies.worker",
+                    target: "perennial.worker",
                     task_run_id = %task_run,
                     "a thread of the child host logs"
                 );
@@ -350,7 +350,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no line of the record: {stderr}"));
         let value: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
         assert_eq!(value["level"], "WARNING");
-        assert_eq!(value["logger"], "horsies.worker");
+        assert_eq!(value["logger"], "perennial.worker");
         let pid = value["process"]
             .as_u64()
             .unwrap_or_else(|| panic!("the process of the line is a number: {value}"));
@@ -394,7 +394,7 @@ mod tests {
 
     /// The environment variable that marks the TEXT child log test in its
     /// own process.
-    const TEXT_CHILD_ENV: &str = "HORSIES_TEST_TEXT_CHILD_LOG";
+    const TEXT_CHILD_ENV: &str = "PERENNIAL_TEST_TEXT_CHILD_LOG";
 
     /// A worker child with TEXT logging writes the record of a thread of the
     /// child host through its bridge (here to stderr when no Python
@@ -407,7 +407,7 @@ mod tests {
             start_child_log(RecordOutput::PythonLogging);
             std::thread::spawn(move || {
                 tracing::warn!(
-                    target: "horsies.worker",
+                    target: "perennial.worker",
                     "a thread of the TEXT child host logs"
                 );
             })

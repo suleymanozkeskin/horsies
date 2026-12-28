@@ -253,15 +253,16 @@ async fn committed_call(
 
 /// Ends a run as completed, as the last write of its wake-up does.
 async fn end_run(h: &GraphTestHarness, run: Uuid) {
-    let status: String =
-        h.db.client()
-            .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
-                &[&run, &h.workflow_class_id],
-            )
-            .await
-            .expect("end the run")
-            .get(0);
+    let status: String = h
+        .db
+        .client()
+        .query_one(
+            "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
+            &[&run, &h.workflow_class_id],
+        )
+        .await
+        .expect("end the run")
+        .get(0);
     assert_eq!(status, "ENDED", "the end of {run}");
 }
 
@@ -276,8 +277,8 @@ async fn count_of(h: &GraphTestHarness, sql: &str) -> i64 {
 /// Repeats the call and asserts that the repeat answers its first copy and
 /// writes no run and no signal.
 async fn assert_repeat_answers_the_first_copy(h: &GraphTestHarness, call: &CommittedCall) {
-    let runs = "SELECT count(*) FROM horsies.horsies_workflow_runs";
-    let signals = "SELECT count(*) FROM horsies.horsies_workflow_run_signals";
+    let runs = "SELECT count(*) FROM perennial.perennial_workflow_runs";
+    let signals = "SELECT count(*) FROM perennial.perennial_workflow_run_signals";
     let before = (count_of(h, runs).await, count_of(h, signals).await);
     let repeat =
         repeat_signal_or_start(&h.pool, StatementLog::Off, None, None, call.op.prepared()).await;

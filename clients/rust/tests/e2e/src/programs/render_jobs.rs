@@ -6,8 +6,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
@@ -131,7 +131,7 @@ macro_rules! async_program {
 
             pub struct RenderPage;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for RenderPage {
                 const NAME: &'static str = "mod01_render_page";
                 type Input = PageIn;
@@ -163,7 +163,7 @@ macro_rules! async_program {
 
             pub struct RenderNode;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for RenderNode {
                 const NAME: &'static str = "mod01_render_node";
                 type Input = NodeIn;
@@ -189,7 +189,7 @@ macro_rules! async_program {
 
             pub struct RenderJob;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for RenderJob {
                 const NAME: &'static str = "mod01_render_job";
                 const VERSION: u16 = 1;
@@ -233,7 +233,7 @@ macro_rules! async_program {
 
             pub struct RenderSheet;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for RenderSheet {
                 const NAME: &'static str = "mod01_render_sheet";
                 const VERSION: u16 = 1;
@@ -297,7 +297,7 @@ pub mod shared_thread {
 
     pub struct RenderPage;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for RenderPage {
         const NAME: &'static str = "mod01_render_page";
         type Input = PageIn;
@@ -326,7 +326,7 @@ pub mod shared_thread {
 
     pub struct RenderNode;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for RenderNode {
         const NAME: &'static str = "mod01_render_node";
         type Input = NodeIn;
@@ -352,7 +352,7 @@ pub mod shared_thread {
 
     pub struct RenderJob;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for RenderJob {
         const NAME: &'static str = "mod01_render_job";
         const VERSION: u16 = 1;
@@ -393,7 +393,7 @@ pub mod shared_thread {
 
     pub struct RenderSheet;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for RenderSheet {
         const NAME: &'static str = "mod01_render_sheet";
         const VERSION: u16 = 1;
@@ -494,18 +494,18 @@ pub type RenderSheetRef = GraphRunRef<SheetIn, NodeDone>;
 pub type RenderPageRef = TaskRunRef<PageIn, Page, NoError>;
 pub type RenderNodeRef = TaskRunRef<NodeIn, NodeDone, NoError>;
 
-pub fn render_job_ref(id: horsies::WorkflowRunId) -> RenderJobRef {
+pub fn render_job_ref(id: perennial::WorkflowRunId) -> RenderJobRef {
     isolated::RenderJob::ref_of(id)
 }
 
-pub fn render_sheet_ref(id: horsies::WorkflowRunId) -> RenderSheetRef {
+pub fn render_sheet_ref(id: perennial::WorkflowRunId) -> RenderSheetRef {
     isolated::RenderSheet::ref_of(id)
 }
 
-pub fn render_page_ref(id: horsies::TaskRunId) -> RenderPageRef {
+pub fn render_page_ref(id: perennial::TaskRunId) -> RenderPageRef {
     isolated::RenderPage::ref_of(id)
 }
 
-pub fn render_node_ref(id: horsies::TaskRunId) -> RenderNodeRef {
+pub fn render_node_ref(id: perennial::TaskRunId) -> RenderNodeRef {
     isolated::RenderNode::ref_of(id)
 }

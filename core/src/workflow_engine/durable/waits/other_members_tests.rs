@@ -28,7 +28,7 @@ const BOUND: Duration = Duration::from_secs(60);
 const PAST_BOUND_SECONDS: i64 = 61;
 const HOUR: Duration = Duration::from_secs(3_600);
 
-/// The kinds of the journal (`horsies_workflow_run_steps.kind`).
+/// The kinds of the journal (`perennial_workflow_run_steps.kind`).
 const QUEUED_TASK: i16 = 1;
 const WAIT_FIRST: i16 = 13;
 const STOP_STEPS: i16 = 15;
@@ -149,7 +149,7 @@ async fn journal(h: &GraphTestHarness, run: Uuid) -> Vec<(i16, bool)> {
     h.db.connect()
         .await
         .query(
-            "SELECT kind, ended_at IS NOT NULL FROM horsies.horsies_workflow_run_steps \
+            "SELECT kind, ended_at IS NOT NULL FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
@@ -166,7 +166,7 @@ async fn queue_states(h: &GraphTestHarness, run: Uuid) -> Vec<i16> {
     h.db.connect()
         .await
         .query(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await

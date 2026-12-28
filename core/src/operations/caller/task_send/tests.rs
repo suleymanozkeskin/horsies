@@ -50,8 +50,8 @@ use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 
-fn horsies() -> CallerDatabase {
-    CallerDatabase::Horsies
+fn perennial() -> CallerDatabase {
+    CallerDatabase::Engine
 }
 
 fn name() -> AppDatabaseName {
@@ -73,7 +73,7 @@ async fn connected(fixture: &TaskSendFixture) -> Connected {
 }
 
 async fn count_runs(fixture: &TaskSendFixture, id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+    sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
         .bind(id)
         .fetch_one(&fixture.pool)
         .await
@@ -88,8 +88,8 @@ async fn fingerprint(fixture: &TaskSendFixture, id: Uuid) -> String {
                 t.retention_class_id::text || '|' || t.route_id::text || '|' || \
                 t.origin::text || '|' || q.state::text || '|' || \
                 coalesce(q.run_limit_id::text, '-') || '|' || encode(t.input, 'hex') \
-         FROM horsies.horsies_task_runs t \
-         JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
+         FROM perennial.perennial_task_runs t \
+         JOIN perennial.perennial_attempt_queue q ON q.task_run_id = t.id \
          WHERE t.id = $1",
     )
     .bind(id)
@@ -121,7 +121,7 @@ async fn an_unkeyed_send_is_written_inline_and_commits_and_rolls_back_with_the_c
         .expect("the send is written in the caller's transaction");
         assert!(matches!(
             outcome,
-            CallerSendAnswer::Horsies(CallerSendOutcome::Written { .. })
+            CallerSendAnswer::Engine(CallerSendOutcome::Written { .. })
         ));
         assert_eq!(
             count_runs(&fixture, id).await,
@@ -137,16 +137,18 @@ async fn an_unkeyed_send_is_written_inline_and_commits_and_rolls_back_with_the_c
 }
 
 /// A class that is kept for ever takes no inline send before its partitions
-/// exist. The refusal is the one of a horsies database fault in the caller's
+/// exist. The refusal is the one of a Perennial database fault in the caller's
 /// transaction. It comes before a write, so the transaction itself still works.
 #[tokio::test]
 async fn an_inline_send_before_the_partitions_of_its_class_exist_is_refused_as_not_open() {
     let fixture = TaskSendFixture::new().await;
     let class = fixture.forever_class;
-    sql::query(&format!("DROP TABLE horsies.horsies_task_runs_c{class}"))
-        .execute(&fixture.pool)
-        .await
-        .expect("drop a partition of the class");
+    sql::query(&format!(
+        "DROP TABLE perennial.perennial_task_runs_c{class}"
+    ))
+    .execute(&fixture.pool)
+    .await
+    .expect("drop a partition of the class");
     let on = connected(&fixture).await;
     let mut kept = item(&fixture, "plain_task", b"{\"a\":1}");
     kept.retention_class_id = class;
@@ -200,12 +202,13 @@ async fn an_inline_send_of_a_limited_task_waits_in_state_7_and_takes_no_limit_lo
     .await
     .expect("the limited send is written");
     caller.commit().await;
-    let state: i16 =
-        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
-            .bind(id)
-            .fetch_one(&fixture.pool)
-            .await
-            .expect("read the queue state");
+    let state: i16 = sql::query_scalar(
+        "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the queue state");
     assert_eq!(state, 7);
 }
 
@@ -215,7 +218,7 @@ async fn owed_arrivals(caller: &TestCallerTransaction) -> i64 {
     caller
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox \
+            "SELECT count(*) FROM perennial.perennial_notice_outbox \
              WHERE channel = $1 AND payload = $2",
             &[&WAITING_RUNS_NOTICE_CHANNEL, &RUN_TO_ARRIVE_NOTICE_PAYLOAD],
         )
@@ -333,13 +336,13 @@ async fn a_batch_of_1000_items_is_written_inline_through_both_adapters_with_the_
     .expect("the batch is written through the driver adapter");
     assert!(matches!(
         answer,
-        CallerBatchAnswer::Horsies(CallerBatchOutcome::Written { .. })
+        CallerBatchAnswer::Engine(CallerBatchOutcome::Written { .. })
     ));
     caller.commit().await;
     let answer = write_through_own_transaction(&fixture, &on, own_batch).await;
     assert!(matches!(
         answer,
-        CallerBatchAnswer::Horsies(CallerBatchOutcome::Written { .. })
+        CallerBatchAnswer::Engine(CallerBatchOutcome::Written { .. })
     ));
 
     for (driver_id, own_id) in driver_ids.iter().zip(&own_ids) {
@@ -373,12 +376,12 @@ async fn a_keyed_send_is_held_for_the_relay_and_writes_no_run_inline() {
     .expect("the keyed send is held");
     assert!(matches!(
         outcome,
-        CallerSendAnswer::Horsies(CallerSendOutcome::Deferred { .. })
+        CallerSendAnswer::Engine(CallerSendOutcome::Deferred { .. })
     ));
     caller.commit().await;
     assert_eq!(count_runs(&fixture, id).await, 0);
     let held: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_caller_commands WHERE command_id = $1",
+        "SELECT count(*) FROM perennial.perennial_caller_commands WHERE command_id = $1",
     )
     .bind(id)
     .fetch_one(&fixture.pool)
@@ -419,14 +422,14 @@ async fn a_send_in_the_outbox_of_a_separate_app_database_is_queued_there() {
         .await
         .expect("connect the app database");
     let queued: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies_app_outbox WHERE command_id = $1")
+        sql::query_scalar("SELECT count(*) FROM perennial_app_outbox WHERE command_id = $1")
             .bind(id)
             .fetch_one(&app_test_pool)
             .await
             .expect("count the queued calls");
     assert_eq!(queued, 1);
     let stored: Vec<u8> =
-        sql::query_scalar("SELECT payload FROM horsies_app_outbox WHERE command_id = $1")
+        sql::query_scalar("SELECT payload FROM perennial_app_outbox WHERE command_id = $1")
             .bind(id)
             .fetch_one(&app_test_pool)
             .await
@@ -547,7 +550,7 @@ async fn an_unreachable_database_before_the_callers_statements_is_caller_transac
     let unreachable = Connected::new(
         ConnectedScope::WakeUpChild {
             pools: open_pools_for_test_url(
-                "postgresql://postgres@127.0.0.1:1/horsies_p4_c2a_unused",
+                "postgresql://postgres@127.0.0.1:1/perennial_p4_c2a_unused",
             ),
             log: StatementLog::Off,
         },
@@ -589,7 +592,7 @@ async fn an_unreachable_database_before_the_callers_statements_is_caller_transac
 
 async fn failed_source(fixture: &TaskSendFixture) -> Uuid {
     sql::query(
-        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+        "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
          VALUES (9101, 'CUSTOM_FAIL') ON CONFLICT (code) DO NOTHING",
     )
     .execute(&fixture.pool)
@@ -612,11 +615,11 @@ async fn failed_source(fixture: &TaskSendFixture) -> Uuid {
         other => panic!("expected Sent, got {other:?}"),
     };
     let generation: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(id)
@@ -625,7 +628,7 @@ async fn failed_source(fixture: &TaskSendFixture) -> Uuid {
     .await
     .expect("begin the attempt");
     let _status: String = sql::query_scalar(
-        "SELECT write_status FROM horsies.horsies_end_task_run( \
+        "SELECT write_status FROM perennial.perennial_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 2::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -656,7 +659,7 @@ async fn a_rerun_in_the_callers_transaction_writes_the_new_run_inline_with_its_l
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     let outcome = dispatch_caller(
         &on,
-        RerunTaskRunInCaller::new(rerun, horsies(), name()),
+        RerunTaskRunInCaller::new(rerun, perennial(), name()),
         &mut caller,
         &FaultSeam::Production,
     )
@@ -664,11 +667,11 @@ async fn a_rerun_in_the_callers_transaction_writes_the_new_run_inline_with_its_l
     .expect("the rerun is written");
     assert!(matches!(
         outcome,
-        CallerRerunAnswer::Horsies(CallerRerunOutcome::Written { .. })
+        CallerRerunAnswer::Engine(CallerRerunOutcome::Written { .. })
     ));
     caller.commit().await;
     let origin: i16 =
-        sql::query_scalar("SELECT origin FROM horsies.horsies_task_runs WHERE id = $1")
+        sql::query_scalar("SELECT origin FROM perennial.perennial_task_runs WHERE id = $1")
             .bind(new_id)
             .fetch_one(&fixture.pool)
             .await
@@ -691,7 +694,7 @@ async fn a_rerun_in_a_database_step_carries_its_parent_run_and_step() {
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     let outcome = dispatch_caller(
         &on,
-        RerunTaskRunInCaller::new(rerun, horsies(), name())
+        RerunTaskRunInCaller::new(rerun, perennial(), name())
             .with_origin(HeldCallOrigin::database_step(parent, 7)),
         &mut caller,
         &FaultSeam::Production,
@@ -700,12 +703,12 @@ async fn a_rerun_in_a_database_step_carries_its_parent_run_and_step() {
     .expect("the rerun is written");
     assert!(matches!(
         outcome,
-        CallerRerunAnswer::Horsies(CallerRerunOutcome::Written { .. })
+        CallerRerunAnswer::Engine(CallerRerunOutcome::Written { .. })
     ));
     caller.commit().await;
     let row = sql::query(
         "SELECT origin, sent_by_workflow_run_id, sent_by_step_seq \
-         FROM horsies.horsies_task_runs WHERE id = $1",
+         FROM perennial.perennial_task_runs WHERE id = $1",
     )
     .bind(new_id)
     .fetch_one(&fixture.pool)
@@ -740,7 +743,7 @@ async fn a_rerun_of_a_run_that_has_not_ended_is_refused_in_the_callers_transacti
     let kind = refused_kind(
         dispatch_caller(
             &on,
-            RerunTaskRunInCaller::new(rerun, horsies(), name()),
+            RerunTaskRunInCaller::new(rerun, perennial(), name()),
             &mut caller,
             &FaultSeam::Production,
         )

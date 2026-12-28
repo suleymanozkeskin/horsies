@@ -18,7 +18,7 @@ use crate::db::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatementLog {
     Off,
-    /// One INFO event per statement on the target `horsies.sql`: the SQL
+    /// One INFO event per statement on the target `perennial.sql`: the SQL
     /// text is the message, the statement name is the field `statement`.
     /// Bound values are never logged. INFO is the level of Python's `echo`
     /// (SQLAlchemy's `sqlalchemy.engine.Engine` records).
@@ -44,7 +44,7 @@ impl StatementLog {
         match self {
             Self::Off => {}
             Self::Info => {
-                tracing::info!(target: "horsies.sql", statement = name, "{sql}");
+                tracing::info!(target: "perennial.sql", statement = name, "{sql}");
             }
         }
     }

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -131,7 +131,7 @@ function isEndJoinNotMet(outcome: unknown): boolean {
   return outcomeKind(outcome) === "NOT_COMPLETED" && outcomeReasonKind(outcome) === "END_JOIN_NOT_MET";
 }
 
-async function readNode(app: H.Horsies, run: H.GraphRunRef<InvoiceIn, unknown>, node: string, definition: any): Promise<any> {
+async function readNode(app: H.Perennial, run: H.GraphRunRef<InvoiceIn, unknown>, node: string, definition: any): Promise<any> {
   const found = await (app.step as any)(run, node, definition) as { readonly kind: string; readonly value?: any };
 
   // guarantee: G1
@@ -149,7 +149,7 @@ function isOpenStep(step: H.StepFacts): boolean {
 }
 
 async function checkOpenGraph(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   run: H.GraphRunRef<InvoiceIn, ReviewReport>,
   scenarioUrl: string,
@@ -251,7 +251,7 @@ function stepView(step: H.StepFacts): unknown {
 }
 
 async function checkDagNodes(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   run: H.GraphRunRef<InvoiceIn, ReviewReport>,
 ): Promise<Map<string, invariants.AnyTaskRunRef>> {
@@ -323,7 +323,7 @@ async function checkDagNodes(
   return runs;
 }
 
-async function checkJoinOrder(app: H.Horsies, starts: Map<string, number[]>, applied: Map<string, number>, run: invariants.AnyWorkflowRunRef): Promise<void> {
+async function checkJoinOrder(app: H.Perennial, starts: Map<string, number[]>, applied: Map<string, number>, run: invariants.AnyWorkflowRunRef): Promise<void> {
   // A node began only after every parent that it waits for ended: after the parent step's end time, and after the
   // effect of a completed parent; for the review, after the step ends of the failed parents too; rate_lookup started
   // three times, one retry delay apart.
@@ -394,7 +394,7 @@ async function checkJoinOrder(app: H.Horsies, starts: Map<string, number[]>, app
 }
 
 async function checkAttempts(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   runs: ReadonlyMap<string, invariants.AnyTaskRunRef>,
 ): Promise<void> {
@@ -445,7 +445,7 @@ async function checkAttempts(
   }
 }
 
-async function startGraph(app: H.Horsies, graph: H.GraphDefinition<InvoiceIn, any>, invoiceId: string): Promise<H.GraphRunRef<InvoiceIn, any>> {
+async function startGraph(app: H.Perennial, graph: H.GraphDefinition<InvoiceIn, any>, invoiceId: string): Promise<H.GraphRunRef<InvoiceIn, any>> {
   const started = await harness.whenRangeOpen(() => app.start(graph, { invoiceId }));
 
   assert.equal(started.kind, "STARTED", JSON.stringify(started));

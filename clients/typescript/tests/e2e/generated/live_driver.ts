@@ -139,8 +139,8 @@ class GeneratedWorker {
           ...process.env,
           ...extraEnv,
           DATABASE_URL: databaseUrl,
-          HORSIES_CLI_DB_URL: databaseUrl,
-          HORSIES_GEN_MODE: mode,
+          PERENNIAL_CLI_DB_URL: databaseUrl,
+          PERENNIAL_GEN_MODE: mode,
         },
         stdio: ["ignore", fd, fd],
         detached: true,
@@ -838,7 +838,7 @@ export async function runLiveCase(plan: LivePlanText): Promise<LiveResult> {
       await client.end();
     }
 
-    const folder = mkdtempSync(path.join(tmpdir(), "horsies-genlive-"));
+    const folder = mkdtempSync(path.join(tmpdir(), "perennial-genlive-"));
 
     try {
       const workers = new GeneratedWorkers(url, folder);

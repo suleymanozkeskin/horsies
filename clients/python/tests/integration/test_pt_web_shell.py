@@ -11,14 +11,14 @@ from typing import Any
 
 import pytest
 
-import horsies
-import horsies._core as _core
-from horsies.core.web import AsgiWebUi
+import perennial
+import perennial._core as _core
+from perennial.core.web import AsgiWebUi
 from tests.integration.test_web_ui_routes import _open, _web
 
 
 async def asgi_get(
-    asgi: horsies.AsgiApp, path: str, *, root_path: str = '', raw_path: bytes | None = None, query: bytes = b''
+    asgi: perennial.AsgiApp, path: str, *, root_path: str = '', raw_path: bytes | None = None, query: bytes = b''
 ) -> tuple[int, dict[str, str], bytes]:
     status = 0
     headers: dict[str, str] = {}
@@ -52,7 +52,7 @@ async def asgi_get(
     return status, headers, b''.join(chunks)
 
 
-async def _meta(asgi: horsies.AsgiApp) -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
+async def _meta(asgi: perennial.AsgiApp) -> dict[str, Any]:  # SAFETY: the ASGI protocol types the message and the scope as dicts of any value
     status, headers, body = await asgi_get(asgi, '/api/meta')
     assert status == 200 and headers['content-type'].startswith('application/json'), (status, headers, body)
     return json.loads(body)
@@ -65,8 +65,8 @@ async def _meta(asgi: horsies.AsgiApp) -> dict[str, Any]:  # SAFETY: the ASGI pr
 @pytest.mark.asyncio
 async def test_the_page_has_the_style_sheet_and_the_meta_route_the_trace_link_of_the_app(db_url: str) -> None:
     template = 'https://traces.example.com/t/{trace_id}'
-    parsed = horsies.TraceLink.parse(template)
-    assert isinstance(parsed, horsies.Ok), parsed
+    parsed = perennial.TraceLink.parse(template)
+    assert isinstance(parsed, perennial.Ok), parsed
     async with await _open(db_url):
         app, _ = await _web(db_url, allow_commands=False)
         async with app:
@@ -87,7 +87,7 @@ async def test_the_meta_route_reports_the_mount_the_switch_the_schema_the_trace_
         app, web = await _web(db_url, allow_commands=True)
         async with app:
             meta = await _meta(web._asgi)
-    assert isinstance(meta['horsies_version'], str) and meta['horsies_version'] != ''
+    assert isinstance(meta['perennial_version'], str) and meta['perennial_version'] != ''
     assert meta['base_path'] == '/'
     assert meta['actions'] == 'ENABLED' and meta['can_act'] is True and meta['actions_disabled_reason'] is None
     assert meta['schema'] == {'state': 'MATCH', 'version': 1, 'expected_version': 1}
@@ -115,7 +115,7 @@ async def test_the_meta_route_reports_the_version_of_the_library(db_url: str) ->
         app, web = await _web(db_url, allow_commands=True)
         async with app:
             meta = await _meta(web._asgi)
-    assert meta['horsies_version'] == horsies.__version__
+    assert meta['perennial_version'] == perennial.__version__
 
 
 @pytest.mark.integration
@@ -144,10 +144,10 @@ def _request(path: str, grant: _core.AccessGrant, *, base_path: str = '') -> _co
 
 @pytest.mark.asyncio
 async def test_the_meta_route_answers_403_not_authorized_when_the_view_is_refused_and_asks_no_database() -> None:
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(), database=horsies.Database(url='postgresql://u@127.0.0.1:1/never_reached')
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(), database=perennial.Database(url='postgresql://u@127.0.0.1:1/never_reached')
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     web = created.value.ops.web_ui(allow_commands=True)
     assert isinstance(web, AsgiWebUi), web
     refused = await web._handler.handle_async(
@@ -176,9 +176,9 @@ async def test_a_client_route_gets_the_page_with_the_base_tag_and_the_config(db_
     assert status == 200 and headers['content-type'] == 'text/html; charset=utf-8'
     page = body.decode()
     assert '<base href="/">' in page
-    assert 'window.__HORSIES_UI__ = {"basePath": "/", "apiBase": "/api"}' in page
+    assert 'window.__PERENNIAL_UI__ = {"basePath": "/", "apiBase": "/api"}' in page
     assert '<base href="/ops/">' in mounted.decode()
-    assert 'window.__HORSIES_UI__ = {"basePath": "/ops", "apiBase": "/ops/api"}' in mounted.decode()
+    assert 'window.__PERENNIAL_UI__ = {"basePath": "/ops", "apiBase": "/ops/api"}' in mounted.decode()
 
 
 @pytest.mark.integration
@@ -189,7 +189,7 @@ async def test_the_config_is_inside_head_and_the_base_tag_comes_with_it(db_url: 
         async with app:
             _, _, body = await asgi_get(web._asgi, '/')
     page = body.decode()
-    assert page.index('window.__HORSIES_UI__') < page.index('</head>')
+    assert page.index('window.__PERENNIAL_UI__') < page.index('</head>')
     assert page.index('<base href=') < page.index('</head>')
 
 

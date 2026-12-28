@@ -1,2 +1,2 @@
-worker: uv run horsies worker examples.acme.app:app
+worker: uv run perennial worker examples.acme.app:app
 web: uv run --extra web uvicorn examples.acme.web:site --host 127.0.0.1 --port 8600

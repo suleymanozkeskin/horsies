@@ -4,7 +4,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, RunDeadline, RunStop,
     Signal, StepError, Task, WorkflowContext,
 };
@@ -35,7 +35,7 @@ pub const REFUND_DECISION: Signal<RefundDecision, Infallible> = Signal::new("ref
 /// The fraud review workflow. Its output is the refund.
 pub struct FraudReview;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for FraudReview {
     const NAME: &'static str = "fraud_review";
     const VERSION: u16 = 1;

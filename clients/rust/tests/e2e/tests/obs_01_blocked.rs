@@ -5,18 +5,18 @@ use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     CommandOutcome, DurableFunction, FeedEvent, Fire, FireRefusalCode, QuarantineReason,
     RunningSteps, StartOutcome, WorkflowRunEvent,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::{feed_since, wait_quarantined, watch_feed};
-use horsies_e2e::programs::observed_blocked::{self as program, HELD_GATE, Label, SCHEDULE};
-use horsies_e2e::programs::observed_metrics::METRICS_PORT_VARIABLE;
-use horsies_e2e::sch_helpers::history_of;
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::obs_ver_helpers::{feed_since, wait_quarantined, watch_feed};
+use perennial_e2e::programs::observed_blocked::{self as program, HELD_GATE, Label, SCHEDULE};
+use perennial_e2e::programs::observed_metrics::METRICS_PORT_VARIABLE;
+use perennial_e2e::sch_helpers::history_of;
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -137,7 +137,9 @@ fn scrape(port: u16) -> Option<Series> {
         return None;
     }
     let parsed = parse_metrics(&String::from_utf8_lossy(&body));
-    parsed.contains_key("horsies_worker_info").then_some(parsed)
+    parsed
+        .contains_key("perennial_worker_info")
+        .then_some(parsed)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -208,14 +210,14 @@ async fn obs_01_a_quarantine_and_a_refused_fire_are_counted_with_their_reason() 
     let quarantines = |series: &Series| {
         metric_total(
             series,
-            "horsies_workflow_quarantines_total",
+            "perennial_workflow_quarantines_total",
             &[("reason", "WORKFLOW_CODE_RAISED")],
         )
     };
     let refusals = |series: &Series| {
         metric_total(
             series,
-            "horsies_schedule_fires_refused_total",
+            "perennial_schedule_fires_refused_total",
             &[("schedule", SCHEDULE), ("cause", "RUN_LIMIT_FULL")],
         )
     };
@@ -224,7 +226,8 @@ async fn obs_01_a_quarantine_and_a_refused_fire_are_counted_with_their_reason() 
             let parsed = scrape(port)?;
             // The wait counts each reason, so a quarantine under another reason reaches the
             // assertion below.
-            let every_quarantine = metric_total(&parsed, "horsies_workflow_quarantines_total", &[]);
+            let every_quarantine =
+                metric_total(&parsed, "perennial_workflow_quarantines_total", &[]);
             (every_quarantine >= 1.0 && refusals(&parsed) >= refused).then_some(parsed)
         },
         STEP_BOUND,

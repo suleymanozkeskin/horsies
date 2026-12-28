@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_HEAD = 'import atexit, sys, threading, time\nfrom horsies.core.worker.child_main import end_child\n'
+_HEAD = 'import atexit, sys, threading, time\nfrom perennial.core.worker.child_main import end_child\n'
 
 
 def _ended(program: str) -> tuple[int, list[str], str]:

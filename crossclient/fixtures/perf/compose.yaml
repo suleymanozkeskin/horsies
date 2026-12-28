@@ -1,4 +1,4 @@
-name: horsies-perf-measurement
+name: perennial-perf-measurement
 
 # Two servers, the declared floor and the newest supported major, so a measurement
 # can be repeated on both ends of the supported range, PostgreSQL 16 to 18.
@@ -82,11 +82,11 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: testpassword
-      POSTGRES_DB: horsies
+      POSTGRES_DB: perennial
     ports:
       - "15442:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d horsies"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d perennial"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -119,11 +119,11 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: testpassword
-      POSTGRES_DB: horsies
+      POSTGRES_DB: perennial
     ports:
       - "15446:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d horsies"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d perennial"]
       interval: 5s
       timeout: 5s
       retries: 20

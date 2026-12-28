@@ -14,7 +14,7 @@ import {
   implement,
   ok,
   Queue,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 const THIS_FILE = path.relative(process.cwd(), fileURLToPath(import.meta.url)).replaceAll("\\", "/");
 

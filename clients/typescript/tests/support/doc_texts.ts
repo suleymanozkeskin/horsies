@@ -56,7 +56,7 @@ export function docTexts(
     return `${file.fileName}:${line}`;
   };
 
-  // A member that a library outside the two entries gives (`Error.message`) is not a text of horsies.
+  // A member that a library outside the two entries gives (`Error.message`) is not a text of Perennial.
   const isOwn = (symbol: ts.Symbol): boolean =>
     (symbol.declarations ?? []).some((declaration) => {
       const name = declaration.getSourceFile().fileName;

@@ -1,5 +1,5 @@
-// The rules of README.md (`horsies/no-dropped-result`, `@typescript-eslint/switch-exhaustiveness-check`) on the
-// client's own code: every file of the projects `horsies/tsconfig.json` (the package source), `tests/tsconfig.json`
+// The rules of README.md (`perennial/no-dropped-result`, `@typescript-eslint/switch-exhaustiveness-check`) on the
+// client's own code: every file of the projects `perennial/tsconfig.json` (the package source), `tests/tsconfig.json`
 // (the tests), `examples/tsconfig.json` and `examples/showcase/tsconfig.json` (the examples), with one change for the boundary parsers (`BOUNDARY_PARSERS`). Run on Node from any folder, after
 // `bun install --frozen-lockfile` in `clients/typescript/` (ci/unit.sh):
 //
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { ESLint, type Linter } from "eslint";
 import ts from "typescript";
 
-import horsies from "./src/index.ts";
+import perennial from "./src/index.ts";
 import { lintConfig } from "./lint-config.ts";
 import { MADE_UP_FACT_ALLOWED } from "./made-up-fact-allowed.ts";
 
@@ -23,7 +23,7 @@ const WORKSPACE_DIR = fileURLToPath(new URL("../", import.meta.url));
 
 /** The projects of the client's own code, relative to the workspace folder. */
 const CLIENT_PROJECTS: readonly string[] = [
-  "horsies/tsconfig.json",
+  "perennial/tsconfig.json",
   "tests/tsconfig.json",
   "examples/tsconfig.json",
   "examples/showcase/tsconfig.json",
@@ -37,18 +37,18 @@ const CLIENT_PROJECTS: readonly string[] = [
  * of the same files, for the same reason.
  */
 const BOUNDARY_PARSERS: readonly string[] = [
-  "horsies/src/_catalog/events.ts",
-  "horsies/src/_catalog/wire_common.ts",
-  "horsies/src/native/load.ts",
-  "horsies/src/engine/schema.ts",
+  "perennial/src/_catalog/events.ts",
+  "perennial/src/_catalog/wire_common.ts",
+  "perennial/src/native/load.ts",
+  "perennial/src/engine/schema.ts",
 ];
 
-/** The modules that decode answers of the core or read the dictionaries of the bridge: `horsies/no-made-up-fact` runs on
+/** The modules that decode answers of the core or read the dictionaries of the bridge: `perennial/no-made-up-fact` runs on
  * each of them, with the sites of `made-up-fact-allowed.ts`. A module is in the list when its entry exists there. */
 const MADE_UP_FACT_MODULES: readonly string[] = Object.keys(MADE_UP_FACT_ALLOWED);
 
 /**
- * The functions of the client's source that may throw something other than a `HorsiesDefect`. Each one has a reason
+ * The functions of the client's source that may throw something other than a `PerennialDefect`. Each one has a reason
  * that no result can carry.
  */
 const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
@@ -265,7 +265,7 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
     file: "engine/context.ts",
     function: "handleUnanswered",
     reason:
-      "throws `HorsiesSuspendSignal`: it unwinds the durable body of the user at a wait that the core has not answered yet. A value cannot return through the frames of user code.",
+      "throws `PerennialSuspendSignal`: it unwinds the durable body of the user at a wait that the core has not answered yet. A value cannot return through the frames of user code.",
   },
   {
     file: "engine/context.ts",
@@ -315,13 +315,13 @@ function clientConfig(): Linter.Config[] {
   return [
     ...lintConfig({ kind: "projects", rootDir: WORKSPACE_DIR, tsconfigFiles: CLIENT_PROJECTS }),
     ...MADE_UP_FACT_MODULES.map((module): Linter.Config => ({
-      files: [`horsies/src/${module}`],
-      rules: { "horsies/no-made-up-fact": ["error", { allowed: [...(MADE_UP_FACT_ALLOWED[module] ?? [])] }] },
+      files: [`perennial/src/${module}`],
+      rules: { "perennial/no-made-up-fact": ["error", { allowed: [...(MADE_UP_FACT_ALLOWED[module] ?? [])] }] },
     })),
     {
-      files: ["horsies/src/**/*.ts"],
-      plugins: { horsies },
-      rules: { "horsies/only-defects-thrown": ["error", { defectClass: "HorsiesDefect", boundaries: [...THROW_BOUNDARIES] }] },
+      files: ["perennial/src/**/*.ts"],
+      plugins: { perennial },
+      rules: { "perennial/only-defects-thrown": ["error", { defectClass: "PerennialDefect", boundaries: [...THROW_BOUNDARIES] }] },
     },
     {
       files: [...BOUNDARY_PARSERS],
@@ -329,7 +329,7 @@ function clientConfig(): Linter.Config[] {
         "@typescript-eslint/switch-exhaustiveness-check": ["error", { considerDefaultExhaustiveForUnions: true }],
         // These files switch over sets that the client does not own, so a `default` that returns a value is their way to
         // take the members that they do not read.
-        "horsies/no-default-value-on-closed-union": "off",
+        "perennial/no-default-value-on-closed-union": "off",
       },
     },
     {

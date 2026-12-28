@@ -1,15 +1,15 @@
 {
-  // The examples. Each file is the app of a user of the package: it imports `horsies` by the package's own name.
+  // The examples. Each file is the app of a user of the package: it imports `perennial` by the package's own name.
   // The workspace does not build the package, so `paths` gives the name the source entry that the package build
   // compiles for it.
-  "extends": "../horsies/tsconfig.json",
+  "extends": "../perennial/tsconfig.json",
   "compilerOptions": {
     // An app publishes no declarations.
     "isolatedDeclarations": false,
     "declaration": false,
     "paths": {
-      "horsies": ["../horsies/src/index.ts"],
-      "horsies/sets": ["../horsies/src/sets.ts"]
+      "perennial-engine": ["../perennial/src/index.ts"],
+      "perennial-engine/sets": ["../perennial/src/sets.ts"]
     }
   },
   "include": ["*.ts"]

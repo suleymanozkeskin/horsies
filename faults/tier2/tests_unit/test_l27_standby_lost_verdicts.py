@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import pytest
 
-from horsies import (
+from perennial import (
     CallName,
     ReplyLost,
     LostReply,
@@ -516,21 +516,21 @@ def test_sync_rep_waiter_parser_and_tracker_all_paths() -> None:
 
     parsed = parse_sync_rep_waiter_sample(
         [
-            (2_000_000, 42, 1_500_000, 'SELECT * FROM horsies_complete_tasks_fused($1)'),
-            (2_000_000, 43, 1_600_000, 'SELECT outcome, task_id FROM horsies_enqueue_task($1)'),
+            (2_000_000, 42, 1_500_000, 'SELECT * FROM perennial_complete_tasks_fused($1)'),
+            (2_000_000, 43, 1_600_000, 'SELECT outcome, task_id FROM perennial_enqueue_task($1)'),
         ],
     )
     assert len(parsed.waiters) == 2
 
-    end_tracker = SyncRepWaiterTracker(query_substring='horsies_complete_tasks_fused')
-    prod_tracker = SyncRepWaiterTracker(query_substring='horsies_enqueue_task')
+    end_tracker = SyncRepWaiterTracker(query_substring='perennial_complete_tasks_fused')
+    prod_tracker = SyncRepWaiterTracker(query_substring='perennial_enqueue_task')
     t0 = 100_000_000  # 100.0 s in microseconds
     # Sample 1: initial end waiter (pid 10) + producer waiter (pid 20)
     s1 = SyncRepWaiterSample(
         server_now_us=t0 + 200_000,
         waiters=(
-            ActiveSyncRepWaiter(10, t0, 'SELECT * FROM horsies_complete_tasks_fused($1)'),
-            ActiveSyncRepWaiter(20, t0 + 100_000, 'SELECT * FROM horsies_enqueue_task($1)'),
+            ActiveSyncRepWaiter(10, t0, 'SELECT * FROM perennial_complete_tasks_fused($1)'),
+            ActiveSyncRepWaiter(20, t0 + 100_000, 'SELECT * FROM perennial_enqueue_task($1)'),
         ),
     )
     end_tracker.record_sample(s1)
@@ -540,7 +540,7 @@ def test_sync_rep_waiter_parser_and_tracker_all_paths() -> None:
     s2 = SyncRepWaiterSample(
         server_now_us=t0 + 1_040_000,
         waiters=(
-            ActiveSyncRepWaiter(20, t0 + 100_000, 'SELECT * FROM horsies_enqueue_task($1)'),
+            ActiveSyncRepWaiter(20, t0 + 100_000, 'SELECT * FROM perennial_enqueue_task($1)'),
         ),
     )
     end_tracker.record_sample(s2)
@@ -550,7 +550,7 @@ def test_sync_rep_waiter_parser_and_tracker_all_paths() -> None:
     s3 = SyncRepWaiterSample(
         server_now_us=t0 + 1_150_000,
         waiters=(
-            ActiveSyncRepWaiter(11, t0 + 1_100_000, 'SELECT * FROM horsies_complete_tasks_fused($1)'),
+            ActiveSyncRepWaiter(11, t0 + 1_100_000, 'SELECT * FROM perennial_complete_tasks_fused($1)'),
         ),
     )
     end_tracker.record_sample(s3)
@@ -561,7 +561,7 @@ def test_sync_rep_waiter_parser_and_tracker_all_paths() -> None:
     s4 = SyncRepWaiterSample(
         server_now_us=t0 + 2_160_000,
         waiters=(
-            ActiveSyncRepWaiter(12, t0 + 2_060_000, 'SELECT * FROM horsies_complete_tasks_fused($1)'),
+            ActiveSyncRepWaiter(12, t0 + 2_060_000, 'SELECT * FROM perennial_complete_tasks_fused($1)'),
         ),
     )
     end_tracker.record_sample(s4)
@@ -583,17 +583,17 @@ def test_sync_rep_waiter_parser_and_tracker_all_paths() -> None:
     assert prod_sum.cancel_to_reply_samples_s == (0.05,)
 
     # Stuck waiter exceeding deadline + E (e.g. NoReplyWithinBound leaving backend in SyncRep) -> flagged.
-    stuck = SyncRepWaiterTracker(query_substring='horsies_complete_tasks_fused')
+    stuck = SyncRepWaiterTracker(query_substring='perennial_complete_tasks_fused')
     stuck.record_sample(
         SyncRepWaiterSample(
             server_now_us=t0 + 100_000,
-            waiters=(ActiveSyncRepWaiter(99, t0, 'horsies_complete_tasks_fused'),),
+            waiters=(ActiveSyncRepWaiter(99, t0, 'perennial_complete_tasks_fused'),),
         ),
     )
     stuck.record_sample(
         SyncRepWaiterSample(
             server_now_us=t0 + 11_200_000,
-            waiters=(ActiveSyncRepWaiter(99, t0, 'horsies_complete_tasks_fused'),),
+            waiters=(ActiveSyncRepWaiter(99, t0, 'perennial_complete_tasks_fused'),),
         ),
     )
     assert stuck.has_active_waiter_past_deadline(deadline_s=1.0)
@@ -602,11 +602,11 @@ def test_sync_rep_waiter_parser_and_tracker_all_paths() -> None:
     assert stuck_sum.bounded_cancelled_waiters_count == 0
 
     # Waiter ending too early (< deadline - tol) -> flagged.
-    early = SyncRepWaiterTracker(query_substring='horsies_complete_tasks_fused')
+    early = SyncRepWaiterTracker(query_substring='perennial_complete_tasks_fused')
     early.record_sample(
         SyncRepWaiterSample(
             server_now_us=t0 + 50_000,
-            waiters=(ActiveSyncRepWaiter(77, t0, 'horsies_complete_tasks_fused'),),
+            waiters=(ActiveSyncRepWaiter(77, t0, 'perennial_complete_tasks_fused'),),
         ),
     )
     early.record_sample(SyncRepWaiterSample(server_now_us=t0 + 200_000, waiters=()))
@@ -673,9 +673,9 @@ def test_attempt_completed_event_reader_closed_outcomes(tmp_path: Path) -> None:
 
 def test_finalize_counters_scraper_and_wait_held_ends_zero() -> None:
     sample_text = (
-        'horsies_end_path_retries_total{cause="send_failed"} 4\n'
-        'horsies_end_path_held_ends 2\n'
-        'horsies_end_path_span_ended_total 0\n'
+        'perennial_end_path_retries_total{cause="send_failed"} 4\n'
+        'perennial_end_path_held_ends 2\n'
+        'perennial_end_path_span_ended_total 0\n'
     )
     parsed = parse_finalize_counters_text(sample_text)
     assert parsed == FinalizeCountersSample(phase1_retries=4, held_ends=2, span_ended=0)
@@ -703,9 +703,9 @@ def test_finalize_counters_scraper_and_wait_held_ends_zero() -> None:
     drain_client = _FakeMetricsClient(
         [
             sample_text,
-            'horsies_end_path_retries_total{cause="send_failed"} 4\n'
-            'horsies_end_path_held_ends 0\n'
-            'horsies_end_path_span_ended_total 0\n',
+            'perennial_end_path_retries_total{cause="send_failed"} 4\n'
+            'perennial_end_path_held_ends 0\n'
+            'perennial_end_path_span_ended_total 0\n',
         ],
     )
     drained = asyncio.run(

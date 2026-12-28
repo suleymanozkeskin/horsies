@@ -1,4 +1,4 @@
-"""Horsies Tier 1 fault tasks and application definitions on the redesigned public API."""
+"""Perennial Tier 1 fault tasks and application definitions on the redesigned public API."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from typing import Any, Final, TypeAlias
 import psycopg
 from pydantic import BaseModel
 
-import horsies
+import perennial
 
 from faults.tier1.app.config import build_app_config
 
@@ -30,7 +30,7 @@ DIRECT_DB_URL: Final = os.environ.get(
     'FAULT_DIRECT_DB_URL',
     os.environ.get(
         'FAULT_DB_URL',
-        'postgresql://horsies:horsies@postgres:5432/horsies_faults',
+        'postgresql://perennial:perennial@postgres:5432/perennial_faults',
     ),
 )
 
@@ -40,11 +40,11 @@ EVENTS_DIR_NAME: Final = '_events'
 END_WRITE_SPAN_ENDED_EVENTS_FILE: Final = 'end_write_span_ended.jsonl'
 ATTEMPT_COMPLETED_EVENTS_FILE: Final = 'attempt_completed.jsonl'
 
-Ok = horsies.Ok
-Err = horsies.Err
-Succeeded = horsies.Completed
-Failed = horsies.Err
-CancelRequested = horsies.StopRequested
+Ok = perennial.Ok
+Err = perennial.Err
+Succeeded = perennial.Completed
+Failed = perennial.Err
+CancelRequested = perennial.StopRequested
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +55,7 @@ class TaskError:
     message: str
 
 
-class L48SeedFailure(horsies.Error, code='L48_SEED_FAILURE'):
+class L48SeedFailure(perennial.Error, code='L48_SEED_FAILURE'):
     """Deterministic seed failure of the L48 rerun source task."""
 
     message: str
@@ -121,7 +121,7 @@ class _LegacyRuntime:
 TaskRuntime: TypeAlias = _LegacyRuntime
 
 
-def _runtime_of(attempt: horsies.Attempt | horsies.AsyncAttempt) -> _LegacyRuntime:
+def _runtime_of(attempt: perennial.Attempt | perennial.AsyncAttempt) -> _LegacyRuntime:
     from faults.tier1.harness.public_api import db_uuid_of
 
     return _LegacyRuntime(
@@ -134,24 +134,24 @@ def _runtime_of(attempt: horsies.Attempt | horsies.AsyncAttempt) -> _LegacyRunti
 
 def _redesigned_retry(
     policy: _LegacyRetryPolicy | None,
-    retry_on: tuple[horsies.BuiltInCode, ...] | None = None,
-) -> horsies.Retry:
+    retry_on: tuple[perennial.BuiltInCode, ...] | None = None,
+) -> perennial.Retry:
     if policy is None:
-        return horsies.Retry.none()
-    codes = horsies.PROCESS_LOSS_CODES if retry_on is None else retry_on
-    return horsies.Retry.fixed(
+        return perennial.Retry.none()
+    codes = perennial.PROCESS_LOSS_CODES if retry_on is None else retry_on
+    return perennial.Retry.fixed(
         max_attempts=policy.max_attempts,
         delay=timedelta(seconds=1),
         on=codes,
     )
 
 
-def _redesigned_execution(execution: Execution) -> horsies.Execution:
+def _redesigned_execution(execution: Execution) -> perennial.Execution:
     match execution:
         case Execution.ISOLATED:
-            return horsies.Execution.ISOLATED
+            return perennial.Execution.ISOLATED
         case Execution.SHARED_ASYNC | Execution.SHARED_THREAD:
-            return horsies.Execution.SHARED
+            return perennial.Execution.SHARED
 
 
 def _has_runtime_parameter(body: Any) -> bool:
@@ -165,7 +165,7 @@ class _TaskBuilder:
     __slots__ = ('tasks',)
 
     def __init__(self) -> None:
-        self.tasks: list[horsies.Task[Any, Any, Any]] = []
+        self.tasks: list[perennial.Task[Any, Any, Any]] = []
 
     def task(
         self,
@@ -175,7 +175,7 @@ class _TaskBuilder:
         timeout_ms: int | None = None,
         cancel_grace_ms: int | None = None,
         retry_policy: _LegacyRetryPolicy | None = None,
-        retry_on: tuple[horsies.BuiltInCode, ...] | None = None,
+        retry_on: tuple[perennial.BuiltInCode, ...] | None = None,
         declared_error: type[Any] | None = None,
     ) -> Any:
         timeout = timedelta(seconds=60) if timeout_ms is None else timedelta(milliseconds=timeout_ms)
@@ -183,13 +183,13 @@ class _TaskBuilder:
         retry = _redesigned_retry(retry_policy, retry_on=retry_on)
         cancel_grace = None if cancel_grace_ms is None else timedelta(milliseconds=cancel_grace_ms)
 
-        def decorate(body: Any) -> horsies.Task[Any, Any, Any]:
+        def decorate(body: Any) -> perennial.Task[Any, Any, Any]:
             takes_runtime = _has_runtime_parameter(body)
             if inspect.iscoroutinefunction(body):
                 async def async_wrapped(
-                    attempt: horsies.AsyncAttempt,
+                    attempt: perennial.AsyncAttempt,
                     payload: dict[str, Any],
-                ) -> horsies.TaskResult[Any]:
+                ) -> perennial.TaskResult[Any]:
                     if takes_runtime:
                         return await body(_runtime_of(attempt), **payload)
                     return await body(**payload)
@@ -199,9 +199,9 @@ class _TaskBuilder:
                 body_to_register: Any = async_wrapped
             else:
                 def sync_wrapped(
-                    attempt: horsies.Attempt,
+                    attempt: perennial.Attempt,
                     payload: dict[str, Any],
-                ) -> horsies.TaskResult[Any]:
+                ) -> perennial.TaskResult[Any]:
                     if takes_runtime:
                         return body(_runtime_of(attempt), **payload)
                     return body(**payload)
@@ -210,10 +210,10 @@ class _TaskBuilder:
                 sync_wrapped.__doc__ = body.__doc__
                 if declared_error is not None:
                     sync_wrapped.__annotations__['return'] = (
-                        f'horsies.TaskResult[Any, {declared_error.__name__}]'
+                        f'perennial.TaskResult[Any, {declared_error.__name__}]'
                     )
                 body_to_register = sync_wrapped
-            task: horsies.Task[Any, Any, Any] = horsies.task(
+            task: perennial.Task[Any, Any, Any] = perennial.task(
                 name,
                 execution=new_execution,
                 timeout=timeout,
@@ -739,7 +739,7 @@ def fault_l4_step(*, wf_label: str, step: str, sleep_ms: int = 250) -> Result[st
 def _node_outcome_value(outcome: object, *, label: str) -> object:
     """Read the value of a succeeded graph node outcome from its typed or plain-JSON form."""
     match outcome:
-        case horsies.Completed(value=value):
+        case perennial.Completed(value=value):
             return value
         case dict() if outcome.get('kind') == 'ok':
             return outcome.get('value')
@@ -1085,17 +1085,17 @@ def fault_l7_blackhole(
         jitter=False,
     ),
     retry_on=(
-        horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
-        horsies.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
-        horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
-        horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
-        horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
-        horsies.BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
-        horsies.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
-        horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
-        horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
-        horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
-        horsies.BuiltInCode.NEIGHBOUR_STUCK,
+        perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+        perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
+        perennial.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
+        perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
+        perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
+        perennial.BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
+        perennial.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+        perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
+        perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
+        perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
+        perennial.BuiltInCode.NEIGHBOUR_STUCK,
     ),
 )
 def fault_l10_poison(runtime: TaskRuntime, *, run_id: str) -> Result[str, TaskError]:
@@ -1164,7 +1164,7 @@ def fault_l16_cancellable(
 
 
 # ---------------------------------------------------------------------------
-# L17: LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE
+# L17: LOCK TABLE perennial_tasks IN ACCESS EXCLUSIVE MODE
 # ---------------------------------------------------------------------------
 
 
@@ -1647,7 +1647,7 @@ def fault_l45_cpu_burn(
     cpu_start = time.process_time()
     deadline = wall_start + max(1.0, burn_s)
     iterations = 0
-    digest = b'horsies-l45-cpu-starve-seed'
+    digest = b'perennial-l45-cpu-starve-seed'
     salt = case_id.encode('utf-8')
     while time.monotonic() < deadline:
         digest = hashlib.pbkdf2_hmac('sha256', digest, salt, 10_000)
@@ -2266,11 +2266,11 @@ _L36_CHECK_INPUT = L36DiamondInput(run_id='check', wf_label='check', step_a_gate
 
 
 def _l36_diamond_nodes(
-    g: horsies.GraphBuilder,
+    g: perennial.GraphBuilder,
     value: L36DiamondInput,
     step_a: Any,
     step_c_task: Any,
-) -> horsies.GraphEnd[str]:
+) -> perennial.GraphEnd[str]:
     node_a = g.task(
         'step_a',
         step_a,
@@ -2295,7 +2295,7 @@ def _l36_diamond_nodes(
             'sleep_ms': 0,
             'hold_timeout_s': 60.0,
         },
-        waits_for=horsies.AllOf(node_a),
+        waits_for=perennial.AllOf(node_a),
     )
     node_c = g.task(
         'step_c',
@@ -2308,50 +2308,50 @@ def _l36_diamond_nodes(
             'sleep_ms': 0,
             'hold_timeout_s': 60.0,
         },
-        waits_for=horsies.AllOf(node_a),
+        waits_for=perennial.AllOf(node_a),
         among=(fault_l36_wf_step_isolated, fault_l36_wf_step_shared_async),
     )
     node_d = g.task(
         'step_d',
         fault_l36_wf_join,
         {'wf_label': value.wf_label, 'left': node_b.outcome(), 'right': node_c.outcome()},
-        waits_for=horsies.AllOf(node_b, node_c),
+        waits_for=perennial.AllOf(node_b, node_c),
     )
-    return g.end(output=node_d, completes_when=horsies.AllOf(node_d))
+    return g.end(output=node_d, completes_when=perennial.AllOf(node_d))
 
 
-@horsies.graph(
+@perennial.graph(
     'fault_l36_diamond_promote_async',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=15),
     check_inputs=(_L36_CHECK_INPUT,),
 )
-def fault_l36_diamond_promote_async(g: horsies.GraphBuilder, value: L36DiamondInput) -> horsies.GraphEnd[str]:
+def fault_l36_diamond_promote_async(g: perennial.GraphBuilder, value: L36DiamondInput) -> perennial.GraphEnd[str]:
     return _l36_diamond_nodes(g, value, fault_l36_wf_step_shared_async, fault_l36_wf_step_isolated)
 
 
-@horsies.graph(
+@perennial.graph(
     'fault_l36_diamond_promote_thread',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=15),
     check_inputs=(_L36_CHECK_INPUT,),
 )
-def fault_l36_diamond_promote_thread(g: horsies.GraphBuilder, value: L36DiamondInput) -> horsies.GraphEnd[str]:
+def fault_l36_diamond_promote_thread(g: perennial.GraphBuilder, value: L36DiamondInput) -> perennial.GraphEnd[str]:
     return _l36_diamond_nodes(g, value, fault_l36_wf_step_shared_thread, fault_l36_wf_step_isolated)
 
 
-@horsies.graph(
+@perennial.graph(
     'fault_l36_diamond_isolated_step',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=15),
     check_inputs=(
         L36DiamondInput(run_id='check', wf_label='check', step_a_gate='', step_b_gate='b_go', step_c_gate='c_go'),
     ),
 )
-def fault_l36_diamond_isolated_step(g: horsies.GraphBuilder, value: L36DiamondInput) -> horsies.GraphEnd[str]:
+def fault_l36_diamond_isolated_step(g: perennial.GraphBuilder, value: L36DiamondInput) -> perennial.GraphEnd[str]:
     return _l36_diamond_nodes(g, value, fault_l36_wf_step_shared_async, fault_l36_wf_step_shared_async)
 
 
@@ -2367,7 +2367,7 @@ class L4DiamondInput:
 _L4_CHECK_INPUT = L4DiamondInput(wf_label='check', sleep_ms=0)
 
 
-def _l4_diamond_nodes(g: horsies.GraphBuilder, value: L4DiamondInput) -> horsies.GraphEnd[str]:
+def _l4_diamond_nodes(g: perennial.GraphBuilder, value: L4DiamondInput) -> perennial.GraphEnd[str]:
     node_a = g.task(
         'step_a',
         fault_l4_step,
@@ -2381,21 +2381,21 @@ def _l4_diamond_nodes(g: horsies.GraphBuilder, value: L4DiamondInput) -> horsies
         'step_b',
         fault_l4_step,
         {'wf_label': value.wf_label, 'step': 'B', 'sleep_ms': value.sleep_ms},
-        waits_for=horsies.AllOf(node_a),
+        waits_for=perennial.AllOf(node_a),
     )
     node_c = g.task(
         'step_c',
         fault_l4_step,
         {'wf_label': value.wf_label, 'step': 'C', 'sleep_ms': value.sleep_ms},
-        waits_for=horsies.AllOf(node_a),
+        waits_for=perennial.AllOf(node_a),
     )
     node_d = g.task(
         'step_d',
         fault_l4_join,
         {'wf_label': value.wf_label, 'left': node_b.outcome(), 'right': node_c.outcome()},
-        waits_for=horsies.AllOf(node_b, node_c),
+        waits_for=perennial.AllOf(node_b, node_c),
     )
-    return g.end(output=node_d, completes_when=horsies.AllOf(node_d))
+    return g.end(output=node_d, completes_when=perennial.AllOf(node_d))
 
 
 # L39 keeps the database away for 900 s with default bounds while these runs are open, and the runs complete after it.
@@ -2403,18 +2403,18 @@ def _l4_diamond_nodes(g: horsies.GraphBuilder, value: L4DiamondInput) -> horsies
 L4_DIAMOND_DEADLINE: Final = timedelta(minutes=30)
 
 
-@horsies.graph(
+@perennial.graph(
     'fault_l4_diamond',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=L4_DIAMOND_DEADLINE,
     check_inputs=(_L4_CHECK_INPUT,),
 )
-def fault_l4_diamond(g: horsies.GraphBuilder, value: L4DiamondInput) -> horsies.GraphEnd[str]:
+def fault_l4_diamond(g: perennial.GraphBuilder, value: L4DiamondInput) -> perennial.GraphEnd[str]:
     return _l4_diamond_nodes(g, value)
 
 
-definitions = horsies.Definitions(
+definitions = perennial.Definitions(
     tasks=tuple(app.tasks),
     workflows=(
         fault_l36_diamond_promote_async,
@@ -2427,15 +2427,15 @@ definitions = horsies.Definitions(
 
 
 
-def _create_app(worker: horsies.Worker | None = None) -> horsies.AsyncHorsies:
+def _create_app(worker: perennial.Worker | None = None) -> perennial.AsyncPerennial:
     cfg = build_app_config()
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         definitions,
         database=cfg.database,
         worker=worker,
         telemetry=cfg.telemetry,
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'fault app create refused: {created.error}')
     return created.value
 

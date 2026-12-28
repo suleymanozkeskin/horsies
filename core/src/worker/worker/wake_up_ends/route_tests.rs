@@ -339,15 +339,16 @@ async fn the_record_of_a_wake_up_that_died_with_its_child_counts_the_steps_that_
         h.record_two_values_and_die(&begun_of(&h, &wake_up).await)
             .await;
         let _settled = settle_the_death_of_its_child(&worker, wake_up, occupants_done).await;
-        let record =
-            h.db.client()
-                .query_one(
-                    "SELECT ended_how, steps_recorded FROM horsies.horsies_workflow_run_wake_ups \
+        let record = h
+            .db
+            .client()
+            .query_one(
+                "SELECT ended_how, steps_recorded FROM perennial.perennial_workflow_run_wake_ups \
                      WHERE workflow_run_id = $1",
-                    &[&run],
-                )
-                .await
-                .expect("one record of the wake-up");
+                &[&run],
+            )
+            .await
+            .expect("one record of the wake-up");
         assert_eq!(
             (record.get::<_, i16>(0), record.get::<_, i32>(1)),
             (seat_end.to_db_code(), 2)
@@ -355,8 +356,8 @@ async fn the_record_of_a_wake_up_that_died_with_its_child_counts_the_steps_that_
         let moved =
             h.db.client()
                 .execute(
-                    "UPDATE horsies.horsies_wake_up_queue \
-                 SET due_at = horsies.horsies_now() + interval '1 hour' WHERE workflow_run_id = $1",
+                    "UPDATE perennial.perennial_wake_up_queue \
+                 SET due_at = perennial.perennial_now() + interval '1 hour' WHERE workflow_run_id = $1",
                     &[&run],
                 )
                 .await

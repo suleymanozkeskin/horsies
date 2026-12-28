@@ -31,7 +31,7 @@ pub(super) enum Node {
     Task,
 }
 
-/// `horsies_workflow_runs.build_stage`.
+/// `perennial_workflow_runs.build_stage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Stage {
     /// Stage 2: the run has no step.

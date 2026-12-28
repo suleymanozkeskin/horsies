@@ -566,20 +566,20 @@ async fn the_load_ends_at_the_cooling_places_of_the_limit() {
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(
-            "UPDATE horsies.horsies_run_limits SET place_reuse_after = interval '1 hour', \
+            "UPDATE perennial.perennial_run_limits SET place_reuse_after = interval '1 hour', \
                     place_reuse_from = 1 \
               WHERE name = 'wait_per_field'; \
-             UPDATE horsies.horsies_run_limit_places p \
-                SET taken_from = horsies.horsies_now() + interval '30 minutes' \
-               FROM horsies.horsies_run_limit_keys k \
+             UPDATE perennial.perennial_run_limit_places p \
+                SET taken_from = perennial.perennial_now() + interval '30 minutes' \
+               FROM perennial.perennial_run_limit_keys k \
               WHERE k.key_digest = p.key_digest AND k.waiters > 0; \
-             UPDATE horsies.horsies_run_limit_places p \
+             UPDATE perennial.perennial_run_limit_places p \
                 SET holder_id = NULL, holder_kind = NULL, taken_from = NULL, \
-                    reuse_from = horsies.horsies_now() + interval '30 minutes' \
-               FROM horsies.horsies_run_limit_keys k \
+                    reuse_from = perennial.perennial_now() + interval '30 minutes' \
+               FROM perennial.perennial_run_limit_keys k \
               WHERE k.key_digest = p.key_digest AND k.waiters = 0; \
-             UPDATE horsies.horsies_run_limit_keys \
-                SET holders = 0, idle_from = horsies.horsies_now() + interval '30 minutes' \
+             UPDATE perennial.perennial_run_limit_keys \
+                SET holders = 0, idle_from = perennial.perennial_now() + interval '30 minutes' \
               WHERE waiters = 0",
         )
         .await

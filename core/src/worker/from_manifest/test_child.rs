@@ -65,7 +65,7 @@ pub(super) mod walk_bodies;
 const CHILD_TEST: &str =
     "worker::from_manifest::test_child::the_core_test_child_serves_its_worker_in_child_mode";
 /// The argument before the directory where each child records its pid.
-const PID_DIRECTORY_ARGUMENT: &str = "--horsies-test-child-pids";
+const PID_DIRECTORY_ARGUMENT: &str = "--perennial-test-child-pids";
 
 /// The task of the test app: it returns its input.
 pub(super) const ECHO_TASK: &str = "app.tasks.echo";

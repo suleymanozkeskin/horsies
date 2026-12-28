@@ -1,6 +1,6 @@
 """Fault Rows ``L5-{after-beats,before-first-beat}-{isolated-retryable,isolated-default,shared-async,shared-thread}``.
 
-Sends ``SIGSTOP`` strictly to the ``horsies worker`` parent PID (via Docker Exec
+Sends ``SIGSTOP`` strictly to the ``perennial worker`` parent PID (via Docker Exec
 API; ``compose.yaml`` uses ``init: true`` so the worker parent is not PID 1),
 keeping all four child processes unfrozen across every execution mode and both
 crash policies:
@@ -13,14 +13,14 @@ crash policies:
 Two ``@pytest.mark.asyncio`` tests execute the two run-lease phases and emit
 one independent ``RowRecord`` verdict per ``(phase, mode)`` (8 manifest IDs):
 - ``after-beats``: waits for derived ``min_passes`` runner beats in
-  ``horsies_heartbeats`` (with head/tail and upper-count checks), then
+  ``perennial_heartbeats`` (with head/tail and upper-count checks), then
   ``SIGSTOP``s the parent; proves every child self-terminates with exit code
   ``83`` inside ``[lower_bound, upper_bound]`` strictly before attempt 2's
   PostgreSQL ``started_at`` (minus named margin) with zero overlap, exact
   post-``SIGCONT`` parent exit ``79`` (0 restarts), and immutable attempt-1
   history.
 - ``before-first-beat``: ``SIGSTOP``s the parent before the first runner beat
-  pass (``0`` runner heartbeats in ``horsies_heartbeats``); proves run-frame
+  pass (``0`` runner heartbeats in ``perennial_heartbeats``); proves run-frame
   initial run leases satisfy the same bounds and invariants.
 """
 

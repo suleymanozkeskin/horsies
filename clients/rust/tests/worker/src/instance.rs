@@ -2,36 +2,36 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AppDatabase, Cap, Config, Database, IsolatedProcesses, MetricsEndpoint, Queue, RelayWake,
     Scheduler, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Telemetry, Worker,
     WorkflowPolicy,
 };
-use horsies_test_support::database::url_with_query_parameter;
+use perennial_test_support::database::url_with_query_parameter;
 
 /// The database URL of the worker binary.
-pub const DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_DATABASE_URL";
+pub const DATABASE_URL_ENV: &str = "PERENNIAL_RUST_E2E_DATABASE_URL";
 
 /// The session database URL of the worker binary (optional).
-pub const SESSION_DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_SESSION_DATABASE_URL";
+pub const SESSION_DATABASE_URL_ENV: &str = "PERENNIAL_RUST_E2E_SESSION_DATABASE_URL";
 
 /// The URL of the app database whose outbox the worker relays (optional). The relay listens.
-pub const APP_DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_APP_DATABASE_URL";
+pub const APP_DATABASE_URL_ENV: &str = "PERENNIAL_RUST_E2E_APP_DATABASE_URL";
 
 /// The URL that the relay of the app database listens on (optional; unset: the URL of the app database).
-pub const APP_SESSION_DATABASE_URL_ENV: &str = "HORSIES_RUST_E2E_APP_SESSION_DATABASE_URL";
+pub const APP_SESSION_DATABASE_URL_ENV: &str = "PERENNIAL_RUST_E2E_APP_SESSION_DATABASE_URL";
 
 /// The name of the app database of [`APP_DATABASE_URL_ENV`].
 pub const APP_DATABASE_NAME: &str = "e2e_app";
 
 /// The instance of the worker binary: [`Instance::name`].
-pub const INSTANCE_ENV: &str = "HORSIES_RUST_E2E_INSTANCE";
+pub const INSTANCE_ENV: &str = "PERENNIAL_RUST_E2E_INSTANCE";
 
 /// The metrics port of the worker binary (optional).
-pub const METRICS_PORT_ENV: &str = "HORSIES_RUST_E2E_METRICS_PORT";
+pub const METRICS_PORT_ENV: &str = "PERENNIAL_RUST_E2E_METRICS_PORT";
 
 /// The OTLP trace endpoint of the worker binary (optional).
-pub const OTLP_ENDPOINT_ENV: &str = "HORSIES_RUST_E2E_OTLP_ENDPOINT";
+pub const OTLP_ENDPOINT_ENV: &str = "PERENNIAL_RUST_E2E_OTLP_ENDPOINT";
 
 const POOL_SIZE: u32 = 5;
 

@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import path from "node:path";
 import { describe, test } from "node:test";
 
-import { limitsOfWorker, OPEN_WORK_LIMIT_MS } from "../../horsies/src/engine/process_end.ts";
+import { limitsOfWorker, OPEN_WORK_LIMIT_MS } from "../../perennial/src/engine/process_end.ts";
 import { CASE_CLEANUP_MS, CASE_EXIT_STATUS, type LEFT_OPEN } from "../support/process_end_case.ts";
 
 const CASE = path.resolve(import.meta.dirname, "../support/process_end_case.ts");

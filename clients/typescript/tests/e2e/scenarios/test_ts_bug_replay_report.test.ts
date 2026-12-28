@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { Horsies, TestRuntime } from "../../../horsies/src/index.ts";
+import { Perennial, TestRuntime } from "../../../perennial/src/index.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
 import * as ledger from "./ledger.ts";
@@ -32,7 +32,7 @@ describe("TypeScript finding: replayTest found-problems result", () => {
       }
 
       const runtime = created.value;
-      const other = Horsies.create(reordered.definitions, { database: { url } });
+      const other = Perennial.create(reordered.definitions, { database: { url } });
 
       assert.equal(other.kind, "OK", JSON.stringify(other));
 

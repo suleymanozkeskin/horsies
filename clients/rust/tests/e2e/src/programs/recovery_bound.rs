@@ -1,7 +1,7 @@
 //! Scenario FLT-09: one task that stands at the gate `bound:<label>` and has no retry, so the loss of its worker
 //! ends it.
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, Execution, NoError, Task, TaskRunRef, TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,7 @@ pub mod isolated {
     use super::*;
 
     pub struct Hold;
-    #[horsies::task]
+    #[perennial::task]
     impl Task for Hold {
         const NAME: &'static str = "flt09_hold";
         type Input = Label;
@@ -54,7 +54,7 @@ pub mod isolated {
     pub fn definitions() -> Definitions {
         Definitions::new().task::<Hold>()
     }
-    pub fn hold_call(label: Label) -> horsies::TaskCall<Label, Done, NoError> {
+    pub fn hold_call(label: Label) -> perennial::TaskCall<Label, Done, NoError> {
         Hold::call(label)
     }
 }
@@ -65,10 +65,10 @@ pub fn definitions() -> Definitions {
 pub fn worker() -> Worker {
     mixed_worker_seats("flt09", ISOLATED_PROCESSES, 2)
 }
-pub fn hold_call(label: Label) -> horsies::TaskCall<Label, Done, NoError> {
+pub fn hold_call(label: Label) -> perennial::TaskCall<Label, Done, NoError> {
     isolated::hold_call(label)
 }
 pub type HoldTaskRef = TaskRunRef<Label, Done, NoError>;
-pub fn hold_ref(id: horsies::TaskRunId) -> HoldTaskRef {
+pub fn hold_ref(id: perennial::TaskRunId) -> HoldTaskRef {
     isolated::Hold::ref_of(id)
 }

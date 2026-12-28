@@ -1,4 +1,4 @@
-"""The three graphs that `horsies check` builds from the palette graph (`check_inputs`, design 1.2).
+"""The three graphs that `perennial check` builds from the palette graph (`check_inputs`, design 1.2).
 
 Together they hold every node kind, every join kind, bound values and outcomes, a signal wait and both child forms.
 """

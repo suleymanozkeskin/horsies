@@ -1,6 +1,6 @@
 //! The code schedules of a declaration: the schedules of its schedule set, and
 //! the row that names the worker that wrote the set last
-//! (`horsies_schedule_sets.registered_by`).
+//! (`perennial_schedule_sets.registered_by`).
 //!
 //! A write touches only the set of the declaration: it writes each schedule
 //! that the set lists, deletes the definitions that the set lists no more, and
@@ -54,9 +54,9 @@ pub(super) async fn lock_code_schedules_in_tx(
     let _locked_states = tx
         .query(
             "SELECT s.schedule_name_id, n.name \
-             FROM horsies.horsies_schedule_state AS s \
-             JOIN horsies.horsies_schedule_names AS n ON n.schedule_name_id = s.schedule_name_id \
-             LEFT JOIN horsies.horsies_schedule_definitions AS d ON d.schedule_name_id = s.schedule_name_id \
+             FROM perennial.perennial_schedule_state AS s \
+             JOIN perennial.perennial_schedule_names AS n ON n.schedule_name_id = s.schedule_name_id \
+             LEFT JOIN perennial.perennial_schedule_definitions AS d ON d.schedule_name_id = s.schedule_name_id \
              WHERE d.schedule_set = $2 OR n.name = ANY($1::text[]) \
              ORDER BY n.name ASC \
              FOR UPDATE OF s",
@@ -68,8 +68,8 @@ pub(super) async fn lock_code_schedules_in_tx(
     let conflict_row = tx
         .query_opt(
             "SELECT n.name, d.owner, d.schedule_set \
-             FROM horsies.horsies_schedule_definitions AS d \
-             JOIN horsies.horsies_schedule_names AS n ON n.schedule_name_id = d.schedule_name_id \
+             FROM perennial.perennial_schedule_definitions AS d \
+             JOIN perennial.perennial_schedule_names AS n ON n.schedule_name_id = d.schedule_name_id \
              WHERE d.schedule_set IS DISTINCT FROM $2 AND n.name = ANY($1::text[]) \
              ORDER BY n.name ASC \
              LIMIT 1",
@@ -86,7 +86,7 @@ pub(super) async fn lock_code_schedules_in_tx(
     }
 }
 
-/// The columns of `horsies_schedule_definitions` that a schedule target
+/// The columns of `perennial_schedule_definitions` that a schedule target
 /// writes: a task target sets the task, the priority and the deadline; a
 /// workflow target sets the workflow and its declared version.
 struct ScheduleTargetColumns {
@@ -131,7 +131,7 @@ pub(super) async fn write_code_schedules_in_tx(
             writer,
             codec,
             now: tx
-                .query_one("SELECT horsies.horsies_clock_timestamp()", &[])
+                .query_one("SELECT perennial.perennial_clock_timestamp()", &[])
                 .await?
                 .get(0),
         };
@@ -141,14 +141,14 @@ pub(super) async fn write_code_schedules_in_tx(
         }
     }
     tx.execute(
-        "DELETE FROM horsies.horsies_schedule_definitions AS d \
+        "DELETE FROM perennial.perennial_schedule_definitions AS d \
          WHERE d.schedule_set = $2 \
            AND d.schedule_name_id <> ALL($1::int4[])",
         &[&listed_schedule_ids, &set.name],
     )
     .await?;
     tx.execute(
-        "INSERT INTO horsies.horsies_schedule_sets (registered_by, name) VALUES ($1, $2) \
+        "INSERT INTO perennial.perennial_schedule_sets (registered_by, name) VALUES ($1, $2) \
          ON CONFLICT (name) DO UPDATE SET registered_by = EXCLUDED.registered_by",
         &[&ids.worker_id, &set.name],
     )
@@ -169,7 +169,7 @@ async fn write_code_schedule_in_tx(
     let schedule_name_id = ensure_schedule_name(tx, &schedule.name).await?;
     let stored_definition = tx
         .query_opt(
-            "SELECT owner, schedule_set FROM horsies.horsies_schedule_definitions \
+            "SELECT owner, schedule_set FROM perennial.perennial_schedule_definitions \
              WHERE schedule_name_id = $1",
             &[&schedule_name_id],
         )
@@ -212,16 +212,16 @@ async fn write_code_schedule_in_tx(
 async fn ensure_schedule_name(tx: &Transaction<'_>, name: &str) -> Result<i32, RegistrationError> {
     let existing = tx
         .query_opt(
-            "SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = $1",
+            "SELECT schedule_name_id FROM perennial.perennial_schedule_names WHERE name = $1",
             &[&name],
         )
         .await?;
     if let Some(row) = existing {
         return Ok(row.get(0));
     }
-    let new_id = next_int_id(tx, "horsies_schedule_names", "schedule_name_id").await?;
+    let new_id = next_int_id(tx, "perennial_schedule_names", "schedule_name_id").await?;
     tx.execute(
-        "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
+        "INSERT INTO perennial.perennial_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
         &[&new_id, &name],
     )
     .await?;
@@ -365,12 +365,12 @@ async fn write_schedule_definition_in_tx(
     write: &SetWrite<'_>,
 ) -> Result<(), RegistrationError> {
     tx.execute(
-        "INSERT INTO horsies.horsies_schedule_definitions ( \
+        "INSERT INTO perennial.perennial_schedule_definitions ( \
              schedule_name_id, command_id, request_digest, created_at, deadline_after, \
              task_name_id, workflow_id, workflow_version, catch_up, priority, \
              retention_class_id, owner, target_kind, input, pattern, time_zone, schedule_set \
          ) VALUES ( \
-             $1, NULL, $2, horsies.horsies_now(), \
+             $1, NULL, $2, perennial.perennial_now(), \
              CASE WHEN $3::bigint IS NULL THEN NULL \
                   ELSE ($3::bigint || ' microseconds')::interval \
              END, \
@@ -390,7 +390,7 @@ async fn write_schedule_definition_in_tx(
              input = EXCLUDED.input, \
              pattern = EXCLUDED.pattern, \
              time_zone = EXCLUDED.time_zone \
-         WHERE horsies_schedule_definitions.schedule_set = EXCLUDED.schedule_set",
+         WHERE perennial_schedule_definitions.schedule_set = EXCLUDED.schedule_set",
         &[
             &schedule_name_id,
             &prepared.request_digest,
@@ -442,20 +442,20 @@ async fn write_schedule_state_in_tx(
 ) -> Result<(), RegistrationError> {
     let existing_state = tx
         .query_opt(
-            "SELECT config_hash FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+            "SELECT config_hash FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
             &[&schedule_name_id],
         )
         .await?;
     let Some(row) = existing_state else {
         tx.execute(
-            "INSERT INTO horsies.horsies_schedule_state ( \
+            "INSERT INTO perennial.perennial_schedule_state ( \
                  schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
                  last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
                  firing_state, config_hash, updated_at, fire_deferred \
              ) VALUES ( \
                  $1, $2, NULL, NULL, NULL, \
                  NULL, NULL, 0, 0, \
-                 1, $3, horsies.horsies_now(), false \
+                 1, $3, perennial.perennial_now(), false \
              )",
             &[&schedule_name_id, &next_fire_at, &config_hash],
         )
@@ -465,8 +465,8 @@ async fn write_schedule_state_in_tx(
     let stored_hash: Vec<u8> = row.get(0);
     if schedule_return == ScheduleReturn::FiresFromNowOn || stored_hash.as_slice() != config_hash {
         tx.execute(
-            "UPDATE horsies.horsies_schedule_state \
-             SET next_fire_at = $2, config_hash = $3, updated_at = horsies.horsies_now(), \
+            "UPDATE perennial.perennial_schedule_state \
+             SET next_fire_at = $2, config_hash = $3, updated_at = perennial.perennial_now(), \
                  fire_deferred = false \
              WHERE schedule_name_id = $1",
             &[&schedule_name_id, &next_fire_at, &config_hash],

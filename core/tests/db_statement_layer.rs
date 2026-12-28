@@ -1,18 +1,18 @@
 //! Statement layer against a live PostgreSQL.
 //!
-//! `HORSIES_TEST_DATABASE_URL` names the server; each test creates its own
+//! `PERENNIAL_TEST_DATABASE_URL` names the server; each test creates its own
 //! empty database through the core's test support
 //! (`src/test_support/database.rs`) and drops it at the end. The PgBouncer
 //! tests are ignored unless the feature `pgbouncer-fixture-tests` is on; they
-//! read their URLs from `HORSIES_TEST_DATABASE_URL_STATEMENT` (a pool in
-//! statement mode) and `HORSIES_TEST_DATABASE_URL_TRANSACTION` (transaction
+//! read their URLs from `PERENNIAL_TEST_DATABASE_URL_STATEMENT` (a pool in
+//! statement mode) and `PERENNIAL_TEST_DATABASE_URL_TRANSACTION` (transaction
 //! mode with `max_prepared_statements = 0`). The `rust-pgbouncer` job of
 //! `.github/workflows/tests-full.yml` runs them on the fixture of
 //! `clients/python/tests/fixtures/pgbouncer/`.
 //!
 //! The synchronous-standby tests are ignored unless the feature
 //! `sync-standby-fixture-tests` is on; they read their URL from
-//! `HORSIES_TEST_DATABASE_URL_SYNC_STANDBY`: a server whose
+//! `PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY`: a server whose
 //! `synchronous_standby_names` names a standby that is not connected, so
 //! every commit with `synchronous_commit = on` waits for it.
 
@@ -28,8 +28,8 @@ use tokio_postgres::types::{IsNull, ToSql, Type};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use horsies_core::client::SqlStateOf;
-use horsies_core::db::{
+use perennial_core::client::SqlStateOf;
+use perennial_core::db::{
     open_connection, parse_connection_url, AbortedBy, ChannelName, CheckoutClass, CheckoutFailure,
     ConnectFailure, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment, CorePool,
     DatabasePassword, DiscardReason, EnvironmentPassword, FailedTransactionOutcome, HomeDirectory,
@@ -317,7 +317,7 @@ async fn item_count(pool: &CorePool, id: i32) -> i64 {
 }
 
 async fn insert_item(
-    transaction: &mut horsies_core::db::Transaction<'_>,
+    transaction: &mut perennial_core::db::Transaction<'_>,
     id: i32,
 ) -> Result<u64, StatementFailure> {
     let label = format!("item {id}");
@@ -1161,7 +1161,7 @@ async fn a_checkout_that_opens_a_connection_ends_by_its_deadline() {
             held.push(socket);
         }
     });
-    let url = format!("postgresql://horsies@127.0.0.1:{port}/horsies");
+    let url = format!("postgresql://perennial@127.0.0.1:{port}/perennial");
     let pool = CorePool::new(
         PoolPlan {
             role: PoolRole::Main,
@@ -1778,8 +1778,8 @@ async fn a_session_pool_runs_the_statement_pooling_check() {
     database.remove().await;
 }
 
-const PGBOUNCER_STATEMENT_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_STATEMENT";
-const PGBOUNCER_TRANSACTION_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_TRANSACTION";
+const PGBOUNCER_STATEMENT_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_STATEMENT";
+const PGBOUNCER_TRANSACTION_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_TRANSACTION";
 
 fn resolve_pgbouncer_url(
     variable: &str,
@@ -1801,13 +1801,13 @@ fn required_pgbouncer_url(variable: &str) -> String {
 #[test]
 fn pgbouncer_statement_layer_urls_require_unified_variables_and_ignore_legacy_names() {
     let legacy_only = |name: &str| match name {
-        "HORSIES_STMT_PGBOUNCER_STATEMENT_URL" => {
-            Some("postgresql://postgres:pw@localhost:16434/horsies".to_owned())
+        "PERENNIAL_STMT_PGBOUNCER_STATEMENT_URL" => {
+            Some("postgresql://postgres:pw@localhost:16434/perennial".to_owned())
         }
-        "HORSIES_STMT_PGBOUNCER_TRANSACTION_URL" => {
-            Some("postgresql://postgres:pw@localhost:16432/horsies".to_owned())
+        "PERENNIAL_STMT_PGBOUNCER_TRANSACTION_URL" => {
+            Some("postgresql://postgres:pw@localhost:16432/perennial".to_owned())
         }
-        "DATABASE_URL" => Some("postgresql://postgres:pw@localhost:5432/horsies".to_owned()),
+        "DATABASE_URL" => Some("postgresql://postgres:pw@localhost:5432/perennial".to_owned()),
         _ => None,
     };
 
@@ -1840,28 +1840,28 @@ fn pgbouncer_statement_layer_urls_require_unified_variables_and_ignore_legacy_na
     }
 
     let configured = |name: &str| match name {
-        "HORSIES_TEST_DATABASE_URL_STATEMENT" => {
-            Some("postgresql://postgres:pw@pg:16434/horsies".to_owned())
+        "PERENNIAL_TEST_DATABASE_URL_STATEMENT" => {
+            Some("postgresql://postgres:pw@pg:16434/perennial".to_owned())
         }
-        "HORSIES_TEST_DATABASE_URL_TRANSACTION" => {
-            Some("postgresql://postgres:pw@pg:16432/horsies".to_owned())
+        "PERENNIAL_TEST_DATABASE_URL_TRANSACTION" => {
+            Some("postgresql://postgres:pw@pg:16432/perennial".to_owned())
         }
         _ => None,
     };
     assert_eq!(
         resolve_pgbouncer_url(PGBOUNCER_STATEMENT_URL_VARIABLE, configured),
-        Ok("postgresql://postgres:pw@pg:16434/horsies".to_owned())
+        Ok("postgresql://postgres:pw@pg:16434/perennial".to_owned())
     );
     assert_eq!(
         resolve_pgbouncer_url(PGBOUNCER_TRANSACTION_URL_VARIABLE, configured),
-        Ok("postgresql://postgres:pw@pg:16432/horsies".to_owned())
+        Ok("postgresql://postgres:pw@pg:16432/perennial".to_owned())
     );
 }
 
 #[tokio::test]
 #[cfg_attr(
     not(feature = "pgbouncer-fixture-tests"),
-    ignore = "needs PgBouncer in statement mode, HORSIES_TEST_DATABASE_URL_STATEMENT and the feature pgbouncer-fixture-tests"
+    ignore = "needs PgBouncer in statement mode, PERENNIAL_TEST_DATABASE_URL_STATEMENT and the feature pgbouncer-fixture-tests"
 )]
 async fn a_statement_pooled_url_is_refused_at_every_first_checkout() {
     let url = required_pgbouncer_url(PGBOUNCER_STATEMENT_URL_VARIABLE);
@@ -1909,7 +1909,7 @@ async fn a_statement_pooled_url_is_refused_at_every_first_checkout() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[cfg_attr(
     not(feature = "pgbouncer-fixture-tests"),
-    ignore = "needs PgBouncer in transaction mode, HORSIES_TEST_DATABASE_URL_TRANSACTION and the feature pgbouncer-fixture-tests"
+    ignore = "needs PgBouncer in transaction mode, PERENNIAL_TEST_DATABASE_URL_TRANSACTION and the feature pgbouncer-fixture-tests"
 )]
 async fn unnamed_statements_stay_correct_under_transaction_pooling() {
     const CLIENTS: i64 = 32;
@@ -1953,7 +1953,7 @@ async fn unnamed_statements_stay_correct_under_transaction_pooling() {
     }
 }
 
-const SYNC_STANDBY_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_SYNC_STANDBY";
+const SYNC_STANDBY_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY";
 
 /// The table of the synchronous-standby tests. Each test writes rows with
 /// its own ids, so runs do not meet.
@@ -2060,7 +2060,7 @@ fn sync_standby_pool(url: &str, protocol: StatementProtocol) -> CorePool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg_attr(
     not(feature = "sync-standby-fixture-tests"),
-    ignore = "needs a server with an absent synchronous standby, HORSIES_TEST_DATABASE_URL_SYNC_STANDBY and the feature sync-standby-fixture-tests"
+    ignore = "needs a server with an absent synchronous standby, PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY and the feature sync-standby-fixture-tests"
 )]
 async fn an_autocommit_write_whose_replication_wait_is_cancelled_is_unknown() {
     let url = required_sync_standby_url();
@@ -2102,7 +2102,7 @@ async fn an_autocommit_write_whose_replication_wait_is_cancelled_is_unknown() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg_attr(
     not(feature = "sync-standby-fixture-tests"),
-    ignore = "needs a server with an absent synchronous standby, HORSIES_TEST_DATABASE_URL_SYNC_STANDBY and the feature sync-standby-fixture-tests"
+    ignore = "needs a server with an absent synchronous standby, PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY and the feature sync-standby-fixture-tests"
 )]
 async fn a_commit_whose_replication_wait_is_cancelled_is_unknown() {
     let url = required_sync_standby_url();
@@ -2128,7 +2128,7 @@ async fn a_commit_whose_replication_wait_is_cancelled_is_unknown() {
         .commit(WorkDeadline::caller_work(SYNC_STANDBY_WRITE_BOUND))
         .await
         .expect_err("the COMMIT is not confirmed");
-    assert_replication_wait_cancelled(&failure, horsies_core::db::COMMIT_STATEMENT_NAME);
+    assert_replication_wait_cancelled(&failure, perennial_core::db::COMMIT_STATEMENT_NAME);
     assert_eq!(
         FailedTransactionOutcome::of(&failure),
         FailedTransactionOutcome::Unknown

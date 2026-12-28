@@ -8,15 +8,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use horsies::{Task, TelemetryState, WorkerEntry, WorkerFacts};
-use horsies_test_support::poll;
-use horsies_test_support::process::StopEnd;
-use horsies_test_worker::harness::{Must, Suite, succeeded};
-use horsies_test_worker::instance::{Instance, METRICS_PORT_ENV, OTLP_ENDPOINT_ENV, Profile};
-use horsies_test_worker::tasks::second_set::QuickIsolated;
+use perennial::{Task, TelemetryState, WorkerEntry, WorkerFacts};
+use perennial_test_support::poll;
+use perennial_test_support::process::StopEnd;
+use perennial_test_worker::harness::{Must, Suite, succeeded};
+use perennial_test_worker::instance::{Instance, METRICS_PORT_ENV, OTLP_ENDPOINT_ENV, Profile};
+use perennial_test_worker::tasks::second_set::QuickIsolated;
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 const SNAPSHOT_WAIT: Duration = Duration::from_secs(90);
 const SERVING_WAIT: Duration = Duration::from_secs(60);
@@ -126,7 +126,10 @@ fn open_connection(port: u16) -> TcpStream {
     TcpStream::connect(("localhost", port)).expect("connect to the metrics endpoint")
 }
 
-async fn assert_clean_stop(worker: &mut horsies_test_support::process::TestProcess, subject: &str) {
+async fn assert_clean_stop(
+    worker: &mut perennial_test_support::process::TestProcess,
+    subject: &str,
+) {
     let started = Instant::now();
     let stop = worker.stop().await;
     let elapsed = started.elapsed();
@@ -250,7 +253,7 @@ async fn a_busy_metrics_port_leaves_the_worker_running_tasks_and_the_endpoint_se
     assert_eq!(down.telemetry_state, TelemetryState::Down);
     assert_eq!(serving.telemetry_state, TelemetryState::Serving);
     assert_eq!(status, 200, "body={body}");
-    assert!(body.contains("horsies_"), "body={body}");
+    assert!(body.contains("perennial_"), "body={body}");
 }
 
 #[tokio::test]
@@ -295,7 +298,7 @@ async fn a_slow_scrape_client_holds_the_endpoint_without_stopping_tasks_and_ever
 
     let (status, body) = http_get(port, "/metrics").expect("read the metrics endpoint");
     assert_eq!(status, 200, "body={body}");
-    assert!(body.contains("horsies_"), "body={body}");
+    assert!(body.contains("perennial_"), "body={body}");
     assert_eq!(run_quick(&suite, 2).await, 3);
     assert!(
         closed_after <= ENDPOINT_REQUEST_TIMEOUT + Duration::from_secs(6),

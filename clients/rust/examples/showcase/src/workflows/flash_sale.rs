@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-use horsies::Task;
-use horsies::{AllOf, AnyOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
+use perennial::Task;
+use perennial::{AllOf, AnyOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::CacheWarm;
 use crate::tasks::promotions::{
@@ -21,7 +21,7 @@ pub const SKU: &str = "ACME-SKU-0001";
 /// The flash sale workflow. Its output is the edge cache warm-up.
 pub struct FlashSale;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for FlashSale {
     const NAME: &'static str = "flash_sale";
     const VERSION: u16 = 1;

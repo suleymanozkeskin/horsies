@@ -9,15 +9,15 @@ import sys
 
 import pytest
 
-from horsies.core.worker import import_path
-from horsies.core.worker.child_entry import LaunchArguments, launch_arguments
-from horsies.core.worker.import_path import (
+from perennial.core.worker import import_path
+from perennial.core.worker.child_entry import LaunchArguments, launch_arguments
+from perennial.core.worker.import_path import (
     PathOfTheInterpreter,
     PathOfTheWorker,
     import_path_of_children,
     words_before_the_module,
 )
-from horsies.core.worker.rerun_entry import (
+from perennial.core.worker.rerun_entry import (
     EntryNotRerunnable,
     ModuleEntry,
     NotRerunnableEntry,
@@ -70,8 +70,8 @@ def test_an_entry_that_no_child_can_run_again_names_its_reason(
 def test_the_child_command_runs_the_launcher_after_the_interpreter_options(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, 'path', [os.getcwd()])
     assert launch_arguments(ModuleEntry(('-O',), 'pkg.main', ('x',))) == LaunchArguments(
-        child=['-O', '-m', 'horsies.core.worker.child_launch', 'module', 'pkg.main', 'x'],
-        preload=['-O', '-m', 'horsies.core.worker.preload_main', 'module', 'pkg.main', 'x'],
+        child=['-O', '-m', 'perennial.core.worker.child_launch', 'module', 'pkg.main', 'x'],
+        preload=['-O', '-m', 'perennial.core.worker.preload_main', 'module', 'pkg.main', 'x'],
     )
     assert launch_arguments(NotRerunnableEntry(EntryNotRerunnable.COMMAND_TEXT, '-c')) is None
 

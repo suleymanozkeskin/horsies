@@ -7,7 +7,7 @@ Every number literal of the library code (other than 0, 1 and -1) is one of two 
   its scope and its reason.
 
 A literal that is neither fails here. A registry entry whose place no longer exists in the code fails here too.
-The generated catalog (`horsies/_catalog`) is a mirror of the core and is not scanned.
+The generated catalog (`perennial/_catalog`) is a mirror of the core and is not scanned.
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ REPOSITORY_ROOT: Final[Path] = Path(__file__).resolve().parents[4]
 REGISTRY_PATH: Final[Path] = REPOSITORY_ROOT / 'crossclient' / 'bounds.toml'
 INVENTORY_PATH: Final[Path] = REPOSITORY_ROOT / 'crossclient' / 'bounds_core_inventory.tsv'
 INVENTORY_SCRIPT: Final[Path] = REPOSITORY_ROOT / 'crossclient' / 'list_rust_constants.py'
-LIBRARY_ROOT: Final[Path] = REPOSITORY_ROOT / 'clients' / 'python' / 'horsies'
-LIBRARY_PREFIX: Final[str] = 'clients/python/horsies/'
+LIBRARY_ROOT: Final[Path] = REPOSITORY_ROOT / 'clients' / 'python' / 'perennial'
+LIBRARY_PREFIX: Final[str] = 'clients/python/perennial/'
 GENERATED_FOLDER: Final[str] = '_catalog'
 PLAIN_NUMBERS: Final[frozenset[int]] = frozenset({0, 1, -1})
 CONSTANT_NAME: Final[re.Pattern[str]] = re.compile(r'^_?[A-Z][A-Z0-9_]*$')

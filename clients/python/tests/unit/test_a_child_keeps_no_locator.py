@@ -1,5 +1,5 @@
 """A program that the code of an app starts never sees the locator of that app in its environment: a locator there would
-make the children of the program serve this app and not their own. `horsies worker` keeps the locator in its process, and
+make the children of the program serve this app and not their own. `perennial worker` keeps the locator in its process, and
 a child removes a locator that a user set by hand before it loads the app. No database and no worker is needed."""
 
 from __future__ import annotations
@@ -11,13 +11,13 @@ from pathlib import Path
 
 import pytest
 
-from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
-from horsies.core import cli
-from horsies.core.settings import APP_LOCATOR_VARIABLE, app_locator_of_this_process
+from perennial._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
+from perennial.core import cli
+from perennial.core.settings import APP_LOCATOR_VARIABLE, app_locator_of_this_process
 
 _PROGRAM = """
 import os, sys
-from horsies.core.worker import child_main as entry
+from perennial.core.worker import child_main as entry
 
 def show(*given):
     sys.stdout.write(repr((given, os.environ.get('{variable}'))))
@@ -31,7 +31,7 @@ entry.main(['3', '1'])
 
 _MODULE_THAT_STARTS_A_PROGRAM = """
 import subprocess, sys
-from horsies.core.settings import app_locator_of_this_process
+from perennial.core.settings import app_locator_of_this_process
 
 READS_THE_VARIABLE = "import os, sys; sys.stdout.write(repr(os.environ.get('{variable}')))"
 SEEN_BY_THE_PROGRAM = subprocess.run([sys.executable, '-c', READS_THE_VARIABLE], capture_output=True, text=True).stdout
@@ -40,7 +40,7 @@ app = None
 """
 
 
-def test_a_program_that_the_app_module_starts_at_its_import_by_horsies_worker_sees_no_locator(
+def test_a_program_that_the_app_module_starts_at_its_import_by_perennial_worker_sees_no_locator(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv(APP_LOCATOR_VARIABLE, raising=False)

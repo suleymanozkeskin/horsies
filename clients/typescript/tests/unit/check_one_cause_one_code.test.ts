@@ -1,5 +1,5 @@
 // One cause of a refused declaration is one problem with the code of its cause (the spec: `model/catalog.toml`), at
-// `check` and at `Horsies.create`, never a defect and never a code that the client makes up:
+// `check` and at `Perennial.create`, never a defect and never a code that the client makes up:
 // - a schedule pattern that the core cannot parse has the core's code (`CRON_EXPRESSION_MALFORMED`,
 //   `DURATION_NOT_WHOLE_SECONDS`, `VALUE_OUT_OF_BOUND`), and every time zone that is no IANA name is `TIME_ZONE_UNKNOWN`
 //   (the client answered `VALUE_OUT_OF_BOUND` for both, and the core added `NAME_INVALID` for an empty zone);
@@ -28,7 +28,7 @@ import {
   Duration,
   EndHook,
   h,
-  Horsies,
+  Perennial,
   implement,
   ok,
   Queue,
@@ -40,13 +40,13 @@ import {
   ScheduleSet,
   SchedulePattern,
   AllOf,
-} from "../../horsies/src/index.ts";
-import type { KeyedRunLimit, SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
-import { HorsiesDefect } from "../../horsies/src/defect.ts";
-import { configProblemOf, nativeProblemOf, problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
-import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
+} from "../../perennial/src/index.ts";
+import type { KeyedRunLimit, SchedulePattern as SchedulePatternType } from "../../perennial/src/index.ts";
+import { PerennialDefect } from "../../perennial/src/defect.ts";
+import { configProblemOf, nativeProblemOf, problemsOfRefusedCheck } from "../../perennial/src/engine/native_problems.ts";
+import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
 
-const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/horsies_never_opened?connect_timeout=1";
+const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/perennial_never_opened?connect_timeout=1";
 const QUEUE = Queue("occ_queue", { priority: 10 });
 const LONG_NAME = "n".repeat(256);
 
@@ -115,9 +115,9 @@ function checked(definitions: Program): Problems {
   return outcome.kind === "OK" ? [] : outcome.error.problems.map((p) => [p.code, p.subject.text] as const);
 }
 
-/** The code and the subject of each problem of `Horsies.create` with a worker, or `[]` when it creates the app. */
+/** The code and the subject of each problem of `Perennial.create` with a worker, or `[]` when it creates the app. */
 function created(definitions: Program): Problems {
-  const outcome = Horsies.create(definitions, {
+  const outcome = Perennial.create(definitions, {
     database: { url: UNREACHABLE_URL },
     worker: {
       name: "occ",
@@ -137,10 +137,10 @@ function created(definitions: Program): Problems {
   return outcome.error.problems.map((p) => [p.code, p.subject.text] as const);
 }
 
-/** `check` and `Horsies.create` give exactly `expected`. */
+/** `check` and `Perennial.create` give exactly `expected`. */
 function assertBoth(definitions: Program, expected: Problems): void {
   assert.deepEqual(checked(definitions), expected, "check");
-  assert.deepEqual(created(definitions), expected, "Horsies.create");
+  assert.deepEqual(created(definitions), expected, "Perennial.create");
 }
 
 describe("a schedule pattern that the core cannot parse has the core's code", () => {
@@ -508,7 +508,7 @@ describe("config causes have their own codes", () => {
   it("a negative length is DURATION_NOT_ABOVE_ZERO and a duplicate app database is APP_DATABASE_NAME_REPEATED", () => {
     const definitions = tasks(taskNamed("occ_cfg_task"));
 
-    const negative = Horsies.create(definitions, {
+    const negative = Perennial.create(definitions, {
       database: { url: UNREACHABLE_URL },
       worker: {
         name: "occ",
@@ -522,7 +522,7 @@ describe("config causes have their own codes", () => {
 
     const database = { name: "ledger", url: UNREACHABLE_URL, relayWake: { kind: "LISTEN_ON_DATABASE_URL" as const } };
 
-    const duplicate = Horsies.create(definitions, {
+    const duplicate = Perennial.create(definitions, {
       database: { url: UNREACHABLE_URL },
       appDatabases: [database, database],
     });
@@ -556,13 +556,13 @@ describe("a problem that goes back to the core for the report of the command", (
 });
 
 describe("a refused check that lists no problem is a defect", () => {
-  it("an empty or absent problem list and an unknown severity throw HorsiesDefect", () => {
-    assert.throws(() => problemsOfRefusedCheck([], "check"), HorsiesDefect);
-    assert.throws(() => problemsOfRefusedCheck(null, "check"), HorsiesDefect);
-    assert.throws(() => problemsOfRefusedCheck(undefined, "check"), HorsiesDefect);
+  it("an empty or absent problem list and an unknown severity throw PerennialDefect", () => {
+    assert.throws(() => problemsOfRefusedCheck([], "check"), PerennialDefect);
+    assert.throws(() => problemsOfRefusedCheck(null, "check"), PerennialDefect);
+    assert.throws(() => problemsOfRefusedCheck(undefined, "check"), PerennialDefect);
     assert.throws(
       () => problemsOfRefusedCheck([{ code: "NAME_INVALID", severity: "WARNING", subject: "task t", detail: "d" }], "check"),
-      HorsiesDefect,
+      PerennialDefect,
     );
     assert.deepEqual(problemsOfRefusedCheck([{ code: "NAME_INVALID", severity: "PROBLEM", subject: "task t", detail: "d" }], "check"), [
       { severity: "PROBLEM", code: "NAME_INVALID", subject: { text: "task t" }, detail: "d", location: { cause: "NOT_CAPTURED" } },

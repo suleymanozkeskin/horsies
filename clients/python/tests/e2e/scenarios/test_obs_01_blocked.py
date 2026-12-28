@@ -6,7 +6,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -33,47 +33,47 @@ async def test_obs_01_a_quarantine_and_a_refused_fire_are_counted_with_their_rea
         feed_start = await watch_feed(app, 'obs01blocked')
 
         started = await when_range_open(lambda: app.start(prog.broken, observed_blocked.Label(label='obs01')))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         quarantine = await wait_quarantined(app, started.run, what='the raising run quarantined')
-        assert quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, quarantine
+        assert quarantine.reason is perennial.QuarantineReason.WORKFLOW_CODE_RAISED, quarantine
 
         # The first fire takes the one place and stands at its gate; the later fires are refused.
         async def two_refused() -> bool | None:
-            refused = [e for e in await history_of(app, observed_blocked.SCHEDULE) if isinstance(e, horsies.FireRefused)]
-            return True if sum(e.code is horsies.FireRefusalCode.RUN_LIMIT_FULL for e in refused) >= 2 else None
+            refused = [e for e in await history_of(app, observed_blocked.SCHEDULE) if isinstance(e, perennial.FireRefused)]
+            return True if sum(e.code is perennial.FireRefusalCode.RUN_LIMIT_FULL for e in refused) >= 2 else None
 
         await wait_until(two_refused, bound=STEP_BOUND, what='two fires refused at the full limit')
         paused = await app.schedules.pause(observed_blocked.SCHEDULE, reason='obs01: stop the fires')
-        assert isinstance(paused, horsies.Applied), paused
+        assert isinstance(paused, perennial.Applied), paused
         ledger.open_gate(url, observed_blocked.HELD_GATE)
         refused = sum(
-            isinstance(entry, horsies.FireRefused) and entry.code is horsies.FireRefusalCode.RUN_LIMIT_FULL
+            isinstance(entry, perennial.FireRefused) and entry.code is perennial.FireRefusalCode.RUN_LIMIT_FULL
             for entry in await history_of(app, observed_blocked.SCHEDULE)
         )
 
         async def both_counted() -> dict[str, list[tuple[dict[str, str], float]]] | None:
             parsed = await scrape(port)
             counted = (
-                metric_total(parsed, 'horsies_workflow_quarantines_total') >= 1
-                and metric_total(parsed, 'horsies_schedule_fires_refused_total', cause='RUN_LIMIT_FULL') >= refused
+                metric_total(parsed, 'perennial_workflow_quarantines_total') >= 1
+                and metric_total(parsed, 'perennial_schedule_fires_refused_total', cause='RUN_LIMIT_FULL') >= refused
             )
             return parsed if counted else None
 
         metrics = await wait_until(both_counted, bound=STEP_BOUND, what='the quarantine and the refusals counted')
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_workflow_quarantines_total', reason='WORKFLOW_CODE_RAISED') == 1, metrics.get('horsies_workflow_quarantines_total')
+        assert metric_total(metrics, 'perennial_workflow_quarantines_total', reason='WORKFLOW_CODE_RAISED') == 1, metrics.get('perennial_workflow_quarantines_total')
         # guarantee: E10p
         assert metric_total(
-            metrics, 'horsies_schedule_fires_refused_total', schedule=observed_blocked.SCHEDULE, cause='RUN_LIMIT_FULL'
-        ) == refused, (refused, metrics.get('horsies_schedule_fires_refused_total'))
+            metrics, 'perennial_schedule_fires_refused_total', schedule=observed_blocked.SCHEDULE, cause='RUN_LIMIT_FULL'
+        ) == refused, (refused, metrics.get('perennial_schedule_fires_refused_total'))
 
         fed = await feed_since(app, 'obs01blocked', feed_start)
-        refusals = [e for e in fed if isinstance(e, horsies.ScheduleFireRefusedEvent)]
+        refusals = [e for e in fed if isinstance(e, perennial.ScheduleFireRefusedEvent)]
         # guarantee: E11p
-        assert [e.schedule for e in refusals if e.fire.code is horsies.FireRefusalCode.RUN_LIMIT_FULL] == [observed_blocked.SCHEDULE] * refused, (refused, refusals)
-        held_back = [(e.run_id, e.reason) for e in fed if isinstance(e, horsies.WorkflowRunQuarantinedEvent)]
+        assert [e.schedule for e in refusals if e.fire.code is perennial.FireRefusalCode.RUN_LIMIT_FULL] == [observed_blocked.SCHEDULE] * refused, (refused, refusals)
+        held_back = [(e.run_id, e.reason) for e in fed if isinstance(e, perennial.WorkflowRunQuarantinedEvent)]
         # guarantee: E11p
-        assert held_back == [(started.run.id, horsies.QuarantineReason.WORKFLOW_CODE_RAISED)], held_back
+        assert held_back == [(started.run.id, perennial.QuarantineReason.WORKFLOW_CODE_RAISED)], held_back
 
-        cancelled = await app.cancel(started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='obs01 end')
-        assert isinstance(cancelled, horsies.Applied), cancelled
+        cancelled = await app.cancel(started.run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='obs01 end')
+        assert isinstance(cancelled, perennial.Applied), cancelled

@@ -6,7 +6,7 @@
 
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::socket::input::SocketValueRefused;
-use crate::core::error::HorsiesErrorCode;
+use crate::core::error::EngineErrorCode;
 use crate::core::{PostgresConfig, SessionDatabase as ConfigSessionDatabase};
 
 use super::{
@@ -57,12 +57,12 @@ impl DatabaseSettingRefused {
     }
 
     /// The catalog code of the refusal.
-    pub(crate) fn code(&self) -> HorsiesErrorCode {
+    pub(crate) fn code(&self) -> EngineErrorCode {
         match self {
             Self::PoolSize { .. } | Self::MaxOverflow { .. } => {
-                HorsiesErrorCode::ConfigInvalidDatabasePool
+                EngineErrorCode::ConfigInvalidDatabasePool
             }
-            Self::Socket(_) => HorsiesErrorCode::ConfigInvalidKeepalive,
+            Self::Socket(_) => EngineErrorCode::ConfigInvalidKeepalive,
         }
     }
 }
@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn the_core_parser_reads_the_built_manifest_back() {
         let manifest = producer_manifest(
-            &broker("postgresql://app@db.example/horsies"),
+            &broker("postgresql://app@db.example/perennial"),
             &AppDatabases::none(),
         )
         .expect("the settings are inside the bounds");
@@ -186,7 +186,7 @@ mod tests {
     fn the_manifest_holds_the_config_values() {
         let config = PostgresConfig {
             session_database: ConfigSessionDatabase::Separate {
-                url: "postgres://app@session.example/horsies".to_owned(),
+                url: "postgres://app@session.example/perennial".to_owned(),
             },
             pool_size: 7,
             max_overflow: 0,
@@ -195,19 +195,19 @@ mod tests {
             retain_rerun_input_default: true,
             tcp_keepalives: TcpKeepalivesConfig::Off,
             tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
-            ..broker("postgres://app@pool.example/horsies")
+            ..broker("postgres://app@pool.example/perennial")
         };
         let manifest = producer_manifest(&config, &AppDatabases::none())
             .expect("the settings are inside the bounds");
         let database = &manifest.database;
         assert_eq!(
             database.database_url.expose(),
-            "postgresql://app@pool.example/horsies"
+            "postgresql://app@pool.example/perennial"
         );
         assert_eq!(
             database.session_database,
             SessionDatabase::Separate {
-                url: core_database_url("postgresql://app@session.example/horsies")
+                url: core_database_url("postgresql://app@session.example/perennial")
             }
         );
         assert_eq!(database.pool_size.get(), 7);
@@ -220,12 +220,12 @@ mod tests {
     #[test]
     fn the_short_scheme_becomes_the_core_scheme() {
         assert_eq!(
-            core_database_url("postgres://app:secret@db/horsies").expose(),
-            "postgresql://app:secret@db/horsies"
+            core_database_url("postgres://app:secret@db/perennial").expose(),
+            "postgresql://app:secret@db/perennial"
         );
         assert_eq!(
-            core_database_url("postgresql://app@db/horsies").expose(),
-            "postgresql://app@db/horsies"
+            core_database_url("postgresql://app@db/perennial").expose(),
+            "postgresql://app@db/perennial"
         );
     }
 
@@ -235,14 +235,14 @@ mod tests {
             (
                 PostgresConfig {
                     pool_size: 0,
-                    ..broker("postgresql://db/horsies")
+                    ..broker("postgresql://db/perennial")
                 },
                 "pool_size",
             ),
             (
                 PostgresConfig {
                     max_overflow: 10_001,
-                    ..broker("postgresql://db/horsies")
+                    ..broker("postgresql://db/perennial")
                 },
                 "max_overflow",
             ),
@@ -253,7 +253,7 @@ mod tests {
             assert_eq!(refused[0].field(), field);
             assert_eq!(
                 refused[0].code(),
-                HorsiesErrorCode::ConfigInvalidDatabasePool
+                EngineErrorCode::ConfigInvalidDatabasePool
             );
             assert!(refused[0]
                 .to_string()
@@ -265,13 +265,13 @@ mod tests {
     fn a_socket_value_outside_its_bound_is_refused_with_the_keepalive_code() {
         let config = PostgresConfig {
             tcp_user_timeout: TcpUserTimeoutConfig::After { microseconds: 0 },
-            ..broker("postgresql://db/horsies")
+            ..broker("postgresql://db/perennial")
         };
         let refused = producer_manifest(&config, &AppDatabases::none())
             .expect_err("zero microseconds are outside the bound");
         assert_eq!(refused.len(), 1);
         assert_eq!(refused[0].field(), "tcp_user_timeout.microseconds");
-        assert_eq!(refused[0].code(), HorsiesErrorCode::ConfigInvalidKeepalive);
+        assert_eq!(refused[0].code(), EngineErrorCode::ConfigInvalidKeepalive);
     }
 
     #[test]
@@ -280,7 +280,7 @@ mod tests {
             pool_size: 0,
             max_overflow: 10_001,
             tcp_user_timeout: TcpUserTimeoutConfig::After { microseconds: 0 },
-            ..broker("postgresql://db/horsies")
+            ..broker("postgresql://db/perennial")
         };
         let refused = producer_manifest(&config, &AppDatabases::none())
             .expect_err("three values are outside their bounds");
@@ -295,7 +295,7 @@ mod tests {
     fn a_refusal_names_the_bound_and_never_the_value() {
         let config = PostgresConfig {
             pool_size: 123_456,
-            ..broker("postgresql://db/horsies")
+            ..broker("postgresql://db/perennial")
         };
         let refused = producer_manifest(&config, &AppDatabases::none())
             .expect_err("the value is outside the bounds");

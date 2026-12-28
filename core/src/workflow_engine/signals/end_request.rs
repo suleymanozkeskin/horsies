@@ -56,9 +56,9 @@ use crate::workflow_engine::signals::{
     SignalTargetKnowledge,
 };
 
-/// `horsies_operator_commands.kind` of an end request.
+/// `perennial_operator_commands.kind` of an end request.
 const END_REQUEST_COMMAND_KIND: i16 = 11;
-/// `horsies_sweep_marks.record_kind` of operator commands.
+/// `perennial_sweep_marks.record_kind` of operator commands.
 const OPERATOR_COMMAND_SWEEP_MARK: i16 = 2;
 
 static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
@@ -66,11 +66,11 @@ static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
     "SELECT c.command_id, c.kind, c.subject_id, \
             CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
                  THEN m.deleted_below ELSE NULL END AS deleted_below, \
-            coalesce(horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') \
+            coalesce(perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') \
                      < m.deleted_below, false) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = $3",
+     LEFT JOIN perennial.perennial_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN perennial.perennial_sweep_marks m ON m.record_kind = $3",
     &[
         ParameterType::Uuid,
         ParameterType::Int8,
@@ -80,7 +80,7 @@ static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
 
 static INSERT_END_REQUEST_COMMAND: TypedStatement = TypedStatement::new(
     "end_request_insert_operator_command",
-    "INSERT INTO horsies.horsies_operator_commands ( \
+    "INSERT INTO perennial.perennial_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
          issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) VALUES ($1, $2, $3, $4, NULL, $5, $6, 1::smallint, NULL, $7)",
@@ -97,7 +97,7 @@ static INSERT_END_REQUEST_COMMAND: TypedStatement = TypedStatement::new(
 
 static SET_LIMIT_WAITER_DEADLINE: TypedStatement = TypedStatement::new(
     "end_request_set_limit_waiter_deadline",
-    "UPDATE horsies.horsies_wake_up_queue \
+    "UPDATE perennial.perennial_wake_up_queue \
      SET deadline = least(coalesce(deadline, $2), $2) \
      WHERE workflow_run_id = $1 AND state = 6",
     &[ParameterType::Uuid, ParameterType::Timestamptz],
@@ -600,7 +600,7 @@ async fn read_ended_at(
     deadline: WorkDeadline,
 ) -> Result<DateTime<Utc>, EndRequestError> {
     let sql = format!(
-        "SELECT ended_at FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
+        "SELECT ended_at FROM perennial.{} WHERE id = $1 AND retention_class_id = $2",
         leaves.run
     );
     let rows = query_unnamed_in(
@@ -694,7 +694,7 @@ async fn write_end_window(
     let window_micros = window.num_microseconds().unwrap_or(i64::MAX);
     let requested_at = read_run_locked_clock_in(tx, log, deadline).await?;
     let sql = format!(
-        "UPDATE horsies.{} SET end_window_ends_at = $3::timestamptz + $4 * interval '1 microsecond' \
+        "UPDATE perennial.{} SET end_window_ends_at = $3::timestamptz + $4 * interval '1 microsecond' \
          WHERE id = $1 AND retention_class_id = $2 AND state = 1 AND end_window_ends_at IS NULL \
          RETURNING end_window_ends_at",
         leaves.run

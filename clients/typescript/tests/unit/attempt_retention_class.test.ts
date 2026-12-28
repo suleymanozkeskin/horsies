@@ -4,14 +4,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { Definitions } from "../../horsies/src/engine/definitions.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
-import { createAttempt } from "../../horsies/src/engine/attempt.ts";
-import type { NativeCoreAttempt } from "../../horsies/src/engine/bridge.ts";
-import type { Attempt } from "../../horsies/src/index.ts";
+import { OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { Definitions } from "../../perennial/src/engine/definitions.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
+import { createAttempt } from "../../perennial/src/engine/attempt.ts";
+import type { NativeCoreAttempt } from "../../perennial/src/engine/bridge.ts";
+import type { Attempt } from "../../perennial/src/index.ts";
 // The app module registers the factory of `attempt.app`.
-import "../../horsies/src/engine/app.ts";
+import "../../perennial/src/engine/app.ts";
 
 const TASK_RUN_UUID = "0192a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b";
 
@@ -55,7 +55,7 @@ describe("the retention class of an attempt", () => {
 
     await assert.rejects(
       () => attempt.output.write(new Uint8Array([1])),
-      (error: unknown) => error instanceof HorsiesDefect && error.message.includes("no retention class"),
+      (error: unknown) => error instanceof PerennialDefect && error.message.includes("no retention class"),
     );
     assert.equal(wireCalls(), 0);
   });
@@ -67,7 +67,7 @@ describe("the retention class of an attempt", () => {
 
     await assert.rejects(
       () => attempt.readPublished(published),
-      (error: unknown) => error instanceof HorsiesDefect && error.message.includes("no retention class"),
+      (error: unknown) => error instanceof PerennialDefect && error.message.includes("no retention class"),
     );
     assert.equal(wireCalls(), 0);
   });

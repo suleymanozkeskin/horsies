@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{Attempt, AttemptStop, Execution, NoError, Queue, Retention, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, NoError, Queue, Retention, Task, TaskSpec};
 
 use crate::quick_start::clients::MAILER;
 use crate::quick_start::domain::{WelcomeEmailInput, WelcomeEmailReceipt};
@@ -11,7 +11,7 @@ pub const EMAILS: Queue = Queue::new("emails", 1);
 
 pub struct SendWelcomeEmail;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SendWelcomeEmail {
     const NAME: &'static str = "send_welcome_email";
     type Input = WelcomeEmailInput;

@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 
-use horsies::{
+use perennial::{
     Client, DurableFunction, DurableRunRef, KeyedRun, KeyedSignalOutcome, Reason, RunForKeyAnswer,
     SignalDelivery, sets::SignalReason,
 };

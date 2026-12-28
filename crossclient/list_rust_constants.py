@@ -18,7 +18,7 @@ import tomllib
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-ROOTS = ('core/src', 'clients/rust/horsies/src', 'clients/rust/macros/src', 'clients/python/bridge/src', 'clients/typescript/bridge/src')
+ROOTS = ('core/src', 'clients/rust/perennial/src', 'clients/rust/macros/src', 'clients/python/bridge/src', 'clients/typescript/bridge/src')
 CONSTANT = re.compile(r'^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:\s*([^=]+?)\s*=\s*(.+?);?\s*$')
 # `scripts/gen_build_text.py` writes it: a digest is no bound, and it changes with each change of a bridge.
 BUILD_TEXT_FILE = 'build_text.rs'

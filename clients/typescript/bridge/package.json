@@ -1,5 +1,5 @@
 {
-  "name": "horsies-native-bridge",
+  "name": "perennial-native-bridge",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,8 +8,8 @@
     "check:declarations": "cd ../tests/native-declarations && bun check"
   },
   "napi": {
-    "binaryName": "horsies",
-    "packageName": "@horsies/native",
+    "binaryName": "perennial",
+    "packageName": "perennial-engine",
     "constEnum": false,
     "dtsHeaderFile": "dts-header.d.ts",
     "targets": [

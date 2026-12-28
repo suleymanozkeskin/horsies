@@ -30,11 +30,11 @@ fn each_recorded_state_has_its_check_text() {
     );
     assert_eq!(
         RecordedInstallation::NotRecorded.to_string(),
-        "not recorded (horsies_installation holds no row)"
+        "not recorded (perennial_installation holds no row)"
     );
     assert_eq!(
         RecordedInstallation::NoInstallationTable.to_string(),
-        "none (no horsies_installation table: the schema is not installed, or it is older than \
+        "none (no perennial_installation table: the schema is not installed, or it is older than \
          this build)"
     );
 }
@@ -143,7 +143,7 @@ fn each_failure_of_a_reset_says_whether_the_id_may_have_changed() {
 // ---------------------------------------------------------------------------
 
 async fn stored_id(pool: &TestPool) -> Uuid {
-    sql::query_scalar("SELECT installation_id FROM horsies.horsies_installation")
+    sql::query_scalar("SELECT installation_id FROM perennial.perennial_installation")
         .fetch_one(pool)
         .await
         .expect("read the installation row")
@@ -164,7 +164,7 @@ async fn read_installation_reads_the_stored_id_and_reflects_updates() {
         RecordedInstallation::Recorded(InstallationId::from_uuid(stored))
     );
 
-    sql::raw_sql("UPDATE horsies.horsies_installation SET installation_id = gen_random_uuid()")
+    sql::raw_sql("UPDATE perennial.perennial_installation SET installation_id = gen_random_uuid()")
         .execute(&pool)
         .await
         .expect("change the id");
@@ -183,7 +183,7 @@ async fn read_installation_reads_the_stored_id_and_reflects_updates() {
 async fn a_table_with_no_row_is_not_recorded_and_is_read_again() {
     let pool = migrated_pool().await;
     let stored = stored_id(&pool).await;
-    sql::raw_sql("DELETE FROM horsies.horsies_installation")
+    sql::raw_sql("DELETE FROM perennial.perennial_installation")
         .execute(&pool)
         .await
         .expect("delete the row");
@@ -195,7 +195,7 @@ async fn a_table_with_no_row_is_not_recorded_and_is_read_again() {
     );
 
     sql::query(
-        "INSERT INTO horsies.horsies_installation (only_row, installation_id, recorded_at)
+        "INSERT INTO perennial.perennial_installation (only_row, installation_id, recorded_at)
          VALUES (true, $1, now())",
     )
     .bind(stored)
@@ -209,7 +209,7 @@ async fn a_table_with_no_row_is_not_recorded_and_is_read_again() {
     core.close();
 }
 
-/// A database with no horsies schema answers `NoInstallationTable` for the
+/// A database with no Perennial schema answers `NoInstallationTable` for the
 /// read and for the reset; neither writes anything.
 #[tokio::test]
 async fn a_database_without_the_schema_has_no_installation_table() {
@@ -229,11 +229,11 @@ async fn a_database_without_the_schema_has_no_installation_table() {
     let tables: i64 = database
         .client()
         .query_one(
-            "SELECT count(*) FROM pg_class WHERE relname LIKE 'horsies%'",
+            "SELECT count(*) FROM pg_class WHERE relname LIKE 'perennial%'",
             &[],
         )
         .await
-        .expect("count horsies relations")
+        .expect("count Perennial relations")
         .get(0);
     assert_eq!(tables, 0);
     core.close();
@@ -290,7 +290,7 @@ async fn a_reset_of_another_id_or_of_no_row_writes_nothing() {
     );
     assert_eq!(stored_id(&pool).await, stored);
 
-    sql::raw_sql("DELETE FROM horsies.horsies_installation")
+    sql::raw_sql("DELETE FROM perennial.perennial_installation")
         .execute(&pool)
         .await
         .expect("delete the row");
@@ -300,7 +300,7 @@ async fn a_reset_of_another_id_or_of_no_row_writes_nothing() {
             .expect("reset"),
         InstallationReset::NotRecorded
     );
-    let rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_installation")
+    let rows: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_installation")
         .fetch_one(&pool)
         .await
         .expect("count rows");

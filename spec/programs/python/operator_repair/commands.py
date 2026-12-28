@@ -1,9 +1,9 @@
 """Operator repair commands (unblock and move_to_version) with one-shot lost-reply repair."""
 
-from horsies import (
+from perennial import (
     AlreadyInTargetState,
     Applied,
-    AsyncHorsies,
+    AsyncPerennial,
     CommandNotAllowedInState,
     DurableRunRef,
     MaybeApplied,
@@ -20,7 +20,7 @@ from horsies import (
     EncodedError,
     EncodedWorkflowRunRef,
 )
-from horsies.sets import VersionMoveOutcome, UnblockOutcome
+from perennial.sets import VersionMoveOutcome, UnblockOutcome
 
 from .domain import RepairAction, RunRepairReport
 
@@ -79,7 +79,7 @@ def report_of_move(run_text: str, outcome: VersionMoveOutcome) -> RunRepairRepor
             )
 
 
-async def unblock_run(app: AsyncHorsies, ref: EncodedWorkflowRunRef, quarantine_id: QuarantineId) -> RunRepairReport:
+async def unblock_run(app: AsyncPerennial, ref: EncodedWorkflowRunRef, quarantine_id: QuarantineId) -> RunRepairReport:
     """Unblocks one run of either form. A lost reply is repaired once: a command is its own key, so the same call
     again is safe."""
     run_id = ref.id
@@ -93,7 +93,7 @@ async def unblock_run(app: AsyncHorsies, ref: EncodedWorkflowRunRef, quarantine_
 
 
 async def move_run_to_v2(
-    app: AsyncHorsies, ref: DurableRunRef[EncodedValue, EncodedValue, EncodedError]
+    app: AsyncPerennial, ref: DurableRunRef[EncodedValue, EncodedValue, EncodedError]
 ) -> RunRepairReport:
     """Moves one durable-function run to version 2. A lost reply is repaired once: the same call again is safe."""
     run_id = ref.id

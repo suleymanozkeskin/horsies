@@ -2,7 +2,7 @@
 //!
 //! - The child host blocks the thread that runs it, and the JavaScript main
 //!   thread must stay free to run the bodies. So the host runs on a thread of
-//!   its own (`horsies-child-host`).
+//!   its own (`perennial-child-host`).
 //! - When the host returns its exit, the thread waits until the log records
 //!   of the core reached their output, at most `EXIT_DRAIN_BOUND`: the last
 //!   record names the cause of the end. A `process.exit` that comes first
@@ -43,13 +43,13 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use horsies_core::host::{ChildHostExit, CHILD_START_HOOK_BOUND};
-use horsies_core::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
+use perennial_core::host::{ChildHostExit, CHILD_START_HOOK_BOUND};
+use perennial_core::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
 
 use crate::call::callback::abandoned_callbacks;
 use crate::logging::bridge::running_log;
 
-/// Supervisor wait bounds (matching `horsies-core`'s supervisor constants) used
+/// Supervisor wait bounds (matching `perennial-core`'s supervisor constants) used
 /// to verify at compile time that the child exit backstop fits inside them.
 const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const CHILD_READY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -109,7 +109,7 @@ impl FlushBound {
 }
 
 /// The name of the thread that runs the child host.
-pub const CHILD_HOST_THREAD_NAME: &str = "horsies-child-host";
+pub const CHILD_HOST_THREAD_NAME: &str = "perennial-child-host";
 
 /// How the core ends a JavaScript child from one of its own threads, and
 /// how the backstop ends it: no exit handler runs.
@@ -213,7 +213,7 @@ mod tests {
     /// Set only in the process that
     /// [`the_socket_of_a_blocked_child_ends_with_its_exit`]
     /// starts: the descriptor number of the socket end of the probe.
-    const HELD_SOCKET_PROBE_ENV: &str = "HORSIES_TYPESCRIPT_HELD_SOCKET_PROBE";
+    const HELD_SOCKET_PROBE_ENV: &str = "PERENNIAL_TYPESCRIPT_HELD_SOCKET_PROBE";
     const HELD_SOCKET_PROBE_TEST: &str = "child::exit::tests::held_socket_probe";
     /// How long the probe holds its main thread: past its backstop (a flush
     /// bound of 0 ms and the margin of 1 s).
@@ -228,7 +228,7 @@ mod tests {
     /// Set only in the process that
     /// [`the_last_log_record_of_a_child_reaches_stderr_before_its_exit`]
     /// starts.
-    const LAST_RECORD_PROBE_ENV: &str = "HORSIES_TYPESCRIPT_LAST_RECORD_PROBE";
+    const LAST_RECORD_PROBE_ENV: &str = "PERENNIAL_TYPESCRIPT_LAST_RECORD_PROBE";
     const LAST_RECORD_PROBE_TEST: &str = "child::exit::tests::last_record_probe";
     /// Records that the forwarder does not write in the time of an exit that
     /// does not wait for it. The channel holds them.

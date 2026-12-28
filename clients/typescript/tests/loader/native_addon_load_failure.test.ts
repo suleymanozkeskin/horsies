@@ -16,6 +16,6 @@ describe("a failed addon load in a caller of the call layer", () => {
 
     assert.equal(thrown.name, "RuntimeStartFailed");
     assert.equal(thrown.code, "RUNTIME_START_FAILED");
-    assert.match(thrown.message, /the native addon did not load from the dev build \/builds\/horsies\.node: no such file/u);
+    assert.match(thrown.message, /the native addon did not load from the dev build \/builds\/perennial\.node: no such file/u);
   });
 });

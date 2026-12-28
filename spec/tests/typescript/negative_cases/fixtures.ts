@@ -20,7 +20,7 @@ import {
   Retry,
   PlaceReuseDelay,
   RunLimit,
-} from "horsies";
+} from "perennial-engine";
 
 export const orderInput = h.object({ orderId: h.string(), tenantId: h.string(), amountCents: h.int() });
 export type OrderInput = h.infer<typeof orderInput>;
@@ -164,7 +164,7 @@ export const CAPPED_QUEUE = Queue("capped", { priority: 50, cap: Cap.atMost(10) 
 export const UNLIMITED_QUEUE = Queue("unlimited", { priority: 51, cap: Cap.UNLIMITED });
 export const NEW_PRICING = Patch("new_pricing");
 
-/** A database step task: its body writes in the horsies step transaction (it inherits the retention of its workflow). */
+/** A database step task: its body writes in the Perennial step transaction (it inherits the retention of its workflow). */
 export const recordOrder = defineDatabaseStepTask({
   name: "record_order",
   input: orderInput,

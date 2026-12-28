@@ -86,7 +86,7 @@ async fn the_lag_facts_count_the_pending_groups_the_current_position_and_each_re
         .expect("register");
     writer
         .batch_execute(
-            "UPDATE horsies.horsies_feed_readers SET moved_at = moved_at - interval '5 minutes'",
+            "UPDATE perennial.perennial_feed_readers SET moved_at = moved_at - interval '5 minutes'",
         )
         .await
         .expect("age the reader");

@@ -26,8 +26,8 @@ The example is a FastAPI service with three routes:
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, TaskResult
 
 
 @dataclass(frozen=True)
@@ -41,12 +41,12 @@ class ChargeInput:
     cents: int
 
 
-@horsies.task("send_welcome", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("send_welcome", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def send_welcome(attempt: AsyncAttempt, input: WelcomeInput) -> TaskResult[str]:
     return Ok(f"welcome sent to {input.address}")
 
 
-@horsies.task("charge", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("charge", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def charge(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[str]:
     return Ok(f"charged {input.cents} for {input.invoice_id}")
 
@@ -54,13 +54,13 @@ async def charge(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[str]:
 DEFINITIONS = Definitions(tasks=(send_welcome, charge))
 ```
 
-`app.py` is the app of the worker (`horsies worker app:app`):
+`app.py` is the app of the worker (`perennial worker app:app`):
 
 ```python title="app.py"
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -70,12 +70,12 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -92,9 +92,9 @@ from datetime import timedelta
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 
-from horsies import (
+from perennial import (
     AlreadySent,
-    AsyncHorsies,
+    AsyncPerennial,
     Database,
     Err,
     Found,
@@ -138,13 +138,13 @@ def status_for(reason: Reason) -> int:
 
 @asynccontextmanager
 async def lifespan(api: FastAPI) -> AsyncGenerator[None]:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
     async with app:
-        api.state.horsies = app
+        api.state.perennial = app
         yield
 
 
@@ -153,7 +153,7 @@ api = FastAPI(lifespan=lifespan)
 
 @api.post("/welcome/{address}", status_code=202)
 async def welcome(address: str) -> dict[str, str]:
-    app: AsyncHorsies = api.state.horsies
+    app: AsyncPerennial = api.state.perennial
     match await app.send(send_welcome, WelcomeInput(address)):
         case Sent(run):
             return {"run_id": run.id.to_text()}
@@ -165,7 +165,7 @@ async def welcome(address: str) -> dict[str, str]:
 
 @api.post("/charge/{invoice_id}")
 async def charge_once(invoice_id: str, cents: int, idempotency_key: str = Header()) -> JSONResponse:
-    app: AsyncHorsies = api.state.horsies
+    app: AsyncPerennial = api.state.perennial
     key = Once(f"charge-{idempotency_key}", keep=timedelta(days=1))
     match await app.send_keyed(charge, ChargeInput(invoice_id, cents), key=key):
         case Sent(run):
@@ -182,7 +182,7 @@ async def charge_once(invoice_id: str, cents: int, idempotency_key: str = Header
 
 @api.get("/runs/{run_id}")
 async def read_run(run_id: str) -> dict[str, str]:
-    app: AsyncHorsies = api.state.horsies
+    app: AsyncPerennial = api.state.perennial
     match TaskRunId.parse(run_id):
         case Ok(parsed):
             run = TaskRunRef.of_id(parsed)
@@ -225,7 +225,7 @@ The route answers 202 for a new run, 200 for a repeated request and 409 for a ke
 
 With the worker running, `try_service.py` calls the service in process with the FastAPI test client:
 
-<!-- check: skip partial -- no horsies call; the types of the FastAPI test client need httpx2, which the project does not use -->
+<!-- check: skip partial -- no Perennial call; the types of the FastAPI test client need httpx2, which the project does not use -->
 ```python title="try_service.py"
 from fastapi.testclient import TestClient
 
@@ -255,9 +255,9 @@ Output:
 400
 ```
 
-The service needs the `web` extra: `pip install "horsies[web]"` installs FastAPI and uvicorn. Run it with `uvicorn service:api`. The test client of FastAPI also needs `httpx`.
+The service needs the `web` extra: `pip install "perennial-engine[web]"` installs FastAPI and uvicorn. Run it with `uvicorn service:api`. The test client of FastAPI also needs `httpx`.
 
 ## Next Steps
 
-- [Async Frameworks](/horsies/guides/async-frameworks/)
-- [Sending Tasks](/horsies/tasks/sending-tasks/)
+- [Async Frameworks](/perennial/guides/async-frameworks/)
+- [Sending Tasks](/perennial/tasks/sending-tasks/)

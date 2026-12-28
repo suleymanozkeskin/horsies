@@ -16,7 +16,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use horsies_core::frame_protocol::{
+use perennial_core::frame_protocol::{
     decode_parent_frame, encode_child_frame, encode_preload_frame, BootDetail, BootErrorName,
     BootFailedFrame, ChildFrame, ChildLogLevel, ChildProgram, EncodedFrame, FrameReader,
     ParentFrame, PreloadFrame, PreloadReason, ProcessId, ReportedBootCause, ShortageErrno,
@@ -33,7 +33,7 @@ use crate::errors::refusal_error;
 use crate::process_core::fork_refusal;
 
 /// Protocol constants shared between the preload parent and the worker parent.
-#[pyclass(module = "horsies._core", frozen, get_all)]
+#[pyclass(module = "perennial._core", frozen, get_all)]
 pub struct ProtocolNumbers {
     protocol_version: u32,
     max_meta_bytes: u32,
@@ -70,7 +70,7 @@ fn protocol_numbers() -> ProtocolNumbers {
 }
 
 /// Incremental frame reader for the preload parent's initial handshake.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct PreloadFrameReader {
     reader: Mutex<FrameReader>,
 }

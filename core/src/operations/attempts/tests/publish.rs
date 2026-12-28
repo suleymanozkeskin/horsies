@@ -142,7 +142,7 @@ async fn a_value_above_the_registered_limit_of_the_cluster_is_refused_as_a_deplo
     let attempt = started_attempt("pub-over-limit", plain_codec()).await;
     attempt.declare_value("big").await;
     let changed: i64 = sql::query_scalar(
-        "WITH changed AS (UPDATE horsies.horsies_cluster_settings          SET stored_value_limit = 1024 RETURNING 1) SELECT count(*) FROM changed",
+        "WITH changed AS (UPDATE perennial.perennial_cluster_settings          SET stored_value_limit = 1024 RETURNING 1) SELECT count(*) FROM changed",
     )
     .fetch_one(&attempt.fixture.pool)
     .await
@@ -165,7 +165,7 @@ async fn a_value_above_the_registered_limit_of_the_cluster_is_refused_as_a_deplo
 async fn a_publish_with_no_cluster_settings_row_is_a_contract_defect() {
     let attempt = started_attempt("pub-no-settings", plain_codec()).await;
     attempt.declare_value("progress").await;
-    sql::query("DELETE FROM horsies.horsies_cluster_settings")
+    sql::query("DELETE FROM perennial.perennial_cluster_settings")
         .execute(&attempt.fixture.pool)
         .await
         .expect("remove the cluster settings row");

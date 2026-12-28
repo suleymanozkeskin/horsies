@@ -8,15 +8,15 @@
 # - Worker and reaper use restart: "no" so fail-closed exit codes (77, 79, 137)
 #   remain inspectable by the test runner.
 
-name: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier1}
+name: ${FAULT_COMPOSE_PROJECT:-perennial-faults-tier1}
 
 services:
   postgres:
     image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     environment:
-      POSTGRES_USER: horsies
-      POSTGRES_PASSWORD: horsies
-      POSTGRES_DB: horsies_faults
+      POSTGRES_USER: perennial
+      POSTGRES_PASSWORD: perennial
+      POSTGRES_DB: perennial_faults
     command:
       - postgres
       - -c
@@ -28,7 +28,7 @@ services:
       - -c
       - log_min_messages=warning
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -55,14 +55,14 @@ services:
     build:
       context: ..
       dockerfile: tier1/Dockerfile
-    image: horsies-fault-tier1:local
+    image: perennial-fault-tier1:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_worker
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_writer
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15432/perennial_faults?application_name=fault_worker
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_worker_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_ext_writer
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -71,19 +71,19 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier1.app.instance:worker_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier1.app.instance:worker_app"
     networks:
       - fault_net
 
   reaper:
-    image: horsies-fault-tier1:local
+    image: perennial-fault-tier1:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_reaper
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_reaper_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_reaper
+      FAULT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_reaper
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_reaper_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_ext_reaper
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -92,40 +92,40 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier1.app.instance:reaper_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier1.app.instance:reaper_app"
     networks:
       - fault_net
 
   worker-direct:
-    image: horsies-fault-tier1:local
+    image: perennial-fault-tier1:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_worker_direct
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_worker_direct_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_worker_direct
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_worker_direct_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_ext_direct
       FAULT_SHARED_DIR: /fault-shared
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies
+      - perennial
       - worker
       - faults.tier1.app.instance:worker_app
     networks:
       - fault_net
 
   worker-oom:
-    image: horsies-fault-tier1:local
+    image: perennial-fault-tier1:local
     init: true
     restart: "no"
     mem_limit: 1024m
     memswap_limit: 1024m
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_worker_oom
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_worker_oom_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_oom
+      FAULT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_worker_oom
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_worker_oom_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_ext_oom
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -134,18 +134,18 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier1.app.instance:worker_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier1.app.instance:worker_app"
     networks:
       - fault_net
 
   client-direct:
-    image: horsies-fault-tier1:local
+    image: perennial-fault-tier1:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_client_direct
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_client_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_client_direct
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_client_direct
       FAULT_SHARED_DIR: /fault-shared
     volumes:
       - fault_shared:/fault-shared
@@ -159,19 +159,19 @@ services:
     build:
       context: ..
       dockerfile: tier1/clients/rust/Dockerfile
-    image: horsies-fault-tier1-rust:local
+    image: perennial-fault-tier1-rust:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults_rust?application_name=fault_worker_rust
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults_rust?application_name=fault_worker_rust_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_ext_writer_rust
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15432/perennial_faults_rust?application_name=fault_worker_rust
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults_rust?application_name=fault_worker_rust_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_ext_writer_rust
       FAULT_SHARED_DIR: /fault-shared
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies-fault-rust
+      - perennial-fault-rust
       - worker
       - --profile
       - fault-worker
@@ -181,23 +181,23 @@ services:
       - fault_net
 
   reaper-rust:
-    image: horsies-fault-tier1-rust:local
+    image: perennial-fault-tier1-rust:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_reaper_rust
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_reaper_rust_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_ext_reaper_rust
+      FAULT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_reaper_rust
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_reaper_rust_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_ext_reaper_rust
       FAULT_SHARED_DIR: /fault-shared
       # The reaper loop's records at DEBUG (the recovery module only), so a
       # run of intervals in which another worker holds the reaper gate shows
       # in the reaper's log.
-      RUST_LOG: info,horsies_core::worker::recovery=debug
+      RUST_LOG: info,perennial_core::worker::recovery=debug
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies-fault-rust
+      - perennial-fault-rust
       - worker
       - --profile
       - fault-reaper
@@ -205,13 +205,13 @@ services:
       - fault_net
 
   client-rust:
-    image: horsies-fault-tier1-rust:local
+    image: perennial-fault-tier1-rust:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_client_rust
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_client_rust
+      FAULT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_client_rust
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_client_rust
       FAULT_SHARED_DIR: /fault-shared
     volumes:
       - fault_shared:/fault-shared
@@ -226,15 +226,15 @@ services:
       context: ..
       dockerfile: tier1/clients/typescript/Dockerfile
       additional_contexts:
-        horsies_ts: ../../clients/typescript/horsies
-    image: horsies-fault-tier1-ts:local
+        perennial_ts: ../../clients/typescript/perennial
+    image: perennial-fault-tier1-ts:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults_ts?application_name=fault_worker_ts
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults_ts?application_name=fault_worker_ts_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_ext_writer_ts
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15432/perennial_faults_ts?application_name=fault_worker_ts
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults_ts?application_name=fault_worker_ts_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_ext_writer_ts
       FAULT_SHARED_DIR: /fault-shared
     volumes:
       - fault_shared:/fault-shared
@@ -250,14 +250,14 @@ services:
       - fault_net
 
   reaper-ts:
-    image: horsies-fault-tier1-ts:local
+    image: perennial-fault-tier1-ts:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_reaper_ts
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_reaper_ts_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_ext_reaper_ts
+      FAULT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_reaper_ts
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_reaper_ts_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_ext_reaper_ts
       FAULT_SHARED_DIR: /fault-shared
     volumes:
       - fault_shared:/fault-shared
@@ -271,13 +271,13 @@ services:
       - fault_net
 
   client-ts:
-    image: horsies-fault-tier1-ts:local
+    image: perennial-fault-tier1-ts:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_client_ts
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_client_ts
+      FAULT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_client_ts
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_client_ts
       FAULT_SHARED_DIR: /fault-shared
     volumes:
       - fault_shared:/fault-shared
@@ -288,14 +288,14 @@ services:
       - fault_net
 
   web-python:
-    image: horsies-fault-tier1:local
+    image: perennial-fault-tier1:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_WEB_MODE: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15435/horsies_faults?application_name=fault_web_python
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_web_python_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15435/perennial_faults?application_name=fault_web_python
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_web_python_direct
       FAULT_SHARED_DIR: /fault-shared
     command:
       - python
@@ -309,17 +309,17 @@ services:
       - fault_net
 
   metrics-python:
-    image: horsies-fault-tier1:local
+    image: perennial-fault-tier1:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_WEB_MODE: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15435/horsies_faults?application_name=fault_metrics_python
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_metrics_python_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15435/perennial_faults?application_name=fault_metrics_python
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_metrics_python_direct
       FAULT_SHARED_DIR: /fault-shared
     command:
-      - horsies
+      - perennial
       - metrics
       - faults.tier1.app.web_mount:observe_app
       - --metrics-listen
@@ -328,17 +328,17 @@ services:
       - fault_net
 
   web-rust:
-    image: horsies-fault-tier1-rust:local
+    image: perennial-fault-tier1-rust:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_WEB_MODE: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15435/horsies_faults_rust?application_name=fault_web_rust
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_web_rust_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15435/perennial_faults_rust?application_name=fault_web_rust
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_web_rust_direct
       FAULT_SHARED_DIR: /fault-shared
     command:
-      - horsies-fault-rust
+      - perennial-fault-rust
       - web-mount
       - --host
       - 0.0.0.0
@@ -348,17 +348,17 @@ services:
       - fault_net
 
   metrics-rust:
-    image: horsies-fault-tier1-rust:local
+    image: perennial-fault-tier1-rust:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_WEB_MODE: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15435/horsies_faults_rust?application_name=fault_metrics_rust
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_metrics_rust_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15435/perennial_faults_rust?application_name=fault_metrics_rust
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_metrics_rust_direct
       FAULT_SHARED_DIR: /fault-shared
     command:
-      - horsies-fault-rust
+      - perennial-fault-rust
       - metrics
       - --metrics-listen
       - 0.0.0.0:9102
@@ -366,14 +366,14 @@ services:
       - fault_net
 
   web-ts:
-    image: horsies-fault-tier1-ts:local
+    image: perennial-fault-tier1-ts:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_WEB_MODE: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15435/horsies_faults_ts?application_name=fault_web_ts
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_web_ts_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15435/perennial_faults_ts?application_name=fault_web_ts
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_web_ts_direct
       FAULT_SHARED_DIR: /fault-shared
     command:
       - node
@@ -387,14 +387,14 @@ services:
       - fault_net
 
   metrics-ts:
-    image: horsies-fault-tier1-ts:local
+    image: perennial-fault-tier1-ts:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_WEB_MODE: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15435/horsies_faults_ts?application_name=fault_metrics_ts
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_metrics_ts_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15435/perennial_faults_ts?application_name=fault_metrics_ts
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_metrics_ts_direct
       FAULT_SHARED_DIR: /fault-shared
     command:
       - node
@@ -406,18 +406,18 @@ services:
       - fault_net
 
   runner:
-    image: horsies-fault-tier1:local
+    image: perennial-fault-tier1:local
     restart: "no"
     environment:
-      FAULT_COMPOSE_PROJECT: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier1}
+      FAULT_COMPOSE_PROJECT: ${FAULT_COMPOSE_PROJECT:-perennial-faults-tier1}
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_ASSERT_ALL_GREEN: ${FAULT_ASSERT_ALL_GREEN:-0}
-      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_runner
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_runner_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_runner_direct
-      FAULT_RUST_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_runner_rust_direct
-      FAULT_TS_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_runner_ts_direct
-      FAULT_PRODUCER_PROXY_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_producer_proxy
+      FAULT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_runner
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_runner_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_runner_direct
+      FAULT_RUST_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_runner_rust_direct
+      FAULT_TS_DIRECT_DB_URL: postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_runner_ts_direct
+      FAULT_PRODUCER_PROXY_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_producer_proxy
       FAULT_TOXIPROXY_URL: http://toxiproxy:8474
       FAULT_WORKER_METRICS_URL: http://worker:9100
       FAULT_REAPER_METRICS_URL: http://reaper:9100

@@ -34,7 +34,7 @@ pub fn leaf_range_constraint_name(leaf: &SqlIdentifier) -> Result<SqlIdentifier,
     )
 }
 
-/// Derives the feed leaf relation name `horsies_feed_events_p<lower_position>`.
+/// Derives the feed leaf relation name `perennial_feed_events_p<lower_position>`.
 ///
 /// Errors: the position is below 1, the first position of the feed.
 pub fn feed_leaf_name(lower_position: i64) -> Result<SqlIdentifier, ContractBreach> {
@@ -162,20 +162,23 @@ mod tests {
         let lower = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
         let upper = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
         let plan = build_leaf_attach_plan(WORKFLOW_FACT_TABLES[1], 3, lower, upper).unwrap();
-        assert_eq!(plan.leaf.as_str(), "horsies_workflow_run_steps_c3_20261207");
+        assert_eq!(
+            plan.leaf.as_str(),
+            "perennial_workflow_run_steps_c3_20261207"
+        );
         assert!(plan.create_plain.sql().contains("fillfactor = 63"));
         assert!(plan
             .add_check
             .sql()
             .contains("CHECK (retention_class_id = 3 AND workflow_run_id >="));
         assert!(plan.attach.sql().contains(
-            "ALTER TABLE horsies.horsies_workflow_run_steps_c3 \
-             ATTACH PARTITION horsies.horsies_workflow_run_steps_c3_20261207"
+            "ALTER TABLE perennial.perennial_workflow_run_steps_c3 \
+             ATTACH PARTITION perennial.perennial_workflow_run_steps_c3_20261207"
         ));
         assert_eq!(
             plan.drop_check.sql(),
-            "ALTER TABLE horsies.horsies_workflow_run_steps_c3_20261207 \
-             DROP CONSTRAINT horsies_workflow_run_steps_c3_20261207_range"
+            "ALTER TABLE perennial.perennial_workflow_run_steps_c3_20261207 \
+             DROP CONSTRAINT perennial_workflow_run_steps_c3_20261207_range"
         );
     }
 
@@ -183,15 +186,15 @@ mod tests {
     fn feed_leaf_names_validate_positive_positions() {
         assert_eq!(
             feed_leaf_name(1).unwrap().as_str(),
-            "horsies_feed_events_p1"
+            "perennial_feed_events_p1"
         );
         assert_eq!(
             feed_leaf_name(67_108_865).unwrap().as_str(),
-            "horsies_feed_events_p67108865"
+            "perennial_feed_events_p67108865"
         );
         assert_eq!(
             feed_leaf_name(i64::MAX).unwrap().as_str().len(),
-            "horsies_feed_events_p".len() + i64::MAX.to_string().len()
+            "perennial_feed_events_p".len() + i64::MAX.to_string().len()
         );
         assert!(feed_leaf_name(0).is_err());
         assert!(feed_leaf_name(-5).is_err());

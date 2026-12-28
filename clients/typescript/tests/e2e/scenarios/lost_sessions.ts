@@ -22,7 +22,7 @@ async function withClient<T>(url: string, body: (client: Client) => Promise<T>):
   }
 }
 
-/** Run `body` while each write of `horsies.<table>` waits. `body` gets the backend pid that the writers wait for; the
+/** Run `body` while each write of `perennial.<table>` waits. `body` gets the backend pid that the writers wait for; the
  * lock goes when `body` ends. */
 export async function whileWritesWait(
   url: string,
@@ -33,7 +33,7 @@ export async function whileWritesWait(
     await client.query("BEGIN");
     // The scenario database ends a session that idles in a transaction; this session does so on purpose.
     await client.query("SET LOCAL idle_in_transaction_session_timeout = '0'");
-    await client.query(`LOCK TABLE horsies.${client.escapeIdentifier(table)} IN SHARE MODE`);
+    await client.query(`LOCK TABLE perennial.${client.escapeIdentifier(table)} IN SHARE MODE`);
     const picked = await client.query("SELECT pg_backend_pid() AS pid");
 
     await body(Number((picked.rows[0] as { readonly pid: number }).pid));

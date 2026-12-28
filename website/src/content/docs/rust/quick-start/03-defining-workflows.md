@@ -1,14 +1,14 @@
 ---
 title: Defining Workflows
-summary: Define a graph with Graph and GraphBuilder or a durable function with DurableFunction and WorkflowContext, both with #[horsies::workflow], and start them with Client::start.
+summary: Define a graph with Graph and GraphBuilder or a durable function with DurableFunction and WorkflowContext, both with #[perennial::workflow], and start them with Client::start.
 related: [02-producing-tasks, 04-scheduling, ../concepts/workflows/workflow-api, ../concepts/workflows/typed-node-builder, ../concepts/workflows/subworkflows]
 tags: [rust, quickstart, workflow, Graph, DurableFunction, GraphBuilder, WorkflowContext]
 ---
 
 # Defining Workflows
 
-Horsies has two forms of workflow. A graph builds a DAG from the input when the run starts. A durable function runs
-an `async fn` body that calls steps, waits and sleeps. Both impls carry `#[horsies::workflow]`, which is required and
+Perennial has two forms of workflow. A graph builds a DAG from the input when the run starts. A durable function runs
+an `async fn` body that calls steps, waits and sleeps. Both impls carry `#[perennial::workflow]`, which is required and
 denies `unused_must_use` on the builder or body.
 
 ## Define a Graph
@@ -16,7 +16,7 @@ denies `unused_must_use` on the builder or body.
 ```rust
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError, RunDeadline, Task,
     TaskSpec,
 };
@@ -34,7 +34,7 @@ pub struct Receipt {
 
 pub struct ReserveStock;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReserveStock {
     const NAME: &'static str = "reserve_stock";
     type Input = OrderInput;
@@ -52,7 +52,7 @@ impl Task for ReserveStock {
 
 pub struct FulfilOrder;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for FulfilOrder {
     const NAME: &'static str = "fulfil_order";
     const VERSION: u16 = 1;
@@ -77,30 +77,30 @@ impl Graph for FulfilOrder {
 - Required: `NAME`, `VERSION`, the execution word, the deadline (`RunDeadline::After(..)` or `RunDeadline::NoDeadline`) and one check input in `GraphSpec::new(execution, deadline, check_input)`. `.check_input(input)` adds more check inputs, up to 100 in all.
 - `GraphBuilder` makes nodes with `g.task(id, call)`, `g.task_after(id, call, join)`, `g.child(id, call)`, `g.child_after(id, call, join)`, `g.sleep(id, until)`, `g.signal_wait(id, signal.arrival(), until)`, `g.join(id, join)` and `g.publish_as(&node, VALUE)`.
 - Joins are `AllOf::new()`, `AnyOf::new()` and `QuorumOf::new(min)`. Add members with `.completed(&node)`, `.ended(&node)`, `.all_completed(&nodes)`, `.all_ended(&nodes)` and `.join(other)`. `g.end(&node, join)` ends the graph; every sink node must be in the join.
-- `#[horsies::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). The builder is pure.
+- `#[perennial::workflow]` scans the `build` body at compile time and refuses a clock read (`GRAPH_BUILDER_READS_CLOCK`). The builder is pure.
 
 ## Define a Durable Function
 
 ```rust
 use std::time::Duration;
 
-use horsies::{
-    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, HorsiesError, RunDeadline,
+use perennial::{
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, PerennialError, RunDeadline,
     RunStop, Signal, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
 pub const APPROVAL: Signal<(), ()> = Signal::new("approval", 5);
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum OrderError {
-    #[horsies(code = "NOT_APPROVED")]
+    #[perennial(code = "NOT_APPROVED")]
     NotApproved { order_id: String },
 }
 
 pub struct OrderFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for OrderFlow {
     const NAME: &'static str = "order_flow";
     const VERSION: u16 = 1;
@@ -129,7 +129,7 @@ The run waits up to 10 minutes for the signal `approval`. With the signal it com
 - A durable function body is `async fn run(ctx: WorkflowContext, input: Self::Input) -> Result<Self::Output, RunStop<Self::Error>>`. `BlockingDurableFunction` is its blocking twin with `blocking::WorkflowContext`.
 - `ctx.run_step(call).await` returns a `StepOutcome`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. `?` works on a step with no declared error.
 - Other calls on `ctx`: `start_step`, `start_steps`, `run_inline_step`, `run_database_step`, `run_child`, `start_child`, `wait_all`, `wait_all_until`, `wait_first_list`, `wait_all_list`, `sleep`, `now`, `new_id`, `record`, `patch_applies`, `segment_steps_left` and `new_segment`. `wait_first!` waits for the first of several named members.
-- `#[horsies::workflow]` scans the body at compile time and refuses a clock read, randomness, file access, network or other I/O (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). The body is deterministic; put side effects in tasks. A replay returns the recorded answer of each call.
+- `#[perennial::workflow]` scans the body at compile time and refuses a clock read, randomness, file access, network or other I/O (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). The body is deterministic; put side effects in tasks. A replay returns the recorded answer of each call.
 - `DurableFunctionSpec::new(execution, deadline)` takes options `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` and `.other_target`.
 
 ## Start and Wait
@@ -137,7 +137,7 @@ The run waits up to 10 minutes for the signal `approval`. With the signal it com
 ```rust
 use std::time::Duration;
 
-use horsies::{Client, Reason, StartOutcome, WaitAnswer};
+use perennial::{Client, Reason, StartOutcome, WaitAnswer};
 
 pub async fn start_order(app: &Client) -> Result<Receipt, String> {
     let call = FulfilOrder::call(OrderInput { order_id: "order-1".to_owned() });
@@ -157,7 +157,7 @@ pub async fn start_order(app: &Client) -> Result<Receipt, String> {
 Start the durable function in the same way, and approve it with a signal:
 
 ```rust
-use horsies::SignalOutcome;
+use perennial::SignalOutcome;
 
 pub async fn approve_order(app: &Client) -> Result<Receipt, String> {
     let call = OrderFlow::call(OrderInput { order_id: "order-2".to_owned() });
@@ -185,8 +185,8 @@ unkeyed start of a graph or a durable function) or by the same call again (a key
 `.graph::<FulfilOrder>()` or `.durable_function::<OrderFlow>()`; a worker that serves it needs
 `.workflows(WorkflowPolicy::new(..))`.
 
-See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/), [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/) and [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/) for nodes, data flow, signals, patches, end hooks and child workflows.
+See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/), [Typed Node Builder](/perennial/rust/concepts/workflows/typed-node-builder/) and [Subworkflows](/perennial/rust/concepts/workflows/subworkflows/) for nodes, data flow, signals, patches, end hooks and child workflows.
 
 ## The Next Step
 
-Continue with [Scheduling](/horsies/rust/quick-start/04-scheduling/).
+Continue with [Scheduling](/perennial/rust/quick-start/04-scheduling/).

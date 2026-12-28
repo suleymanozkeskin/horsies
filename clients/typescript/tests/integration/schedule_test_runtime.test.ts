@@ -13,7 +13,7 @@ import {
   SchedulePattern,
   TestRuntime,
   defineTask,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const QUEUE = Queue("sched_rt_q", { priority: 50 });

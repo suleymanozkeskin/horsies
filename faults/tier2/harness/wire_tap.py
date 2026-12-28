@@ -1,7 +1,7 @@
 """Streaming PostgreSQL wire-protocol observer, PgBouncer pool stats, and L49 metric helpers.
 
 Forwards TCP traffic between the L49 workers and ``pgbouncer-l49`` while it decodes the
-``horsies_complete_tasks_fused`` ``Parse``/``Bind`` frames in streaming chunks (constant memory
+``perennial_complete_tasks_fused`` ``Parse``/``Bind`` frames in streaming chunks (constant memory
 also for results of hundreds of MiB). The row reads the batch row and byte caps and the count of
 oversized sends per worker from these events, with no log parsing.
 
@@ -55,12 +55,12 @@ MAX_RECORDED_ERRORS: Final = 100
 WIRE_TAP_READY_POLL_S: Final = 0.2
 WIRE_TAP_REQUEST_TIMEOUT_S: Final = 5.0
 
-FUSED_STATEMENT_SUBSTRING: Final = b'horsies_end_task_run_batch'
+FUSED_STATEMENT_SUBSTRING: Final = b'perennial_end_task_run_batch'
 
 PGBOUNCER_ADMIN_DATABASE: Final = 'pgbouncer'
-PGBOUNCER_POOLED_DATABASE: Final = 'horsies_faults'
-PGBOUNCER_ADMIN_USER: Final = 'horsies'
-PGBOUNCER_ADMIN_PASSWORD: Final = 'horsies'
+PGBOUNCER_POOLED_DATABASE: Final = 'perennial_faults'
+PGBOUNCER_ADMIN_USER: Final = 'perennial'
+PGBOUNCER_ADMIN_PASSWORD: Final = 'perennial'
 PGBOUNCER_ADMIN_CONNECT_TIMEOUT_S: Final = 3
 
 
@@ -99,7 +99,7 @@ BindContent = BindDecoded | BindNotDecoded
 
 @dataclass(frozen=True, slots=True)
 class FusedWriteEvent:
-    """One observed ``horsies_complete_tasks_fused`` statement, recorded from its ``Bind`` header on."""
+    """One observed ``perennial_complete_tasks_fused`` statement, recorded from its ``Bind`` header on."""
 
     conn_id: int
     application_name: str
@@ -135,7 +135,7 @@ class BindNotDecodedCounts:
 
 @dataclass(frozen=True, slots=True)
 class FusedBatchAudit:
-    """Pure audit of the batch caps of the decoded ``horsies_complete_tasks_fused`` statements."""
+    """Pure audit of the batch caps of the decoded ``perennial_complete_tasks_fused`` statements."""
 
     total_statements: int
     decoded_statements: int
@@ -302,15 +302,15 @@ class L49WorkerMetricsSnapshot:
 def parse_l49_worker_metrics(text: str) -> L49WorkerMetricsSnapshot:
     """Parse L49 gauges and counters from worker Prometheus ``/metrics`` text. Pure."""
     return L49WorkerMetricsSnapshot(
-        held_ends=int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_held_ends'))),
-        held_bytes=int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_held_bytes'))),
-        unheld_ends_total=int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_held_ends_refused_total'))),
-        span_ended_total=int(round(parse_prometheus_counter_sum(text, 'horsies_end_path_span_ended_total'))),
+        held_ends=int(round(parse_prometheus_counter_sum(text, 'perennial_end_path_held_ends'))),
+        held_bytes=int(round(parse_prometheus_counter_sum(text, 'perennial_end_path_held_bytes'))),
+        unheld_ends_total=int(round(parse_prometheus_counter_sum(text, 'perennial_end_path_held_ends_refused_total'))),
+        span_ended_total=int(round(parse_prometheus_counter_sum(text, 'perennial_end_path_span_ended_total'))),
         queue_full_total=int(
             round(
                 parse_prometheus_counter_sum(
                     text,
-                    'horsies_end_path_retries_total',
+                    'perennial_end_path_retries_total',
                     labels={'cause': 'queue_full'},
                 ),
             ),
@@ -319,7 +319,7 @@ def parse_l49_worker_metrics(text: str) -> L49WorkerMetricsSnapshot:
             round(
                 parse_prometheus_counter_sum(
                     text,
-                    'horsies_worker_memory_rss_bytes',
+                    'perennial_worker_memory_rss_bytes',
                     labels={'process': 'parent'},
                 ),
             ),
@@ -328,17 +328,17 @@ def parse_l49_worker_metrics(text: str) -> L49WorkerMetricsSnapshot:
             round(
                 parse_prometheus_counter_sum(
                     text,
-                    'horsies_worker_memory_rss_bytes',
+                    'perennial_worker_memory_rss_bytes',
                     labels={'process': 'children'},
                 ),
             ),
         ),
-        seats_in_use=int(round(parse_prometheus_counter_sum(text, 'horsies_worker_seats_in_use'))),
+        seats_in_use=int(round(parse_prometheus_counter_sum(text, 'perennial_worker_seats_in_use'))),
         claim_passes_claimed=int(
             round(
                 parse_prometheus_counter_sum(
                     text,
-                    'horsies_worker_claim_passes_total',
+                    'perennial_worker_claim_passes_total',
                     labels={'result': 'claimed'},
                 ),
             ),
@@ -419,7 +419,7 @@ async def _parse_fused_bind_streaming(
     fwd: _StreamForwarder,
     body_len: int,
 ) -> BindContent:
-    """Stream-parse a ``Bind`` body for ``horsies_complete_tasks_fused($1..$6)`` without buffering large payloads.
+    """Stream-parse a ``Bind`` body for ``perennial_complete_tasks_fused($1..$6)`` without buffering large payloads.
 
     Raises ``asyncio.IncompleteReadError`` or ``OSError`` when the connection ends mid-message.
     """

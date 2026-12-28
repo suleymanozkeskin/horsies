@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpers from "./helpers.ts";
@@ -48,7 +48,7 @@ async function waitBegun(url: string, count: number): Promise<number[]> {
 
 /** The number of ended wake-ups of `run`: it reaches `count`, and then stands for `ONE_MORE_WAKE_UP_WITHIN`. */
 async function wakeUpsAfter(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   count: number,
   what: string,

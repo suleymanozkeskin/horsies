@@ -17,7 +17,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import TupleRow
 
-import horsies
+import perennial
 from tests import environment
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
@@ -52,46 +52,46 @@ the work after the recovery (a node, a step, a wake-up) needs on a loaded machin
 def is_lost_with_worker(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The outcome is `NotCompleted(BuiltInFailure(ATTEMPT_LOST_WITH_WORKER))`."""
     return (
-        isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.BuiltInFailure)
-        and outcome.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
+        isinstance(outcome, perennial.NotCompleted) and isinstance(outcome.reason, perennial.BuiltInFailure)
+        and outcome.reason.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
     )
 
 
 async def node_read[In, T, E](
-    app: horsies.AsyncHorsies, run: horsies.GraphRunRef[object, object], node_id: str, definition: horsies.Task[In, T, E]
-) -> horsies.StepState[T, E]:
+    app: perennial.AsyncPerennial, run: perennial.GraphRunRef[object, object], node_id: str, definition: perennial.Task[In, T, E]
+) -> perennial.StepState[T, E]:
     """The read of one node of a graph run (its outcome and its facts)."""
     found = await app.step(run, node_id, definition)
-    assert isinstance(found, horsies.Found), f'node {node_id} of {run.id}: {found}'
+    assert isinstance(found, perennial.Found), f'node {node_id} of {run.id}: {found}'
     return found.value
 
 
-def attempt_interval(attempt: horsies.AttemptFacts) -> tuple[datetime, datetime]:
+def attempt_interval(attempt: perennial.AttemptFacts) -> tuple[datetime, datetime]:
     """The time from which an ended attempt ran to its end (it must have begun)."""
-    assert isinstance(attempt, horsies.AttemptEnded), attempt
+    assert isinstance(attempt, perennial.AttemptEnded), attempt
     assert attempt.began_at is not None, f'attempt {attempt.number} never began'
     return attempt.began_at, attempt.end.ended_at
 
 
-async def check_lost_once(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, *, worker: horsies.WorkerId, subject: str) -> None:
+async def check_lost_once(app: perennial.AsyncPerennial, run: perennial.AnyTaskRunRef, *, worker: perennial.WorkerId, subject: str) -> None:
     """crash_traceable: the task run has exactly one attempt; it ended `ATTEMPT_LOST_WITH_WORKER`, ended by recovery, on
     the killed worker."""
     facts = await inv.attempts(app, run)
     assert len(facts) == 1, f'{subject}: {len(facts)} attempts, expected 1: {facts}'
     attempt = facts[0]
-    assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: {attempt}'
+    assert isinstance(attempt, perennial.AttemptEnded), f'{subject}: {attempt}'
     end = attempt.end
-    assert isinstance(end, horsies.AttemptEndedByHorsies), f'{subject}: {attempt}'
-    assert end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, f'{subject}: {attempt}'
-    assert end.ended_by is horsies.EndedBy.RECOVERY, f'{subject}: {attempt}'
+    assert isinstance(end, perennial.AttemptEndedByEngine), f'{subject}: {attempt}'
+    assert end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, f'{subject}: {attempt}'
+    assert end.ended_by is perennial.EndedBy.RECOVERY, f'{subject}: {attempt}'
     assert attempt.worker == worker, f'{subject}: lost on {attempt.worker}, the killed worker is {worker}'
 
 
-async def check_queue(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, queue_name: str, *, subject: str) -> None:
+async def check_queue(app: perennial.AsyncPerennial, run: perennial.AnyTaskRunRef, queue_name: str, *, subject: str) -> None:
     """The task run waited on the queue `queue_name`."""
     state = await app.state(run)
-    assert isinstance(state, horsies.Found), f'{subject}: {state}'
-    assert state.value.queue == horsies.OnQueue(name=queue_name), f'{subject}: queue {state.value.queue}'
+    assert isinstance(state, perennial.Found), f'{subject}: {state}'
+    assert state.value.queue == perennial.OnQueue(name=queue_name), f'{subject}: queue {state.value.queue}'
 
 
 def timedelta_text(value: timedelta) -> str:

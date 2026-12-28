@@ -16,13 +16,13 @@ from typing import Any
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
-import horsies._core as _core
-from horsies import (
+import perennial.sets
+import perennial._core as _core
+from perennial import (
     AsyncAttempt,
-    AsyncHorsies,
+    AsyncPerennial,
     CallName,
     CheckProblemCode,
     ConfigProblem,
@@ -30,7 +30,7 @@ from horsies import (
     Definitions,
     DeployError,
     Execution,
-    Horsies,
+    Perennial,
     InvalidCall,
     KeyConflict,
     LiveCheckReport,
@@ -61,16 +61,16 @@ from horsies import (
     WorkerStopCause,
     WorkerStopped,
 )
-from horsies._catalog import producer_metrics as cat_pm
-from horsies._reasons import HorsiesDefect
-from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
-from horsies.core import caller_tx as tx_mod
-from horsies.core import cli as cli_mod
-from horsies.core import logging as log_mod
-from horsies.core import telemetry as tel_mod
-from horsies.core import web as web_mod
-from horsies.core.worker import child_main, load_app_object, preload_main
-from horsies.core.worker.arguments import BadArguments, ProcessArguments, parse_process_arguments
+from perennial._catalog import producer_metrics as cat_pm
+from perennial._reasons import PerennialDefect
+from perennial._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
+from perennial.core import caller_tx as tx_mod
+from perennial.core import cli as cli_mod
+from perennial.core import logging as log_mod
+from perennial.core import telemetry as tel_mod
+from perennial.core import web as web_mod
+from perennial.core.worker import child_main, load_app_object, preload_main
+from perennial.core.worker.arguments import BadArguments, ProcessArguments, parse_process_arguments
 
 
 # SAFETY: an ASGI message is the mutable mapping of the ASGI spec, the same type that the web shell takes
@@ -80,7 +80,7 @@ _AsgiMessage = MutableMapping[str, Any]
 def _sample_defs() -> Definitions:
     q = Queue('cli_q', priority=1)
 
-    @horsies.task(
+    @perennial.task(
         'cli_ping',
         execution=Execution.SHARED,
         queue=q,
@@ -99,7 +99,7 @@ def _sample_defs() -> Definitions:
 def _sample_invalid_defs() -> Definitions:
     q = Queue('', priority=1)
 
-    @horsies.task(
+    @perennial.task(
         'bad_t',
         execution=Execution.SHARED,
         queue=q,
@@ -143,18 +143,18 @@ def test_cli_argument_parsing_exit_codes(argv: list[str], expected_code: int) ->
 
 
 def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`horsies check` returns EXIT_OK on valid `Definitions`, EXIT_PROBLEMS on invalid, EXIT_USAGE_INVALID for `--live`."""
+    """`perennial check` returns EXIT_OK on valid `Definitions`, EXIT_PROBLEMS on invalid, EXIT_USAGE_INVALID for `--live`."""
     _install_fake_mod(
         monkeypatch,
-        '_horsies_cli_defs_mod',
+        '_perennial_cli_defs_mod',
         VALID=_sample_defs(),
         INVALID=_sample_invalid_defs(),
         WRONG=123,
     )
-    assert cli_mod.main(['check', '_horsies_cli_defs_mod:VALID']) == cli_mod.EXIT_OK
-    assert cli_mod.main(['check', '_horsies_cli_defs_mod:INVALID']) == cli_mod.EXIT_PROBLEMS
-    assert cli_mod.main(['check', '--live', '_horsies_cli_defs_mod:VALID']) == cli_mod.EXIT_USAGE_INVALID
-    assert cli_mod.main(['check', '_horsies_cli_defs_mod:WRONG']) == cli_mod.EXIT_USAGE_INVALID
+    assert cli_mod.main(['check', '_perennial_cli_defs_mod:VALID']) == cli_mod.EXIT_OK
+    assert cli_mod.main(['check', '_perennial_cli_defs_mod:INVALID']) == cli_mod.EXIT_PROBLEMS
+    assert cli_mod.main(['check', '--live', '_perennial_cli_defs_mod:VALID']) == cli_mod.EXIT_USAGE_INVALID
+    assert cli_mod.main(['check', '_perennial_cli_defs_mod:WRONG']) == cli_mod.EXIT_USAGE_INVALID
     assert cli_mod.main(['check', '_no_such_module_xyz:APP']) == cli_mod.EXIT_IMPORT_ERROR
 
 
@@ -185,23 +185,23 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
     ],
 )
 def test_cli_check_live_exit_codes(
-    monkeypatch: pytest.MonkeyPatch, live_outcome: horsies.sets.LiveCheckOutcome, expected_rc: int
+    monkeypatch: pytest.MonkeyPatch, live_outcome: perennial.sets.LiveCheckOutcome, expected_rc: int
 ) -> None:
-    """`horsies check --live` maps every live-check outcome to its documented exit code."""
-    created = Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
+    """`perennial check --live` maps every live-check outcome to its documented exit code."""
+    created = Perennial.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
     app = created.value
     # SAFETY: the monkeypatch replaces the method on the bound ops object; the test ignores the self argument
-    def _check_live(_self: object) -> horsies.sets.LiveCheckOutcome:
+    def _check_live(_self: object) -> perennial.sets.LiveCheckOutcome:
         return live_outcome
 
     monkeypatch.setattr(type(app.ops), 'check_live', _check_live)
-    def fake_oldest_transaction_line(_app: horsies.Horsies) -> str:
+    def fake_oldest_transaction_line(_app: perennial.Perennial) -> str:
         return '[TRANSACTION] the line of the core'
 
     monkeypatch.setattr(cli_mod, '_oldest_transaction_line', fake_oldest_transaction_line)
-    _install_fake_mod(monkeypatch, '_horsies_cli_live_mod', APP=app)
-    assert cli_mod.main(['check', '--live', '_horsies_cli_live_mod:APP']) == expected_rc
+    _install_fake_mod(monkeypatch, '_perennial_cli_live_mod', APP=app)
+    assert cli_mod.main(['check', '--live', '_perennial_cli_live_mod:APP']) == expected_rc
 
 
 @pytest.mark.parametrize(
@@ -231,19 +231,19 @@ def test_cli_check_live_exit_codes(
     ],
 )
 def test_cli_worker_exit_codes(
-    monkeypatch: pytest.MonkeyPatch, serve_outcome: horsies.Ok[horsies.WorkerStopped] | horsies.Err[horsies.InvalidCall[horsies.sets.ServeInvalid] | horsies.DeployError[horsies.sets.ServeDeploy] | horsies.TransientError[horsies.sets.ServeTransient]], expected_rc: int
+    monkeypatch: pytest.MonkeyPatch, serve_outcome: perennial.Ok[perennial.WorkerStopped] | perennial.Err[perennial.InvalidCall[perennial.sets.ServeInvalid] | perennial.DeployError[perennial.sets.ServeDeploy] | perennial.TransientError[perennial.sets.ServeTransient]], expected_rc: int
 ) -> None:
-    """`horsies worker` maps `WorkerStopped`, `TransientError`, `InvalidCall`, import error, and wrong type."""
-    created = Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
+    """`perennial worker` maps `WorkerStopped`, `TransientError`, `InvalidCall`, import error, and wrong type."""
+    created = Perennial.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
     app = created.value
-    def _serve(_self: Horsies) -> horsies.Ok[horsies.WorkerStopped] | horsies.Err[horsies.InvalidCall[horsies.sets.ServeInvalid] | horsies.DeployError[horsies.sets.ServeDeploy] | horsies.TransientError[horsies.sets.ServeTransient]]:
+    def _serve(_self: Perennial) -> perennial.Ok[perennial.WorkerStopped] | perennial.Err[perennial.InvalidCall[perennial.sets.ServeInvalid] | perennial.DeployError[perennial.sets.ServeDeploy] | perennial.TransientError[perennial.sets.ServeTransient]]:
         return serve_outcome
 
-    monkeypatch.setattr(Horsies, 'serve', _serve)
-    _install_fake_mod(monkeypatch, '_horsies_cli_wk_mod', APP=app, BAD='not_app')
-    assert cli_mod.main(['worker', '_horsies_cli_wk_mod:APP']) == expected_rc
-    assert cli_mod.main(['worker', '_horsies_cli_wk_mod:BAD']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
+    monkeypatch.setattr(Perennial, 'serve', _serve)
+    _install_fake_mod(monkeypatch, '_perennial_cli_wk_mod', APP=app, BAD='not_app')
+    assert cli_mod.main(['worker', '_perennial_cli_wk_mod:APP']) == expected_rc
+    assert cli_mod.main(['worker', '_perennial_cli_wk_mod:BAD']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
     assert cli_mod.main(['worker', '_no_such_worker_mod:APP']) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]
     assert len(set(WORKER_EXIT_CODE_NUMBERS.values())) == len(WorkerExitCode)
     assert 7 not in WORKER_EXIT_CODE_NUMBERS.values()
@@ -269,10 +269,10 @@ def test_cli_installation_reset_outcomes(
     # SAFETY: the core reply is a `dict[str, object]` in the extension stub (`_core.pyi`); the test supplies replies of that shape
     monkeypatch: pytest.MonkeyPatch, core_reply: dict[str, object], expected_rc: int
 ) -> None:
-    """`horsies installation reset` maps every core reply kind and invalid UUID to its exact exit code."""
-    created = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
+    """`perennial installation reset` maps every core reply kind and invalid UUID to its exact exit code."""
+    created = AsyncPerennial.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
-    _install_fake_mod(monkeypatch, '_horsies_cli_reset_mod', APP=created.value, BAD=42)
+    _install_fake_mod(monkeypatch, '_perennial_cli_reset_mod', APP=created.value, BAD=42)
     # SAFETY: the test pins the private `reset_installation_blocking`; no public name reaches it of the core module
     def _reset_blocking(_cfg: object, _u: object, _loop: object) -> dict[str, object]:
         return core_reply
@@ -280,9 +280,9 @@ def test_cli_installation_reset_outcomes(
     # SAFETY: the test pins the private `reset_installation_blocking`; no public name reaches it of the core module
     monkeypatch.setattr(_core, 'reset_installation_blocking', _reset_blocking)
     uid = str(uuid.uuid4())
-    assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:APP', '--current', uid]) == expected_rc
-    assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:APP', '--current', 'not-a-uuid']) == cli_mod.EXIT_USAGE_INVALID
-    assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:BAD', '--current', uid]) == cli_mod.EXIT_USAGE_INVALID
+    assert cli_mod.main(['installation', 'reset', '_perennial_cli_reset_mod:APP', '--current', uid]) == expected_rc
+    assert cli_mod.main(['installation', 'reset', '_perennial_cli_reset_mod:APP', '--current', 'not-a-uuid']) == cli_mod.EXIT_USAGE_INVALID
+    assert cli_mod.main(['installation', 'reset', '_perennial_cli_reset_mod:BAD', '--current', uid]) == cli_mod.EXIT_USAGE_INVALID
     assert cli_mod.main(['installation', 'reset', '_missing_reset_mod:APP', '--current', uid]) == cli_mod.EXIT_IMPORT_ERROR
 
 
@@ -292,8 +292,8 @@ def test_cli_installation_reset_outcomes(
 @pytest.mark.parametrize(
     ('path', 'root_path', 'expected'),
     [
-        pytest.param('/ops/horsies/api/health', '/ops/horsies', '/api/health', id='strip_mount_prefix'),
-        pytest.param('/ops/horsies', '/ops/horsies', '/', id='strip_exact_mount_gives_root'),
+        pytest.param('/ops/perennial/api/health', '/ops/perennial', '/api/health', id='strip_mount_prefix'),
+        pytest.param('/ops/perennial', '/ops/perennial', '/', id='strip_exact_mount_gives_root'),
         pytest.param('/api/health', '', '/api/health', id='no_root_path'),
         pytest.param('', '', '/', id='empty_path_gives_root'),
         pytest.param('/other/path', '/ops', '/other/path', id='non_matching_root_path'),
@@ -307,7 +307,7 @@ def test_web_asgi_strip_root_path(path: str, root_path: str, expected: str) -> N
 
 def test_web_asgi_extract_header_case_insensitive_and_missing() -> None:
     """`_extract_header` matches header keys case-insensitively and returns `None` when absent."""
-    headers = [(b'Host', b'example.test'), (b'X-Horsies-Intent', b'pause-queue'), (b'Content-Type', b'application/json')]
+    headers = [(b'Host', b'example.test'), (b'X-Perennial-Intent', b'pause-queue'), (b'Content-Type', b'application/json')]
     # SAFETY: the test pins the private `_extract_header`; no public name reaches it
     assert web_mod._extract_header(headers, web_mod._INTENT_HEADER_LOWER) == 'pause-queue'  # pyright: ignore[reportPrivateUsage]
     # SAFETY: the test pins the private `_extract_header`; no public name reaches it
@@ -376,7 +376,7 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     assert [m['type'] for m in life_out] == ['lifespan.startup.complete', 'lifespan.shutdown.complete']
 
     # 2. Unsupported scope type raises ValueError.
-    with pytest.raises(HorsiesDefect, match='unsupported scope type'):
+    with pytest.raises(PerennialDefect, match='unsupported scope type'):
         await ui({'type': 'websocket'}, _recv_life, _send_life)
 
     # 3. Oversized body returns 413 before reaching core handler.
@@ -424,9 +424,9 @@ async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
     ],
 )
 def test_logging_configure_levels_and_refresh(level_arg: int | str, expected_level: int) -> None:
-    """`configure_logging` parses int/str levels, configures `horsies` logger, and refreshes core levels."""
+    """`configure_logging` parses int/str levels, configures `perennial` logger, and refreshes core levels."""
     logger = log_mod.configure_logging(level_arg)
-    assert logger.name == log_mod.HORSIES_LOGGER_NAME
+    assert logger.name == log_mod.PERENNIAL_LOGGER_NAME
     assert logger.level == expected_level
     log_mod.refresh_core_log_levels()
     log_mod.configure_logging(logging.INFO)
@@ -443,7 +443,7 @@ def test_logging_configure_levels_and_refresh(level_arg: int | str, expected_lev
         pytest.param(NotSent(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.SEND, target=None), detail='t')), 'TRANSIENT_ERROR', id='label_transient_error'),
     ],
 )
-def test_telemetry_result_label_mapping(outcome: horsies.sets.KeyedSendOutcome[Any], expected_label: str) -> None:
+def test_telemetry_result_label_mapping(outcome: perennial.sets.KeyedSendOutcome[Any], expected_label: str) -> None:
     """`_result_label` maps every outcome class to the exact metric catalog label."""
     # SAFETY: the test pins the private `_result_label`; no public name reaches it
     assert tel_mod._result_label(outcome) == expected_label  # pyright: ignore[reportPrivateUsage]
@@ -512,9 +512,9 @@ def test_telemetry_producer_metrics_records_counters_and_histograms(monkeypatch:
 @pytest.mark.parametrize(
     ('locator', 'expected_attr'),
     [
-        pytest.param('_horsies_wloader_mod:APP', 'root_app', id='module_colon_attr'),
-        pytest.param('_horsies_wloader_mod:holder.inner', 'nested_app', id='module_colon_nested_attr'),
-        pytest.param('_horsies_wloader_mod', 'default_app', id='module_without_colon_uses_app'),
+        pytest.param('_perennial_wloader_mod:APP', 'root_app', id='module_colon_attr'),
+        pytest.param('_perennial_wloader_mod:holder.inner', 'nested_app', id='module_colon_nested_attr'),
+        pytest.param('_perennial_wloader_mod', 'default_app', id='module_without_colon_uses_app'),
     ],
 )
 def test_worker_load_app_object_locators(
@@ -523,7 +523,7 @@ def test_worker_load_app_object_locators(
     """`load_app_object` resolves `module:attr`, nested dotted attrs, and default `:app`."""
     _install_fake_mod(
         monkeypatch,
-        '_horsies_wloader_mod',
+        '_perennial_wloader_mod',
         APP='root_app',
         app='default_app',
         holder=types.SimpleNamespace(inner='nested_app'),
@@ -532,18 +532,18 @@ def test_worker_load_app_object_locators(
 
 
 def test_worker_load_app_object_rejects_empty_and_missing() -> None:
-    """`load_app_object` raises a `HorsiesDefect` on empty locator and `ModuleNotFoundError` on unknown module."""
-    with pytest.raises(HorsiesDefect, match='empty'):
+    """`load_app_object` raises a `PerennialDefect` on empty locator and `ModuleNotFoundError` on unknown module."""
+    with pytest.raises(PerennialDefect, match='empty'):
         load_app_object('')
     with pytest.raises(ModuleNotFoundError):
-        load_app_object('_nonexistent_horsies_module_12345:app')
+        load_app_object('_nonexistent_perennial_module_12345:app')
 
 
 @pytest.mark.parametrize(
     ('argv', 'env_locator', 'expected'),
     [
         pytest.param(['--app', 'm:a', '7', '1234'], None, ('m:a', 7, 1234), id='explicit_app_flag'),
-        pytest.param(['--horsies-child', '9', '5678'], 'env:app', ('env:app', 9, 5678), id='env_fallback_and_child_flag'),
+        pytest.param(['--perennial-child', '9', '5678'], 'env:app', ('env:app', 9, 5678), id='env_fallback_and_child_flag'),
         pytest.param(['7'], 'env:app', None, id='missing_worker_pid'),
         pytest.param(['not_int', '123'], 'env:app', None, id='non_int_fd'),
         pytest.param(['-1', '123'], 'env:app', None, id='negative_fd'),
@@ -558,9 +558,9 @@ def test_child_main_arg_parsing(
 ) -> None:
     """`parse_process_arguments` validates fd, pid, and app locator for the child."""
     if env_locator is None:
-        monkeypatch.delenv('HORSIES_APP_LOCATOR', raising=False)
+        monkeypatch.delenv('PERENNIAL_APP_LOCATOR', raising=False)
     else:
-        monkeypatch.setenv('HORSIES_APP_LOCATOR', env_locator)
+        monkeypatch.setenv('PERENNIAL_APP_LOCATOR', env_locator)
     parsed = parse_process_arguments(argv)
     match expected:
         case None:
@@ -582,19 +582,19 @@ def test_child_main_signal_handlers_and_extract_app_parts() -> None:
         signal.signal(signal.SIGINT, prev_int)
         signal.signal(signal.SIGTERM, prev_term)
 
-    created = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
+    created = AsyncPerennial.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
     defs, worker, codec, handlers, core_client = child_main.extract_app_parts(created.value)
     assert defs is not None and worker is None and codec is None and handlers == [] and core_client.log_format() == 'TEXT'
 
-    json_logs = horsies.Telemetry(logs=horsies.LogFormat.JSON)
-    json_async = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'), telemetry=json_logs)
-    json_blocking = horsies.Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'), telemetry=json_logs)
+    json_logs = perennial.Telemetry(logs=perennial.LogFormat.JSON)
+    json_async = AsyncPerennial.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'), telemetry=json_logs)
+    json_blocking = perennial.Perennial.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'), telemetry=json_logs)
     assert isinstance(json_async, Ok) and isinstance(json_blocking, Ok)
     for app in (json_async.value, json_blocking.value):
         assert child_main.extract_app_parts(app)[4].log_format() == 'JSON'
 
-    with pytest.raises(HorsiesDefect, match='AsyncHorsies or Horsies'):
+    with pytest.raises(PerennialDefect, match='AsyncPerennial or Perennial'):
         child_main.extract_app_parts(object())
 
 
@@ -751,7 +751,7 @@ def test_caller_tx_extract_affected_from_status(status: object, expected: int) -
 
 @pytest.mark.parametrize('status', [pytest.param(-1, id='int_negative'), pytest.param('SELECT', id='tag_no_count'), pytest.param(None, id='none')])
 def test_caller_tx_extract_affected_from_status_refuses_a_status_that_names_no_count(status: object) -> None:  # SAFETY: the parametrized cases give statuses of different types: a number, a text and `None`
-    with pytest.raises(HorsiesDefect, match='affected row count'):
+    with pytest.raises(PerennialDefect, match='affected row count'):
         tx_mod._extract_affected_from_status(status)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
 

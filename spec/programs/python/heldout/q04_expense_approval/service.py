@@ -1,8 +1,8 @@
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AlreadyStarted,
-    AsyncHorsies,
+    AsyncPerennial,
     Err,
     KeyConflict,
     MaybeKeyedSignaled,
@@ -41,7 +41,7 @@ from .workflow import ManagerDecision, expense_approval
 MAX_CALLS = 2
 
 
-async def submit_expense(app: AsyncHorsies, sub: ExpenseSubmission) -> SubmitResult:
+async def submit_expense(app: AsyncPerennial, sub: ExpenseSubmission) -> SubmitResult:
     key = Once(f"expense:{sub.expense_id}", keep=timedelta(days=30))
     for _ in range(MAX_CALLS):
         match await app.start_keyed(expense_approval, sub, key=key):
@@ -87,7 +87,7 @@ def _refusal_for_signal(reason: Reason) -> DecisionRefused:
 
 
 async def submit_manager_decision(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     run_id_text: str,
     expense_id: str,
     *,

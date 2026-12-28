@@ -1,6 +1,6 @@
 //! Notification tasks: order emails, shipping messages and marketing sends.
 
-use horsies::{Attempt, AttemptStop, Execution, NodeOutcome, NodeOutcomeValue, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, NodeOutcome, NodeOutcomeValue, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
@@ -24,7 +24,7 @@ pub struct SendOrderEmailInput {
 /// when the capture failed.
 pub struct SendOrderEmail;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SendOrderEmail {
     const NAME: &'static str = "send_order_email";
     type Input = SendOrderEmailInput;
@@ -64,7 +64,7 @@ pub struct SendShippingSmsInput {
 /// Text the customer the tracking code of a shipment.
 pub struct SendShippingSms;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SendShippingSms {
     const NAME: &'static str = "send_shipping_sms";
     type Input = SendShippingSmsInput;
@@ -97,7 +97,7 @@ pub struct MarketingBlastInput {
 /// Send one marketing segment.
 pub struct MarketingBlastTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for MarketingBlastTask {
     const NAME: &'static str = "marketing_blast";
     type Input = MarketingBlastInput;
@@ -131,7 +131,7 @@ pub struct WinbackBlastInput {
 /// Send the win-back segment to the carts that the sweep found.
 pub struct WinbackBlast;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for WinbackBlast {
     const NAME: &'static str = "winback_blast";
     type Input = WinbackBlastInput;

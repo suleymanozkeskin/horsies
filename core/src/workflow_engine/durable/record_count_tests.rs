@@ -113,7 +113,7 @@ async fn sent_by_each_call(fx: &DurableFixture, pool: &Arc<CorePool>) -> Vec<Sen
                         .events()
                         .into_iter()
                         .skip(events)
-                        .filter(|event| event.target == "horsies.sql")
+                        .filter(|event| event.target == "perennial.sql")
                         .filter_map(|event| event.field("statement").map(str::to_owned))
                         .collect();
                     let mut sent = in_body.lock().expect("the calls");

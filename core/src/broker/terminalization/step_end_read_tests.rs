@@ -38,10 +38,10 @@ const LOG: StatementLog = StatementLog::Off;
 static SCANS_OF_THE_SESSION: TypedStatement = TypedStatement::new(
     "test_scans_of_the_session",
     "SELECT coalesce(sum(coalesce(s.seq_scan, 0) + coalesce(s.idx_scan, 0)) \
-                FILTER (WHERE s.relname LIKE 'horsies\\_workflow\\_runs%'), 0)::bigint, \
+                FILTER (WHERE s.relname LIKE 'perennial\\_workflow\\_runs%'), 0)::bigint, \
             coalesce(sum(coalesce(s.seq_scan, 0) + coalesce(s.idx_scan, 0)) \
-                FILTER (WHERE s.relname LIKE 'horsies\\_task\\_runs%'), 0)::bigint \
-     FROM pg_stat_xact_all_tables s WHERE s.schemaname = 'horsies'",
+                FILTER (WHERE s.relname LIKE 'perennial\\_task\\_runs%'), 0)::bigint \
+     FROM pg_stat_xact_all_tables s WHERE s.schemaname = 'perennial'",
     &[],
 );
 
@@ -161,7 +161,7 @@ async fn each_step_of_a_mixed_batch_reaches_its_own_run_with_its_own_number() {
         let client = &client;
         async move {
             let sql = format!(
-                "SELECT workflow_run_id, step_seq FROM horsies.{table} \
+                "SELECT workflow_run_id, step_seq FROM perennial.{table} \
                  WHERE workflow_run_id = ANY($1) ORDER BY workflow_run_id, step_seq"
             );
             let rows = client.query(&sql, &[&vec![first, second]]).await;
@@ -171,10 +171,13 @@ async fn each_step_of_a_mixed_batch_reaches_its_own_run_with_its_own_number() {
                 .collect::<Vec<(Uuid, i32)>>()
         }
     };
-    let recorded = steps("horsies_task_runs").await;
+    let recorded = steps("perennial_task_runs").await;
     assert_eq!(recorded.len(), 6);
-    assert_eq!(steps("horsies_workflow_run_inbox").await, recorded);
-    assert_eq!(steps("horsies_workflow_run_step_outcomes").await, recorded);
+    assert_eq!(steps("perennial_workflow_run_inbox").await, recorded);
+    assert_eq!(
+        steps("perennial_workflow_run_step_outcomes").await,
+        recorded
+    );
     drop(client);
     h.teardown().await;
 }

@@ -9,39 +9,39 @@ from typing import Any
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
 
-@horsies.task(
+@perennial.task(
     'wsr_one',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=10),
     cancel_grace=timedelta(seconds=1),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
 )
-async def _one(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def _one(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.graph(
+@perennial.graph(
     'wsr_graph',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=30),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     check_inputs=(1,),
 )
-def _graph(g: horsies.GraphBuilder, data: int) -> horsies.GraphEnd[int]:
+def _graph(g: perennial.GraphBuilder, data: int) -> perennial.GraphEnd[int]:
     only = g.task('only', _one, data)
-    return g.end(output=only, completes_when=horsies.AllOf(only))
+    return g.end(output=only, completes_when=perennial.AllOf(only))
 
 
-DEFS = horsies.Definitions(tasks=(_one,), workflows=(_graph,))
+DEFS = perennial.Definitions(tasks=(_one,), workflows=(_graph,))
 """The connection need of a worker depends on the workload: a graph makes the children hold connections."""
 
 SNAPSHOT = (
-    'INSERT INTO horsies.horsies_worker_states (worker_id, snapshot_at, worker_started_at, pid, attempts_running, '
+    'INSERT INTO perennial.perennial_worker_states (worker_id, snapshot_at, worker_started_at, pid, attempts_running, '
     'attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, '
     'child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, '
     "child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, "
@@ -51,9 +51,9 @@ SNAPSHOT = (
 )
 
 
-async def _open(db_url: str) -> horsies.TestRuntime:
-    created = await horsies.TestRuntime.create(DEFS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+async def _open(db_url: str) -> perennial.TestRuntime:
+    created = await perennial.TestRuntime.create(DEFS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
@@ -61,18 +61,18 @@ def _seed(db_url: str) -> None:
     """Worker 1 (the test runtime's own) gets an old and a new snapshot; worker 2 is a copy of it with one old snapshot."""
     with psycopg.connect(db_url, autocommit=True) as connection:
         connection.execute(
-            "INSERT INTO horsies.horsies_workers SELECT (jsonb_populate_record(NULL::horsies.horsies_workers, "
-            "to_jsonb(w) || '{\"worker_id\": 2}')).* FROM horsies.horsies_workers w WHERE worker_id = 1"
+            "INSERT INTO perennial.perennial_workers SELECT (jsonb_populate_record(NULL::perennial.perennial_workers, "
+            "to_jsonb(w) || '{\"worker_id\": 2}')).* FROM perennial.perennial_workers w WHERE worker_id = 1"
         )
         connection.execute(SNAPSHOT, (1, '1 hour', 111, 0, 0, 1))  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
         connection.execute(SNAPSHOT, (1, '1 minute', 111, 3, 1, 3))  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
         connection.execute(SNAPSHOT, (2, '1 day', 222, 5, 0, 1))  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
 
 
-async def _workers(rt: horsies.TestRuntime) -> dict[int, Any]:  # SAFETY: the workers by id: facts of different worker states
+async def _workers(rt: perennial.TestRuntime) -> dict[int, Any]:  # SAFETY: the workers by id: facts of different worker states
     health = await rt.app.ops.health()
-    assert isinstance(health, horsies.Found), health
-    return {w.pid: w for w in health.value.workers if isinstance(w, horsies.WorkerFacts)}
+    assert isinstance(health, perennial.Found), health
+    return {w.pid: w for w in health.value.workers if isinstance(w, perennial.WorkerFacts)}
 
 
 @pytest.mark.integration
@@ -84,7 +84,7 @@ async def test_the_health_report_lists_each_worker_once_with_its_newest_snapshot
         _seed(db_url)
         workers = await _workers(rt)
         health = await rt.app.ops.health()
-        assert isinstance(health, horsies.Found), health
+        assert isinstance(health, perennial.Found), health
         total = len(health.value.workers)
     assert sorted(workers) == [111, 222] and total == 2, (workers, total)
     assert workers[111].attempts_running == 3, 'the new snapshot, not the old one'
@@ -113,14 +113,14 @@ async def test_the_database_refuses_a_stored_telemetry_state_or_negative_count_t
 ) -> None:
     async with await _open(db_url):
         with psycopg.connect(db_url, autocommit=True) as connection:
-            with pytest.raises(psycopg.errors.CheckViolation, match='horsies_worker_states_telemetry_known'):
+            with pytest.raises(psycopg.errors.CheckViolation, match='perennial_worker_states_telemetry_known'):
                 connection.execute(SNAPSHOT, (1, '1 minute', 111, 0, 0, 9))  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
-            with pytest.raises(psycopg.errors.CheckViolation, match='horsies_worker_states_counts'):
+            with pytest.raises(psycopg.errors.CheckViolation, match='perennial_worker_states_counts'):
                 connection.execute(SNAPSHOT, (1, '1 minute', 111, -1, 0, 1))  # pyright: ignore[reportArgumentType]  # SAFETY: psycopg types the query as a literal string; the query here is built by the test (a constant or a formatted text)
 
 
 _SNAPSHOT_WITH_TWO_CHILDREN = (
-    'INSERT INTO horsies.horsies_worker_states (worker_id, snapshot_at, worker_started_at, pid, attempts_running, '
+    'INSERT INTO perennial.perennial_worker_states (worker_id, snapshot_at, worker_started_at, pid, attempts_running, '
     'attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, '
     'child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, '
     'child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, '
@@ -143,10 +143,10 @@ async def test_the_health_report_gives_a_draining_child_its_running_drain_clock_
             connection.execute(_SNAPSHOT_WITH_TWO_CHILDREN, (started, deadline))  # pyright: ignore[reportArgumentType]
         workers = await _workers(rt)
     serving, draining = workers[111].child_processes
-    assert (serving.state, serving.drain) == ('SERVING', horsies.NoDrainClock()), serving
+    assert (serving.state, serving.drain) == ('SERVING', perennial.NoDrainClock()), serving
     assert (draining.state, draining.drain) == (
         'DRAINING',
-        horsies.DrainClockRunning(started_at=started, deadline=deadline),
+        perennial.DrainClockRunning(started_at=started, deadline=deadline),
     ), draining
 
 
@@ -155,7 +155,7 @@ async def test_the_health_report_gives_a_draining_child_its_running_drain_clock_
 async def test_the_database_refuses_a_draining_child_without_a_drain_clock(db_url: str) -> None:
     async with await _open(db_url):
         with psycopg.connect(db_url, autocommit=True) as connection:
-            with pytest.raises(psycopg.errors.CheckViolation, match='horsies_worker_states_child_drain_clocks'):
+            with pytest.raises(psycopg.errors.CheckViolation, match='perennial_worker_states_child_drain_clocks'):
                 # SAFETY: the test writes a raw snapshot row with the SQL text of the core table
                 connection.execute(  # pyright: ignore[reportArgumentType]
                     _SNAPSHOT_WITH_TWO_CHILDREN.replace('ARRAY[%s]::timestamptz[], ARRAY[%s]::timestamptz[]', "'{}', '{}'")
@@ -165,26 +165,26 @@ async def test_the_database_refuses_a_draining_child_without_a_drain_clock(db_ur
 # --- the live check of the connections of a worker profile
 
 
-def _shared_async_worker(*, children: int, step_connections: int) -> horsies.Worker:
-    return horsies.Worker(
+def _shared_async_worker(*, children: int, step_connections: int) -> perennial.Worker:
+    return perennial.Worker(
         'wsr-profile',
-        shared_async=horsies.SharedAsyncProcesses(
+        shared_async=perennial.SharedAsyncProcesses(
             count=children,
             seats_per_process=4,
             max_drain_time=timedelta(seconds=5),
             database_step_connections=step_connections,
         ),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=2),
     )
 
 
-async def _connection_problems(db_url: str, worker: horsies.Worker, *, pool_size: int = 5) -> list[horsies.ConfigProblem]:
-    created = horsies.AsyncHorsies.create(DEFS, database=horsies.Database(url=db_url, pool_size=pool_size), worker=worker)
-    assert isinstance(created, horsies.Ok), created
+async def _connection_problems(db_url: str, worker: perennial.Worker, *, pool_size: int = 5) -> list[perennial.ConfigProblem]:
+    created = perennial.AsyncPerennial.create(DEFS, database=perennial.Database(url=db_url, pool_size=pool_size), worker=worker)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as app:
         outcome = await app.ops.check_live()
-    assert isinstance(outcome, horsies.LiveCheckReport), outcome
-    return [p for p in (*outcome.problems, *outcome.findings) if p.code is horsies.CheckProblemCode.CONNECTIONS_ABOVE_SERVER_LIMIT]
+    assert isinstance(outcome, perennial.LiveCheckReport), outcome
+    return [p for p in (*outcome.problems, *outcome.findings) if p.code is perennial.CheckProblemCode.CONNECTIONS_ABOVE_SERVER_LIMIT]
 
 
 @pytest.mark.integration

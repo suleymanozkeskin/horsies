@@ -103,7 +103,7 @@ async fn duplicates_of(h: &GraphTestHarness, run: Uuid) -> i64 {
     let kind = WorkflowEventKind::DuplicateInboxDropped.to_db_code();
     h.db.client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_events \
+            "SELECT count(*) FROM perennial.perennial_workflow_run_events \
              WHERE workflow_run_id = $1 AND kind = $2",
             &[&run, &kind],
         )

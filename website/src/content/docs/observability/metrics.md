@@ -8,19 +8,19 @@ tags: [observability, metrics, prometheus, probes, labels]
 
 # Metrics
 
-horsies has three sources of metrics. Each metric of the [Metric Reference](/horsies/observability/metric-reference/) names its recorder.
+Perennial has three sources of metrics. Each metric of the [Metric Reference](/perennial/observability/metric-reference/) names its recorder.
 
 | Source | Metrics | Served by |
 |--------|---------|-----------|
 | Each worker | Attempts, durations, retries, claims, children, seats, recovery, memory, feed, telemetry drops | The metrics endpoint of the worker: the `MetricsEndpoint` of `Telemetry` |
-| Each producer | Task sends, send durations, workflow starts, start durations | The OpenTelemetry meter of the process (Python, TypeScript, and Rust). See [Metric Reference](/horsies/observability/metric-reference/#producer-metrics) |
-| The web UI | Queue depth, oldest waiting age, live workers, seats, unserved classes, workflows, schedules | `GET <mount>/metrics`. See [Fleet Collector](/horsies/observability/fleet-collector/) |
+| Each producer | Task sends, send durations, workflow starts, start durations | The OpenTelemetry meter of the process (Python, TypeScript, and Rust). See [Metric Reference](/perennial/observability/metric-reference/#producer-metrics) |
+| The web UI | Queue depth, oldest waiting age, live workers, seats, unserved classes, workflows, schedules | `GET <mount>/metrics`. See [Fleet Collector](/perennial/observability/fleet-collector/) |
 
-The worker records its metrics itself. No client library and no Prometheus package is needed. Producers record `horsies.task.sent`, `horsies.task.send.duration`, `horsies.workflow.started`, and `horsies.workflow.start.duration` directly through the process's OpenTelemetry meter; no endpoint of horsies serves them.
+The worker records its metrics itself. No client library and no Prometheus package is needed. Producers record `perennial.task.sent`, `perennial.task.send.duration`, `perennial.workflow.started`, and `perennial.workflow.start.duration` directly through the process's OpenTelemetry meter; no endpoint of Perennial serves them.
 
 ## Turn On the Endpoint
 
-Set the metrics endpoint in the `Telemetry` of the app that the worker serves. `app.py` of the [Overview](/horsies/observability/overview/) does this in Python with `Telemetry(metrics=MetricsEndpoint(port=9464))`.
+Set the metrics endpoint in the `Telemetry` of the app that the worker serves. `app.py` of the [Overview](/perennial/observability/overview/) does this in Python with `Telemetry(metrics=MetricsEndpoint(port=9464))`.
 
 | Client | On `localhost` | On every IPv4 address |
 |--------|----------------|-----------------------|
@@ -30,12 +30,12 @@ Set the metrics endpoint in the `Telemetry` of the app that the worker serves. `
 
 - The port is 1 to 65535. An app with no metrics endpoint in its `Telemetry` has a worker that serves none.
 - The host is a host name or an IP address of 1 to 253 bytes. An IPv6 address has no brackets. A port or a host outside its bound is `VALUE_OUT_OF_BOUND` at `create`.
-- The default host is `localhost`: another host does not reach the endpoint, and a Kubernetes `httpGet` probe does not reach it. The endpoint has no authentication. See [Where a Worker Binds](/horsies/observability/deployment/#where-a-worker-binds).
+- The default host is `localhost`: another host does not reach the endpoint, and a Kubernetes `httpGet` probe does not reach it. The endpoint has no authentication. See [Where a Worker Binds](/perennial/observability/deployment/#where-a-worker-binds).
 - `localhost` can resolve to more than one address. The worker takes the first address that binds. Where `localhost` lists `::1` first, the worker binds `::1`, and it binds `127.0.0.1` when the bind of `::1` fails.
-- The log record `serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz` names the address. It has the level INFO and the logger `horsies.worker`. Python shows it when the level of the logger is INFO or lower. A TypeScript worker process does not show it. See [Logs](/horsies/observability/logs/#the-lines-of-the-worker).
+- The log record `serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz` names the address. It has the level INFO and the logger `perennial.worker`. Python shows it when the level of the logger is INFO or lower. A TypeScript worker process does not show it. See [Logs](/perennial/observability/logs/#the-lines-of-the-worker).
 - The endpoint binds before the worker connects to the database and before its child processes start, and it stays until the drain ended. So the probes answer during a long start.
 - Each worker process has its own endpoint. Two workers on one host need two ports.
-- A scraper on the same host uses `localhost:9464` as its target when the host is `localhost` or `0.0.0.0`. See [Deployment](/horsies/observability/deployment/).
+- A scraper on the same host uses `localhost:9464` as its target when the host is `localhost` or `0.0.0.0`. See [Deployment](/perennial/observability/deployment/).
 
 ## The Endpoint
 
@@ -105,32 +105,32 @@ A bind that fails never stops the worker. The worker runs and claims. It logs `c
 | 3 | 4 seconds |
 | Each next one | Doubled, at most 60 seconds |
 
-While the bind fails, `app.ops.health()` reports `telemetry_state` `DOWN` for the worker. `horsies.fleet.workers.telemetry_down` counts the live workers whose endpoint is down.
+While the bind fails, `app.ops.health()` reports `telemetry_state` `DOWN` for the worker. `perennial.fleet.workers.telemetry_down` counts the live workers whose endpoint is down.
 
 ## The Metrics
 
-The [Metric Reference](/horsies/observability/metric-reference/) lists every metric with its kind, labels and help text. The worker metrics fall into these groups:
+The [Metric Reference](/perennial/observability/metric-reference/) lists every metric with its kind, labels and help text. The worker metrics fall into these groups:
 
 | Group | Metrics |
 |-------|---------|
-| Task attempts | `horsies.task.attempts`, `horsies.task.attempts.end_not_known`, `horsies.task.run.duration`, `horsies.task.queue.duration`, `horsies.task.slot_wait.duration`, `horsies.task.record.duration`, `horsies.task.retries`, `horsies.task.claims.released` |
-| End path | `horsies.end_path.retries`, `horsies.end_path.held_bytes`, `horsies.end_path.held_ends`, `horsies.end_path.held_ends.refused`, `horsies.end_path.span_ended` |
-| Recovery | `horsies.recovery.rows`, `horsies.recovery.pass.failures` |
-| Workflows | `horsies.workflow.wake_ups`, `horsies.workflow.wake_ups.unwritten`, `horsies.workflow.wake_up.duration`, `horsies.workflow.steps.recorded`, `horsies.workflow.quarantines`, `horsies.workflow.hooks.started`, `horsies.workflow.hooks.not_started`, `horsies.workflow.signals` |
-| Schedules and relay | `horsies.schedule.fires.refused`, `horsies.relay.commands`, `horsies.held_calls.refused` |
-| Children and seats | `horsies.worker.children.started`, `horsies.worker.children.replaced`, `horsies.worker.child.boot.duration`, `horsies.worker.seats`, `horsies.worker.seats.in_use`, `horsies.worker.slots.down` |
-| Claim loop and database | `horsies.worker.claim.passes`, `horsies.worker.beats.failed`, `horsies.worker.listener.events`, `horsies.db.pool.oversized_evictions` |
-| Memory | `horsies.worker.memory.rss` with the label `process`: `parent`, `children`, `handler_child` |
-| Feed | `horsies.feed.events`, `horsies.feed.sequencer.groups`, `horsies.feed.sequencer.stalled_for`, `horsies.feed.pending.groups`, `horsies.runs.ended` |
-| Retention | `horsies.retention.pinned.ranges`, `horsies.retention.pinned.oldest_open_age` |
-| Telemetry | `horsies.telemetry.events.dropped`, `horsies.telemetry.series.dropped`, `horsies.telemetry.handler.errors`, `horsies.telemetry.handler.dropped` |
-| Identity | `horsies.worker.info`, always 1, with the labels `version` and `profile`. `profile` holds the name of the `Worker` |
+| Task attempts | `perennial.task.attempts`, `perennial.task.attempts.end_not_known`, `perennial.task.run.duration`, `perennial.task.queue.duration`, `perennial.task.slot_wait.duration`, `perennial.task.record.duration`, `perennial.task.retries`, `perennial.task.claims.released` |
+| End path | `perennial.end_path.retries`, `perennial.end_path.held_bytes`, `perennial.end_path.held_ends`, `perennial.end_path.held_ends.refused`, `perennial.end_path.span_ended` |
+| Recovery | `perennial.recovery.rows`, `perennial.recovery.pass.failures` |
+| Workflows | `perennial.workflow.wake_ups`, `perennial.workflow.wake_ups.unwritten`, `perennial.workflow.wake_up.duration`, `perennial.workflow.steps.recorded`, `perennial.workflow.quarantines`, `perennial.workflow.hooks.started`, `perennial.workflow.hooks.not_started`, `perennial.workflow.signals` |
+| Schedules and relay | `perennial.schedule.fires.refused`, `perennial.relay.commands`, `perennial.held_calls.refused` |
+| Children and seats | `perennial.worker.children.started`, `perennial.worker.children.replaced`, `perennial.worker.child.boot.duration`, `perennial.worker.seats`, `perennial.worker.seats.in_use`, `perennial.worker.slots.down` |
+| Claim loop and database | `perennial.worker.claim.passes`, `perennial.worker.beats.failed`, `perennial.worker.listener.events`, `perennial.db.pool.oversized_evictions` |
+| Memory | `perennial.worker.memory.rss` with the label `process`: `parent`, `children`, `handler_child` |
+| Feed | `perennial.feed.events`, `perennial.feed.sequencer.groups`, `perennial.feed.sequencer.stalled_for`, `perennial.feed.pending.groups`, `perennial.runs.ended` |
+| Retention | `perennial.retention.pinned.ranges`, `perennial.retention.pinned.oldest_open_age` |
+| Telemetry | `perennial.telemetry.events.dropped`, `perennial.telemetry.series.dropped`, `perennial.telemetry.handler.errors`, `perennial.telemetry.handler.dropped` |
+| Identity | `perennial.worker.info`, always 1, with the labels `version` and `profile`. `profile` holds the name of the `Worker` |
 
-- A Prometheus name is the metric name with `.` replaced by `_`, then the unit suffix, then `_total` for a counter. `horsies.task.attempts` is `horsies_task_attempts_total`.
+- A Prometheus name is the metric name with `.` replaced by `_`, then the unit suffix, then `_total` for a counter. `perennial.task.attempts` is `perennial_task_attempts_total`.
 - A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. A scrape shows those series before any event. Any other series exists from its first sample, and a scrape has no line for a metric that no event has touched.
-- `horsies.feed.events`, `horsies.runs.ended`, `horsies.workflow.quarantines`, `horsies.workflow.hooks.started`, `horsies.workflow.hooks.not_started` and `horsies.workflow.signals` are counted by the worker whose feed sequencer moved the event. Only one worker holds the sequencer at a time, so the sum over the workers counts each event once.
+- `perennial.feed.events`, `perennial.runs.ended`, `perennial.workflow.quarantines`, `perennial.workflow.hooks.started`, `perennial.workflow.hooks.not_started` and `perennial.workflow.signals` are counted by the worker whose feed sequencer moved the event. Only one worker holds the sequencer at a time, so the sum over the workers counts each event once.
 
-- `horsies.workflow.signals` counts each accepted signal once, when its fate is known: `CONSUMED` when a wait takes it, `NOT_CONSUMED_AT_END` when the run ends first. A signal that still waits in the buffer of an open run is in neither. An end request is a stored signal, so it counts too.
+- `perennial.workflow.signals` counts each accepted signal once, when its fate is known: `CONSUMED` when a wait takes it, `NOT_CONSUMED_AT_END` when the run ends first. A signal that still waits in the buffer of an open run is in neither. An end request is a stored signal, so it counts too.
 
 ## Label Rules
 
@@ -144,7 +144,7 @@ Every label takes values from a closed set that the worker knows at its start. A
 | `schedule` | The schedules that code declares | `(unknown)`. Schedules that data owns count together as `(data_schedule)` |
 | `error_code` | `""` (no code: a completed attempt), every built-in code, and the codes that the task declares | `undeclared` |
 | `version`, `profile` | The version of the process, and the name of the `Worker`: one value each | none |
-| Every other label | The values of a closed enum of the core, listed on the [Metric Reference](/horsies/observability/metric-reference/) | none |
+| Every other label | The values of a closed enum of the core, listed on the [Metric Reference](/perennial/observability/metric-reference/) | none |
 
 A name that cannot be a value of its own is not declared. Its samples count in the series of the fallback value. Such names are:
 
@@ -156,42 +156,42 @@ The start of the worker goes on. One WARNING record names each such name, at mos
 
 ## Series Count
 
-A metric holds at most 10,000 series in one worker. A sample of a new series past that bound is dropped and counted in `horsies.telemetry.series.dropped{metric}`.
+A metric holds at most 10,000 series in one worker. A sample of a new series past that bound is dropped and counted in `perennial.telemetry.series.dropped{metric}`.
 
 The task metrics grow with the tasks of the worker. For a worker that runs `P` pairs of task and queue, each in one execution class, the series are at most:
 
 | Metric | Series |
 |--------|--------|
-| `horsies.task.attempts` | `P × (1 + F + W + C)`: one `COMPLETED` series with no code, one per error code that ended an attempt `FAILED` (`F`) or `WORKER_FAILURE` (`W`), and one `CANCELLED` series when an operator cancelled a running attempt of the task (`C` is 0 or 1) |
-| `horsies.task.attempts.end_not_known` | `P` |
-| `horsies.task.run.duration` | `P × 4`: one per outcome |
-| `horsies.task.retries` | `P × R`: `R` the error codes that scheduled a retry |
-| `horsies.task.queue.duration` | The queues × 3 |
+| `perennial.task.attempts` | `P × (1 + F + W + C)`: one `COMPLETED` series with no code, one per error code that ended an attempt `FAILED` (`F`) or `WORKER_FAILURE` (`W`), and one `CANCELLED` series when an operator cancelled a running attempt of the task (`C` is 0 or 1) |
+| `perennial.task.attempts.end_not_known` | `P` |
+| `perennial.task.run.duration` | `P × 4`: one per outcome |
+| `perennial.task.retries` | `P × R`: `R` the error codes that scheduled a retry |
+| `perennial.task.queue.duration` | The queues × 3 |
 
-One series of a histogram with 21 buckets is 24 lines of the text: 21 buckets, `+Inf`, `_sum` and `_count`. A histogram with 11 buckets is 14 lines per series. The [Metric Reference](/horsies/observability/metric-reference/) gives the lines per series of each histogram.
+One series of a histogram with 21 buckets is 24 lines of the text: 21 buckets, `+Inf`, `_sum` and `_count`. A histogram with 11 buckets is 14 lines per series. The [Metric Reference](/perennial/observability/metric-reference/) gives the lines per series of each histogram.
 
-When each task runs on one queue, the `queue` label of two metrics adds no series: the task gives the queue. These metrics are `horsies_task_retries_total` and `horsies_task_attempts_end_not_known_total`. A scrape config can drop the label from them to save bytes:
+When each task runs on one queue, the `queue` label of two metrics adds no series: the task gives the queue. These metrics are `perennial_task_retries_total` and `perennial_task_attempts_end_not_known_total`. A scrape config can drop the label from them to save bytes:
 
 ```yaml
 scrape_configs:
-  - job_name: horsies-worker
+  - job_name: perennial-worker
     static_configs:
       - targets: ['localhost:9464']
     metric_relabel_configs:
       - action: replace
         source_labels: [__name__]
-        regex: horsies_task_(retries|attempts_end_not_known)_total
+        regex: perennial_task_(retries|attempts_end_not_known)_total
         target_label: queue
         replacement: ''
 ```
 
 A task sent to `N` queues has `N` times the series. Do not drop `queue` then: two series would get one label set.
 
-Never drop `queue` from `horsies_task_queue_duration_seconds`. It has no `task` label, so two queues would get one label set, and the dashboard panels that group by queue would be empty.
+Never drop `queue` from `perennial_task_queue_duration_seconds`. It has no `task` label, so two queues would get one label set, and the dashboard panels that group by queue would be empty.
 
 ## Things to Avoid
 
-**Don't scrape the queue depth from each worker.** A worker records only its own attempts. The queue depth, the oldest waiting age and the unserved classes are facts of the database: scrape them from the [web UI route](/horsies/observability/fleet-collector/).
+**Don't scrape the queue depth from each worker.** A worker records only its own attempts. The queue depth, the oldest waiting age and the unserved classes are facts of the database: scrape them from the [web UI route](/perennial/observability/fleet-collector/).
 
 **Don't give two workers on one host the same port.** The second worker runs, but its endpoint stays down and binds again with a backoff.
 

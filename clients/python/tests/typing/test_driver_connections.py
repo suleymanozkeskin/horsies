@@ -1,4 +1,4 @@
-"""The real driver connections that horsies adapts fit the connection types of `app.transaction`.
+"""The real driver connections that Perennial adapts fit the connection types of `app.transaction`.
 
 The typing programs of the spec use a stand-in stub of psycopg, which can hide a mismatch. This test checks the real
 `psycopg.AsyncConnection` and `psycopg.Connection` (the types of the installed driver) against `AsyncDbConnection` and
@@ -17,7 +17,7 @@ _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
 _FITS = '''\
 import psycopg
 
-from horsies import AsyncDbConnection, DbConnection
+from perennial import AsyncDbConnection, DbConnection
 
 
 def async_connection(connection: psycopg.AsyncConnection) -> AsyncDbConnection:
@@ -31,7 +31,7 @@ def blocking_connection(connection: psycopg.Connection) -> DbConnection:
 _DOES_NOT_FIT = '''\
 from collections.abc import Awaitable, Sequence
 
-from horsies import AsyncDbConnection
+from perennial import AsyncDbConnection
 
 
 class NumberQuery:
@@ -85,7 +85,7 @@ from fastapi import FastAPI
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
-from horsies import AsgiApp
+from perennial import AsgiApp
 
 
 def mount_in_fastapi(web: AsgiApp) -> FastAPI:
@@ -107,17 +107,17 @@ def test_the_web_ui_app_mounts_in_fastapi_and_in_starlette_under_strict_pyright(
 _WAIT_ALL = '''\
 from datetime import timedelta
 
-import horsies
+import perennial
 
 
-async def without_until(ctx: horsies.AsyncWorkflowContext, a: horsies.Pending[int], b: horsies.Pending[str]) -> None:
+async def without_until(ctx: perennial.AsyncWorkflowContext, a: perennial.Pending[int], b: perennial.Pending[str]) -> None:
     both: tuple[int, str] = await ctx.wait_all(a, b)
     print(both)
 
 
-async def with_until(ctx: horsies.AsyncWorkflowContext, a: horsies.Pending[int]) -> None:
+async def with_until(ctx: perennial.AsyncWorkflowContext, a: perennial.Pending[int]) -> None:
     result = await ctx.wait_all(a, until=timedelta(seconds=1))
-    if isinstance(result, horsies.TimeReached):
+    if isinstance(result, perennial.TimeReached):
         return
     print(result)
 '''
@@ -125,10 +125,10 @@ async def with_until(ctx: horsies.AsyncWorkflowContext, a: horsies.Pending[int])
 _WAIT_ALL_UNTIL_HAS_NO_DEAD_CASE = '''\
 from datetime import timedelta
 
-import horsies
+import perennial
 
 
-async def refused(ctx: horsies.AsyncWorkflowContext, a: horsies.Pending[int]) -> None:
+async def refused(ctx: perennial.AsyncWorkflowContext, a: perennial.Pending[int]) -> None:
     only: tuple[int] = await ctx.wait_all(a, until=timedelta(seconds=1))
     print(only)
 '''

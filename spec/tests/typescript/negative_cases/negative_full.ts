@@ -25,7 +25,7 @@ import {
   type ChangeToken,
   type CheckProblemCode,
   type DeployError,
-  type Horsies,
+  type Perennial,
   type InvalidCall,
   type NewSegment,
   type SharedThreadProcesses,
@@ -37,7 +37,7 @@ import {
   type WorkflowRunEndedEvent,
   type WorkflowRunQuarantinedEvent,
   type RunRefOf,
-} from "horsies";
+} from "perennial-engine";
 
 import {
   Approval,
@@ -207,7 +207,7 @@ export const neg94 = RunFilter.openTaskRuns({ states: ["ENDED"] });
 // App calls and sub-surfaces
 // ---------------------------------------------------------------------------------------------------------------------
 
-export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef, conn: CallerConnection): Promise<void> {
+export async function appCalls(app: Perennial, task: ChargeRef, workflow: OrderRef, conn: CallerConnection): Promise<void> {
   // @ts-expect-error NEG 75: every batch item has the task's input type.
   void (await app.sendBatch(notify, [{ input: { batchId: "b" } }]));
   // @ts-expect-error NEG 76: the children of a run are listed only for a workflow run.
@@ -324,7 +324,7 @@ export function neg107(refused: DeployError): boolean {
   return refused.code === "RUN_LIMIT_HAS_NO_KEY_FIELD";
 }
 
-export async function neg108(app: Horsies): Promise<void> {
+export async function neg108(app: Perennial): Promise<void> {
   // @ts-expect-error NEG 108: the key for the runs made outside any run is `{ kind: "CREATED_BY_NO_RUN" }`, never a text.
   await app.limits.listRuns("per_creator", { key: { kind: "NO_RUN" }, pageSize: 1 });
 }
@@ -334,7 +334,7 @@ export function neg109(): StateChangeCause {
   return "QUARANTINE_LIFTED_BY_CANCEL";
 }
 
-export async function neg110(app: Horsies, connection: CallerConnection): Promise<string> {
+export async function neg110(app: Perennial, connection: CallerConnection): Promise<string> {
   const outcome = await app.inTransaction(connection, async (tx): Promise<string> => {
     const result = await tx.now.send(notify, ORDER);
     if (result.kind === "SENT_ON_COMMIT") return "";
@@ -361,7 +361,7 @@ export function neg112(): CheckProblemCode {
   return "DATABASE_CONNECTION_SETTINGS_UNREADABLE";
 }
 
-export async function neg113(app: Horsies): Promise<string> {
+export async function neg113(app: Perennial): Promise<string> {
   const result = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }), dedupKey: "d" });
   if (result.kind !== "NOT_SIGNALED_OR_STARTED") return result.kind;
   switch (result.reason.kind) {
@@ -381,7 +381,7 @@ export async function neg113(app: Horsies): Promise<string> {
   }
 }
 
-export async function neg114(app: Horsies): Promise<Date | undefined> {
+export async function neg114(app: Perennial): Promise<Date | undefined> {
   const result = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }), dedupKey: "d" });
   if (result.kind === "NOT_SIGNALED_OR_STARTED" && result.reason.kind === "KEY_RUN_ENDED_KEY_KEPT_FOREVER") {
     // @ts-expect-error NEG 114: a key kept forever has no window end.
@@ -390,7 +390,7 @@ export async function neg114(app: Horsies): Promise<Date | undefined> {
   return undefined;
 }
 
-export async function neg115(app: Horsies, workflow: OrderRef): Promise<string> {
+export async function neg115(app: Perennial, workflow: OrderRef): Promise<string> {
   const change = await app.waitChange(workflow, { maxWait: Duration.seconds(1) });
   if (change.kind !== "NOT_READ") return "";
   switch (change.reason.kind) {
@@ -402,7 +402,7 @@ export async function neg115(app: Horsies, workflow: OrderRef): Promise<string> 
   }
 }
 
-export async function neg116(app: Horsies, workflow: OrderRef): Promise<string> {
+export async function neg116(app: Perennial, workflow: OrderRef): Promise<string> {
   const hooks = await app.endHooks(workflow);
   if (hooks.kind !== "NOT_READ") return "";
   switch (hooks.reason.kind) {
@@ -414,7 +414,7 @@ export async function neg116(app: Horsies, workflow: OrderRef): Promise<string> 
   }
 }
 
-export async function neg117(app: Horsies, workflow: OrderRef, token: ChangeToken): Promise<string> {
+export async function neg117(app: Perennial, workflow: OrderRef, token: ChangeToken): Promise<string> {
   const change = await app.waitChange(workflow, { after: token, maxWait: Duration.seconds(1) });
   if (change.kind !== "NOT_READ") return change.kind;
   switch (change.reason.kind) {
@@ -434,7 +434,7 @@ export async function neg117(app: Horsies, workflow: OrderRef, token: ChangeToke
   }
 }
 
-export async function neg118(app: Horsies, workflow: OrderRef): Promise<string> {
+export async function neg118(app: Perennial, workflow: OrderRef): Promise<string> {
   const hooks = await app.endHooks(workflow, { step: 2 });
   if (hooks.kind !== "NOT_READ") return hooks.kind;
   switch (hooks.reason.kind) {

@@ -1,5 +1,5 @@
 // The run of a step read: an open step answers one of three run cases, an ended step one of two.
-// Needs Postgres (HORSIES_TEST_DATABASE_URL) and the addon (HORSIES_NATIVE_ADDON_PATH).
+// Needs Postgres (PERENNIAL_TEST_DATABASE_URL) and the addon (PERENNIAL_NATIVE_ADDON_PATH).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -23,8 +23,8 @@ import {
   ignore,
   implement,
   ok,
-} from "horsies";
-import type { StepFacts, StepKind } from "horsies";
+} from "perennial-engine";
+import type { StepFacts, StepKind } from "perennial-engine";
 
 import { assertDone, assertKind, assertOk, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";

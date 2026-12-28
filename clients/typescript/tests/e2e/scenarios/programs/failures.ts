@@ -20,7 +20,7 @@ import {
   type DurableFunctionDefinition,
   type TaskDefinition,
   type TaskResult,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -333,7 +333,7 @@ export function program(mode: Mode): Program {
 
   const dropsRefusalBody = implement(dropsRefusal, async (attempt, value) => {
     await start(attempt, value);
-    // eslint-disable-next-line horsies/no-dropped-result -- the body drops the outcome on purpose (UNHANDLED_FAILED_OUTCOME)
+    // eslint-disable-next-line perennial/no-dropped-result -- the body drops the outcome on purpose (UNHANDLED_FAILED_OUTCOME)
     void (await attempt.app.send(noop, { name: "noop" }, { priority: INVALID_PRIORITY }));
 
     return ok({ name: value.name });
@@ -341,7 +341,7 @@ export function program(mode: Mode): Program {
 
   const dropsMaybeBody = implement(dropsMaybe, async (attempt, value) => {
     await start(attempt, value);
-    // eslint-disable-next-line horsies/no-dropped-result -- the body drops the outcome on purpose (UNHANDLED_MAYBE_OUTCOME)
+    // eslint-disable-next-line perennial/no-dropped-result -- the body drops the outcome on purpose (UNHANDLED_MAYBE_OUTCOME)
     void (await attempt.app.send(noop, { name: "noop" }));
 
     return ok({ name: value.name });

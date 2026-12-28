@@ -24,11 +24,11 @@ const OWN_REPOSITORY_DIR: string = fileURLToPath(new URL("../../../../", import.
 /** The folders whose pages hold the checked blocks, from the repository folder. */
 const DOC_ROOTS: readonly DocRoot[] = [
   { path: "website/src/content/docs/typescript", presence: "required" },
-  { path: "clients/typescript/horsies/.agents/skills/horsies", presence: "required" },
+  { path: "clients/typescript/perennial/.agents/skills/perennial", presence: "required" },
 ];
 
 /** The docs files that stand outside the roots, from the repository folder: the READMEs of the packages. */
-const DOC_FILES: readonly string[] = ["clients/typescript/horsies/README.md", "clients/typescript/eslint-plugin/README.md"];
+const DOC_FILES: readonly string[] = ["clients/typescript/perennial/README.md", "clients/typescript/eslint-plugin/README.md"];
 
 /** The exit status of a run. */
 type Verdict = "passed" | "refused" | "toolFailed";

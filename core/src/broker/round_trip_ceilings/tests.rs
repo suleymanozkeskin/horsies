@@ -112,7 +112,7 @@ async fn counted_named<T, F: Future<Output = T>>(
     let names: Vec<String> = capture
         .events()
         .iter()
-        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.target == "perennial.sql")
         .filter_map(|event| event.field("statement").map(str::to_owned))
         .collect();
     eprintln!("STATEMENTS {names:?}");
@@ -150,7 +150,7 @@ async fn route_of(fx: &TaskSendFixture, queue: &str, priority: i16) -> ClaimRout
     let queue_id = fx.ids.queues[queue];
     let route_id: i32 = client
         .query_one(
-            "SELECT route_id FROM horsies.horsies_claim_routes \
+            "SELECT route_id FROM perennial.perennial_claim_routes \
              WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
             &[&queue_id],
         )
@@ -258,7 +258,7 @@ async fn rows_and_entries(client: &tokio_postgres::Client, table: &'static str) 
     let conditions: Vec<String> = client
         .query(
             "SELECT coalesce(pg_get_expr(i.indpred, i.indrelid), 'true') FROM pg_index i \
-             WHERE i.indrelid = ('horsies.' || $1)::regclass",
+             WHERE i.indrelid = ('perennial.' || $1)::regclass",
             &[&table],
         )
         .await
@@ -270,7 +270,7 @@ async fn rows_and_entries(client: &tokio_postgres::Client, table: &'static str) 
     let of_index = |condition: &String| format!("count(*) FILTER (WHERE {condition})");
     counts.extend(conditions.iter().map(of_index));
     let sql = format!(
-        "SELECT ARRAY[{}]::int8[] FROM horsies.{table}",
+        "SELECT ARRAY[{}]::int8[] FROM perennial.{table}",
         counts.join(", ")
     );
     let counted: Vec<i64> = client
@@ -463,7 +463,7 @@ async fn a_send_of_one_item_starts_a_drain_only_when_its_commit_owes() {
     );
     let reader = crate::test_support::connect(fx.pool.url()).await;
     assert_eq!(
-        rows_and_entries(&reader, "horsies_notice_outbox").await.0,
+        rows_and_entries(&reader, "perennial_notice_outbox").await.0,
         0
     );
     pooled.close();
@@ -565,7 +565,7 @@ async fn the_first_send_of_a_client_after_a_deploy_builds_again_and_the_next_tak
         send_with_left_out_options(&client).await;
     }
     let deployed = crate::test_support::sql::query(
-        "UPDATE horsies.horsies_queues SET priority = priority + 1",
+        "UPDATE perennial.perennial_queues SET priority = priority + 1",
     )
     .execute(&fx.pool)
     .await
@@ -588,15 +588,15 @@ async fn the_first_send_of_a_client_after_a_deploy_builds_again_and_the_next_tak
 /// stay.
 const OTHER_STORED_OPTIONS_OF_THE_PLAIN_TASK: &str = "\
     WITH copy AS ( \
-        INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
-        SELECT (SELECT max(options_id) + 1 FROM horsies.horsies_task_options), \
+        INSERT INTO perennial.perennial_task_options (options_id, options_digest, options) \
+        SELECT (SELECT max(options_id) + 1 FROM perennial.perennial_task_options), \
                gen_random_uuid(), o.options \
-        FROM horsies.horsies_task_options o \
-        JOIN horsies.horsies_task_names t ON t.options_id = o.options_id \
+        FROM perennial.perennial_task_options o \
+        JOIN perennial.perennial_task_names t ON t.options_id = o.options_id \
         WHERE t.name = 'plain_task' \
         RETURNING options_id \
     ) \
-    UPDATE horsies.horsies_task_names t SET options_id = copy.options_id \
+    UPDATE perennial.perennial_task_names t SET options_id = copy.options_id \
     FROM copy WHERE t.name = 'plain_task'";
 
 /// The first send of a client after a deploy gave the task other stored options, with the
@@ -1046,10 +1046,10 @@ async fn rows_and_entries_of_tables(
 #[tokio::test]
 async fn a_workflow_start_of_one_run_is_one_statement_in_one_round_trip() {
     const TABLES: [&str; 4] = [
-        "horsies_workflow_runs",
-        "horsies_wake_up_queue",
-        "horsies_feed_pending",
-        "horsies_notice_outbox",
+        "perennial_workflow_runs",
+        "perennial_wake_up_queue",
+        "perennial_feed_pending",
+        "perennial_notice_outbox",
     ];
     let h = graph_harness().await;
     let _knows_the_class = start_item(&h).await;
@@ -1153,9 +1153,9 @@ async fn the_first_start_of_a_client_after_a_deploy_builds_again_and_the_next_ta
     let deployed =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workflow_versions \
+                "UPDATE perennial.perennial_workflow_versions \
                  SET retention_class_id = ( \
-                     SELECT retention_class_id FROM horsies.horsies_retention_classes \
+                     SELECT retention_class_id FROM perennial.perennial_retention_classes \
                      WHERE family = 2 AND retention_class_id <> $1)",
                 &[&h.workflow_class_id],
             )
@@ -1538,7 +1538,7 @@ async fn an_autocommit_claim_commits_with_synchronous_commit_off() {
                  INSERT INTO public.commit_setting_log VALUES (current_setting('synchronous_commit')); \
                  RETURN NULL; \
              END $$; \
-             CREATE CONSTRAINT TRIGGER note_commit_setting AFTER UPDATE ON horsies.horsies_attempt_queue \
+             CREATE CONSTRAINT TRIGGER note_commit_setting AFTER UPDATE ON perennial.perennial_attempt_queue \
                  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.note_commit_setting();",
         )
         .await
@@ -1548,7 +1548,7 @@ async fn an_autocommit_claim_commits_with_synchronous_commit_off() {
     let plain_id = send_item(&fx, &item).await;
     client
         .execute(
-            "UPDATE horsies.horsies_attempt_queue SET priority = priority WHERE task_run_id = $1",
+            "UPDATE perennial.perennial_attempt_queue SET priority = priority WHERE task_run_id = $1",
             &[&plain_id],
         )
         .await

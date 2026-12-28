@@ -1,7 +1,7 @@
-// The read and wait calls of `app` give the v10 outcomes of `spec/typescript/horsies.d.ts`.
-// Needs Postgres (HORSIES_TEST_DATABASE_URL) and the addon (HORSIES_NATIVE_ADDON_PATH).
+// The read and wait calls of `app` give the v10 outcomes of `spec/typescript/perennial.d.ts`.
+// Needs Postgres (PERENNIAL_TEST_DATABASE_URL) and the addon (PERENNIAL_NATIVE_ADDON_PATH).
 
-import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
+import { ignoreOutcome } from "../../perennial/src/api/outcomes.ts";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
@@ -21,10 +21,10 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
+} from "../../perennial/src/index.ts";
+import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 import { withTempDatabase } from "../support/pg.ts";
-import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
+import { isInstant } from "../../perennial/src/engine/value_kinds.ts";
 
 const Rejected = defineError("REJECTED", h.object({ why: h.string() }));
 const Progress = definePublishedValue({ name: "progress", value: h.int() });

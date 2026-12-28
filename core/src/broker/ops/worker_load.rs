@@ -2,7 +2,7 @@
 //! buckets of equal length.
 //!
 //! A worker writes one snapshot at each snapshot interval
-//! (`horsies_worker_states`), and the retention of the cluster removes the old
+//! (`perennial_worker_states`), and the retention of the cluster removes the old
 //! ones. A window of a week can hold hundreds of thousands of them, so the read
 //! gives at most [`LOAD_BUCKETS`] points for every window. A bucket with no
 //! snapshot has no point: the worker did not run then, or it wrote none.
@@ -87,7 +87,7 @@ pub struct WorkerLoad {
 
 pub(super) static READ_WORKER_LOAD: TypedStatement = TypedStatement::new(
     "ops_read_worker_load",
-    "WITH clock AS MATERIALIZED (SELECT horsies.horsies_now() AS until_at), \
+    "WITH clock AS MATERIALIZED (SELECT perennial.perennial_now() AS until_at), \
      span AS MATERIALIZED ( \
          SELECT until_at, until_at - make_interval(secs => $2::double precision) AS from_at, \
                 $2::double precision / $3::integer AS bucket_seconds \
@@ -111,7 +111,7 @@ pub(super) static READ_WORKER_LOAD: TypedStatement = TypedStatement::new(
              max(s.children_cpu_millicores) AS children_cpu_millicores, \
              max(s.memory_bytes) AS memory_bytes, \
              max(s.children_memory_bytes) AS children_memory_bytes \
-         FROM horsies.horsies_worker_states s \
+         FROM perennial.perennial_worker_states s \
          WHERE s.worker_id = $1::integer \
            AND s.snapshot_at >= span.from_at AND s.snapshot_at <= span.until_at \
          GROUP BY 1 \

@@ -1,9 +1,9 @@
 //! Per-attempt write facade for running and finishing task attempts.
 //!
 //! All terminal ends and retries delegate exclusively to
-//! [`crate::broker::terminalization::end_task_run`] (`horsies_end_task_run`,
-//! the sole SQL writer to `horsies_task_run_ends` and
-//! `horsies_task_run_superseded_attempts`). Claim releases delegate to
+//! [`crate::broker::terminalization::end_task_run`] (`perennial_end_task_run`,
+//! the sole SQL writer to `perennial_task_run_ends` and
+//! `perennial_task_run_superseded_attempts`). Claim releases delegate to
 //! [`crate::broker::claims::release_attempt`]. Running-attempt side-writes
 //! delegate to [`crate::broker::output_chunks`] and
 //! [`crate::broker::published_values`].
@@ -75,7 +75,7 @@ pub struct FinishAttemptFailure {
     pub codec_root: Option<CodecRoot>,
 }
 
-/// Finishes one running attempt as succeeded via `horsies_end_task_run`.
+/// Finishes one running attempt as succeeded via `perennial_end_task_run`.
 pub async fn finish_attempt_success(
     pool: &CorePool,
     log: StatementLog,
@@ -96,7 +96,7 @@ pub async fn finish_attempt_success(
 }
 
 /// Finishes one running attempt as failed or schedules its next retry via
-/// `horsies_end_task_run`.
+/// `perennial_end_task_run`.
 pub async fn finish_attempt_failure(
     pool: &CorePool,
     log: StatementLog,
@@ -122,7 +122,7 @@ pub async fn finish_attempt_failure(
 }
 
 /// Releases one claimed-not-begun (`state = 2`) attempt back to waiting
-/// (`state = 1`) via `horsies_release_attempt`.
+/// (`state = 1`) via `perennial_release_attempt`.
 pub async fn release_claimed_attempt(
     pool: &CorePool,
     log: StatementLog,
@@ -144,7 +144,7 @@ pub async fn release_claimed_attempt(
     .await
 }
 
-/// Appends one live output chunk for a running attempt (`horsies_task_run_output`).
+/// Appends one live output chunk for a running attempt (`perennial_task_run_output`).
 pub async fn write_attempt_output_chunk(
     pool: &CorePool,
     log: StatementLog,
@@ -154,7 +154,7 @@ pub async fn write_attempt_output_chunk(
     append_output_chunk(pool, log, request, codec).await
 }
 
-/// Publishes one named value for a running attempt (`horsies_task_run_published_values`).
+/// Publishes one named value for a running attempt (`perennial_task_run_published_values`).
 pub async fn write_attempt_published_value(
     pool: &CorePool,
     log: StatementLog,
@@ -186,10 +186,10 @@ static CHECKOUT_TAG: TypedStatement =
 static RESOLVE_PUBLISHED_VALUE_SLOT: TypedStatement = TypedStatement::new(
     "attempt_writes_resolve_published_value_slot",
     "SELECT vn.value_name_id AS value_name_id, \
-            (SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1) \
+            (SELECT stored_value_limit FROM perennial.perennial_cluster_settings LIMIT 1) \
                 AS stored_value_limit \
-     FROM horsies.horsies_task_runs tr \
-     LEFT JOIN horsies.horsies_value_names vn \
+     FROM perennial.perennial_task_runs tr \
+     LEFT JOIN perennial.perennial_value_names vn \
             ON vn.owner_kind = 1 \
            AND vn.workflow_id IS NULL \
            AND vn.task_name_id = tr.task_name_id \
@@ -232,7 +232,7 @@ pub async fn resolve_published_value_slot(
     let Some(limit) = limit else {
         return Err(ContractBreach::row_missing(
             format!("the cluster of task run {task_run_id}"),
-            "horsies_cluster_settings",
+            "perennial_cluster_settings",
         )
         .into());
     };
@@ -259,7 +259,7 @@ mod tests {
     async fn attempt_writes_facade_completes_retries_and_releases() {
         let fx = TaskSendFixture::new().await;
         sql::query(
-            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+            "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
              VALUES (2501, 'CUSTOM_RETRYABLE') ON CONFLICT (code) DO NOTHING",
         )
         .execute(&fx.pool)
@@ -287,11 +287,11 @@ mod tests {
         };
 
         let rel_gen: i64 = sql::query_scalar(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 2, worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '30 seconds', \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '30 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 RETURNING claim_generation",
         )
@@ -333,11 +333,11 @@ mod tests {
         };
 
         let gen1: i64 = sql::query_scalar(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1 RETURNING claim_generation",
         )
         .bind(run_id)
@@ -381,11 +381,11 @@ mod tests {
         ));
 
         let gen2: i64 = sql::query_scalar(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1 AND attempt = 2 RETURNING claim_generation",
         )
         .bind(run_id)

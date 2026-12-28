@@ -3,7 +3,7 @@
 use std::ffi::CStr;
 use std::sync::Arc;
 
-use horsies_core::host::HostLoop;
+use perennial_core::host::HostLoop;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use uuid::Uuid;

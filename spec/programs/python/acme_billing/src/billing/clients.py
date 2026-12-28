@@ -1,4 +1,4 @@
-"""Outside services of acme-billing. Declared, not built here. No horsies name."""
+"""Outside services of acme-billing. Declared, not built here. No Perennial name."""
 
 from dataclasses import dataclass
 from enum import Enum

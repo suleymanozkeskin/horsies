@@ -14,7 +14,7 @@
 )]
 
 /// A problem or a finding that `check`, `create` or `ops.check_live` reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::CodeCatalog)]
 #[code_catalog(module = "check", values = "equal_text", remedies = "required")]
 pub enum CheckProblemCode {
     /// The check problem `NODE_ID_REPEATED`.
@@ -469,11 +469,11 @@ pub enum CheckProblemCode {
         remedy = "Use a hook target whose run limit is not keyed by an input field, or remove the hook."
     )]
     RunLimitKeyOnEndHookTarget,
-    /// The check problem `RECORD_FUNCTION_CALLS_HORSIES`.
+    /// The check problem `RECORD_FUNCTION_CALLS_ENGINE`.
     #[code_catalog(
-        remedy = "Do not call horsies or the context inside a `record` function: record only a computation."
+        remedy = "Do not call Perennial or the context inside a `record` function: record only a computation."
     )]
-    RecordFunctionCallsHorsies,
+    RecordFunctionCallsEngine,
     /// The check problem `RECORD_FUNCTION_DOES_IO`.
     #[code_catalog(remedy = "Move the I/O out of the `record` function into a step.")]
     RecordFunctionDoesIo,
@@ -620,7 +620,7 @@ pub enum CheckProblemCode {
     ServerDefaultIsolationNotReadCommitted,
     /// The check problem `VALUE_COMPRESSION_WITHOUT_LZ4`.
     #[code_catalog(
-        remedy = "Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the horsies schema the lz4 setting: a restored schema can lack it."
+        remedy = "Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the Perennial schema the lz4 setting: a restored schema can lack it."
     )]
     ValueCompressionWithoutLz4,
     /// The check problem `IDLE_TRANSACTION_TIMEOUT_OFF`.
@@ -651,11 +651,11 @@ pub enum CheckProblemCode {
         remedy = "Keep the graph builder in this build until its unbuilt runs are built, or cancel those runs."
     )]
     GraphBuilderRemovedWithUnbuiltRuns,
-    /// Live check: an `AppDatabase` is the horsies database itself; an app database must be a separate database.
+    /// Live check: an `AppDatabase` is the Perennial database itself; an app database must be a separate database.
     #[code_catalog(
-        remedy = "Point the app database at another database than the horsies database, or remove it from the configuration."
+        remedy = "Point the app database at another database than the Perennial database, or remove it from the configuration."
     )]
-    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseIsEngineDatabase,
     /// Live check: an `AppDatabase` cannot be read, so its outbox cannot be checked.
     #[code_catalog(remedy = "Check the URL of the app database and grant its role read access.")]
     AppDatabaseUnreadable,
@@ -665,11 +665,11 @@ pub enum CheckProblemCode {
     )]
     AppDatabaseRelayWithoutListen,
     /// Live check: the server's connection limit cannot be read, so `CONNECTIONS_ABOVE_SERVER_LIMIT` cannot be checked.
-    #[code_catalog(remedy = "Grant the role of horsies the right to read `max_connections`.")]
+    #[code_catalog(remedy = "Grant the role of Perennial the right to read `max_connections`.")]
     ServerConnectionLimitUnreadable,
-    /// A finding: a task or a result type of a body drops the outcome of a horsies call without the explicit discard (Python `ignore(...)`). `check` names the line. `create` does not refuse the app.
+    /// A finding: a task or a result type of a body drops the outcome of a Perennial call without the explicit discard (Python `ignore(...)`). `check` names the line. `create` does not refuse the app.
     #[code_catalog(
-        remedy = "Handle the outcome, or discard it on purpose with `horsies.ignore(...)`."
+        remedy = "Handle the outcome, or discard it on purpose with `perennial.ignore(...)`."
     )]
     OutcomeDiscardedWithoutIgnore,
     /// A declared error class is final, so the copy of a run cannot subclass it (Python).

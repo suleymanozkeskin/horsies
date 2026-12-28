@@ -1,26 +1,26 @@
-// The checks of a code schedule (`Schedule`, `SchedulePattern`) through `check`, `Horsies.create`, `TestRuntime.create`
+// The checks of a code schedule (`Schedule`, `SchedulePattern`) through `check`, `Perennial.create`, `TestRuntime.create`
 // and `SchedulePattern.fireTimes`. A refusal that the stub promises and the client does not give would be a `test.failing`;
-// none is left. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// none is left. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import {
   check,
   Definitions,
   defineTask,
-  Horsies,
+  Perennial,
   implement,
   Retention,
   Schedule,
   ScheduleSet,
   SchedulePattern,
   TestRuntime,
-} from "../../horsies/src/index.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+} from "../../perennial/src/index.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();
@@ -44,7 +44,7 @@ const Unlisted = defineTask({
 });
 
 const WORK_BODY = implement(Work, async () => ok(1));
-const URL = "postgresql://postgres@127.0.0.1:55433/horsies_sched_never_opened";
+const URL = "postgresql://postgres@127.0.0.1:55433/perennial_sched_never_opened";
 const HOURLY = SchedulePattern.hourly({ minute: 0 });
 
 type Declaration = Parameters<typeof Schedule>[0];
@@ -151,8 +151,8 @@ describe("a schedule declaration that the checks refuse", () => {
     assert.ok(Object.isFrozen(schedule));
   });
 
-  test("the same declarations make the same refusal in Horsies.create", () => {
-    const created = Horsies.create(definitionsOf(scheduleOf({ catchUp: 0 })), { database: { url: URL } });
+  test("the same declarations make the same refusal in Perennial.create", () => {
+    const created = Perennial.create(definitionsOf(scheduleOf({ catchUp: 0 })), { database: { url: URL } });
 
     assert.equal(created.kind, "ERR");
     assert.ok(created.kind === "ERR" && created.error.kind === "INVALID_CONFIG");
@@ -162,7 +162,7 @@ describe("a schedule declaration that the checks refuse", () => {
 
 /** A declaration that the stub refuses as a configuration problem: the call must answer `ERR`, not raise. */
 function refusedWithoutRaising(definitions: ReturnType<typeof Definitions>): void {
-  const created = Horsies.create(definitions, { database: { url: URL } });
+  const created = Perennial.create(definitions, { database: { url: URL } });
 
   assert.equal(created.kind, "ERR");
 }

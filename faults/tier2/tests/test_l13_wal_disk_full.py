@@ -20,7 +20,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from faults.tier1.app import instance
 from faults.tier1.app.instance import app, fault_echo
 from faults.tier1.harness.compat_api import Succeeded, is_ok, send_task
@@ -55,7 +55,7 @@ CLIENT_PROXIES: Final[tuple[str, ...]] = (
     'producer-pg',
 )
 DEFAULT_WAL_DIRECT_DB_URL: Final = (
-    'postgresql://horsies:horsies@pg-wal:5432/horsies_faults?application_name=fault_wal_admin'
+    'postgresql://perennial:perennial@pg-wal:5432/perennial_faults?application_name=fault_wal_admin'
 )
 BALLAST_PATH: Final = '/pg_wal/oc6_ballast'
 BALLAST_RESERVE_KB: Final = 6144
@@ -73,7 +73,7 @@ PROBE_POLL_S: Final = 0.2
 DATA_FULL_SERVICE: Final = 'pg-data-full'
 DATA_FULL_UPSTREAM: Final = 'pg-data-full:5432'
 DEFAULT_DATA_FULL_DIRECT_DB_URL: Final = (
-    'postgresql://horsies:horsies@pg-data-full:5432/horsies_faults?application_name=fault_data_full_admin'
+    'postgresql://perennial:perennial@pg-data-full:5432/perennial_faults?application_name=fault_data_full_admin'
 )
 DATA_BALLAST_PATH: Final = '/var/lib/postgresql/data/oc6_data_ballast'
 DATA_BALLAST_RESERVE_KB: Final = 128
@@ -96,7 +96,7 @@ def instance_db_uuid(run: object) -> str:
 def _task_run_count(db_url: str) -> int:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
-            cur.execute('SELECT COUNT(*)::int FROM horsies.horsies_task_runs')
+            cur.execute('SELECT COUNT(*)::int FROM perennial.perennial_task_runs')
             row = cur.fetchone()
     return int(row[0]) if row is not None and row[0] is not None else 0
 
@@ -136,7 +136,7 @@ def _remove_named_file(env: Tier2FaultEnv, path: str) -> None:
 def _reset_pgwal_schema(wal_db_url: str) -> None:
     with psycopg.connect(wal_db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
-            cur.execute('DROP SCHEMA IF EXISTS horsies CASCADE')
+            cur.execute('DROP SCHEMA IF EXISTS perennial CASCADE')
             for table in (
                 'fault_fenced_state',
                 'fault_fenced_committed',
@@ -279,14 +279,14 @@ async def _run_data_disk_subrow(
                 label = secrets.token_hex(SEND_PAYLOAD_CHARS // 2)
                 outcome = await app.send(instance.fault_echo, {'label': label})
                 match outcome:
-                    case horsies.NotSent(reason=horsies.DeployError(code=code)):
+                    case perennial.NotSent(reason=perennial.DeployError(code=code)):
                         send_error_code = f'DeployError:{code.value}'
                         send_deploy_disk_full = str(code.value) == 'DATABASE_SERVER_DISK_FULL'
-                    case horsies.NotSent(reason=horsies.TransientError(code=code)):
+                    case perennial.NotSent(reason=perennial.TransientError(code=code)):
                         send_error_code = f'TransientError:{code.value}'
-                    case horsies.Sent(run=run):
+                    case perennial.Sent(run=run):
                         send_error_code = f'SENT:{instance_db_uuid(run)}'
-                    case horsies.MaybeSent(reason=reason):
+                    case perennial.MaybeSent(reason=reason):
                         send_error_code = f'MaybeSent:{type(reason).__name__}'
                     case other:
                         send_error_code = type(other).__name__
@@ -468,10 +468,10 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
                         outcome = await app.send_keyed(
                             instance.fault_echo,
                             {'label': payload_label},
-                            key=horsies.Once(send_key, keep=timedelta(seconds=180)),
+                            key=perennial.Once(send_key, keep=timedelta(seconds=180)),
                         )
                         match outcome:
-                            case horsies.NotSent(reason=horsies.DeployError(code=code)):
+                            case perennial.NotSent(reason=perennial.DeployError(code=code)):
                                 send_error_code = f'DeployError:{code.value}'
                                 send_deploy_disk_full = str(code.value) == 'DATABASE_SERVER_DISK_FULL'
                                 if send_deploy_disk_full:
@@ -479,13 +479,13 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
                                     producer_fault_key = send_key
                                     fault_label = payload_label
                                 break
-                            case horsies.NotSent(reason=horsies.TransientError(code=code)):
+                            case perennial.NotSent(reason=perennial.TransientError(code=code)):
                                 send_error_code = f'TransientError:{code.value}'
-                            case horsies.Sent(run=run):
+                            case perennial.Sent(run=run):
                                 send_error_code = f'SENT:{attempt}'
                                 sent_handles.append(run)
                                 expected_task_ids.append(instance_db_uuid(run))
-                            case horsies.MaybeKeyedSent(reason=reason, run=run):
+                            case perennial.MaybeKeyedSent(reason=reason, run=run):
                                 send_error_code = (
                                     f'MaybeKeyedSent:{type(reason).__name__}:'
                                     f'{getattr(getattr(reason, "code", None), "value", None)}'
@@ -555,23 +555,23 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
                     repeat_outcome = await app.send_keyed(
                         instance.fault_echo,
                         {'label': fault_label},
-                        key=horsies.Once(producer_fault_key, keep=timedelta(seconds=180)),
+                        key=perennial.Once(producer_fault_key, keep=timedelta(seconds=180)),
                     )
-                    if isinstance(repeat_outcome, (horsies.Sent, horsies.AlreadySent)):
+                    if isinstance(repeat_outcome, (perennial.Sent, perennial.AlreadySent)):
                         resolved_run = repeat_outcome.run
                         resolved_id = instance_db_uuid(resolved_run)
                         expected_task_ids.append(resolved_id)
                         repeat_same = (
-                            isinstance(repeat_outcome, horsies.Sent)
+                            isinstance(repeat_outcome, perennial.Sent)
                             or (fault_maybe_run_id is not None and resolved_id == fault_maybe_run_id)
                         )
                         repeat_second = await app.send_keyed(
                             instance.fault_echo,
                             {'label': fault_label},
-                            key=horsies.Once(producer_fault_key, keep=timedelta(seconds=180)),
+                            key=perennial.Once(producer_fault_key, keep=timedelta(seconds=180)),
                         )
                         repeat_again = (
-                            isinstance(repeat_second, horsies.AlreadySent)
+                            isinstance(repeat_second, perennial.AlreadySent)
                             and instance_db_uuid(repeat_second.run) == resolved_id
                         )
                         count_after_repeat = await asyncio.to_thread(_task_run_count, wal_db_url)
@@ -591,7 +591,7 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
                         repeat_resolved_exact_once = (
                             repeat_resolved_exact_once
                             and detail.task_row.status == 'COMPLETED'
-                            and isinstance(waited, horsies.Completed)
+                            and isinstance(waited, perennial.Completed)
                             and waited.value == fault_label
                         )
                     for run in sent_handles:

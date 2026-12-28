@@ -39,7 +39,7 @@ mod router_tests;
 mod tests;
 
 /// PostgreSQL `NOTIFY` channel for stop requests on running attempts.
-pub const CANCEL_CHANNEL: &str = "horsies_task_cancel";
+pub const CANCEL_CHANNEL: &str = "perennial_task_cancel";
 
 /// Maximum characters quoted from a malformed cancel notice payload.
 pub const MAX_QUOTED_NOTICE_CHARS: usize = 120;
@@ -69,7 +69,7 @@ impl AttemptFenceKey {
 /// Why a held attempt must stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StopCause {
-    /// Operator task-run cancel (`horsies_attempt_queue.stop_cause = 3`).
+    /// Operator task-run cancel (`perennial_attempt_queue.stop_cause = 3`).
     OperatorCancel,
     /// Owning workflow run is ending (`stop_cause = 4`).
     WorkflowEnding,
@@ -92,7 +92,7 @@ impl StopCause {
         }
     }
 
-    /// Decodes `horsies_attempt_queue.stop_cause` (`3, 4, 6, 7`).
+    /// Decodes `perennial_attempt_queue.stop_cause` (`3, 4, 6, 7`).
     pub const fn from_db_stop_cause(code: i16) -> Option<Self> {
         match code {
             3 => Some(Self::OperatorCancel),

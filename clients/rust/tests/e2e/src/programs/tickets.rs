@@ -11,12 +11,12 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, BoundedWaitAnswer, DefinitionRef, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, HorsiesError,
-    MatchKeyRequired, NoError, RunStop, Signal, Task, TaskRunId, TaskRunRef, TaskSpec, Worker,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError,
+    PerennialError, RunStop, Signal, Task, TaskRunId, TaskRunRef, TaskSpec, Worker,
     WorkflowContext, WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
@@ -111,9 +111,9 @@ pub struct CustomerReply {
 }
 
 /// The declared error of `ticket`: no reply came within the reply window.
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum TicketError {
-    #[horsies(code = "NO_REPLY")]
+    #[perennial(code = "NO_REPLY")]
     NoReply { ticket_id: String },
 }
 
@@ -128,7 +128,7 @@ macro_rules! async_program {
 
             pub struct OpenTicket;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for OpenTicket {
                 const NAME: &'static str = "sig01_open_ticket";
                 type Input = TicketIn;
@@ -153,7 +153,7 @@ macro_rules! async_program {
 
             pub struct LogReply;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for LogReply {
                 const NAME: &'static str = "sig01_log_reply";
                 type Input = LogIn;
@@ -183,7 +183,7 @@ macro_rules! async_program {
 
             pub struct Ticket;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Ticket {
                 const NAME: &'static str = "sig01_ticket";
                 const VERSION: u16 = 1;
@@ -256,7 +256,7 @@ async_program!(shared_async, Execution::Shared);
 
 pub struct TakeNotes;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for TakeNotes {
     const NAME: &'static str = "sig01_take_notes";
     const VERSION: u16 = 1;
@@ -300,7 +300,7 @@ pub mod shared_thread {
 
     pub struct OpenTicket;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for OpenTicket {
         const NAME: &'static str = "sig01_open_ticket";
         type Input = TicketIn;
@@ -325,7 +325,7 @@ pub mod shared_thread {
 
     pub struct LogReply;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for LogReply {
         const NAME: &'static str = "sig01_log_reply";
         type Input = LogIn;
@@ -352,7 +352,7 @@ pub mod shared_thread {
 
     pub struct Ticket;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Ticket {
         const NAME: &'static str = "sig01_ticket";
         const VERSION: u16 = 1;

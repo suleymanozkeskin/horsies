@@ -3,9 +3,9 @@ requires = ["maturin>=1.16,<2"]
 build-backend = "maturin"
 
 [project]
-name = "horsies"
+name = "perennial-engine"
 version = "0.9.0"
-description = "Python client of the horsies task queue and workflow engine"
+description = "Python client of the Perennial task queue and workflow engine"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -53,28 +53,28 @@ pg-c = ["psycopg[c]>=3.3.7"]
 otel = ["opentelemetry-api>=1.30"]
 
 [project.urls]
-Homepage = "https://github.com/suleymanozkeskin/horsies"
-Documentation = "https://suleymanozkeskin.github.io/horsies/"
-Repository = "https://github.com/suleymanozkeskin/horsies"
-Issues = "https://github.com/suleymanozkeskin/horsies/issues"
+Homepage = "https://github.com/suleymanozkeskin/perennial"
+Documentation = "https://suleymanozkeskin.github.io/perennial/"
+Repository = "https://github.com/suleymanozkeskin/perennial"
+Issues = "https://github.com/suleymanozkeskin/perennial/issues"
 
 [project.scripts]
-horsies = "horsies.core.cli:run_command"
+perennial = "perennial.core.cli:run_command"
 
 [tool.maturin]
-# The extension module horsies._core, built from clients/python/bridge.
+# The extension module perennial._core, built from clients/python/bridge.
 manifest-path = "bridge/Cargo.toml"
-module-name = "horsies._core"
+module-name = "perennial._core"
 python-source = "."
 features = ["extension-module"]
-# maturin packs every file under clients/python/horsies/ that .gitignore does not
+# maturin packs every file under clients/python/perennial/ that .gitignore does not
 # exclude. The skill files are listed so that the package data is stated, not
 # implied. The baseline SQL files and the web UI build (core/webui-dist) are
-# compiled into horsies._core. The sdist carries them as files of the path
-# dependency horsies-core (core/), so a build from the sdist can compile them;
+# compiled into perennial._core. The sdist carries them as files of the path
+# dependency perennial-core (core/), so a build from the sdist can compile them;
 # maturin refuses an include pattern with `..`.
 include = [
-    { path = "horsies/.agents/skills/horsies/*.md", format = ["sdist", "wheel"] },
+    { path = "perennial/.agents/skills/perennial/*.md", format = ["sdist", "wheel"] },
 ]
 
 [dependency-groups]
@@ -95,7 +95,7 @@ dev = [
     "jinja2>=3.1.0",
     # The uvloop cases of tests/extension; uvloop has no Windows build.
     "uvloop>=0.21.0; sys_platform != 'win32'",
-    # The tracing tests: the API of horsies[otel], and the SDK for its
+    # The tracing tests: the API of perennial-engine[otel], and the SDK for its
     # in-memory span exporter and metric reader.
     "opentelemetry-api>=1.30",
     "opentelemetry-sdk>=1.30",
@@ -119,7 +119,7 @@ markers = [
 
 [tool.pyright]
 typeCheckingMode = "strict"
-# The package is in this folder (horsies/); pyright resolves it here with or
+# The package is in this folder (perennial/); pyright resolves it here with or
 # without an install.
 extraPaths = [
     ".",
@@ -154,10 +154,10 @@ inline-quotes = "single"
 
 
 # kein-slop 0.2.1, run from outside the project environment:
-#   uvx --python 3.13 --from kein-slop==0.2.1 kein-slop check horsies tests
+#   uvx --python 3.13 --from kein-slop==0.2.1 kein-slop check perennial tests
 [tool.kein-slop]
 select = ["all"]
-# The files that horsies-codegen (Rust) writes. They stay out of the check until the
+# The files that perennial-codegen (Rust) writes. They stay out of the check until the
 # generator emits code that passes. Each file lists what the generator must change:
 #   wire_ops.py, wire_context.py, wire_common.py, events.py:
 #     parameters of the encoders and decoders take `object` (a boundary decoder needs a
@@ -165,27 +165,27 @@ select = ["all"]
 #     typed `dict[str, Any]` (a `TypedDict` per record), casts lack a SAFETY comment, and
 #     tag decoding is an `if` ladder over string literals (a `match` over the tag).
 # The files that tools/gen_context_calls.py and tools/gen_outcome_types.py write from the spec stubs.
-# The Any returns and Any parameters of these files are the types of the stubs (spec/python/horsies/*.pyi);
+# The Any returns and Any parameters of these files are the types of the stubs (spec/python/perennial/*.pyi);
 # they change when the stubs name a typed result per call.
 #   _context_calls.py: 25 no-any-returns, 12 no-any-parameters, 12 require-safety-comment (casts in the stub bodies of tools/context_bodies.py)
 #   _outcomes.py: 7 no-any-parameters (`Callable[[object, bool], Any]` decoder of a lost write)
 exclude = [
-    "horsies/_context_calls.py",
-    "horsies/_outcomes.py",
-    "horsies/_catalog/wire_ops.py",
-    "horsies/_catalog/wire_context.py",
-    "horsies/_catalog/wire_common.py",
-    "horsies/_catalog/events.py",
+    "perennial/_context_calls.py",
+    "perennial/_outcomes.py",
+    "perennial/_catalog/wire_ops.py",
+    "perennial/_catalog/wire_context.py",
+    "perennial/_catalog/wire_common.py",
+    "perennial/_catalog/events.py",
 ]
 
 [tool.kein-slop.rules.no-inline-environment-read]
 # The one module that reads the environment: the child entry reads its app locator there.
-allowed_modules = ["horsies/core/settings.py", "tests/environment.py"]
+allowed_modules = ["perennial/core/settings.py", "tests/environment.py"]
 
 [tool.uv]
 exclude-newer = "10 days"
 # uv rebuilds the local install when one of these changes: the Rust sources of
-# horsies._core and the files that it compiles in.
+# perennial._core and the files that it compiles in.
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "../../Cargo.toml" },

@@ -7,7 +7,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import live_worker_id, open_app
@@ -35,7 +35,7 @@ from tests.e2e.scenarios.programs.recovery_chain import (
 
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
 CHAIN: Final = 'chain-1'
-LOST: Final = horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER.value
+LOST: Final = perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER.value
 
 # The specification of FLT-01 (catalog entry), written from the scenario: C and D are lost with the worker and are not
 # retried; E reads both as system failures; F reads E's value; the end join tolerates C and D, so the run completes
@@ -70,8 +70,8 @@ async def test_flt_01_a_graph_that_loses_its_worker_with_two_slow_nodes_in_fligh
 
         # The graph: COMPLETED with the value of F (the end join tolerates the lost nodes), read the same everywhere.
         # guarantee: G4
-        assert end == horsies.Completed(EXPECTED_F), f'{end}: {await describe_run(app, root)}'
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(EXPECTED_F), f'{end}: {await describe_run(app, root)}'
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
 
         # Every node ended: A, B, E, F completed; C and D failed as lost with the worker.
         a = await node_read(app, root, 'A', prog.first)
@@ -79,21 +79,21 @@ async def test_flt_01_a_graph_that_loses_its_worker_with_two_slow_nodes_in_fligh
         e = await node_read(app, root, 'E', prog.after)
         f = await node_read(app, root, 'F', prog.finish)
         # guarantee: G2
-        assert a.outcome == horsies.Completed(StepOut(chain_id=CHAIN, name='A')), a
+        assert a.outcome == perennial.Completed(StepOut(chain_id=CHAIN, name='A')), a
         # guarantee: R10
-        assert b.outcome == horsies.Completed(StepOut(chain_id=CHAIN, name='B')), b
+        assert b.outcome == perennial.Completed(StepOut(chain_id=CHAIN, name='B')), b
         # guarantee: RR4
-        assert e.outcome == horsies.Completed(EXPECTED_E), e
+        assert e.outcome == perennial.Completed(EXPECTED_E), e
         # guarantee: C4
-        assert f.outcome == horsies.Completed(EXPECTED_F), f
+        assert f.outcome == perennial.Completed(EXPECTED_F), f
         lost_nodes = {node_id: await node_read(app, root, node_id, prog.slow) for node_id in ('C', 'D')}
         for node_id, read in lost_nodes.items():
             # guarantee: L2
             assert is_lost_with_worker(read.outcome), f'{node_id}: {read.outcome}'
-            assert isinstance(read.facts, horsies.StepEnded) and read.facts.end is horsies.RunEndKind.FAILED, read.facts
+            assert isinstance(read.facts, perennial.StepEnded) and read.facts.end is perennial.RunEndKind.FAILED, read.facts
         for node_id in ('A', 'B', 'C', 'D', 'E', 'F'):
             facts = [s for s in await inv.steps(app, root) if s.node == node_id]
-            assert len(facts) == 1 and not isinstance(facts[0], horsies.StepOpen), f'node {node_id} did not end: {facts}'
+            assert len(facts) == 1 and not isinstance(facts[0], perennial.StepOpen), f'node {node_id} did not end: {facts}'
 
         # effects_once, bodies_bounded: C and D started once and applied nothing; nothing ran twice.
         inv.check_effects_once(scenario.url, EXPECTED_EFFECTS)
@@ -128,7 +128,7 @@ async def test_flt_01_a_graph_that_loses_its_worker_with_two_slow_nodes_in_fligh
         await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end)])
 
 
-async def task_run[In, T, E](app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, node_id: str, definition: horsies.Task[In, T, E]) -> horsies.TaskRunRef[In, T, E]:
+async def task_run[In, T, E](app: perennial.AsyncPerennial, root: perennial.AnyWorkflowRunRef, node_id: str, definition: perennial.Task[In, T, E]) -> perennial.TaskRunRef[In, T, E]:
     """The task run of the node `node_id`, as a ref of its definition."""
     made = await inv.step_run_id(app, root, node_id, definition)
     assert made is not None, f'node {node_id} made no run'

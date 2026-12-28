@@ -12,7 +12,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use horsies_core::events::EVENT_CONTRACT;
+use perennial_core::events::EVENT_CONTRACT;
 
 use crate::catalogs::{
     render_catalog_module, render_package_init, CATALOG_FOLDER, CATALOG_MODULE_FILE,
@@ -282,7 +282,7 @@ mod tests {
 
     fn scratch_folder(test: &str) -> PathBuf {
         let folder =
-            std::env::temp_dir().join(format!("horsies-codegen-{test}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("perennial-codegen-{test}-{}", std::process::id()));
         let _ignored = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("scratch folder is created");
         folder

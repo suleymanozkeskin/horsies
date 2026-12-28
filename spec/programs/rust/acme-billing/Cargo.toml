@@ -14,7 +14,7 @@ name = "billing-worker"
 path = "src/main.rs"
 
 [dependencies]
-horsies.workspace = true
+perennial-engine.workspace = true
 serde.workspace = true
 chrono-tz.workspace = true
 tokio.workspace = true

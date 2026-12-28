@@ -21,7 +21,7 @@ import psycopg
 import pytest
 from psycopg import sql
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import wait_until, when_range_open
@@ -34,7 +34,7 @@ LOCATOR: Final = 'tests.e2e.scenarios.programs.retention:app_shared_async'
 PERIODS_LOCATOR: Final = 'tests.e2e.scenarios.programs.retention_periods:app_shared_async'
 # The default retention of the public promise (spec/model/definitions.toml, `default_retention`).
 DEFAULT_PERIOD_DAYS: Final = 7
-# `horsies_retention_classes.kind` of a class with a period (forever is 2).
+# `perennial_retention_classes.kind` of a class with a period (forever is 2).
 PERIOD_CLASS_KIND: Final = 1
 # The ranges of one pass detach and drop one after the other; this is far above the time of the few ranges of the test.
 DROP_PASS_SETTLE: Final = timedelta(seconds=2)
@@ -53,24 +53,24 @@ READER_LOCK_TIMEOUT: Final = '500ms'
 PURGE_BOUND: Final = timedelta(seconds=150)
 
 
-def class_of(url: str, table: str, run: horsies.AnyRunRef | horsies.TaskRunId | horsies.WorkflowRunId) -> int:
+def class_of(url: str, table: str, run: perennial.AnyRunRef | perennial.TaskRunId | perennial.WorkflowRunId) -> int:
     run_uuid = uuid_of(run)
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            sql.SQL('SELECT retention_class_id FROM horsies.{} WHERE id = %s').format(sql.Identifier(table)), (run_uuid,)
+            sql.SQL('SELECT retention_class_id FROM perennial.{} WHERE id = %s').format(sql.Identifier(table)), (run_uuid,)
         ).fetchone()
     assert row is not None, (table, run_uuid)
     return int(row[0])
 
 
 def range_of(
-    url: str, table: str, run: horsies.AnyRunRef | horsies.TaskRunId | horsies.WorkflowRunId
+    url: str, table: str, run: perennial.AnyRunRef | perennial.TaskRunId | perennial.WorkflowRunId
 ) -> tuple[int, int]:
     run_uuid = uuid_of(run)
     class_id = class_of(url, table, run)
     with psycopg.connect(url, autocommit=True) as connection:
         range_row = connection.execute(
-            'SELECT range_id FROM horsies.horsies_partition_ranges '
+            'SELECT range_id FROM perennial.perennial_partition_ranges '
             'WHERE retention_class_id = %s AND lower_id <= %s::uuid AND %s::uuid < upper_id',
             (class_id, run_uuid, run_uuid),
         ).fetchone()
@@ -81,7 +81,7 @@ def range_of(
 def range_state(url: str, range_id: int) -> tuple[int, bool | None]:
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            'SELECT state, purged_at IS NOT NULL FROM horsies.horsies_partition_ranges WHERE range_id = %s',
+            'SELECT state, purged_at IS NOT NULL FROM perennial.perennial_partition_ranges WHERE range_id = %s',
             (range_id,),
         ).fetchone()
     assert row is not None, range_id
@@ -92,9 +92,9 @@ def range_facts(url: str, range_id: int) -> str:
     """The class, the period, the state and the times of a range beside the database time: what decides its drop."""
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            'SELECT r.retention_class_id, c.period_days, r.state, horsies.horsies_uuid_time(r.lower_id),'
-            ' horsies.horsies_uuid_time(r.upper_id), r.closed_at, r.purged_at, r.dropped_at, horsies.horsies_now()'
-            ' FROM horsies.horsies_partition_ranges r JOIN horsies.horsies_retention_classes c USING (retention_class_id)'
+            'SELECT r.retention_class_id, c.period_days, r.state, perennial.perennial_uuid_time(r.lower_id),'
+            ' perennial.perennial_uuid_time(r.upper_id), r.closed_at, r.purged_at, r.dropped_at, perennial.perennial_now()'
+            ' FROM perennial.perennial_partition_ranges r JOIN perennial.perennial_retention_classes c USING (retention_class_id)'
             ' WHERE r.range_id = %s',
             (range_id,),
         ).fetchone()
@@ -109,7 +109,7 @@ def range_facts(url: str, range_id: int) -> str:
 def rows_of(url: str, table: str, run_uuid: uuid.UUID) -> int:
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            sql.SQL('SELECT count(*) FROM horsies.{} WHERE id = %s').format(sql.Identifier(table)), (run_uuid,)
+            sql.SQL('SELECT count(*) FROM perennial.{} WHERE id = %s').format(sql.Identifier(table)), (run_uuid,)
         ).fetchone()
     assert row is not None
     return int(row[0])
@@ -121,7 +121,7 @@ def leaf_names(url: str, pattern: str) -> set[str]:
             'SELECT c.relname FROM pg_inherits i '
             'JOIN pg_class c ON c.oid = i.inhrelid '
             'JOIN pg_namespace n ON n.oid = c.relnamespace '
-            "WHERE n.nspname = 'horsies' AND c.relname LIKE %s",
+            "WHERE n.nspname = 'perennial' AND c.relname LIKE %s",
             (pattern,),
         ).fetchall()
     return {str(row[0]) for row in rows}
@@ -130,7 +130,7 @@ def leaf_names(url: str, pattern: str) -> set[str]:
 def leaf_of_row(url: str, table: str, run_uuid: uuid.UUID) -> str:
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            sql.SQL('SELECT tableoid::regclass::text FROM horsies.{} WHERE id = %s').format(sql.Identifier(table)),
+            sql.SQL('SELECT tableoid::regclass::text FROM perennial.{} WHERE id = %s').format(sql.Identifier(table)),
             (run_uuid,),
         ).fetchone()
     assert row is not None
@@ -143,7 +143,7 @@ def detach_pending(url: str, leaf_name: str) -> bool:
             'SELECT coalesce(bool_or(i.inhdetachpending), false) FROM pg_inherits i '
             'JOIN pg_class c ON c.oid = i.inhrelid '
             'JOIN pg_namespace n ON n.oid = c.relnamespace '
-            "WHERE n.nspname = 'horsies' AND c.relname = %s",
+            "WHERE n.nspname = 'perennial' AND c.relname = %s",
             (leaf_name,),
         ).fetchone()
     assert row is not None
@@ -164,12 +164,12 @@ def waiting_detaches(url: str) -> list[DetachRequest]:
     with psycopg.connect(url, autocommit=True) as connection:
         rows = connection.execute(
             'SELECT a.pid, a.query_start, a.query FROM pg_stat_activity a '
-            "WHERE a.datname = current_database() AND a.query LIKE '%horsies_task_runs_c%DETACH PARTITION%' "
+            "WHERE a.datname = current_database() AND a.query LIKE '%perennial_task_runs_c%DETACH PARTITION%' "
             'AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid AND NOT l.granted)'
         ).fetchall()
     found: list[DetachRequest] = []
     for row in rows:
-        parent = re.search(r'horsies_task_runs_c(\d+) DETACH PARTITION', str(row[2]))
+        parent = re.search(r'perennial_task_runs_c(\d+) DETACH PARTITION', str(row[2]))
         if parent is not None:
             found.append(DetachRequest(pid=int(row[0]), query_start=row[1], class_id=int(parent.group(1))))
     return found
@@ -180,7 +180,7 @@ def read_task_runs_under_a_lock_timeout(url: str) -> int | str:
     with psycopg.connect(url, autocommit=True) as connection:
         connection.execute(f"SET lock_timeout = '{READER_LOCK_TIMEOUT}'")
         try:
-            row = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchone()
+            row = connection.execute('SELECT count(*) FROM perennial.perennial_task_runs').fetchone()
         except psycopg.errors.LockNotAvailable as refused:
             return str(refused)
     assert row is not None
@@ -188,31 +188,31 @@ def read_task_runs_under_a_lock_timeout(url: str) -> int | str:
 
 
 async def send_to_end(
-    app: horsies.AsyncHorsies, prog: ret.Program, label: str, retention: horsies.Retention, after: timedelta
+    app: perennial.AsyncPerennial, prog: ret.Program, label: str, retention: perennial.Retention, after: timedelta
 ) -> timedelta:
     """Send the quick task `after` this call, and give the time from the send to the end of its run."""
     await asyncio.sleep(after.total_seconds())
     began = time.monotonic()
     sent = await app.send(prog.quick_task, ret.RetIn(label=label), retention=retention)
-    assert isinstance(sent, horsies.Sent), sent
+    assert isinstance(sent, perennial.Sent), sent
     end = await wait_for_end(app, sent.run, bound=STEP_BOUND)
-    assert end == horsies.Completed(ret.RetOut(label=label)), end
+    assert end == perennial.Completed(ret.RetOut(label=label)), end
     return timedelta(seconds=time.monotonic() - began)
 
 
-async def open_probe_to_end(app: horsies.AsyncHorsies, url: str, probe_run: horsies.AnyRunRef) -> timedelta:
+async def open_probe_to_end(app: perennial.AsyncPerennial, url: str, probe_run: perennial.AnyRunRef) -> timedelta:
     """Open the gate of the probe body, and give the time from the gate to the end of its run."""
     began = time.monotonic()
     ledger.open_gate(url, 'ret01_probe')
     end = await wait_for_end(app, probe_run, bound=STEP_BOUND)
-    assert end == horsies.Completed(ret.RetOut(label='during-detach')), end
+    assert end == perennial.Completed(ret.RetOut(label='during-detach')), end
     return timedelta(seconds=time.monotonic() - began)
 
 
 def retention_rows(url: str, class_id: int) -> tuple[int, int | None]:
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            'SELECT kind, period_days FROM horsies.horsies_retention_classes WHERE retention_class_id = %s',
+            'SELECT kind, period_days FROM perennial.perennial_retention_classes WHERE retention_class_id = %s',
             (class_id,),
         ).fetchone()
     assert row is not None
@@ -227,7 +227,7 @@ class ReaderHold:
         self._connection.execute("SET idle_in_transaction_session_timeout = '0'")
         self._connection.execute('BEGIN')
         self._connection.execute(
-            sql.SQL('SELECT count(*) FROM horsies.{}').format(sql.Identifier(table))
+            sql.SQL('SELECT count(*) FROM perennial.{}').format(sql.Identifier(table))
         ).fetchone()
 
     def release(self) -> None:
@@ -242,92 +242,92 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
 ) -> None:
     prog = ret.program()
     url = scenario.url
-    created = await horsies.TestRuntime.create(prog.definitions, url=url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(prog.definitions, url=url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         app = rt.app
         # The keyed workflow of the two-day class and the short task and workflow family all end except the held child.
-        when = horsies.Once('ret01-key', keep=ret.KEY_KEEP)
+        when = perennial.Once('ret01-key', keep=ret.KEY_KEEP)
         keyed = await when_range_open(lambda: app.start_keyed(prog.keyed_flow, ret.RetIn(label='keyed'), key=when))
-        assert isinstance(keyed, horsies.Started), keyed
+        assert isinstance(keyed, perennial.Started), keyed
         keyed_run = keyed.run
 
         short_sent = await when_range_open(lambda: app.send(prog.short_task, ret.RetIn(label='short')))
-        assert isinstance(short_sent, horsies.Sent), short_sent
+        assert isinstance(short_sent, perennial.Sent), short_sent
         short_run = short_sent.run
 
         forever_sent = await when_range_open(lambda: app.send(prog.forever_task, ret.RetIn(label='forever')))
-        assert isinstance(forever_sent, horsies.Sent), forever_sent
+        assert isinstance(forever_sent, perennial.Sent), forever_sent
         forever_run = forever_sent.run
 
         parent_started = await when_range_open(lambda: app.start(prog.parent, ret.RetIn(label='family')))
-        assert isinstance(parent_started, horsies.Started), parent_started
+        assert isinstance(parent_started, perennial.Started), parent_started
         parent_run = parent_started.run
         lone_started = await when_range_open(lambda: app.start(prog.lone_flow, ret.RetIn(label='lone')))
-        assert isinstance(lone_started, horsies.Started), lone_started
+        assert isinstance(lone_started, perennial.Started), lone_started
         lone_run = lone_started.run
         idle = await rt.run_until_idle(max_items=1_000)
-        assert isinstance(idle, horsies.Ok), idle
-        assert await wait_for_end(app, lone_run, bound=STEP_BOUND) == horsies.Completed(ret.RetOut(label='lone'))
-        assert await wait_for_end(app, keyed_run, bound=STEP_BOUND) == horsies.Completed(ret.RetOut(label='keyed'))
-        assert await wait_for_end(app, short_run, bound=STEP_BOUND) == horsies.Completed(ret.RetOut(label='short'))
-        assert await wait_for_end(app, forever_run, bound=STEP_BOUND) == horsies.Completed(ret.RetOut(label='forever'))
-        assert await wait_for_end(app, parent_run, bound=STEP_BOUND) == horsies.Completed(ret.RetOut(label='family'))
+        assert isinstance(idle, perennial.Ok), idle
+        assert await wait_for_end(app, lone_run, bound=STEP_BOUND) == perennial.Completed(ret.RetOut(label='lone'))
+        assert await wait_for_end(app, keyed_run, bound=STEP_BOUND) == perennial.Completed(ret.RetOut(label='keyed'))
+        assert await wait_for_end(app, short_run, bound=STEP_BOUND) == perennial.Completed(ret.RetOut(label='short'))
+        assert await wait_for_end(app, forever_run, bound=STEP_BOUND) == perennial.Completed(ret.RetOut(label='forever'))
+        assert await wait_for_end(app, parent_run, bound=STEP_BOUND) == perennial.Completed(ret.RetOut(label='family'))
 
         worker = scenario.workers.start(LOCATOR, name='w1')
         await live_worker_id(app, worker.pid)
         probe_sent = await when_range_open(lambda: app.send(prog.probe_task, ret.RetIn(label='during-detach')))
-        assert isinstance(probe_sent, horsies.Sent), probe_sent
+        assert isinstance(probe_sent, perennial.Sent), probe_sent
         await wait_until(
             lambda: body_started(url, 'ret01_probe', 'during-detach'), bound=STEP_BOUND,
             what='the probe task body standing at its gate',
         )
 
-        task_when = horsies.Once('ret01-task-key', keep=ret.KEY_KEEP)
+        task_when = perennial.Once('ret01-task-key', keep=ret.KEY_KEEP)
         keyed_task_sent = await when_range_open(
             lambda: app.send_keyed(prog.keyed_task, ret.RetIn(label='keyed-task'), key=task_when)
         )
-        assert isinstance(keyed_task_sent, horsies.Sent), keyed_task_sent
+        assert isinstance(keyed_task_sent, perennial.Sent), keyed_task_sent
         keyed_task_run = keyed_task_sent.run
         keyed_task_end = await wait_for_end(app, keyed_task_run, bound=STEP_BOUND)
-        assert keyed_task_end == horsies.Completed(ret.RetOut(label='keyed-task')), keyed_task_end
+        assert keyed_task_end == perennial.Completed(ret.RetOut(label='keyed-task')), keyed_task_end
 
-        async def held_child() -> horsies.AnyDurableRunRef | None:
+        async def held_child() -> perennial.AnyDurableRunRef | None:
             listed = await app.ops.list_runs(
-                horsies.RunFilter.open_workflow_runs(workflow=prog.hold), page_size=10
+                perennial.RunFilter.open_workflow_runs(workflow=prog.hold), page_size=10
             )
-            if not isinstance(listed, horsies.Found) or not listed.value.items:
+            if not isinstance(listed, perennial.Found) or not listed.value.items:
                 return None
             child_id = listed.value.items[0].run_id
-            assert isinstance(child_id, horsies.WorkflowRunId), child_id
+            assert isinstance(child_id, perennial.WorkflowRunId), child_id
             return prog.hold.ref(child_id)
 
         child_run = await wait_until(held_child, bound=STEP_BOUND, what='the held child run')
         async def child_open() -> bool | None:
             state = await app.state(child_run)
-            return True if isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunOpen) else None
+            return True if isinstance(state, perennial.Found) and isinstance(state.value.state, perennial.WorkflowRunOpen) else None
 
         await wait_until(child_open, bound=STEP_BOUND, what='the held child open')
 
         # Remember the ranges and leaves of the classes before the clock moves.
-        task_leaf = leaf_of_row(url, 'horsies_task_runs', uuid_of(short_run))
-        task_class, task_range = range_of(url, 'horsies_task_runs', short_run)
-        keyed_class, keyed_range = range_of(url, 'horsies_workflow_runs', keyed_run)
-        family_class, family_range = range_of(url, 'horsies_workflow_runs', parent_run)
-        child_class, child_range = range_of(url, 'horsies_workflow_runs', child_run)
-        forever_class = class_of(url, 'horsies_task_runs', forever_run)
-        assert range_of(url, 'horsies_task_runs', keyed_task_run) == (task_class, task_range)
-        assert range_of(url, 'horsies_workflow_runs', lone_run) == (family_class, family_range)
+        task_leaf = leaf_of_row(url, 'perennial_task_runs', uuid_of(short_run))
+        task_class, task_range = range_of(url, 'perennial_task_runs', short_run)
+        keyed_class, keyed_range = range_of(url, 'perennial_workflow_runs', keyed_run)
+        family_class, family_range = range_of(url, 'perennial_workflow_runs', parent_run)
+        child_class, child_range = range_of(url, 'perennial_workflow_runs', child_run)
+        forever_class = class_of(url, 'perennial_task_runs', forever_run)
+        assert range_of(url, 'perennial_task_runs', keyed_task_run) == (task_class, task_range)
+        assert range_of(url, 'perennial_workflow_runs', lone_run) == (family_class, family_range)
         # guarantee: H9
         assert child_class == family_class and child_range == family_range, (family_range, child_range)
         assert retention_rows(url, family_class) == (1, 1)
         assert retention_rows(url, keyed_class) == (1, 2)
         assert retention_rows(url, forever_class) == (2, None)
-        assert leaf_names(url, f'horsies_task_runs_c{task_class}_%') >= {task_leaf}
+        assert leaf_names(url, f'perennial_task_runs_c{task_class}_%') >= {task_leaf}
 
         # Two days: the short task range closes; the pinned workflow range stays open and health names it.
         advanced = await rt.clock.advance(timedelta(days=2))
-        assert isinstance(advanced, horsies.Ok), advanced
+        assert isinstance(advanced, perennial.Ok), advanced
         await wait_until(
             lambda: state_is(url, task_range, 2), bound=RETENTION_CHECK_BOUND,
             what='the short task range closed',
@@ -338,19 +338,19 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
         )
         assert range_state(url, family_range)[0] in (1, 5), range_state(url, family_range)
         health = await app.ops.health()
-        assert isinstance(health, horsies.Found), health
-        pinned = next(check for check in health.value.checks if check.name is horsies.HealthCheckName.PINNED_RANGES)
+        assert isinstance(health, perennial.Found), health
+        pinned = next(check for check in health.value.checks if check.name is perennial.HealthCheckName.PINNED_RANGES)
         # guarantee: H3
-        assert pinned.status is horsies.HealthCheckStatus.PASSING and 'ranges are pinned (limit 64)' in pinned.detail, pinned
+        assert pinned.status is perennial.HealthCheckStatus.PASSING and 'ranges are pinned (limit 64)' in pinned.detail, pinned
         # guarantee: H3
         assert 'the oldest open run that pins one is' in pinned.detail, pinned
 
         # Fifteen more days with a reader holding the task parent: the detach times out, stays pending, and the
         # worker still completes a task while the detach waits.
-        reader = ReaderHold(url, 'horsies_task_runs')
+        reader = ReaderHold(url, 'perennial_task_runs')
         try:
             advanced = await rt.clock.advance(timedelta(days=15))
-            assert isinstance(advanced, horsies.Ok), advanced
+            assert isinstance(advanced, perennial.Ok), advanced
 
             async def detach_waits() -> DetachRequest | None:
                 found = waiting_detaches(url)
@@ -364,14 +364,14 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
             # guarantee: H2
             assert isinstance(read, int), f'a new reader was blocked beside the waiting detach: {read}'
             listed = await asyncio.wait_for(
-                app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=10), NOT_DELAYED_BOUND.total_seconds()
+                app.ops.list_runs(perennial.RunFilter.open_task_runs(), page_size=10), NOT_DELAYED_BOUND.total_seconds()
             )
-            assert isinstance(listed, horsies.Found), listed
+            assert isinstance(listed, perennial.Found), listed
 
             # The sends go into the class whose leaf the detach takes out, while its lock request is in the queue.
             _, period_days = retention_rows(url, request.class_id)
             assert period_days is not None, request
-            detached_class = horsies.Retention.days(period_days)
+            detached_class = perennial.Retention.days(period_days)
             assert request in waiting_detaches(url), 'the detach request left the queue before the sends'
             sends = [
                 send_to_end(app, prog, f'quick-{number}', detached_class, after)
@@ -405,22 +405,22 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
         # The purge of the pinned workflow leaf removes the ended tree without a child, row by row. The tree of the
         # parent has an open child, so its ended root stays past its period.
         await wait_until(
-            lambda: row_gone(url, 'horsies_workflow_runs', uuid_of(lone_run)), bound=PURGE_BOUND,
+            lambda: row_gone(url, 'perennial_workflow_runs', uuid_of(lone_run)), bound=PURGE_BOUND,
             what='the ended lone run purged from the pinned leaf',
         )
         # guarantee: H1
-        assert rows_of(url, 'horsies_workflow_runs', uuid_of(lone_run)) == 0, 'the ended lone run is in the pinned leaf'
+        assert rows_of(url, 'perennial_workflow_runs', uuid_of(lone_run)) == 0, 'the ended lone run is in the pinned leaf'
         # guarantee: H9
-        assert rows_of(url, 'horsies_workflow_runs', uuid_of(parent_run)) == 1, 'the parent of an open child was purged'
+        assert rows_of(url, 'perennial_workflow_runs', uuid_of(parent_run)) == 1, 'the parent of an open child was purged'
         parent_state = await app.state(parent_run)
-        assert isinstance(parent_state, horsies.Found), parent_state
-        assert parent_state.value.state == horsies.RunEnded(end=horsies.RunEndKind.COMPLETED), parent_state
+        assert isinstance(parent_state, perennial.Found), parent_state
+        assert parent_state.value.state == perennial.RunEnded(end=perennial.RunEndKind.COMPLETED), parent_state
         await wait_until(child_open, bound=STEP_BOUND, what='the child of the kept parent still open')
 
         # The child still holds the workflow range. Let it end, then the next pass drops the task and keyed ranges.
         sent_go = await app.signal(child_run, ret.Go(label='family'), match_key='family')
-        assert isinstance(sent_go, horsies.Signaled), sent_go
-        assert await wait_for_end(app, child_run, bound=STEP_BOUND) == horsies.Completed(ret.RetOut(label='family'))
+        assert isinstance(sent_go, perennial.Signaled), sent_go
+        assert await wait_for_end(app, child_run, bound=STEP_BOUND) == perennial.Completed(ret.RetOut(label='family'))
 
         await wait_until(
             lambda: state_is(url, task_range, 4), bound=RETENTION_CHECK_BOUND,
@@ -437,33 +437,33 @@ async def test_ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_fore
         assert range_state(url, family_range)[0] == 2, range_state(url, family_range)
 
         # H1: the task fact leaf is gone and its run row with it; the forever class keeps its row and has no range row.
-        assert rows_of(url, 'horsies_task_runs', uuid_of(short_run)) == 0
+        assert rows_of(url, 'perennial_task_runs', uuid_of(short_run)) == 0
         # guarantee: H1
-        assert not leaf_names(url, f'horsies_task_runs_c{task_class}_%') & {task_leaf}, task_leaf
-        assert rows_of(url, 'horsies_task_runs', uuid_of(forever_run)) == 1
+        assert not leaf_names(url, f'perennial_task_runs_c{task_class}_%') & {task_leaf}, task_leaf
+        assert rows_of(url, 'perennial_task_runs', uuid_of(forever_run)) == 1
         with psycopg.connect(url, autocommit=True) as connection:
             forever_ranges = connection.execute(
-                'SELECT count(*) FROM horsies.horsies_partition_ranges WHERE retention_class_id = %s',
+                'SELECT count(*) FROM perennial.perennial_partition_ranges WHERE retention_class_id = %s',
                 (forever_class,),
             ).fetchone()
         assert forever_ranges == (0,), forever_ranges
         # guarantee: H14
-        assert rows_of(url, 'horsies_task_runs', uuid_of(forever_run)) == 1
+        assert rows_of(url, 'perennial_task_runs', uuid_of(forever_run)) == 1
 
         # S9: the keyed workflow run's fact leaf dropped, and the key still replays the same run inside its keep window.
-        assert rows_of(url, 'horsies_workflow_runs', uuid_of(keyed_run)) == 0
+        assert rows_of(url, 'perennial_workflow_runs', uuid_of(keyed_run)) == 0
         replay = await when_range_open(
             lambda: app.start_keyed(prog.keyed_flow, ret.RetIn(label='keyed'), key=when)
         )
         # guarantee: S9
-        assert isinstance(replay, horsies.AlreadyStarted) and replay.run == keyed_run, replay
+        assert isinstance(replay, perennial.AlreadyStarted) and replay.run == keyed_run, replay
 
         # The same for a keyed task send: the task record left history with its leaf.
-        assert rows_of(url, 'horsies_task_runs', uuid_of(keyed_task_run)) == 0
+        assert rows_of(url, 'perennial_task_runs', uuid_of(keyed_task_run)) == 0
         task_replay = await when_range_open(
             lambda: app.send_keyed(prog.keyed_task, ret.RetIn(label='keyed-task'), key=task_when)
         )
-        replayed = isinstance(task_replay, horsies.AlreadySent) and task_replay.run == keyed_task_run
+        replayed = isinstance(task_replay, perennial.AlreadySent) and task_replay.run == keyed_task_run
         # guarantee: S9
         assert replayed, f'the keyed task send did not replay: {task_replay}'
         assert [start.key for start in ledger.body_starts(url, 'ret01_keyed_task')] == ['keyed-task']
@@ -502,8 +502,8 @@ async def test_ret_01_each_record_lives_its_class_period_after_its_range_closes_
 ) -> None:
     prog = periods.program()
     url = scenario.url
-    created = await horsies.TestRuntime.create(prog.definitions, url=url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(prog.definitions, url=url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         app = rt.app
         tasks = (
@@ -513,32 +513,32 @@ async def test_ret_01_each_record_lives_its_class_period_after_its_range_closes_
             prog.twenty_five_day_task,
             prog.forever_task,
         )
-        sent_runs: list[horsies.TaskRunRef[periods.PeriodIn, periods.PeriodOut, Never]] = []
+        sent_runs: list[perennial.TaskRunRef[periods.PeriodIn, periods.PeriodOut, Never]] = []
         for task in tasks:
             sent = await when_range_open(lambda: app.send(task, periods.PeriodIn(label=task.name)))
-            assert isinstance(sent, horsies.Sent), sent
+            assert isinstance(sent, perennial.Sent), sent
             sent_runs.append(sent.run)
         default_run, two_day_run, month_run, twenty_five_day_run, forever_run = sent_runs
         started = await when_range_open(lambda: app.start(prog.month_flow, periods.PeriodIn(label='flow')))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         flow_run = started.run
         idle = await rt.run_until_idle(max_items=1_000)
-        assert isinstance(idle, horsies.Ok), idle
+        assert isinstance(idle, perennial.Ok), idle
         for task, run in zip(tasks, sent_runs, strict=True):
             end = await wait_for_end(app, run, bound=STEP_BOUND)
-            assert end == horsies.Completed(periods.PeriodOut(label=task.name)), end
+            assert end == perennial.Completed(periods.PeriodOut(label=task.name)), end
         flow_end = await wait_for_end(app, flow_run, bound=STEP_BOUND)
-        assert flow_end == horsies.Completed(periods.PeriodOut(label='flow')), flow_end
+        assert flow_end == perennial.Completed(periods.PeriodOut(label='flow')), flow_end
 
         # An unset retention (the definition names none) takes a class with a period, not forever.
-        default_class = class_of(url, 'horsies_task_runs', default_run)
+        default_class = class_of(url, 'perennial_task_runs', default_run)
         # guarantee: H14
         assert retention_rows(url, default_class)[0] == PERIOD_CLASS_KIND, 'an unset retention is not a period class'
-        _, default_range = range_of(url, 'horsies_task_runs', default_run)
-        _, two_day_range = range_of(url, 'horsies_task_runs', two_day_run)
-        _, month_range = range_of(url, 'horsies_task_runs', month_run)
-        _, twenty_five_day_range = range_of(url, 'horsies_task_runs', twenty_five_day_run)
-        _, flow_range = range_of(url, 'horsies_workflow_runs', flow_run)
+        _, default_range = range_of(url, 'perennial_task_runs', default_run)
+        _, two_day_range = range_of(url, 'perennial_task_runs', two_day_run)
+        _, month_range = range_of(url, 'perennial_task_runs', month_run)
+        _, twenty_five_day_range = range_of(url, 'perennial_task_runs', twenty_five_day_run)
+        _, flow_range = range_of(url, 'perennial_workflow_runs', flow_run)
 
         worker = scenario.workers.start(PERIODS_LOCATOR, name='w1')
         await live_worker_id(app, worker.pid)
@@ -547,7 +547,7 @@ async def test_ret_01_each_record_lives_its_class_period_after_its_range_closes_
         # dropped a period after that close. A purge may delete the rows of a closed range a period after their end, so
         # each read of a record that stays comes at an age inside its period.
         advanced = await rt.clock.advance(timedelta(days=3))
-        assert isinstance(advanced, horsies.Ok), advanced
+        assert isinstance(advanced, perennial.Ok), advanced
         for range_id in (default_range, two_day_range, month_range, twenty_five_day_range, flow_range):
             await wait_until(
                 lambda: state_is(url, range_id, 2), bound=RETENTION_CHECK_BOUND, what=f'range {range_id} closed'
@@ -555,43 +555,43 @@ async def test_ret_01_each_record_lives_its_class_period_after_its_range_closes_
 
         # Age 6, 3 days after the close: the 2-day range drops. The default record is inside its 7 days.
         advanced = await rt.clock.advance(timedelta(days=3))
-        assert isinstance(advanced, horsies.Ok), advanced
+        assert isinstance(advanced, perennial.Ok), advanced
         await drop_pass_dropped(url, two_day_range, what='the 2-day range dropped')
         # guarantee: H1
-        assert rows_of(url, 'horsies_task_runs', uuid_of(default_run)) == 1, (
+        assert rows_of(url, 'perennial_task_runs', uuid_of(default_run)) == 1, (
             f'the default record left inside 7 days: {range_facts(url, default_range)}'
         )
 
         # Age 11, 8 days after the close: past the default period.
         advanced = await rt.clock.advance(timedelta(days=5))
-        assert isinstance(advanced, horsies.Ok), advanced
+        assert isinstance(advanced, perennial.Ok), advanced
         await wait_until(
             lambda: state_is(url, default_range, 4), bound=RETENTION_CHECK_BOUND,
             what='the range of the default record dropped after 7 days',
         )
         # guarantee: H1
-        assert rows_of(url, 'horsies_task_runs', uuid_of(default_run)) == 0, (
+        assert rows_of(url, 'perennial_task_runs', uuid_of(default_run)) == 0, (
             f'the default record is there after 7 days: {range_facts(url, default_range)}'
         )
         # guarantee: H14
-        assert rows_of(url, 'horsies_task_runs', uuid_of(forever_run)) == 1, 'the forever record left'
+        assert rows_of(url, 'perennial_task_runs', uuid_of(forever_run)) == 1, 'the forever record left'
 
         # Age 29, 26 days after the close: the 25-day range drops. The 30-day task and workflow records are inside theirs.
         advanced = await rt.clock.advance(timedelta(days=18))
-        assert isinstance(advanced, horsies.Ok), advanced
+        assert isinstance(advanced, perennial.Ok), advanced
         await drop_pass_dropped(url, twenty_five_day_range, what='the 25-day range dropped')
         # guarantee: H1
-        assert rows_of(url, 'horsies_task_runs', uuid_of(month_run)) == 1, (
+        assert rows_of(url, 'perennial_task_runs', uuid_of(month_run)) == 1, (
             f'a 30-day task record left inside 30 days: {range_facts(url, month_range)}'
         )
         assert range_state(url, month_range)[0] == 2, range_facts(url, month_range)
         # guarantee: H9
-        assert rows_of(url, 'horsies_workflow_runs', uuid_of(flow_run)) == 1, (
+        assert rows_of(url, 'perennial_workflow_runs', uuid_of(flow_run)) == 1, (
             f'a 30-day workflow run left inside 30 days: {range_facts(url, flow_range)}'
         )
         assert range_state(url, flow_range)[0] == 2, range_facts(url, flow_range)
         # guarantee: H14
-        assert rows_of(url, 'horsies_task_runs', uuid_of(forever_run)) == 1, 'the forever record left'
+        assert rows_of(url, 'perennial_task_runs', uuid_of(forever_run)) == 1, 'the forever record left'
 
         # The record of the unset retention had the default class of 7 days.
         assert retention_rows(url, default_class) == (PERIOD_CLASS_KIND, DEFAULT_PERIOD_DAYS)

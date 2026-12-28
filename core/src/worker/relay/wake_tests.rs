@@ -187,7 +187,7 @@ async fn the_outbox_of_an_app_database_lives_in_its_declared_schema() {
     let client = world.app_db.client();
     let placed: Vec<String> = client
         .query(
-            "SELECT schemaname::text FROM pg_tables WHERE tablename = 'horsies_app_outbox'",
+            "SELECT schemaname::text FROM pg_tables WHERE tablename = 'perennial_app_outbox'",
             &[],
         )
         .await
@@ -295,7 +295,8 @@ async fn an_app_database_that_cannot_be_reached_starts_its_relay_without_its_lis
 #[tokio::test]
 async fn an_app_database_that_does_not_exist_refuses_the_start_of_a_relay_that_listens() {
     let app_db = TestDatabase::create_empty().await;
-    let missing = crate::test_support::with_database(app_db.url(), "horsies_no_such_app_database");
+    let missing =
+        crate::test_support::with_database(app_db.url(), "perennial_no_such_app_database");
     let refused = start_relays(
         &orders_at(&missing, RelayWake::ListenOnDatabaseUrl),
         app_db.url(),
@@ -468,7 +469,7 @@ async fn until(what: &str, holds: impl Fn() -> bool) {
 
 /// The variable of the transaction pooler URL of the PgBouncer fixture
 /// (`clients/python/tests/fixtures/pgbouncer/`).
-const TRANSACTION_POOLER_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_TRANSACTION";
+const TRANSACTION_POOLER_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_TRANSACTION";
 
 /// The URL of the database `database` through the transaction pooler of the
 /// fixture. Panics when the variable is unset: the test never falls back to

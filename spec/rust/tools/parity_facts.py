@@ -39,7 +39,7 @@ from typing import Any
 
 RUST_TOOLS = Path(__file__).resolve().parent
 API_DIR = RUST_TOOLS.parent.parent
-DEFAULT_CRATE = RUST_TOOLS.parent / "horsies"
+DEFAULT_CRATE = RUST_TOOLS.parent / "perennial"
 sys.path.insert(0, str(RUST_TOOLS))
 sys.path.insert(0, str(API_DIR / "tools"))
 import model as model_module  # noqa: E402

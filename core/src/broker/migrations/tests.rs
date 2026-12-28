@@ -132,7 +132,7 @@ fn readable_form_omits_the_row_rules_and_has_a_distinct_checksum() {
 
 #[test]
 fn install_lock_key_matches_sha256_prefix_of_fixed_name() {
-    let digest = Sha256::digest(b"horsies:schema:v1");
+    let digest = Sha256::digest(b"perennial:schema:v1");
     let mut first = [0_u8; 8];
     first.copy_from_slice(&digest[..8]);
     let expected = i64::from_be_bytes(first);
@@ -332,16 +332,16 @@ fn the_catalog_columns_give_the_state_of_the_schema() {
     );
 }
 
-/// The schema that the install creates and binds is [`HORSIES_SCHEMA`],
+/// The schema that the install creates and binds is [`PERENNIAL_SCHEMA`],
 /// then `pg_temp`.
 #[test]
-fn the_install_creates_and_binds_the_horsies_schema() {
-    assert_eq!(HORSIES_SCHEMA, "horsies");
+fn the_install_creates_and_binds_the_perennial_schema() {
+    assert_eq!(PERENNIAL_SCHEMA, "perennial");
     assert_eq!(
-        CREATE_HORSIES_SCHEMA.sql(),
-        format!("CREATE SCHEMA {HORSIES_SCHEMA}")
+        CREATE_PERENNIAL_SCHEMA.sql(),
+        format!("CREATE SCHEMA {PERENNIAL_SCHEMA}")
     );
-    assert_eq!(install_search_path(), "horsies, pg_temp");
+    assert_eq!(install_search_path(), "perennial, pg_temp");
 }
 
 /// A schema that is not this build's chain maps to
@@ -485,11 +485,11 @@ async fn fresh_default_install_creates_baseline_and_bookkeeping() {
     let row = database
         .client()
         .query_one(
-            "SELECT version, checksum, execution_time FROM horsies.horsies_migrations",
+            "SELECT version, checksum, execution_time FROM perennial.perennial_migrations",
             &[],
         )
         .await
-        .expect("read horsies_migrations");
+        .expect("read perennial_migrations");
     assert_eq!(row.get::<_, i64>(0), BASELINE_MIGRATION_VERSION);
     assert_eq!(
         row.get::<_, Vec<u8>>(1),
@@ -500,7 +500,7 @@ async fn fresh_default_install_creates_baseline_and_bookkeeping() {
         .client()
         .query(
             "SELECT column_name::text FROM information_schema.columns \
-             WHERE table_schema = 'horsies' AND table_name = 'horsies_migrations' \
+             WHERE table_schema = 'perennial' AND table_name = 'perennial_migrations' \
              ORDER BY ordinal_position",
             &[],
         )
@@ -524,9 +524,9 @@ async fn fresh_default_install_creates_baseline_and_bookkeeping() {
     // Client family row.
     let family: String = database
         .client()
-        .query_one("SELECT family FROM horsies.horsies_client_family", &[])
+        .query_one("SELECT family FROM perennial.perennial_client_family", &[])
         .await
-        .expect("read horsies_client_family")
+        .expect("read perennial_client_family")
         .get(0);
     assert_eq!(family, "RUST");
 
@@ -534,11 +534,11 @@ async fn fresh_default_install_creates_baseline_and_bookkeeping() {
     let installation_id: Uuid = database
         .client()
         .query_one(
-            "SELECT installation_id FROM horsies.horsies_installation",
+            "SELECT installation_id FROM perennial.perennial_installation",
             &[],
         )
         .await
-        .expect("read horsies_installation")
+        .expect("read perennial_installation")
         .get(0);
     assert_eq!(installation_id.get_version_num(), 4);
 
@@ -548,9 +548,9 @@ async fn fresh_default_install_creates_baseline_and_bookkeeping() {
         .query(
             "SELECT c.relname::text FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' AND c.relkind = 'r' \
-               AND c.relname IN ('horsies_migrations', 'horsies_client_family', \
-                   'horsies_installation', 'horsies_schema_version', 'horsies_release_line') \
+             WHERE n.nspname = 'perennial' AND c.relkind = 'r' \
+               AND c.relname IN ('perennial_migrations', 'perennial_client_family', \
+                   'perennial_installation', 'perennial_schema_version', 'perennial_release_line') \
              ORDER BY 1",
             &[],
         )
@@ -562,16 +562,16 @@ async fn fresh_default_install_creates_baseline_and_bookkeeping() {
     assert_eq!(
         bookkeeping,
         [
-            "horsies_client_family",
-            "horsies_installation",
-            "horsies_migrations"
+            "perennial_client_family",
+            "perennial_installation",
+            "perennial_migrations"
         ]
     );
 
     // The row rules are applied: a table has one CHECK, which calls its row rule function.
     assert_eq!(
         checks_of_task_names(database.client()).await,
-        ["horsies_task_names_row_rules"]
+        ["perennial_task_names_row_rules"]
     );
     assert_eq!(
         row_rule_calls(database.client()).await.len(),
@@ -582,17 +582,17 @@ async fn fresh_default_install_creates_baseline_and_bookkeeping() {
     database.drop().await;
 }
 
-/// The names of the CHECKs of `horsies.horsies_task_names`, in name order.
+/// The names of the CHECKs of `perennial.perennial_task_names`, in name order.
 async fn checks_of_task_names(client: &tokio_postgres::Client) -> Vec<String> {
     client
         .query(
             "SELECT c.conname::text FROM pg_constraint c \
-             WHERE c.conrelid = 'horsies.horsies_task_names'::regclass AND c.contype = 'c' \
+             WHERE c.conrelid = 'perennial.perennial_task_names'::regclass AND c.contype = 'c' \
              ORDER BY 1",
             &[],
         )
         .await
-        .expect("read the CHECKs of horsies_task_names")
+        .expect("read the CHECKs of perennial_task_names")
         .iter()
         .map(|check| check.get(0))
         .collect()
@@ -617,7 +617,7 @@ async fn fresh_readable_install_omits_the_row_rules_and_differs_from_the_default
     let checksum: Vec<u8> = database
         .client()
         .query_one(
-            "SELECT checksum FROM horsies.horsies_migrations WHERE version = $1",
+            "SELECT checksum FROM perennial.perennial_migrations WHERE version = $1",
             &[&BASELINE_MIGRATION_VERSION],
         )
         .await
@@ -629,7 +629,7 @@ async fn fresh_readable_install_omits_the_row_rules_and_differs_from_the_default
     assert!(
         checks_of_task_names(database.client())
             .await
-            .contains(&"horsies_task_names_mode_known".to_owned()),
+            .contains(&"perennial_task_names_mode_known".to_owned()),
         "the readable install must keep the CHECKs of 0001_schema.sql"
     );
     assert!(row_rule_calls(database.client()).await.is_empty());
@@ -689,8 +689,8 @@ async fn second_install_is_idempotent_and_leaves_bookkeeping_unchanged() {
         let row = database
             .client()
             .query_one(
-                "SELECT (SELECT installed_on FROM horsies.horsies_migrations WHERE version = $1),
-                        (SELECT installation_id FROM horsies.horsies_installation)",
+                "SELECT (SELECT installed_on FROM perennial.perennial_migrations WHERE version = $1),
+                        (SELECT installation_id FROM perennial.perennial_installation)",
                 &[&BASELINE_MIGRATION_VERSION],
             )
             .await
@@ -712,8 +712,8 @@ async fn second_install_is_idempotent_and_leaves_bookkeeping_unchanged() {
         let row = database
             .client()
             .query_one(
-                "SELECT (SELECT installed_on FROM horsies.horsies_migrations WHERE version = $1),
-                        (SELECT installation_id FROM horsies.horsies_installation)",
+                "SELECT (SELECT installed_on FROM perennial.perennial_migrations WHERE version = $1),
+                        (SELECT installation_id FROM perennial.perennial_installation)",
                 &[&BASELINE_MIGRATION_VERSION],
             )
             .await
@@ -744,7 +744,7 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
     database
         .client()
         .execute(
-            "UPDATE horsies.horsies_migrations SET checksum = $1 WHERE version = $2",
+            "UPDATE perennial.perennial_migrations SET checksum = $1 WHERE version = $2",
             &[&mutated, &BASELINE_MIGRATION_VERSION],
         )
         .await
@@ -775,7 +775,7 @@ async fn checksum_mismatch_is_refused_without_modifying_database() {
     let still_mutated: Vec<u8> = database
         .client()
         .query_one(
-            "SELECT checksum FROM horsies.horsies_migrations WHERE version = $1",
+            "SELECT checksum FROM perennial.perennial_migrations WHERE version = $1",
             &[&BASELINE_MIGRATION_VERSION],
         )
         .await
@@ -818,7 +818,7 @@ async fn a_planted_server_version_below_16_is_refused_with_server_version_unsupp
         crate::catalog::DeployCode::DatabaseServerVersionUnsupported
     );
     assert!(!error.is_retryable());
-    let contents = horsies_schema_contents(&database).await;
+    let contents = perennial_schema_contents(&database).await;
     assert!(
         contents.0.is_empty(),
         "the install wrote relations: {contents:?}"
@@ -850,7 +850,7 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, $1)",
@@ -879,7 +879,7 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
     assert!(!error.is_retryable());
     let rows: i64 = database
         .client()
-        .query_one("SELECT count(*) FROM horsies.horsies_migrations", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_migrations", &[])
         .await
         .expect("read the bookkeeping")
         .get(0);
@@ -889,19 +889,19 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
     database.drop().await;
 }
 
-/// The relations of the schema `horsies` with the rows of its ledger (none
+/// The relations of the schema `perennial` with the rows of its ledger (none
 /// when it has no ledger table), for a check that an install wrote nothing.
-async fn horsies_schema_contents(database: &TestDatabase) -> (Vec<String>, Vec<i64>) {
+async fn perennial_schema_contents(database: &TestDatabase) -> (Vec<String>, Vec<i64>) {
     let relations: Vec<String> = database
         .client()
         .query(
             "SELECT c.relname::text FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' ORDER BY 1",
+             WHERE n.nspname = 'perennial' ORDER BY 1",
             &[],
         )
         .await
-        .expect("read the relations of the schema horsies")
+        .expect("read the relations of the schema perennial")
         .into_iter()
         .map(|row| row.get(0))
         .collect();
@@ -909,7 +909,7 @@ async fn horsies_schema_contents(database: &TestDatabase) -> (Vec<String>, Vec<i
         true => database
             .client()
             .query(
-                "SELECT version FROM horsies.horsies_migrations ORDER BY version",
+                "SELECT version FROM perennial.perennial_migrations ORDER BY version",
                 &[],
             )
             .await
@@ -934,22 +934,23 @@ async fn refused_install(pool: &CorePool) -> SchemaInstallError {
     .expect_err("the install must be refused")
 }
 
-/// A schema `horsies` that holds no `horsies_migrations` table (here an
-/// object of a baseline name, made outside horsies) is not this build's
+/// A schema `perennial` that holds no `perennial_migrations` table (here an
+/// object of a baseline name, made outside Perennial) is not this build's
 /// chain: the install is refused as `DATABASE_SCHEMA_NOT_OWN_CHAIN`, not
 /// retryable, and writes nothing.
 #[tokio::test]
-async fn a_schema_horsies_with_no_chain_table_is_refused_as_not_own_chain_and_nothing_is_written() {
+async fn a_schema_perennial_with_no_chain_table_is_refused_as_not_own_chain_and_nothing_is_written()
+{
     let database = TestDatabase::create_empty().await;
     database
         .client()
         .batch_execute(
-            "CREATE SCHEMA horsies; \
-             CREATE TABLE horsies.horsies_client_family (only_row boolean)",
+            "CREATE SCHEMA perennial; \
+             CREATE TABLE perennial.perennial_client_family (only_row boolean)",
         )
         .await
-        .expect("create a schema horsies of another origin");
-    let before = horsies_schema_contents(&database).await;
+        .expect("create a schema perennial of another origin");
+    let before = perennial_schema_contents(&database).await;
     let pool = core_pool_for_test_url(database.url());
 
     let error = refused_install(&pool).await;
@@ -970,13 +971,13 @@ async fn a_schema_horsies_with_no_chain_table_is_refused_as_not_own_chain_and_no
             crate::catalog::DeployCode::DatabaseSchemaNotOwnChain
         ))
     );
-    assert_eq!(horsies_schema_contents(&database).await, before);
+    assert_eq!(perennial_schema_contents(&database).await, before);
 
     pool.close();
     database.drop().await;
 }
 
-/// A schema `horsies` whose ledger holds no version of this build's chain
+/// A schema `perennial` whose ledger holds no version of this build's chain
 /// (here an installed chain whose ledger row was deleted) is refused as
 /// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and the install writes nothing.
 #[tokio::test]
@@ -993,10 +994,10 @@ async fn a_ledger_of_other_versions_is_refused_as_not_own_chain_and_nothing_is_w
     .expect("initial install");
     database
         .client()
-        .execute("DELETE FROM horsies.horsies_migrations", &[])
+        .execute("DELETE FROM perennial.perennial_migrations", &[])
         .await
         .expect("empty the ledger");
-    let before = horsies_schema_contents(&database).await;
+    let before = perennial_schema_contents(&database).await;
 
     let error = refused_install(&pool).await;
 
@@ -1009,15 +1010,15 @@ async fn a_ledger_of_other_versions_is_refused_as_not_own_chain_and_nothing_is_w
         ),
         "expected NotOwnChain with no version, got {error:?}"
     );
-    assert_eq!(horsies_schema_contents(&database).await, before);
+    assert_eq!(perennial_schema_contents(&database).await, before);
 
     pool.close();
     database.drop().await;
 }
 
-/// The oid of the schema `horsies` and the count of its relations,
+/// The oid of the schema `perennial` and the count of its relations,
 /// functions and types; `None` when the schema does not exist.
-async fn horsies_schema_objects(database: &TestDatabase) -> Option<(u32, i64)> {
+async fn perennial_schema_objects(database: &TestDatabase) -> Option<(u32, i64)> {
     database
         .client()
         .query_opt(
@@ -1025,28 +1026,28 @@ async fn horsies_schema_objects(database: &TestDatabase) -> Option<(u32, i64)> {
                     (SELECT count(*) FROM pg_class c WHERE c.relnamespace = n.oid) \
                   + (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = n.oid) \
                   + (SELECT count(*) FROM pg_type t WHERE t.typnamespace = n.oid) \
-             FROM pg_namespace n WHERE n.nspname = 'horsies'",
+             FROM pg_namespace n WHERE n.nspname = 'perennial'",
             &[],
         )
         .await
-        .expect("read the schema horsies")
+        .expect("read the schema perennial")
         .map(|row| (row.get(0), row.get(1)))
 }
 
-/// An empty schema `horsies` (no relation, function, type or sequence),
+/// An empty schema `perennial` (no relation, function, type or sequence),
 /// created before the install as a DBA would create it, is a new target:
 /// the install runs in it with no `CREATE SCHEMA` (the schema keeps its
 /// oid), applies the chain, and a second install finds the chain.
 #[tokio::test]
-async fn an_empty_schema_horsies_created_before_the_install_is_installed_into_as_it_is() {
+async fn an_empty_schema_perennial_created_before_the_install_is_installed_into_as_it_is() {
     let database = TestDatabase::create_empty().await;
     database
         .client()
-        .batch_execute("CREATE SCHEMA horsies")
+        .batch_execute("CREATE SCHEMA perennial")
         .await
         .expect("create the empty schema");
-    let Some((created_oid, 0)) = horsies_schema_objects(&database).await else {
-        panic!("the schema horsies is created empty");
+    let Some((created_oid, 0)) = perennial_schema_objects(&database).await else {
+        panic!("the schema perennial is created empty");
     };
     let pool = core_pool_for_test_url(database.url());
 
@@ -1060,12 +1061,12 @@ async fn an_empty_schema_horsies_created_before_the_install_is_installed_into_as
     .expect("the install runs in the empty schema");
 
     assert_eq!(ran, InstallRan::Migrations);
-    let (installed_oid, objects) = horsies_schema_objects(&database)
+    let (installed_oid, objects) = perennial_schema_objects(&database)
         .await
-        .expect("the schema horsies stays");
+        .expect("the schema perennial stays");
     assert_eq!(installed_oid, created_oid, "the install created no schema");
     assert!(objects > 0);
-    let (_relations, ledger) = horsies_schema_contents(&database).await;
+    let (_relations, ledger) = perennial_schema_contents(&database).await;
     assert_eq!(ledger, [BASELINE_MIGRATION_VERSION]);
     let again = install_schema_on(
         &pool,
@@ -1081,26 +1082,26 @@ async fn an_empty_schema_horsies_created_before_the_install_is_installed_into_as
     database.drop().await;
 }
 
-/// A schema `horsies` that holds one object of another origin, of each
+/// A schema `perennial` that holds one object of another origin, of each
 /// kind that the emptiness rule names (a table, a sequence, a function, a
 /// type), is not empty and holds no chain: the install is refused as
 /// `DATABASE_SCHEMA_NOT_OWN_CHAIN`, and writes nothing.
 #[tokio::test]
-async fn a_schema_horsies_with_one_foreign_object_of_any_kind_is_refused_as_not_own_chain() {
+async fn a_schema_perennial_with_one_foreign_object_of_any_kind_is_refused_as_not_own_chain() {
     let foreign_objects = [
-        "CREATE TABLE horsies.foreign_rows (id integer)",
-        "CREATE SEQUENCE horsies.foreign_numbers",
-        "CREATE FUNCTION horsies.foreign_answer() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
-        "CREATE TYPE horsies.foreign_kind AS ENUM ('one')",
+        "CREATE TABLE perennial.foreign_rows (id integer)",
+        "CREATE SEQUENCE perennial.foreign_numbers",
+        "CREATE FUNCTION perennial.foreign_answer() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+        "CREATE TYPE perennial.foreign_kind AS ENUM ('one')",
     ];
     for foreign in foreign_objects {
         let database = TestDatabase::create_empty().await;
         database
             .client()
-            .batch_execute(&format!("CREATE SCHEMA horsies; {foreign}"))
+            .batch_execute(&format!("CREATE SCHEMA perennial; {foreign}"))
             .await
-            .expect("create a schema horsies with one foreign object");
-        let before = horsies_schema_objects(&database).await;
+            .expect("create a schema perennial with one foreign object");
+        let before = perennial_schema_objects(&database).await;
         let pool = core_pool_for_test_url(database.url());
 
         let error = refused_install(&pool).await;
@@ -1121,20 +1122,24 @@ async fn a_schema_horsies_with_one_foreign_object_of_any_kind_is_refused_as_not_
             )),
             "{foreign}"
         );
-        assert_eq!(horsies_schema_objects(&database).await, before, "{foreign}");
+        assert_eq!(
+            perennial_schema_objects(&database).await,
+            before,
+            "{foreign}"
+        );
         pool.close();
         database.drop().await;
     }
 }
 
 /// An object of a baseline name in another schema (`public`) is not a
-/// horsies object: the install runs, and the object stays as it was.
+/// Perennial object: the install runs, and the object stays as it was.
 #[tokio::test]
 async fn an_object_of_a_baseline_name_outside_the_schema_does_not_stop_the_install() {
     let database = TestDatabase::create_empty().await;
     database
         .client()
-        .batch_execute("CREATE TABLE public.horsies_client_family (only_row boolean)")
+        .batch_execute("CREATE TABLE public.perennial_client_family (only_row boolean)")
         .await
         .expect("create a table of a baseline name in public");
     let pool = core_pool_for_test_url(database.url());
@@ -1153,7 +1158,7 @@ async fn an_object_of_a_baseline_name_outside_the_schema_does_not_stop_the_insta
         .client()
         .query_one(
             "SELECT count(*) FROM information_schema.columns \
-             WHERE table_schema = 'public' AND table_name = 'horsies_client_family'",
+             WHERE table_schema = 'public' AND table_name = 'perennial_client_family'",
             &[],
         )
         .await
@@ -1203,7 +1208,7 @@ async fn other_client_family_is_refused_without_modifying_database() {
 
         let recorded: String = database
             .client()
-            .query_one("SELECT family FROM horsies.horsies_client_family", &[])
+            .query_one("SELECT family FROM perennial.perennial_client_family", &[])
             .await
             .expect("read client family")
             .get(0);
@@ -1314,11 +1319,11 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
     let row = database
         .client()
         .query_one(
-            "SELECT horsies.horsies_now(), horsies.horsies_clock_timestamp()",
+            "SELECT perennial.perennial_now(), perennial.perennial_clock_timestamp()",
             &[],
         )
         .await
-        .expect("call horsies clock wrappers");
+        .expect("call Perennial clock wrappers");
     let now_ts: DateTime<Utc> = row.get(0);
     let clock_ts: DateTime<Utc> = row.get(1);
     assert!(clock_ts >= now_ts - chrono::TimeDelta::seconds(5));
@@ -1326,7 +1331,7 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
     let plan_lines: Vec<String> = database
         .client()
         .query(
-            "EXPLAIN (VERBOSE, COSTS OFF) SELECT horsies.horsies_now(), horsies.horsies_clock_timestamp()",
+            "EXPLAIN (VERBOSE, COSTS OFF) SELECT perennial.perennial_now(), perennial.perennial_clock_timestamp()",
             &[],
         )
         .await
@@ -1337,14 +1342,14 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
     let plan = plan_lines.join("\n");
     assert!(
         plan.contains("now()"),
-        "horsies_now() must inline to now() in planner: {plan}"
+        "perennial_now() must inline to now() in planner: {plan}"
     );
     assert!(
         plan.contains("clock_timestamp()"),
-        "horsies_clock_timestamp() must inline to clock_timestamp() in planner: {plan}"
+        "perennial_clock_timestamp() must inline to clock_timestamp() in planner: {plan}"
     );
     assert!(
-        !plan.contains("horsies_now") && !plan.contains("horsies_clock_timestamp"),
+        !plan.contains("perennial_now") && !plan.contains("perennial_clock_timestamp"),
         "planner output must not retain wrapper function calls: {plan}"
     );
 
@@ -1356,22 +1361,22 @@ async fn clock_wrappers_exist_and_inline_in_planner() {
 /// their search path: the planner inlines them, or a statement calls them
 /// once per row.
 const QUALIFIED_BODY_FUNCTIONS: &[&str] = &[
-    "horsies_clock_timestamp",
-    "horsies_crash_limit_event_data",
-    "horsies_feed_event",
-    "horsies_feed_workflow_event_data",
-    "horsies_now",
-    "horsies_owe_notice",
-    "horsies_owe_permit_notice",
-    "horsies_run_limit_lock_key",
-    "horsies_task_fact_leaf_name",
-    "horsies_uuid_time",
-    "horsies_workflow_fact_leaf_name",
-    "horsies_workflow_run_lock_key",
+    "perennial_clock_timestamp",
+    "perennial_crash_limit_event_data",
+    "perennial_feed_event",
+    "perennial_feed_workflow_event_data",
+    "perennial_now",
+    "perennial_owe_notice",
+    "perennial_owe_permit_notice",
+    "perennial_run_limit_lock_key",
+    "perennial_task_fact_leaf_name",
+    "perennial_uuid_time",
+    "perennial_workflow_fact_leaf_name",
+    "perennial_workflow_run_lock_key",
 ];
 
 /// The search path setting of a bound function.
-const BOUND_SEARCH_PATH: &str = "search_path=horsies, pg_temp";
+const BOUND_SEARCH_PATH: &str = "search_path=perennial, pg_temp";
 
 /// The row rule functions of `0002_row_rules.sql`, one for each table of
 /// `0001_schema.sql` that has a CHECK.
@@ -1384,17 +1389,17 @@ fn is_row_rule_function(name: &str) -> bool {
     name.ends_with("_row_rules")
 }
 
-/// One call of each row rule function of the schema `horsies` with NULL in
+/// One call of each row rule function of the schema `perennial` with NULL in
 /// every argument, which plans the test of all rules of the function.
 async fn row_rule_calls(client: &tokio_postgres::Client) -> Vec<String> {
     client
         .query(
-            "SELECT format('SELECT horsies.%I(%s)', p.proname, \
+            "SELECT format('SELECT perennial.%I(%s)', p.proname, \
                         (SELECT string_agg(format('NULL::%s', format_type(t.type_oid, NULL)), ', ' \
                                            ORDER BY t.place) \
                          FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY AS t(type_oid, place))) \
              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-             WHERE n.nspname = 'horsies' AND p.proname LIKE '%\\_row\\_rules' ORDER BY p.proname",
+             WHERE n.nspname = 'perennial' AND p.proname LIKE '%\\_row\\_rules' ORDER BY p.proname",
             &[],
         )
         .await
@@ -1417,7 +1422,7 @@ fn functions_of_the_contract() -> Vec<String> {
     names
 }
 
-/// Every object of the install is in the schema `horsies` and none is in
+/// Every object of the install is in the schema `perennial` and none is in
 /// `public`; each function binds its search path, except the functions of
 /// [`QUALIFIED_BODY_FUNCTIONS`] and the row rule functions; and those
 /// bodies, with a bound function, run on a session whose search path is
@@ -1439,9 +1444,9 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
     let outside: i64 = client
         .query_one(
             "SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE n.nspname <> 'horsies' AND c.relname LIKE 'horsies\\_%') \
+                     WHERE n.nspname <> 'perennial' AND c.relname LIKE 'perennial\\_%') \
                   + (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-                     WHERE n.nspname <> 'horsies' AND p.proname LIKE 'horsies\\_%')",
+                     WHERE n.nspname <> 'perennial' AND p.proname LIKE 'perennial\\_%')",
             &[],
         )
         .await
@@ -1453,7 +1458,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         .query(
             "SELECT p.proname::text, coalesce(p.proconfig, '{}') FROM pg_proc p \
              JOIN pg_namespace n ON n.oid = p.pronamespace \
-             WHERE n.nspname = 'horsies' ORDER BY 1",
+             WHERE n.nspname = 'perennial' ORDER BY 1",
             &[],
         )
         .await
@@ -1471,9 +1476,9 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
             false => vec![BOUND_SEARCH_PATH.to_owned()],
         };
         let expected: Vec<String> = match name.as_str() {
-            "horsies_begin_wake_up"
-            | "horsies_count_refused_wake_up"
-            | "horsies_give_back_unbegun_wake_up" => {
+            "perennial_begin_wake_up"
+            | "perennial_count_refused_wake_up"
+            | "perennial_give_back_unbegun_wake_up" => {
                 [expected.as_slice(), &["lock_timeout=1s".to_owned()]].concat()
             }
             _ => expected,
@@ -1484,21 +1489,21 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
     client
         .batch_execute(
             "BEGIN; SET LOCAL search_path = ''; \
-             SELECT horsies.horsies_owe_notice('horsies_schema_probe', 'payload'); \
-             SELECT horsies.horsies_owe_permit_notice(1::smallint, 1::smallint), \
-                    horsies.horsies_owe_permit_notice(2::smallint, NULL); \
-             SELECT horsies.horsies_task_fact_leaf_name('horsies_task_runs', 1::smallint, gen_random_uuid()); \
-             SELECT horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', 1::smallint, gen_random_uuid()); \
-             SELECT horsies.horsies_now(), horsies.horsies_clock_timestamp(), \
-                    horsies.horsies_uuid_time(gen_random_uuid()), \
-                    horsies.horsies_workflow_run_lock_key(gen_random_uuid()), \
-                    horsies.horsies_run_limit_lock_key(1, gen_random_uuid()), \
-                    horsies.horsies_crash_limit_detail(1::smallint, 3::smallint), \
-                    horsies.horsies_crash_limit_event_data(1::smallint, 3::smallint), \
-                    horsies.horsies_feed_event(1::smallint, NULL, NULL, NULL, NULL, NULL, now(), NULL, NULL), \
-                    horsies.horsies_feed_workflow_event_data(NULL, NULL, NULL), \
-                    horsies.horsies_id_range_admit(ARRAY[1]), horsies.horsies_id_range_admit_one(1), \
-                    horsies.horsies_hold_leaf('horsies_task_runs'); \
+             SELECT perennial.perennial_owe_notice('perennial_schema_probe', 'payload'); \
+             SELECT perennial.perennial_owe_permit_notice(1::smallint, 1::smallint), \
+                    perennial.perennial_owe_permit_notice(2::smallint, NULL); \
+             SELECT perennial.perennial_task_fact_leaf_name('perennial_task_runs', 1::smallint, gen_random_uuid()); \
+             SELECT perennial.perennial_workflow_fact_leaf_name('perennial_workflow_runs', 1::smallint, gen_random_uuid()); \
+             SELECT perennial.perennial_now(), perennial.perennial_clock_timestamp(), \
+                    perennial.perennial_uuid_time(gen_random_uuid()), \
+                    perennial.perennial_workflow_run_lock_key(gen_random_uuid()), \
+                    perennial.perennial_run_limit_lock_key(1, gen_random_uuid()), \
+                    perennial.perennial_crash_limit_detail(1::smallint, 3::smallint), \
+                    perennial.perennial_crash_limit_event_data(1::smallint, 3::smallint), \
+                    perennial.perennial_feed_event(1::smallint, NULL, NULL, NULL, NULL, NULL, now(), NULL, NULL), \
+                    perennial.perennial_feed_workflow_event_data(NULL, NULL, NULL), \
+                    perennial.perennial_id_range_admit(ARRAY[1]), perennial.perennial_id_range_admit_one(1), \
+                    perennial.perennial_hold_leaf('perennial_task_runs'); \
              ROLLBACK;",
         )
         .await
@@ -1533,7 +1538,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
     database.drop().await;
 }
 
-/// `horsies_uuid_time` extracts the 48-bit UTC millisecond prefix for boundary
+/// `perennial_uuid_time` extracts the 48-bit UTC millisecond prefix for boundary
 /// UUIDs (version 0), client UUIDv7 and engine UUIDv8 on every supported server.
 /// PostgreSQL 18's `uuid_extract_timestamp` returns NULL for versions 0 and 8,
 /// and PostgreSQL 16 and 17 do not have it.
@@ -1562,7 +1567,7 @@ async fn uuid_time_extracts_the_millisecond_prefix_of_boundary_client_and_engine
         ("engine_v8", engine_v8),
     ] {
         let got: DateTime<Utc> = client
-            .query_one("SELECT horsies.horsies_uuid_time($1)", &[&id])
+            .query_one("SELECT perennial.perennial_uuid_time($1)", &[&id])
             .await
             .expect("read the uuid time")
             .get(0);
@@ -1575,51 +1580,51 @@ async fn uuid_time_extracts_the_millisecond_prefix_of_boundary_client_and_engine
 #[tokio::test]
 async fn task_functions_install_on_both_forms() {
     const EXPECTED_FUNCTIONS: &[&str] = &[
-        "horsies_arm_wake_up",
-        "horsies_begin_wake_up",
-        "horsies_count_failed_begin",
-        "horsies_crash_limit_detail",
-        "horsies_crash_limit_event_data",
-        "horsies_database_failure_delay",
-        "horsies_end_task_run",
-        "horsies_end_task_run_batch",
-        "horsies_end_workflow_run",
-        "horsies_enter_workflow_ending",
-        "horsies_failed_wake_ups_in_a_row",
-        "horsies_hold_claim_of_attempt",
-        "horsies_hold_claim_of_inline_step",
-        "horsies_insert_version_move_refused_at_ending",
-        "horsies_keep_wake_up_for_fresh_confirmation",
-        "horsies_lease_expiry_pass",
-        "horsies_next_wake_up_route",
-        "horsies_next_wake_up_runs_no_code",
-        "horsies_owed_permit_returns_of",
-        "horsies_quarantine_workflow_run",
-        "horsies_release_attempt",
-        "horsies_release_attempt_to_isolated_route",
-        "horsies_release_begun_attempt",
-        "horsies_release_unreached_attempt",
-        "horsies_release_unreached_wake_up",
-        "horsies_release_wake_up",
-        "horsies_renew_attempt_leases",
-        "horsies_return_attempt_permits",
-        "horsies_return_owed_permits",
-        "horsies_return_permits",
-        "horsies_return_permits_now",
-        "horsies_return_permits_of_entries",
-        "horsies_return_wake_up_permits",
-        "horsies_run_limit_arrive_attempt_locked",
-        "horsies_run_limit_arrive_locked",
-        "horsies_run_limit_arrive_wake_up_locked",
-        "horsies_run_limit_grow_key",
-        "horsies_run_limit_move_place_locked",
-        "horsies_run_limit_next_place",
-        "horsies_run_limit_remove_waiter_locked",
-        "horsies_run_limit_shrink_free",
-        "horsies_steps_recorded_since",
-        "horsies_task_fact_leaf_name",
-        "horsies_wake_up_claim_expiry_pass",
-        "horsies_workflow_fact_leaf_name",
+        "perennial_arm_wake_up",
+        "perennial_begin_wake_up",
+        "perennial_count_failed_begin",
+        "perennial_crash_limit_detail",
+        "perennial_crash_limit_event_data",
+        "perennial_database_failure_delay",
+        "perennial_end_task_run",
+        "perennial_end_task_run_batch",
+        "perennial_end_workflow_run",
+        "perennial_enter_workflow_ending",
+        "perennial_failed_wake_ups_in_a_row",
+        "perennial_hold_claim_of_attempt",
+        "perennial_hold_claim_of_inline_step",
+        "perennial_insert_version_move_refused_at_ending",
+        "perennial_keep_wake_up_for_fresh_confirmation",
+        "perennial_lease_expiry_pass",
+        "perennial_next_wake_up_route",
+        "perennial_next_wake_up_runs_no_code",
+        "perennial_owed_permit_returns_of",
+        "perennial_quarantine_workflow_run",
+        "perennial_release_attempt",
+        "perennial_release_attempt_to_isolated_route",
+        "perennial_release_begun_attempt",
+        "perennial_release_unreached_attempt",
+        "perennial_release_unreached_wake_up",
+        "perennial_release_wake_up",
+        "perennial_renew_attempt_leases",
+        "perennial_return_attempt_permits",
+        "perennial_return_owed_permits",
+        "perennial_return_permits",
+        "perennial_return_permits_now",
+        "perennial_return_permits_of_entries",
+        "perennial_return_wake_up_permits",
+        "perennial_run_limit_arrive_attempt_locked",
+        "perennial_run_limit_arrive_locked",
+        "perennial_run_limit_arrive_wake_up_locked",
+        "perennial_run_limit_grow_key",
+        "perennial_run_limit_move_place_locked",
+        "perennial_run_limit_next_place",
+        "perennial_run_limit_remove_waiter_locked",
+        "perennial_run_limit_shrink_free",
+        "perennial_steps_recorded_since",
+        "perennial_task_fact_leaf_name",
+        "perennial_wake_up_claim_expiry_pass",
+        "perennial_workflow_fact_leaf_name",
     ];
 
     for form in [BaselineForm::RowRules, BaselineForm::Readable] {
@@ -1642,7 +1647,7 @@ async fn task_functions_install_on_both_forms() {
                 "SELECT p.proname::text
                  FROM pg_proc p
                  JOIN pg_namespace n ON n.oid = p.pronamespace
-                 WHERE n.nspname = 'horsies'
+                 WHERE n.nspname = 'perennial'
                    AND p.proname = ANY($1)
                  ORDER BY p.proname",
                 &[&EXPECTED_FUNCTIONS],
@@ -1769,7 +1774,7 @@ async fn a_deadlock_on_every_run_stops_after_the_last_attempt() {
     let installed: bool = database
         .client()
         .query_one(
-            "SELECT to_regclass('horsies.horsies_migrations') IS NOT NULL",
+            "SELECT to_regclass('perennial.perennial_migrations') IS NOT NULL",
             &[],
         )
         .await
@@ -1893,8 +1898,8 @@ async fn a_failed_migration_rolls_back_and_releases_the_lock() {
         let row = database
             .client()
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'horsies'), \
-                        to_regclass('horsies.horsies_migrations') IS NOT NULL",
+                "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'perennial'), \
+                        to_regclass('perennial.perennial_migrations') IS NOT NULL",
                 &[],
             )
             .await
@@ -2143,7 +2148,7 @@ fn each_refusal_names_what_the_database_holds() {
             SchemaRefusal::NotOwnChain {
                 content: SchemaContent::NoChainTable,
             },
-            "it holds no horsies_migrations table".to_owned(),
+            "it holds no perennial_migrations table".to_owned(),
         ),
         (
             SchemaRefusal::NotOwnChain {
@@ -2151,7 +2156,7 @@ fn each_refusal_names_what_the_database_holds() {
                     versions: vec![2, 5],
                 },
             },
-            "horsies_migrations holds the versions 2, 5; this build ships 1".to_owned(),
+            "perennial_migrations holds the versions 2, 5; this build ships 1".to_owned(),
         ),
         (
             SchemaRefusal::NotOwnChain {
@@ -2159,13 +2164,13 @@ fn each_refusal_names_what_the_database_holds() {
                     versions: Vec::new(),
                 },
             },
-            "horsies_migrations holds the versions none; this build ships 1".to_owned(),
+            "perennial_migrations holds the versions none; this build ships 1".to_owned(),
         ),
         (
             SchemaRefusal::NotOwnChain {
                 content: SchemaContent::NoClientFamily,
             },
-            "it records no client family (no horsies_client_family row)".to_owned(),
+            "it records no client family (no perennial_client_family row)".to_owned(),
         ),
         (
             SchemaRefusal::MigrationEdited {
@@ -2183,7 +2188,7 @@ fn each_refusal_names_what_the_database_holds() {
 }
 
 /// The families that the chain admits are the families of
-/// [`ClientFamily`]: the installed CHECK of `horsies_client_family` names
+/// [`ClientFamily`]: the installed CHECK of `perennial_client_family` names
 /// each of them and no other.
 #[tokio::test]
 async fn the_admitted_families_of_the_chain_are_the_family_check() {
@@ -2207,7 +2212,7 @@ async fn the_admitted_families_of_the_chain_are_the_family_check() {
         .query_one(
             "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
              JOIN pg_namespace n ON n.oid = c.connamespace \
-             WHERE n.nspname = 'horsies' AND c.conname = 'horsies_client_family_family_known'",
+             WHERE n.nspname = 'perennial' AND c.conname = 'perennial_client_family_family_known'",
             &[],
         )
         .await
@@ -2251,7 +2256,7 @@ fn the_baseline_text_names_no_schema_on_its_objects_and_holds_no_transaction_con
                 "CREATE FUNCTION",
             ] {
                 assert!(
-                    !statement.starts_with(&format!("{creation} HORSIES.")),
+                    !statement.starts_with(&format!("{creation} PERENNIAL.")),
                     "{name} qualifies the object it creates: {line}"
                 );
             }
@@ -2274,7 +2279,7 @@ async fn no_partitioned_tree_of_the_schema_has_a_default_partition() {
              FROM pg_partitioned_table p \
              JOIN pg_class c ON c.oid = p.partrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' ORDER BY 1",
+             WHERE n.nspname = 'perennial' ORDER BY 1",
             &[],
         )
         .await

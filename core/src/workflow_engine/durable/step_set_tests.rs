@@ -242,7 +242,7 @@ async fn cancel(h: &GraphTestHarness, run: Uuid) {
 async fn ended_steps(h: &GraphTestHarness, run: Uuid) -> Vec<(i32, i16)> {
     h.db.client()
         .query(
-            "SELECT ended_rank, state FROM horsies.horsies_workflow_run_steps \
+            "SELECT ended_rank, state FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND ended_at IS NOT NULL ORDER BY ended_rank",
             &[&run],
         )
@@ -345,8 +345,8 @@ async fn assert_outputs_of_the_children(h: &GraphTestHarness, run: Uuid, count: 
     let own_outputs: i64 =
         h.db.client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_steps s \
-                 JOIN horsies.horsies_workflow_run_step_outcomes o \
+                "SELECT count(*) FROM perennial.perennial_workflow_run_steps s \
+                 JOIN perennial.perennial_workflow_run_step_outcomes o \
                    ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
                  WHERE s.workflow_run_id = $1 AND s.kind = 4 AND o.outcome_kind = 1 \
                    AND o.envelope = '\\x00'::bytea \
@@ -397,8 +397,8 @@ async fn events_of_children(h: &GraphTestHarness, run: Uuid) -> (i64, i64) {
             .query_one(
                 "SELECT count(*) FILTER (WHERE e.kind = $2 AND e.data = uuid_send(s.child_workflow_run_id)), \
                         count(*) FILTER (WHERE e.kind = $3 AND e.code = 8) \
-                 FROM horsies.horsies_workflow_run_events e \
-                 JOIN horsies.horsies_workflow_run_steps s \
+                 FROM perennial.perennial_workflow_run_events e \
+                 JOIN perennial.perennial_workflow_run_steps s \
                    ON s.workflow_run_id = e.workflow_run_id AND s.step_seq = e.step_seq \
                  WHERE e.workflow_run_id = $1",
                 &[
@@ -448,7 +448,7 @@ async fn an_end_of_a_step_with_no_started_row_is_a_defect() {
         .await
         .expect("a transaction");
     let scope = StepEventScope {
-        events_leaf: "horsies_workflow_run_events",
+        events_leaf: "perennial_workflow_run_events",
         workflow_run_id: run,
         retention_class_id: h.workflow_class_id,
         wake_up_generation: 1,
@@ -463,7 +463,7 @@ async fn an_end_of_a_step_with_no_started_row_is_a_defect() {
     let written = write_step_ends_in(
         &mut tx,
         StatementLog::Off,
-        "horsies_workflow_run_steps",
+        "perennial_workflow_run_steps",
         scope,
         &[end],
         chrono::Utc::now(),
@@ -607,7 +607,7 @@ async fn assert_the_update_of_ended_steps_reads_no_whole_leaf(
 /// The count of the rows of the steps leaf `leaf`.
 async fn steps_in(client: &tokio_postgres::Client, leaf: &str) -> i64 {
     client
-        .query_one(&format!("SELECT count(*) FROM horsies.{leaf}"), &[])
+        .query_one(&format!("SELECT count(*) FROM perennial.{leaf}"), &[])
         .await
         .expect("count the steps of the leaf")
         .get(0)
@@ -628,7 +628,7 @@ async fn the_kept_plan_of_the_update_of_the_ended_steps_reads_no_leaf_as_a_whole
     let leaf = h
         .run_leaf_of(run)
         .await
-        .replace("horsies_workflow_runs", "horsies_workflow_run_steps");
+        .replace("perennial_workflow_runs", "perennial_workflow_run_steps");
     assert_eq!(steps_in(&client, &leaf).await, 0, "the run started no step");
     assert_the_update_of_ended_steps_reads_no_whole_leaf(&client, &leaf, "an empty leaf").await;
 
@@ -636,7 +636,7 @@ async fn the_kept_plan_of_the_update_of_the_ended_steps_reads_no_leaf_as_a_whole
     let grown = steps_in(&client, &leaf).await;
     assert!(grown > 0, "the wake-up wrote no step into {leaf}");
     client
-        .batch_execute(&format!("ANALYZE horsies.{leaf}"))
+        .batch_execute(&format!("ANALYZE perennial.{leaf}"))
         .await
         .expect("the statistics of the leaf");
     assert_the_update_of_ended_steps_reads_no_whole_leaf(

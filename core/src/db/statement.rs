@@ -135,7 +135,7 @@ impl ParameterType {
 /// ```ignore
 /// static CLAIM_PROBE: TypedStatement = TypedStatement::new(
 ///     "claim_probe",
-///     "SELECT count(*) FROM horsies_tasks WHERE queue_name = $1",
+///     "SELECT count(*) FROM perennial_tasks WHERE queue_name = $1",
 ///     &[ParameterType::Text],
 /// );
 /// ```

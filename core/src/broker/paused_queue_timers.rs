@@ -9,7 +9,7 @@
 //! the wake-up that begins after the queue resumes.
 //!
 //! "Waited on a paused queue" is the fact that the deadline pass of task runs
-//! reads: a row of `horsies_queue_pauses` for the queue of the entry's route,
+//! reads: a row of `perennial_queue_pauses` for the queue of the entry's route,
 //! read in the statement that selects the entry, with no lock on the pause row.
 //! A pause that commits after that statement's snapshot gives the cause of an
 //! unpaused queue, when the begin of the wake-up enters the ending.
@@ -54,25 +54,25 @@ const LOCK_RUN_LEAF_STATEMENT: &str = "paused_queue_timers_lock_run_leaf";
 static SCAN_PAUSED_QUEUE_TIMERS: TypedStatement = TypedStatement::new(
     "paused_queue_timers_scan",
     "SELECT e.workflow_run_id, e.retention_class_id \
-     FROM horsies.horsies_queue_pauses qp \
-     JOIN horsies.horsies_claim_routes cr ON cr.queue_id = qp.queue_id \
+     FROM perennial.perennial_queue_pauses qp \
+     JOIN perennial.perennial_claim_routes cr ON cr.queue_id = qp.queue_id \
      CROSS JOIN LATERAL ( \
          SELECT q.workflow_run_id, q.retention_class_id, q.due_at \
-         FROM horsies.horsies_wake_up_queue q \
+         FROM perennial.perennial_wake_up_queue q \
          WHERE q.route_id = cr.route_id \
            AND q.claimed_at IS NULL \
            AND q.parked_at IS NULL \
            AND q.state = 1 \
-           AND q.due_at <= horsies.horsies_now() \
+           AND q.due_at <= perennial.perennial_now() \
          OFFSET 0 \
      ) e \
      CROSS JOIN LATERAL ( \
          SELECT 1 \
-         FROM horsies.horsies_workflow_runs r \
+         FROM perennial.perennial_workflow_runs r \
          WHERE r.id = e.workflow_run_id \
            AND r.retention_class_id = e.retention_class_id \
            AND r.state IN (1, 2, 3, 6) \
-           AND least(r.deadline, r.end_window_ends_at) <= horsies.horsies_now() \
+           AND least(r.deadline, r.end_window_ends_at) <= perennial.perennial_now() \
          OFFSET 0 \
      ) passed \
      ORDER BY e.due_at, e.workflow_run_id \
@@ -82,21 +82,21 @@ static SCAN_PAUSED_QUEUE_TIMERS: TypedStatement = TypedStatement::new(
 
 static ACQUIRE_WORKFLOW_RUN_LOCK: TypedStatement = TypedStatement::new(
     "paused_queue_timers_acquire_run_lock",
-    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+    "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static LOCK_PAUSED_ENTRY: TypedStatement = TypedStatement::new(
     "paused_queue_timers_lock_entry",
     "SELECT e.workflow_run_id \
-     FROM horsies.horsies_wake_up_queue e \
+     FROM perennial.perennial_wake_up_queue e \
      WHERE e.workflow_run_id = $1 \
        AND e.state = 1 \
-       AND e.due_at <= horsies.horsies_now() \
+       AND e.due_at <= perennial.perennial_now() \
        AND EXISTS ( \
              SELECT 1 \
-             FROM horsies.horsies_queue_pauses qp \
-             JOIN horsies.horsies_claim_routes cr ON cr.queue_id = qp.queue_id \
+             FROM perennial.perennial_queue_pauses qp \
+             JOIN perennial.perennial_claim_routes cr ON cr.queue_id = qp.queue_id \
              WHERE cr.route_id = e.route_id \
        ) \
      FOR UPDATE OF e",
@@ -105,7 +105,7 @@ static LOCK_PAUSED_ENTRY: TypedStatement = TypedStatement::new(
 
 static ENTER_ENDING: TypedStatement = TypedStatement::new(
     "paused_queue_timers_enter_ending",
-    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5) AS status",
+    "SELECT perennial.perennial_enter_workflow_ending($1, $2, $3, $4, $5) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -186,7 +186,7 @@ enum CandidateOutcome {
 /// engine: the run row, the workflow run lock, the wake-up entry. The pass
 /// takes no run limit key lock: entering ending releases no place. It
 /// writes the state change event and its feed event through
-/// `horsies_enter_workflow_ending`. It does not end the run and does not
+/// `perennial_enter_workflow_ending`. It does not end the run and does not
 /// touch the wake-up entry.
 ///
 /// A failure leaves the runs of the earlier transactions entered and the run of
@@ -242,12 +242,12 @@ async fn lock_run_timers(
     let Some(&meta) = classes.get(&class) else {
         return Ok(None);
     };
-    let leaf = retention_leaf_name("horsies_workflow_runs", run, class, meta)?;
+    let leaf = retention_leaf_name("perennial_workflow_runs", run, class, meta)?;
     let leaf_sql = format!(
         "SELECT state, deadline, end_window_ends_at, \
-                coalesce(least(deadline, end_window_ends_at) <= horsies.horsies_now(), false) \
+                coalesce(least(deadline, end_window_ends_at) <= perennial.perennial_now(), false) \
                     AS timer_passed \
-         FROM horsies.{leaf} \
+         FROM perennial.{leaf} \
          WHERE id = $1 AND retention_class_id = $2 \
          FOR UPDATE"
     );
@@ -395,11 +395,11 @@ mod tests {
         let plan = plan_in_a_core_session(&client, SCAN_PAUSED_QUEUE_TIMERS.sql()).await;
 
         assert!(
-            reads_index(&plan, "horsies_wake_up_queue_claim"),
+            reads_index(&plan, "perennial_wake_up_queue_claim"),
             "{plan:#?}"
         );
         assert!(
-            !reads_index(&plan, "horsies_wake_up_queue_pkey"),
+            !reads_index(&plan, "perennial_wake_up_queue_pkey"),
             "{plan:#?}"
         );
         assert!(

@@ -1,7 +1,7 @@
 //! A scratch database of one test, dropped with its value.
 //!
-//! The test server is named by `HORSIES_TEST_DATABASE_URL`. The names of the databases start with
-//! `HORSIES_TEST_DATABASE_PREFIX`, or with [`DEFAULT_PREFIX`] when it is not set.
+//! The test server is named by `PERENNIAL_TEST_DATABASE_URL`. The names of the databases start with
+//! `PERENNIAL_TEST_DATABASE_PREFIX`, or with [`DEFAULT_PREFIX`] when it is not set.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -10,9 +10,9 @@ use url::Url;
 
 use crate::error::SupportError;
 
-pub const SERVER_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL";
-pub const PREFIX_VARIABLE: &str = "HORSIES_TEST_DATABASE_PREFIX";
-pub const DEFAULT_PREFIX: &str = "horsies_programs_";
+pub const SERVER_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL";
+pub const PREFIX_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_PREFIX";
+pub const DEFAULT_PREFIX: &str = "perennial_programs_";
 /// The longest prefix: the name is `<prefix><label>_<process id>_<count>`, and PostgreSQL cuts names at 63 bytes.
 const PREFIX_BYTES_MAXIMUM: usize = 24;
 /// The longest label of a database name.

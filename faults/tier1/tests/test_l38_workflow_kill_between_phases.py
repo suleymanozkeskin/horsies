@@ -8,7 +8,7 @@ Reuses the L4 four-node diamond workflow fixture (8 diamonds = 32 tasks):
    below both ``connect_timeout`` (3-RTT Postgres auth) and core's ``end_write``
    deadline so phase 1 commits in a single RTT while phase 2's multi-statement
    transaction is held in flight before reaching Postgres.
-4. Polls public ``horsies.monitoring`` APIs, for at most ``held_wait_bound_s``, until at least one workflow has
+4. Polls public ``perennial.monitoring`` APIs, for at most ``held_wait_bound_s``, until at least one workflow has
    ``step_a``'s task row ``COMPLETED`` while its workflow node ``step_a`` is
    still in a non-terminal active state (``ENQUEUED`` or ``RUNNING``) and
    dependents ``step_b``/``step_c`` are still ``PENDING``. ``step_a`` sleeps at least

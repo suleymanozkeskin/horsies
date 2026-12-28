@@ -1,4 +1,4 @@
-"""Writes horsies/src/blocking_forms.rs from the async surfaces of client.rs and context.rs.
+"""Writes perennial/src/blocking_forms.rs from the async surfaces of client.rs and context.rs.
 
 The blocking forms have the same calls, names and outcomes as the async forms; a call blocks until its answer. The
 generator copies each async impl block, drops `async`, and keeps every signature. Run it after an edit of an async
@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "clients" / "rust" / "scripts"))
 from rustfmt_text import formatted  # noqa: E402
 
-SOURCE = pathlib.Path(__file__).resolve().parent.parent / "horsies" / "src"
+SOURCE = pathlib.Path(__file__).resolve().parent.parent / "perennial" / "src"
 
 # (source file, impl header as written in the source) of the surfaces that have a blocking twin.
 SURFACES = [
@@ -84,7 +84,7 @@ impl StepConnection {
     }
 }
 
-/// The caller's own transaction on the horsies database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
+/// The caller's own transaction on the Perennial database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
 /// in the transaction, `after_commit()` holds it. No `Drop`.
 pub struct CallerTransaction<'c, C: TransactionConnection = StepConnection> {
     connection: &'c mut C,

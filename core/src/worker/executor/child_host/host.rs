@@ -72,7 +72,7 @@ const _: () = assert!(
     SMALL_RUNTIME_THREADS >= 2,
     "an async body that blocks its thread leaves one runtime thread for the frames"
 );
-const RUNTIME_THREAD_NAME: &str = "horsies-child-runtime";
+const RUNTIME_THREAD_NAME: &str = "perennial-child-runtime";
 /// The most threads of the blocking pool of a child runtime (tokio's
 /// default).
 const CHILD_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(512) {
@@ -650,7 +650,7 @@ fn runtime_threads(kind: TaskChild, event_loop: &EventLoopWatch) -> NonZeroUsize
 /// profile ([`kept_open_of`], [`PostgresBroker::connect_child`]). Pure.
 ///
 /// Python's child pool takes the same settings as psycopg connect kwargs
-/// (`clients/python/horsies/core/worker/child_pool.py:123-132`, the `kwargs` of
+/// (`clients/python/perennial/core/worker/child_pool.py:123-132`, the `kwargs` of
 /// `PostgresConfig.pooled_connect_args`). In PgBouncer transaction mode the
 /// config also names the parent's session URL, which
 /// [`PostgresConfig::validate`] requires in that mode.
@@ -1925,7 +1925,7 @@ mod tests {
                 database_url: DatabaseUrl::new(URL.to_owned()),
                 connection: ChildConnection::default(),
             }),
-            process_name: "horsies-child".to_owned(),
+            process_name: "perennial-child".to_owned(),
             start_hook: StartHookLimit::NoStartHook,
             stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
                 1_048_576,
@@ -2241,7 +2241,7 @@ mod tests {
             "program": {"kind": "host"},
             "log_level": "info",
             "database": null,
-            "process_name": "horsies-child",
+            "process_name": "perennial-child",
             "child_kind": {"kind": "isolated", "pool": {"min_size": 0, "max_size": 1, "check": false}},
             "start_hook": {"kind": "no_start_hook"},
             "stored_value_limit_bytes": 1_048_576,

@@ -1,18 +1,18 @@
 //! Scenario OBS-01: the worker app of the CMP-01 program (the shared async plan) with two notice handlers.
 //!
 //! The first handler panics on every event; the second appends one line for each event it receives to the file that
-//! the environment variable `HORSIES_E2E_OBS01_NOTICES` names: the event type and the run id when the event has one.
+//! the environment variable `PERENNIAL_E2E_OBS01_NOTICES` names: the event type and the run id when the event has one.
 //! The failing handler is registered first, so that a handler that fails sits in front of the one that records.
 
 use std::io::Write;
 
-use horsies::{Client, Definitions, FeedEvent, Worker};
+use perennial::{Client, Definitions, FeedEvent, Worker};
 
 use crate::flt_helpers::mixed_worker_seats;
 use crate::obs_ver_helpers::{feed_event_run_text, feed_event_type_name};
 use crate::selection::Mode;
 
-pub const NOTICES_VARIABLE: &str = "HORSIES_E2E_OBS01_NOTICES";
+pub const NOTICES_VARIABLE: &str = "PERENNIAL_E2E_OBS01_NOTICES";
 pub const RAISED_TEXT: &str = "the notice handler that raises";
 pub const ISOLATED_PROCESSES: u32 = 4;
 pub const SEATS_PER_SHARED_PROCESS: u32 = 8;

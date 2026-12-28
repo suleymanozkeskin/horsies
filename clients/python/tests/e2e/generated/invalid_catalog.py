@@ -3,7 +3,7 @@
 The lists of refusals are READ FROM THE CODE, never typed here:
 
 - `GraphValidationProblem` and its `code()` text: `core/src/workflow_engine/graph_runtime.rs`.
-- `CheckProblemCode` (all codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
+- `CheckProblemCode` (all codes): the Python enum `perennial.CheckProblemCode`; the origin of each code (core static rules,
   a client check, or the live check): `core/src/check/origin.rs`.
 
 What this file holds by hand is the reason for each refusal that no mutation meets (`NOT_MET_GRAPH_VARIANTS`,
@@ -17,7 +17,7 @@ import pathlib
 import re
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.generated.invalid import GRAPH_MUTATIONS, Passes, Refuses, StartQuarantined
 from tests.e2e.generated.invalid_definitions import DEFINITION_MUTATIONS, AcceptedAgainstSpec
 
@@ -57,7 +57,7 @@ def check_code_origins() -> dict[str, str]:
 
 
 def all_check_codes() -> frozenset[str]:
-    return frozenset(code.value for code in horsies.CheckProblemCode)
+    return frozenset(code.value for code in perennial.CheckProblemCode)
 
 
 def check_codes_met() -> frozenset[str]:
@@ -103,7 +103,7 @@ NOT_MET_GRAPH_VARIANTS: Final[dict[str, str]] = {
     'DuplicateInputField': BUILDER_NEVER_MAKES + 'the node input of the palette has one `values` and one `outcomes` field, each bound once',
     'InvalidPriority': BUILDER_NEVER_MAKES + 'the Python graph builder gives no priority to a node',
     'InvalidDeadline': GRAMMAR_HAS_NONE + 'a deadline on a task node or a child node',
-    'SignalWaitEndRequestForbidden': GRAMMAR_HAS_NONE + 'the signal `horsies.end_request` (the signal names of the grammar are `GenNote`, `GenTight`, `GenAsk`)',
+    'SignalWaitEndRequestForbidden': GRAMMAR_HAS_NONE + 'the signal `perennial.end_request` (the signal names of the grammar are `GenNote`, `GenTight`, `GenAsk`)',
     'SignalWaitNameEmpty': BUILDER_NEVER_MAKES + 'a signal wait takes a signal class, and the class decorator refuses an empty name',
     'SignalWaitMatchKeyRefused': PALETTE_PICKS_THE_SIGNAL,
     'NodeDefinitionNotInCandidates': GRAMMAR_HAS_NONE + 'a node call with `among` (each task call of the palette names its task)',
@@ -115,8 +115,8 @@ NOT_MET_GRAPH_VARIANTS: Final[dict[str, str]] = {
     'JoinTreeTooLarge': GRAMMAR_HAS_NONE + 'a join of 16,384 items: a join names each node once, and a graph holds at most 10,000 nodes',
 }
 
-LIVE_CHECK: Final = 'live check: it needs a database and `ops.check_live`; `horsies.check` and `create` never run it'
-CONFIG: Final = 'a worker, database or cluster configuration problem: `horsies.check(definitions)` takes no configuration, and the palette runs on the test runtime'
+LIVE_CHECK: Final = 'live check: it needs a database and `ops.check_live`; `perennial.check` and `create` never run it'
+CONFIG: Final = 'a worker, database or cluster configuration problem: `perennial.check(definitions)` takes no configuration, and the palette runs on the test runtime'
 NOT_BUILT: Final = 'not built in this package: needs a hand-written definition or body that the three client forms of the palette do not hold (listed in the report)'
 PYTHON_CANNOT: Final = 'the Python client cannot make it: '
 
@@ -148,13 +148,13 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'ERROR_CODE_REPEATED': NOT_BUILT + '; two declared error classes of one definition with one code (the Python client gives the code since it sends each class)',
     'GRAPH_JOIN_TREE_TOO_DEEP': GRAMMAR_HAS_NONE + 'a join inside a join',
     'GRAPH_JOIN_TREE_TOO_LARGE': GRAMMAR_HAS_NONE + 'a join of 16,384 items (a graph has at most 10,000 nodes and a join names each once)',
-    'GRAPH_SIGNAL_WAIT_OF_END_REQUEST': GRAMMAR_HAS_NONE + 'the signal `horsies.end_request`',
+    'GRAPH_SIGNAL_WAIT_OF_END_REQUEST': GRAMMAR_HAS_NONE + 'the signal `perennial.end_request`',
     'GRAPH_TOO_LARGE': 'a blueprint text above 64 MiB; `NODE_INPUT_TOO_LARGE` and `GRAPH_TOO_MANY_NODES` are given first by every graph the grammar can make that large',
     'RUN_LIMIT_KEY_IS_NODE_REFERENCE': GRAMMAR_HAS_NONE + 'a graph task keyed by an input field (the palette has no field-keyed limit)',
     'RUN_LIMIT_WAIT_CYCLE': NOT_BUILT + '; limits that wait for each other through runs',
     'SCHEDULE_LIMIT_KEY_INVALID': GRAMMAR_HAS_NONE + 'a schedule of a task keyed by an input field (the palette has no field-keyed run limit)',
     'SCHEDULE_INPUT_TOO_LARGE': NOT_BUILT + '; a schedule input above the stored value limit',
-    'APP_IMPORT_RAISED': 'raised by `horsies check <locator>` when the import of the app module raises; it needs a module file, not a definitions object',
+    'APP_IMPORT_RAISED': 'raised by `perennial check <locator>` when the import of the app module raises; it needs a module file, not a definitions object',
     'BODY_SCAN_BOUND_REACHED': NOT_BUILT + '; a body above the scan bounds of the client',
     'CHILD_NESTING_CANNOT_END': NOT_BUILT + '; a chain of graph child nodes that names itself without a `waits_for` (the palette builds finite graphs)',
     'DURABLE_BODY_READS_FILE': NOT_BUILT + '; `open()` or `Path.read_text()` in a durable body (the Python client gives the code)',
@@ -164,7 +164,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     },
     'ON_STOP_REQUEST_ON_SHARED_TASK': NOT_BUILT + '; a shared task that names `on_stop_request` (the types refuse it, the core gives the code)',
     'NEW_SEGMENT_OF_ANOTHER_WORKFLOW': GRAMMAR_HAS_NONE + '`new_segment` (a later grammar extension adds it)',
-    'RECORD_FUNCTION_CALLS_HORSIES': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
+    'RECORD_FUNCTION_CALLS_ENGINE': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RECORD_FUNCTION_DOES_IO': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a run limit keyed by a field that the input does not have',
     **{

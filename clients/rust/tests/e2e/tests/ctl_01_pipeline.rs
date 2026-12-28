@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, CommandOutcome, Origin, PauseReason, RunEndKind, RunId, RunningSteps, StateChangeCause,
     StepFacts, StepStateCode, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
     WorkflowRunOpenCode, WorkflowRunState,
@@ -12,19 +12,19 @@ use horsies::{
         WorkflowRunEndDeadline, WorkflowRunEndFailure,
     },
 };
-use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::pipeline::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::pipeline::{
     self as program, Done, Label, LoadRef, NormalizeRef, PipelineRef, Published, STAGES,
     TransformRef,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const P5_DEADLINE: Duration = Duration::from_secs(15);
@@ -64,7 +64,7 @@ async fn start_pipeline(
     })
     .await;
     let root = match started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("start pipeline {label}: {other:?}"),
     };
 

@@ -1,6 +1,6 @@
 // The worker process: replay-test the open workflow runs against this build, then serve.
 
-import type { Horsies } from "horsies";
+import type { Perennial } from "perennial-engine";
 
 import { createWorkerApp } from "./app";
 
@@ -19,7 +19,7 @@ async function main(): Promise<number> {
   }
   const created = createWorkerApp(databaseUrl);
   if (created.kind !== "OK") {
-    console.error(`invalid horsies config of the worker app: ${JSON.stringify(created.error.problems)}`);
+    console.error(`invalid Perennial config of the worker app: ${JSON.stringify(created.error.problems)}`);
     return EXIT_FAILED;
   }
 
@@ -53,7 +53,7 @@ async function main(): Promise<number> {
 }
 
 /** Serves until the worker stops, and gives the deploy tool an exit code for the end. */
-async function serve(app: Horsies): Promise<number> {
+async function serve(app: Perennial): Promise<number> {
   const served = await app.serve();
   if (served.kind === "OK") {
     console.log(`worker stopped: ${served.value.cause}`);

@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { workerEntryOf, type ProcessCommand } from "../../horsies/src/engine/worker_entry.ts";
+import { workerEntryOf, type ProcessCommand } from "../../perennial/src/engine/worker_entry.ts";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const THIS_FOLDER = THIS_FILE.slice(0, THIS_FILE.lastIndexOf("/"));
-const LAUNCHER_PATH = fileURLToPath(new URL("../../horsies/src/engine/child_launcher.ts", import.meta.url));
+const LAUNCHER_PATH = fileURLToPath(new URL("../../perennial/src/engine/child_launcher.ts", import.meta.url));
 const LAUNCHER_URL = pathToFileURL(LAUNCHER_PATH).href;
 
 function command(overrides: Partial<ProcessCommand>): ProcessCommand {
@@ -22,7 +22,7 @@ describe("workerEntryOf", () => {
     assert.deepEqual(entry, {
       kind: "RERUNNABLE",
       program: "/usr/bin/node",
-      args: ["--max-old-space-size=321", "--import", "tsx", "--import", LAUNCHER_URL, THIS_FILE, "worker", "m.ts", "--horsies-child"],
+      args: ["--max-old-space-size=321", "--import", "tsx", "--import", LAUNCHER_URL, THIS_FILE, "worker", "m.ts", "--perennial-child"],
     });
   });
 
@@ -39,7 +39,7 @@ describe("workerEntryOf", () => {
     ["a single executable of node", { argv: ["/usr/bin/node", "/usr/bin/node", "x"] }, "COMPILED_EXECUTABLE"],
     ["a compiled executable of bun", { argv: ["bun", "/$bunfs/root/app"] }, "COMPILED_EXECUTABLE"],
     ["an entry path that does not exist", { argv: ["/usr/bin/node", "no_such_entry.ts"] }, "ENTRY_FILE_MISSING"],
-    ["a program with the package in its own bundle", { launcher: { flag: "--preload", file: "/out/child_launcher.js", path: "/out/child_launcher.js" } }, "BUNDLED_WITH_HORSIES"],
+    ["a program with the package in its own bundle", { launcher: { flag: "--preload", file: "/out/child_launcher.js", path: "/out/child_launcher.js" } }, "BUNDLED_WITH_ENGINE"],
   ];
 
   for (const [label, overrides, cause] of refused) {
@@ -55,7 +55,7 @@ describe("workerEntryOf", () => {
     const launcher = { flag: "--preload", file: LAUNCHER_PATH, path: LAUNCHER_PATH } as const;
     const entry = workerEntryOf(command({ launcher, execPath: "/usr/bin/bun", execArgv: ["-i"], argv: ["/usr/bin/bun", THIS_FILE] }));
 
-    assert.deepEqual(entry, { kind: "RERUNNABLE", program: "/usr/bin/bun", args: ["-i", "--preload", LAUNCHER_PATH, THIS_FILE, "--horsies-child"] });
+    assert.deepEqual(entry, { kind: "RERUNNABLE", program: "/usr/bin/bun", args: ["-i", "--preload", LAUNCHER_PATH, THIS_FILE, "--perennial-child"] });
   });
 
   test("the interactive flag of node (-i) is refused as INLINE_CODE", () => {
@@ -70,7 +70,7 @@ describe("workerEntryOf", () => {
     assert.deepEqual(entry, {
       kind: "RERUNNABLE",
       program: "/usr/bin/node",
-      args: ["--max-old-space-size=321", "--import", LAUNCHER_URL, THIS_FILE, "worker", "m.ts", "--horsies-child"],
+      args: ["--max-old-space-size=321", "--import", LAUNCHER_URL, THIS_FILE, "worker", "m.ts", "--perennial-child"],
     });
   });
 });

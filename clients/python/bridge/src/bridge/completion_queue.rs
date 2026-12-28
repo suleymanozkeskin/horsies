@@ -33,7 +33,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::IntoPyObjectExt;
 use tokio::sync::oneshot;
 
-use horsies_core::refusal::CoreComponent;
+use perennial_core::refusal::CoreComponent;
 
 use super::service_run::StopSignal;
 use super::{guard, guarded_into_result, CallKind};
@@ -262,7 +262,7 @@ impl LoopQueue {
 ///
 /// A panic of the conversion of the outcome (a defect that the conversion
 /// raises) is caught and set as the exception of the future, a
-/// `HorsiesDefect` with its subject and cause: it never unwinds through the
+/// `PerennialDefect` with its subject and cause: it never unwinds through the
 /// reader callback, which would leave the awaited future pending forever.
 fn deliver(py: Python<'_>, future: &Py<PyAny>, completion: Completion) -> PyResult<()> {
     let future = future.bind(py);
@@ -293,13 +293,13 @@ fn log_discarded(subject: &'static str) {
 }
 
 /// The value kept for a loop in the queue dictionary.
-#[pyclass(module = "horsies._core", name = "_LoopQueue", frozen)]
+#[pyclass(module = "perennial._core", name = "_LoopQueue", frozen)]
 struct LoopQueueHandle {
     queue: Arc<LoopQueue>,
 }
 
 /// The reader callback of a loop's wake descriptor.
-#[pyclass(module = "horsies._core", name = "_LoopWake", frozen)]
+#[pyclass(module = "perennial._core", name = "_LoopWake", frozen)]
 struct LoopWake {
     queue: Arc<LoopQueue>,
 }
@@ -313,7 +313,7 @@ impl LoopWake {
 
 /// The done callback of one call's future: on a cancel, it removes the
 /// future and, for a read, drops the operation.
-#[pyclass(module = "horsies._core", name = "_CallDone", frozen)]
+#[pyclass(module = "perennial._core", name = "_CallDone", frozen)]
 struct CallDone {
     queue: Arc<LoopQueue>,
     id: CallId,

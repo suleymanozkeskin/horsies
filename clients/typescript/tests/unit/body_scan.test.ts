@@ -1,4 +1,4 @@
-// The body scan of the TypeScript client (`horsies/src/check/body_scan.ts`): one test per code of the floor lists, per
+// The body scan of the TypeScript client (`perennial/src/check/body_scan.ts`): one test per code of the floor lists, per
 // outcome of the scan, and per limit case. The parser is acorn (a dev tool of the
 // workspace, never a dependency of the package).
 
@@ -7,8 +7,8 @@ import { describe, it } from "node:test";
 
 import { parse } from "../../node_modules/.bun/acorn@8.19.0/node_modules/acorn/dist/acorn.mjs";
 
-import { problemsOfScan, toHostProblemDtos } from "../../horsies/src/check/host_problems.ts";
-import { scanBody, type AstNode, type BodyScanOutcome, type ParseProgram } from "../../horsies/src/check/body_scan.ts";
+import { problemsOfScan, toHostProblemDtos } from "../../perennial/src/check/host_problems.ts";
+import { scanBody, type AstNode, type BodyScanOutcome, type ParseProgram } from "../../perennial/src/check/body_scan.ts";
 
 const parseProgram: ParseProgram = (source: string): AstNode =>
   // SAFETY: acorn gives an ESTree `Program` whose nodes carry `type` and `loc`.
@@ -167,8 +167,8 @@ describe("body scan: the calls that observe another run", () => {
       observingCallsOf("async (ctx, run) => { await ctx.state(run); await ctx.wait(ChangeOf.end(run), { until }); }"),
       ["ctx.state", "ChangeOf.end"],
     );
-    assert.deepEqual(observingCallsOf("async (ctx, run) => { await ctx.waitAll([horsies.ChangeOf.published(run, P)]); }"), [
-      "horsies.ChangeOf.published",
+    assert.deepEqual(observingCallsOf("async (ctx, run) => { await ctx.waitAll([perennial.ChangeOf.published(run, P)]); }"), [
+      "perennial.ChangeOf.published",
     ]);
   });
 
@@ -256,10 +256,10 @@ describe("body scan: how the body uses its context", () => {
 });
 
 describe("body scan: the record compute", () => {
-  it("allows randomness and the clock in the compute, and refuses a call of the context (RECORD_FUNCTION_CALLS_HORSIES)", () => {
+  it("allows randomness and the clock in the compute, and refuses a call of the context (RECORD_FUNCTION_CALLS_ENGINE)", () => {
     assert.deepEqual(codesOf(durable("async (ctx) => { await ctx.record(schema, () => Math.random()); }")), []);
     assert.deepEqual(codesOf(durable("async (ctx) => { await ctx.record(schema, () => ctx.now()); }")), [
-      "RECORD_FUNCTION_CALLS_HORSIES",
+      "RECORD_FUNCTION_CALLS_ENGINE",
     ]);
   });
 

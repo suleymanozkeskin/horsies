@@ -605,7 +605,7 @@ async fn lock_workflow_rows_in(
     }
     let workflow_runs = job.leaves.leaf(WORKFLOW_RUNS_TABLE)?;
     let sql = format!(
-        "SELECT id FROM horsies.{workflow_runs} \
+        "SELECT id FROM perennial.{workflow_runs} \
          WHERE id = ANY($1::uuid[]) AND retention_class_id = $2::smallint \
          ORDER BY id FOR UPDATE SKIP LOCKED"
     );
@@ -647,7 +647,7 @@ async fn try_workflow_run_locks_in(
         job.log,
         LOCK_KEYS,
         "WITH keyed AS ( \
-             SELECT u.w AS wf_id, horsies.horsies_workflow_run_lock_key(u.w) AS k \
+             SELECT u.w AS wf_id, perennial.perennial_workflow_run_lock_key(u.w) AS k \
              FROM unnest($2::uuid[]) AS u(w) \
          ), tried AS ( \
              SELECT s.k, pg_try_advisory_xact_lock($1::integer, s.k) AS got \
@@ -678,7 +678,7 @@ pub(super) async fn range_is_purging_in(
         tx,
         job.log,
         RANGE_PURGING,
-        "SELECT EXISTS (SELECT 1 FROM horsies.horsies_partition_ranges \
+        "SELECT EXISTS (SELECT 1 FROM perennial.perennial_partition_ranges \
                         WHERE range_id = $1::integer AND purged_at IS NOT NULL \
                           AND state IN (2, 5)) AS purging",
         &[ParameterType::Int4],

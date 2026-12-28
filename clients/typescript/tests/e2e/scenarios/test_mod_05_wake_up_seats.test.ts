@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import type * as H from "../../../horsies/src/index.ts";
+import type * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpers from "./helpers.ts";
@@ -14,7 +14,7 @@ import { executionOf } from "./programs/common.ts";
 import { CHILDREN, SEAT_MODES, program } from "./programs/wake_up_seats.ts";
 
 /** The seat kind of each child process of the worker `workerPid`, by pid, once its snapshot lists every child. */
-async function kindsOfChildren(app: H.Horsies, workerPid: number): Promise<Map<number, H.ExecutionKind>> {
+async function kindsOfChildren(app: H.Perennial, workerPid: number): Promise<Map<number, H.ExecutionKind>> {
   return await harness.waitUntil(
     async () => {
       const health = await app.ops.health();

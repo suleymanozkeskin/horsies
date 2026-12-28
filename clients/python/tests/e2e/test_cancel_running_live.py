@@ -9,7 +9,7 @@ import threading
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e import integration_behaviour_apps as apps
 from tests.e2e.test_cluster_live import _locator, _sent, _wait_for_workers
 from tests.e2e.test_six_programs_live_worker import _producer, _running_worker
@@ -27,17 +27,17 @@ async def test_a_cancel_that_refuses_a_running_body_leaves_it_running_and_a_canc
             await _wait_for_workers(app, 1)
             run = await _sent(app, apps.hold_killable, apps.Token(path=str(path), token='held', seconds=100))
             await _until(lambda: path.exists(), seconds=20, what='the body runs')
-            refused = await app.cancel(run, scope=horsies.CancelScope.ONLY_IF_NOT_RUNNING, reason='not while it runs')
+            refused = await app.cancel(run, scope=perennial.CancelScope.ONLY_IF_NOT_RUNNING, reason='not while it runs')
             still = await app.state(run)
-            stopped = await app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop it')
+            stopped = await app.cancel(run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='stop it')
             end = await _end(app, run, seconds=30)
     # guarantee: C16
-    assert isinstance(refused, horsies.NotApplied) and isinstance(refused.reason, horsies.CancelRefusedTaskRunning), refused
+    assert isinstance(refused, perennial.NotApplied) and isinstance(refused.reason, perennial.CancelRefusedTaskRunning), refused
     # guarantee: X12
-    assert isinstance(still, horsies.Found) and isinstance(still.value.state, horsies.TaskRunOpen), still
-    assert still.value.state.code is horsies.TaskRunStateCode.RUNNING, still
-    assert isinstance(stopped, horsies.Applied), stopped
-    assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.Cancelled), end
+    assert isinstance(still, perennial.Found) and isinstance(still.value.state, perennial.TaskRunOpen), still
+    assert still.value.state.code is perennial.TaskRunStateCode.RUNNING, still
+    assert isinstance(stopped, perennial.Applied), stopped
+    assert isinstance(end, perennial.NotCompleted) and isinstance(end.reason, perennial.Cancelled), end
 
 
 class _ListenerKiller:
@@ -110,10 +110,10 @@ async def test_a_cancel_of_a_running_body_still_stops_it_while_the_listener_conn
                 await _until(lambda: path.exists(), seconds=20, what='the body runs')
                 killer.arm()
                 await _until(lambda: killer.terminated > 0, seconds=20, what='the listener connection of the worker is killed')
-                stopped = await app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop it')
+                stopped = await app.cancel(run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='stop it')
                 end = await _end(app, run, seconds=60)
                 terminated = killer.terminated
     assert killer.failure is None, killer.failure
-    assert isinstance(stopped, horsies.Applied), stopped
-    assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.Cancelled), end
+    assert isinstance(stopped, perennial.Applied), stopped
+    assert isinstance(end, perennial.NotCompleted) and isinstance(end.reason, perennial.Cancelled), end
     assert terminated > 0, 'no listener connection was killed'

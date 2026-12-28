@@ -1,4 +1,4 @@
-//! Outside file processor client. Declared, not implemented. No horsies name.
+//! Outside file processor client. Declared, not implemented. No Perennial name.
 
 #[derive(Debug, Clone)]
 pub struct FileReadOutcome {

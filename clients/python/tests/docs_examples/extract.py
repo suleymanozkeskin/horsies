@@ -65,7 +65,7 @@ class Err(Generic[E]):
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[4]
 DOC_ROOTS: Final = (
     Path('website') / 'src' / 'content' / 'docs',
-    Path('clients') / 'python' / 'horsies' / '.agents' / 'skills',
+    Path('clients') / 'python' / 'perennial' / '.agents' / 'skills',
 )
 PAGE_SUFFIXES: Final = frozenset({'.md', '.mdx'})
 # The changelog shows past versions and has a twin file in the repo root.

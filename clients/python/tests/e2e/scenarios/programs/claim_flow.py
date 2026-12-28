@@ -2,7 +2,7 @@
 """Scenario VER-02: a claims flow and four deploys of it.
 
 Four builds of one durable function (`claim_flow`, version 1); the worker reads the build number from the environment
-variable `HORSIES_E2E_VER02_BUILD` when its module loads, and the test process builds any of them with
+variable `PERENNIAL_E2E_VER02_BUILD` when its module loads, and the test process builds any of them with
 `program(mode, build)`:
 - build 1: `intake`, `assess`, `review`, wait for a `Decision`, `pay`;
 - build 2: `review` before `assess` (a reorder of steps 2 and 3), the rest as build 1;
@@ -21,12 +21,12 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 from tests import environment
 
-BUILD_VARIABLE: Final = 'HORSIES_E2E_VER02_BUILD'
+BUILD_VARIABLE: Final = 'PERENNIAL_E2E_VER02_BUILD'
 FIRST_BUILD: Final = 1
 REORDERED_BUILD: Final = 2
 FIXED_BUILD: Final = 3
@@ -49,14 +49,14 @@ DECISION_WINDOW: Final = timedelta(minutes=10)
 ISOLATED_PROCESSES: Final = 3
 SEATS_PER_SHARED_PROCESS: Final = 6
 INTAKE_QUEUE_NAME: Final = 'ver02_intake'
-INTAKE_QUEUE: Final = horsies.Queue(INTAKE_QUEUE_NAME, priority=5)
+INTAKE_QUEUE: Final = perennial.Queue(INTAKE_QUEUE_NAME, priority=5)
 ASSESSMENT_RULES: Final = 'rules-1'
 CHANGED_ASSESSMENT_RULES: Final = 'rules-2'
 
 
-@horsies.signal('ver02_decision', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('ver02_decision', buffer_limit=2, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class Decision(horsies.Signal):
+class Decision(perennial.Signal):
     adjuster: str
 
 
@@ -109,8 +109,8 @@ class PayIn:
 class Program:
     mode: Mode
     build: int
-    definitions: horsies.Definitions
-    claim_flow: horsies.DurableFunction[Claim, Paid, Any]
+    definitions: perennial.Definitions
+    claim_flow: perennial.DurableFunction[Claim, Paid, Any]
     intake: Any
     assess: Any
     review: Any
@@ -125,115 +125,115 @@ def program(mode: Mode, build: int) -> Program:
 
     if build == BAD_STEP_INPUT_BUILD:
 
-        @horsies.task('ver02_intake', execution=execution, timeout=BODY_TIMEOUT, queue=INTAKE_QUEUE)
-        async def intake_bad(attempt: horsies.AsyncAttempt, value: IntClaim) -> horsies.TaskResult[Done]:
+        @perennial.task('ver02_intake', execution=execution, timeout=BODY_TIMEOUT, queue=INTAKE_QUEUE)
+        async def intake_bad(attempt: perennial.AsyncAttempt, value: IntClaim) -> perennial.TaskResult[Done]:
             await ledger.record_start_async('intake', str(value.claim_id), facts_of(attempt))
             await ledger.apply_effect_async('intake', str(value.claim_id), facts_of(attempt))
-            return horsies.Ok(Done(claim_id=str(value.claim_id)))
+            return perennial.Ok(Done(claim_id=str(value.claim_id)))
 
         intake: Any = intake_bad
     else:
 
-        @horsies.task('ver02_intake', execution=execution, timeout=BODY_TIMEOUT, queue=INTAKE_QUEUE)
-        async def intake_ok(attempt: horsies.AsyncAttempt, value: Claim) -> horsies.TaskResult[Done]:
+        @perennial.task('ver02_intake', execution=execution, timeout=BODY_TIMEOUT, queue=INTAKE_QUEUE)
+        async def intake_ok(attempt: perennial.AsyncAttempt, value: Claim) -> perennial.TaskResult[Done]:
             await ledger.record_start_async('intake', value.claim_id, facts_of(attempt))
             await ledger.apply_effect_async('intake', value.claim_id, facts_of(attempt))
-            return horsies.Ok(Done(claim_id=value.claim_id))
+            return perennial.Ok(Done(claim_id=value.claim_id))
 
         intake = intake_ok
 
     assess: Any  # SAFETY: the builds declare `ver02_assess` with different output types
     if build == OUTPUT_CHANGED_BUILD:
 
-        @horsies.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
-        async def assess_changed(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[ChangedDone]:
+        @perennial.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
+        async def assess_changed(attempt: perennial.AsyncAttempt, value: Assessment) -> perennial.TaskResult[ChangedDone]:
             await ledger.record_start_async('assess', value.claim_id, facts_of(attempt))
             await ledger.apply_effect_async('assess', value.claim_id, facts_of(attempt))
-            return horsies.Ok(ChangedDone(claim_id=value.claim_id, extra=1))
+            return perennial.Ok(ChangedDone(claim_id=value.claim_id, extra=1))
 
         assess = assess_changed
 
     elif build == COMPATIBLE_OUTPUT_BUILD:
 
-        @horsies.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
-        async def assess_compatible(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[CompatibleDone]:
+        @perennial.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
+        async def assess_compatible(attempt: perennial.AsyncAttempt, value: Assessment) -> perennial.TaskResult[CompatibleDone]:
             await ledger.record_start_async('assess', value.claim_id, facts_of(attempt))
             await ledger.apply_effect_async('assess', value.claim_id, facts_of(attempt))
-            return horsies.Ok(CompatibleDone(claim_id=value.claim_id))
+            return perennial.Ok(CompatibleDone(claim_id=value.claim_id))
 
         assess = assess_compatible
 
     else:
 
-        @horsies.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
-        async def assess_done(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[Done]:
+        @perennial.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
+        async def assess_done(attempt: perennial.AsyncAttempt, value: Assessment) -> perennial.TaskResult[Done]:
             await ledger.record_start_async('assess', value.claim_id, facts_of(attempt))
             await ledger.apply_effect_async('assess', value.claim_id, facts_of(attempt))
-            return horsies.Ok(Done(claim_id=value.claim_id))
+            return perennial.Ok(Done(claim_id=value.claim_id))
 
         assess = assess_done
 
-    @horsies.task('ver02_review', execution=execution, timeout=BODY_TIMEOUT)
-    async def review(attempt: horsies.AsyncAttempt, value: Claim) -> horsies.TaskResult[Done]:
+    @perennial.task('ver02_review', execution=execution, timeout=BODY_TIMEOUT)
+    async def review(attempt: perennial.AsyncAttempt, value: Claim) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('review', value.claim_id, facts_of(attempt))
         await ledger.apply_effect_async('review', value.claim_id, facts_of(attempt))
-        return horsies.Ok(Done(claim_id=value.claim_id))
+        return perennial.Ok(Done(claim_id=value.claim_id))
 
-    @horsies.task('ver02_pay', execution=execution, timeout=BODY_TIMEOUT)
-    async def pay(attempt: horsies.AsyncAttempt, value: PayIn) -> horsies.TaskResult[Paid]:
+    @perennial.task('ver02_pay', execution=execution, timeout=BODY_TIMEOUT)
+    async def pay(attempt: perennial.AsyncAttempt, value: PayIn) -> perennial.TaskResult[Paid]:
         await ledger.record_start_async('pay', value.claim_id, facts_of(attempt))
         await ledger.apply_effect_async('pay', value.claim_id, facts_of(attempt))
-        return horsies.Ok(Paid(claim_id=value.claim_id, adjuster=value.adjuster))
+        return perennial.Ok(Paid(claim_id=value.claim_id, adjuster=value.adjuster))
 
-    @horsies.task('ver02_assess_note', execution=execution, timeout=BODY_TIMEOUT)
-    async def assess_note(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[Done]:
+    @perennial.task('ver02_assess_note', execution=execution, timeout=BODY_TIMEOUT)
+    async def assess_note(attempt: perennial.AsyncAttempt, value: Assessment) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('assess_note', value.claim_id, facts_of(attempt))
         await ledger.apply_effect_async('assess_note', f'{value.claim_id}|{value.rules}', facts_of(attempt))
-        return horsies.Ok(Done(claim_id=value.claim_id))
+        return perennial.Ok(Done(claim_id=value.claim_id))
 
     rules = CHANGED_ASSESSMENT_RULES if build == CHANGED_INPUT_BUILD else ASSESSMENT_RULES
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'ver02_claim_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Decision,)
     )
-    async def claim_flow(ctx: horsies.AsyncWorkflowContext, value: Claim) -> horsies.WorkflowResult[Paid]:
+    async def claim_flow(ctx: perennial.AsyncWorkflowContext, value: Claim) -> perennial.WorkflowResult[Paid]:
         assessment = Assessment(claim_id=value.claim_id, rules=rules)
         first = await ctx.run_step(intake, value)
         if build == EARLY_RETURN_BUILD:
-            if isinstance(first, horsies.NotCompleted):
+            if isinstance(first, perennial.NotCompleted):
                 return first
-            return horsies.Ok(Paid(claim_id=value.claim_id, adjuster='returned-early'))
+            return perennial.Ok(Paid(claim_id=value.claim_id, adjuster='returned-early'))
         if build == REORDERED_BUILD:
             second, third = await ctx.run_step(review, value), await ctx.run_step(assess, assessment)
         else:
             second, third = await ctx.run_step(assess, assessment), await ctx.run_step(review, value)
         for step in (first, second, third):
-            if isinstance(step, horsies.NotCompleted):
+            if isinstance(step, perennial.NotCompleted):
                 return step
         match await ctx.wait(Decision.arrival(match_key=value.claim_id), until=DECISION_WINDOW):
-            case horsies.SignalReceived(payload=Decision(adjuster=adjuster)):
+            case perennial.SignalReceived(payload=Decision(adjuster=adjuster)):
                 pass
-            case horsies.TimeReached():
+            case perennial.TimeReached():
                 raise RuntimeError(f'claim {value.claim_id}: no decision within the window')
-        if isinstance(second, horsies.Completed) and isinstance(second.value, CompatibleDone):
+        if isinstance(second, perennial.Completed) and isinstance(second.value, CompatibleDone):
             note_res = await ctx.run_step(assess_note, Assessment(claim_id=value.claim_id, rules=second.value.note))
-            if isinstance(note_res, horsies.NotCompleted):
+            if isinstance(note_res, perennial.NotCompleted):
                 return note_res
         match await ctx.run_step(pay, PayIn(claim_id=value.claim_id, adjuster=adjuster)):
-            case horsies.Completed(paid):
-                return horsies.Ok(paid)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(paid):
+                return perennial.Ok(paid)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(intake, assess, review, pay, assess_note), workflows=(claim_flow,)
     )
     if build == BAD_RUN_INPUT_BUILD:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'ver02_claim_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Decision,)
         )
-        async def claim_flow_int_input(ctx: horsies.AsyncWorkflowContext, value: IntClaim) -> horsies.WorkflowResult[Paid]:
+        async def claim_flow_int_input(ctx: perennial.AsyncWorkflowContext, value: IntClaim) -> perennial.WorkflowResult[Paid]:
             # The calls name the five tasks, so this build declares the same wait edges as the others.
             if value.claim_id < 0:
                 claim = Claim(claim_id=str(value.claim_id))
@@ -245,23 +245,23 @@ def program(mode: Mode, build: int) -> Program:
                 _ = await ctx.run_step(pay, PayIn(claim_id=claim.claim_id, adjuster=''))
             raise RuntimeError(f'claim {value.claim_id}: this body must not run on a stored string claim id')
 
-        definitions = horsies.Definitions(
+        definitions = perennial.Definitions(
             tasks=(intake, assess, review, pay, assess_note), workflows=(claim_flow_int_input,)
         )
     if build == BAD_STEP_INPUT_BUILD:
-        definitions = horsies.Definitions(tasks=(intake,))
+        definitions = perennial.Definitions(tasks=(intake,))
     return Program(
         mode=mode, build=build, definitions=definitions, claim_flow=claim_flow,
         intake=intake, assess=assess, review=review, pay=pay,
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'ver02-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode, int(environment.required_variable(BUILD_VARIABLE))).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async), of the build that the environment names."""
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':

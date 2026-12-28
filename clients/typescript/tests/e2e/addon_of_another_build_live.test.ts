@@ -6,10 +6,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from "../../horsies/src/index.ts";
-import { BUILD_TEXT } from "../../horsies/src/native/build_text.ts";
-import { DEV_ADDON_PATH_VARIABLE } from "../../horsies/src/native/dev-addon.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from "../../perennial/src/index.ts";
+import { BUILD_TEXT } from "../../perennial/src/native/build_text.ts";
+import { DEV_ADDON_PATH_VARIABLE } from "../../perennial/src/native/dev-addon.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -19,11 +19,11 @@ const WAITS = defineTask({ name: "waits_for_a_worker", input: h.none(), output: 
 /** The program of a worker that reads the package at `indexUrl`. `beforeCreate`: source text that runs first. */
 function workerProgram(indexUrl: string, beforeCreate: string): string {
   return [
-    `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from ${JSON.stringify(indexUrl)};`,
+    `import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from ${JSON.stringify(indexUrl)};`,
     beforeCreate,
     `const task = defineTask({ name: "waits_for_a_worker", input: h.none(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10), retry: Retry.none(), retention: Retention.days(1) });`,
-    `const created = Horsies.create(Definitions({ tasks: [implement(task, async () => ok(null))] }), {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(Definitions({ tasks: [implement(task, async () => ok(null))] }), {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: { name: "build-worker", sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) } },`,
     `});`,
     `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
@@ -37,7 +37,7 @@ function workerProgram(indexUrl: string, beforeCreate: string): string {
 function packageOfAnotherBuild(folder: string): string {
   const source = path.join(folder, "src");
 
-  cpSync(path.join(TS_ROOT, "horsies/src"), source, { recursive: true });
+  cpSync(path.join(TS_ROOT, "perennial/src"), source, { recursive: true });
   writeFileSync(path.join(source, "native/build_text.ts"), `export const BUILD_TEXT = ${JSON.stringify(OTHER_BUILD)};\n`, "utf8");
 
   return source;
@@ -46,11 +46,11 @@ function packageOfAnotherBuild(folder: string): string {
 describe("a native addon of another build", () => {
   test("ends the worker with both build texts, and the worker claims nothing", async () => {
     // Inside the package folder, so that the copy finds the packages and the import map of the package.
-    const folder = mkdtempSync(path.join(TS_ROOT, "horsies/another-build-"));
+    const folder = mkdtempSync(path.join(TS_ROOT, "perennial/another-build-"));
 
     try {
       await withTempDatabase("addon_build", async (databaseUrl) => {
-        const created = Horsies.create(Definitions({ tasks: [implement(WAITS, async () => ok(null))] }), { database: { url: databaseUrl } });
+        const created = Perennial.create(Definitions({ tasks: [implement(WAITS, async () => ok(null))] }), { database: { url: databaseUrl } });
 
         assert.ok(created.kind === "OK", JSON.stringify(created));
         const app = created.value;
@@ -59,7 +59,7 @@ describe("a native addon of another build", () => {
           // The first worker installs the schema and opens the id ranges.
           const firstPath = path.join(folder, "first.ts");
 
-          writeFileSync(firstPath, workerProgram(HORSIES_INDEX_URL, ""), "utf8");
+          writeFileSync(firstPath, workerProgram(PERENNIAL_INDEX_URL, ""), "utf8");
           const first = spawnWorker([firstPath], databaseUrl);
 
           try {
@@ -85,7 +85,7 @@ describe("a native addon of another build", () => {
           const end = await endedWithin(mismatched.ended);
 
           assert.notEqual(end.code, 0, mismatched.stderr());
-          assert.match(mismatched.stderr(), /HorsiesDefect/u);
+          assert.match(mismatched.stderr(), /PerennialDefect/u);
           assert.ok(mismatched.stderr().includes(JSON.stringify(BUILD_TEXT)), mismatched.stderr());
           assert.ok(mismatched.stderr().includes(JSON.stringify(OTHER_BUILD)), mismatched.stderr());
 

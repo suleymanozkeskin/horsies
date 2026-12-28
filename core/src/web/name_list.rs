@@ -25,13 +25,13 @@ use crate::db::{CorePool, ParameterType, TypedStatement};
 
 static LIST_TASK_NAMES: TypedStatement = TypedStatement::new(
     "web_list_task_names",
-    "SELECT name FROM horsies.horsies_task_names ORDER BY name LIMIT $1",
+    "SELECT name FROM perennial.perennial_task_names ORDER BY name LIMIT $1",
     &[ParameterType::Int8],
 );
 
 static LIST_WORKFLOW_NAMES: TypedStatement = TypedStatement::new(
     "web_list_workflow_names",
-    "SELECT name FROM horsies.horsies_workflows ORDER BY name LIMIT $1",
+    "SELECT name FROM perennial.perennial_workflows ORDER BY name LIMIT $1",
     &[ParameterType::Int8],
 );
 

@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AllOf,
     AnyOf,
     AsyncAttempt,
@@ -70,15 +70,15 @@ class Out:
     id: str
 
 
-class Declined(horsies.Error, code="DECLINED"):
+class Declined(perennial.Error, code="DECLINED"):
     reason: str
 
 
-class Unavailable(horsies.Error, code="UNAVAILABLE"):
+class Unavailable(perennial.Error, code="UNAVAILABLE"):
     provider: str
 
 
-class MailRejected(horsies.Error, code="MAIL_REJECTED"):
+class MailRejected(perennial.Error, code="MAIL_REJECTED"):
     address: str
 
 
@@ -90,19 +90,19 @@ class Ack:
     ok: bool
 
 
-@horsies.signal("approval", buffer_limit=10)
+@perennial.signal("approval", buffer_limit=10)
 @dataclass(frozen=True)
 class Approval(Signal[Ack]):
     approved: bool
 
 
-@horsies.signal("ping", buffer_limit=5)
+@perennial.signal("ping", buffer_limit=5)
 @dataclass(frozen=True)
 class Ping(Signal):
     note: str
 
 
-@horsies.task(
+@perennial.task(
     "pay",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -122,7 +122,7 @@ async def pay(attempt: AsyncAttempt, input: In) -> TaskResult[Out, PayError]:
     return Ok(Out(id=attempt.operation_key))
 
 
-@horsies.task(
+@perennial.task(
     "report",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=10),
@@ -134,7 +134,7 @@ def report(attempt: Attempt, input: In) -> TaskResult[Out]:
     return Ok(Out(id=str(attempt.number)))
 
 
-@horsies.task(
+@perennial.task(
     "convert",
     execution=Execution.ISOLATED,
     timeout=timedelta(minutes=5),
@@ -145,28 +145,28 @@ def convert(attempt: Attempt, input: In) -> TaskResult[Out]:
     return Ok(Out(id="x"))
 
 
-@horsies.task("notify", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+@perennial.task("notify", execution=Execution.SHARED, timeout=timedelta(seconds=5))
 async def notify(attempt: AsyncAttempt, to: str) -> TaskResult[None]:
     return Ok(None)
 
 
-@horsies.task("notify_with_error", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+@perennial.task("notify_with_error", execution=Execution.SHARED, timeout=timedelta(seconds=5))
 async def notify_with_error(attempt: AsyncAttempt, to: str) -> TaskResult[None, MailRejected]:
     return Ok(None)
 
 
-@horsies.task("on_order_end", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+@perennial.task("on_order_end", execution=Execution.SHARED, timeout=timedelta(seconds=5))
 async def on_order_end(attempt: AsyncAttempt, hook: RunEndHookInput[In, Out, PayError]) -> TaskResult[None]:
     return Ok(None)
 
 
-@horsies.database_step_task("record_payment", timeout=timedelta(seconds=5))
+@perennial.database_step_task("record_payment", timeout=timedelta(seconds=5))
 async def record_payment(tx: AsyncCallerTransaction, input: In) -> DatabaseStepResult[Out]:
     ignore(await tx.now.send(notify, input.customer))
     return Ok(Out(id=input.customer))
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "order",
     version=1,
     execution=Execution.SHARED,
@@ -187,12 +187,12 @@ async def order(ctx: AsyncWorkflowContext, input: In) -> WorkflowResult[Out, Pay
             return failure
 
 
-@horsies.durable_function("order_sync", version=1, execution=Execution.SHARED, deadline=None)
+@perennial.durable_function("order_sync", version=1, execution=Execution.SHARED, deadline=None)
 def order_sync(ctx: WorkflowContext, input: In) -> WorkflowResult[Out]:
     return Ok(Out(id="sync"))
 
 
-@horsies.graph(
+@perennial.graph(
     "batch",
     version=2,
     execution=Execution.SHARED,

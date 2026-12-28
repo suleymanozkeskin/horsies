@@ -40,19 +40,19 @@ use crate::workflow_engine::stored_input::StoredInputForm;
 
 static SAVEPOINT_SOURCE_LOOK: SqlScript = SqlScript::new(
     "workflow_rerun_in_step_savepoint",
-    "SAVEPOINT horsies_rerun_source_look",
+    "SAVEPOINT perennial_rerun_source_look",
 );
 static RELEASE_SAVEPOINT_SOURCE_LOOK: SqlScript = SqlScript::new(
     "workflow_rerun_in_step_release_savepoint",
-    "RELEASE SAVEPOINT horsies_rerun_source_look",
+    "RELEASE SAVEPOINT perennial_rerun_source_look",
 );
 static ROLLBACK_SAVEPOINT_SOURCE_LOOK: SqlScript = SqlScript::new(
     "workflow_rerun_in_step_rollback_savepoint",
-    "ROLLBACK TO SAVEPOINT horsies_rerun_source_look",
+    "ROLLBACK TO SAVEPOINT perennial_rerun_source_look",
 );
 
 /// As [`prepare_workflow_rerun_in_caller`](super::prepare_workflow_rerun_in_caller),
-/// for a call on the horsies database in the open transaction `tx` of a
+/// for a call on the Perennial database in the open transaction `tx` of a
 /// database step.
 ///
 /// Errors: as there. After a failed statement `tx` is aborted.

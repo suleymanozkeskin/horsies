@@ -7,8 +7,8 @@ from typing import Final
 
 import pytest
 
-import horsies
-from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
+import perennial
+from perennial._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.claim_writes import attempt_claim, find_attempt_claim
@@ -21,7 +21,7 @@ from tests.e2e.scenarios.worker_outage import CommitAnswer, WorkerOutage
 
 PATIENT_APP: Final = 'tests.e2e.scenarios.programs.queue_claims:app_prefetch_two_patient'
 """Both workers have this timing, so neither stops itself nor declares the other dead in the outage of some seconds."""
-END_FUNCTION: Final = 'horsies_end_task_run_batch'
+END_FUNCTION: Final = 'perennial_end_task_run_batch'
 """The SQL function that a worker calls for the end of an attempt (core/src/broker/terminalization.rs)."""
 
 
@@ -47,9 +47,9 @@ async def test_flt_04_an_end_sent_again_after_a_lost_answer_does_not_touch_the_r
             attempts = await inv.attempts(app, run)
             assert len(attempts) == 2, attempts
             first, second = attempts
-            assert isinstance(first, horsies.AttemptEnded) and first.worker == w1_id, attempts
-            assert isinstance(first.end, horsies.AttemptFailed), attempts
-            assert isinstance(second, horsies.AttemptOpen) and second.worker == w2_id, attempts
+            assert isinstance(first, perennial.AttemptEnded) and first.worker == w1_id, attempts
+            assert isinstance(first.end, perennial.AttemptFailed), attempts
+            assert isinstance(second, perennial.AttemptOpen) and second.worker == w2_id, attempts
             claim_of_w2 = attempt_claim(scenario.url, run)
 
             # W1 reaches the database again and sends the end once more. Attempt 2 stands at its gate on W2.
@@ -64,11 +64,11 @@ async def test_flt_04_an_end_sent_again_after_a_lost_answer_does_not_touch_the_r
             assert find_attempt_claim(scenario.url, run) == claim_of_w2, 'the end that W1 sent again took the claim of W2'
 
             ledger.open_gate(scenario.url, qc.attempt_gate('r', 2))
-            assert await wait_for_end(app, run, bound=STEP_BOUND) == horsies.Completed(qc.Claimed(key='r'))
+            assert await wait_for_end(app, run, bound=STEP_BOUND) == perennial.Completed(qc.Claimed(key='r'))
             first_at_end, second_at_end = await inv.attempts(app, run)
             assert first_at_end == first, first_at_end
-            assert isinstance(second_at_end, horsies.AttemptEnded) and second_at_end.worker == w2_id, second_at_end
-            assert isinstance(second_at_end.end, horsies.AttemptCompleted), second_at_end
+            assert isinstance(second_at_end, perennial.AttemptEnded) and second_at_end.worker == w2_id, second_at_end
+            assert isinstance(second_at_end.end, perennial.AttemptCompleted), second_at_end
             inv.check_effects_once(scenario.url, {'gated_retry': {'r'}})
             inv.check_body_starts(scenario.url, {('gated_retry', 'r'): 2})
             for worker in (w1, w2):

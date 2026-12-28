@@ -1,18 +1,18 @@
 [package]
-name = "horsies-outside-client"
+name = "perennial-outside-client"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "An app and a client life built from outside horsies-core, through its public paths only"
+description = "An app and a client life built from outside perennial-core, through its public paths only"
 license = "MIT"
 
 [features]
 # The web handler step of the life (`WebHandler::from_client`).
-web = ["horsies-core/web"]
-metrics-endpoint = ["horsies-core/metrics-endpoint"]
+web = ["perennial-core/web"]
+metrics-endpoint = ["perennial-core/metrics-endpoint"]
 
 [dependencies]
-horsies-core = { path = "../.." }
+perennial-core = { path = "../.." }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

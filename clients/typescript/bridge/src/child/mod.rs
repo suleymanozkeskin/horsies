@@ -12,14 +12,14 @@ pub mod seat_end;
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use horsies_core::host::{
+use napi::bindgen_prelude::{BigInt, FnArgs, Function, Object};
+use napi::Env;
+use napi_derive::napi;
+use perennial_core::host::{
     child_mode as core_child_mode, run_child_host, AppCode, BodyScopeSource, ChildApp, ChildArgs,
     ChildHostFacts, ChildMode, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
     HostCoreState, HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
-use napi::bindgen_prelude::{BigInt, FnArgs, Function, Object};
-use napi::Env;
-use napi_derive::napi;
 
 use crate::app_code::{
     add_js_notice_handler, build_app_code_parts, build_child_start_hooks, CodeManifestDto,
@@ -46,7 +46,7 @@ pub struct NativeChildMode {
 }
 
 /// Inspect process argv to determine whether this process was launched by a
-/// horsies worker parent as a child host. Pure; starts nothing.
+/// perennial worker parent as a child host. Pure; starts nothing.
 #[napi(ts_return_type = "NativeEnvelope<NativeChildMode>")]
 pub fn child_mode(argv: Vec<String>) -> Envelope<NativeChildMode> {
     sync_call("child_mode", || {
@@ -75,7 +75,7 @@ pub fn child_mode(argv: Vec<String>) -> Envelope<NativeChildMode> {
 
 fn build_child_args(socket_fd: i32, worker_pid: u32) -> Result<ChildArgs, String> {
     let args = [
-        OsString::from("horsies-child"),
+        OsString::from("perennial-child"),
         OsString::from(CHILD_MODE_ARGUMENT),
         OsString::from(socket_fd.to_string()),
         OsString::from(worker_pid.to_string()),
@@ -87,7 +87,7 @@ fn build_child_args(socket_fd: i32, worker_pid: u32) -> Result<ChildArgs, String
     }
 }
 
-/// Serve as a worker child host on its dedicated thread (`horsies-child-host`),
+/// Serve as a worker child host on its dedicated thread (`perennial-child-host`),
 /// resolving the returned Promise with the child exit code once the host ends.
 /// `client` is the client of the app: a child whose app is not the app of its
 /// worker takes no work.
@@ -213,7 +213,7 @@ pub fn serve_child<'env>(
         }
         Err(err) => Err(napi::Error::new(
             napi::Status::GenericFailure,
-            format!("failed to spawn horsies-child-host thread: {err}"),
+            format!("failed to spawn perennial-child-host thread: {err}"),
         )),
     }
 }

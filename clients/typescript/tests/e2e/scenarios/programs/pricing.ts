@@ -17,7 +17,7 @@ import {
   type TaskImplementation,
   type WorkflowContext,
   type WorkflowImplementation,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -30,7 +30,7 @@ import {
   scenarioDefinitions,
 } from "./common.ts";
 
-export const VERSIONS_VARIABLE = "HORSIES_E2E_VER03_VERSIONS";
+export const VERSIONS_VARIABLE = "PERENNIAL_E2E_VER03_VERSIONS";
 export const ALL_VERSIONS = [1, 2, 3] as const;
 export const WORKFLOW_DEADLINE = Duration.minutes(15);
 export const GO_WINDOW = Duration.minutes(10);

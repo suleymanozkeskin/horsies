@@ -238,9 +238,9 @@ impl CauseRead<'_> {
         step_of: &BTreeMap<Uuid, i32>,
     ) -> Result<LeafAnswer<BTreeMap<i32, CancelCause>>, BrokerError> {
         let mut stoppers: BTreeMap<Uuid, i16> = BTreeMap::new();
-        for group in self.leaves_of("horsies_task_run_ends", step_of)? {
+        for group in self.leaves_of("perennial_task_run_ends", step_of)? {
             let sql = format!(
-                "SELECT task_run_id, ended_by FROM horsies.{} \
+                "SELECT task_run_id, ended_by FROM perennial.{} \
                  WHERE task_run_id = ANY($1) AND retention_class_id = $2",
                 group.leaf
             );
@@ -286,7 +286,7 @@ impl CauseRead<'_> {
                 statement: READ_TASK_RUN_STOPPERS,
                 reason: format!(
                     "the task run of cancelled step {step_seq} of workflow run {} has ended_by \
-                     {ended_by} (CHECK horsies_task_run_ends_ended_by_known)",
+                     {ended_by} (CHECK perennial_task_run_ends_ended_by_known)",
                     self.run.workflow_run_id
                 ),
             }
@@ -311,7 +311,7 @@ impl CauseRead<'_> {
         step_of: &BTreeMap<Uuid, i32>,
     ) -> Result<LeafAnswer<BTreeMap<i32, CancelCause>>, BrokerError> {
         let mut events: BTreeMap<Uuid, RunEndingEvent> = BTreeMap::new();
-        for group in self.leaves_of("horsies_workflow_run_events", step_of)? {
+        for group in self.leaves_of("perennial_workflow_run_events", step_of)? {
             let class_id = group.retention_class_id;
             let read = read_run_ending_events_in(
                 tx,

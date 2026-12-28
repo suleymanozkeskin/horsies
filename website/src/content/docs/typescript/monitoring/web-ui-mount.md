@@ -9,7 +9,7 @@ tags: [typescript, monitoring, web, ops.webUi, allowCommands, Bun.serve, authori
 
 `app.ops.webUi({ allowCommands })` returns the monitoring web UI of an app: a page and a JSON API that read the database of the cluster. It is not a server. It has one method, `handle(request)`, which takes one HTTP request as plain data and returns one response as plain data. Your server calls it from its own route.
 
-What the pages show and what the commands do is on [Web UI Overview](/horsies/monitoring/web-ui-overview/) and [Action Semantics](/horsies/monitoring/action-semantics/).
+What the pages show and what the commands do is on [Web UI Overview](/perennial/monitoring/web-ui-overview/) and [Action Semantics](/perennial/monitoring/action-semantics/).
 
 ## Who May View and Who May Act
 
@@ -20,13 +20,13 @@ What the pages show and what the commands do is on [Web UI Overview](/horsies/mo
 | `allowCommands` | Command routes (`POST /api/...`) |
 |-----------------|----------------------------------|
 | `false` | Answer 403 `NOT_AUTHORIZED`. The page shows no command button. |
-| `true` | Run, for every request that reaches this handler, when the request has the header `X-Horsies-Intent: action`. Without the header the answer is 403 `INTENT_HEADER_MISSING`. |
+| `true` | Run, for every request that reaches this handler, when the request has the header `X-Perennial-Intent: action`. Without the header the answer is 403 `INTENT_HEADER_MISSING`. |
 
 To give viewers and operators different rights, make one handler of each kind and choose by the identity of the caller. The server below does this with two bearer tokens. Use the session or token check of your own server in its place.
 
 ## The Program
 
-`tasks.ts` and `app.ts` are the worker of [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/). The task `build_report` runs for a number of seconds and stops at a stop request:
+`tasks.ts` and `app.ts` are the worker of [Monitoring Queries](/perennial/typescript/monitoring/monitoring-queries/). The task `build_report` runs for a number of seconds and stops at a stop request:
 
 ```ts title="tasks.ts"
 import {
@@ -47,7 +47,7 @@ import {
   type TaskResult,
   type WorkflowContext,
   type WorkflowResult,
-} from "horsies";
+} from "perennial-engine";
 
 export const REPORTS = Queue("reports", { priority: 40, cap: Cap.atMost(2) });
 
@@ -146,11 +146,11 @@ export const definitions = Definitions({
 ```
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "monitored-worker",
@@ -167,14 +167,14 @@ export const app = created.value;
 `server.ts` serves the web UI with `Bun.serve`. It reads the two tokens from the environment:
 
 ```ts title="server.ts"
-import { Horsies } from "horsies";
+import { Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
 const VIEW_TOKEN = process.env["MONITOR_VIEW_TOKEN"] ?? "";
 const OPERATOR_TOKEN = process.env["MONITOR_OPERATOR_TOKEN"] ?? "";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
@@ -213,12 +213,12 @@ console.log(`web UI on http://127.0.0.1:${server.port}/`);
 `probe.ts` sends a run and calls the server as no one, as a viewer and as an operator:
 
 ```ts title="probe.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { buildReport, definitions } from "./tasks.ts";
 
 const base = process.argv[2] ?? "";
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
@@ -235,7 +235,7 @@ try {
   const operator = { authorization: `Bearer ${process.env["MONITOR_OPERATOR_TOKEN"] ?? ""}` };
   const cancel = `${base}/api/tasks/${sent.run.id.toText()}/cancel`;
   const body = JSON.stringify({ reason: "stopped in the web UI", scope: "STOP_IF_RUNNING" });
-  const action = { "x-horsies-intent": "action", "content-type": "application/json" };
+  const action = { "x-perennial-intent": "action", "content-type": "application/json" };
 
   await show("no token        ", fetch(`${base}/api/meta`));
   await show("viewer, meta    ", fetch(`${base}/api/meta`, { headers: viewer }));
@@ -253,9 +253,9 @@ try {
 Start the worker and the server in two terminals, then run the probe with the address that the server prints:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
 export MONITOR_VIEW_TOKEN=viewer-secret MONITOR_OPERATOR_TOKEN=operator-secret
-horsies worker app.ts
+perennial worker app.ts
 ```
 
 ```bash
@@ -268,14 +268,14 @@ bun probe.ts http://127.0.0.1:PORT
 
 ```text
 no token        : 401 Not authorized.
-viewer, meta    : 200 {"horsies_version":"0.9.0","base_path":"/","actions":"DISABLED","can_act":false,
+viewer, meta    : 200 {"perennial_version":"0.9.0","base_path":"/","actions":"DISABLED","can_act":false,
 viewer, queues  : 200 []
 viewer, cancel  : 403 {"code":"NOT_AUTHORIZED","detail":"Not authorized."}
 operator, cancel: 200 {"command_id":"01a28987-ab52-7000-b571-cede2ea91c6e","outcome":"APPLIED","at":"2
 run: NOT_COMPLETED
 ```
 
-- The web API writes the id of a run in the text form of the client: `tr_...` for a task run, `wr_...` for a workflow run. A path takes that text (`run.id.toText()`) or the UUID of the run. The [address of a run](/horsies/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.
+- The web API writes the id of a run in the text form of the client: `tr_...` for a task run, `wr_...` for a workflow run. A path takes that text (`run.id.toText()`) or the UUID of the run. The [address of a run](/perennial/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.
 - A command takes a JSON body. The task cancel takes `reason` and `scope` (`STOP_IF_RUNNING` or `ONLY_IF_NOT_RUNNING`). The answer has the `outcome` of the command: `APPLIED` here.
 - `GET /api/meta` reports `actions` and `can_act` for the handler.
 

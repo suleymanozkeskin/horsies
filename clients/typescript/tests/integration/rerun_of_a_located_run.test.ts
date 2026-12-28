@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, Queue, TestRuntime, defineDurableFunction, h, implement, ok, ignore } from "../../horsies/src/index.ts";
+import { Definitions, Queue, TestRuntime, defineDurableFunction, h, implement, ok, ignore } from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

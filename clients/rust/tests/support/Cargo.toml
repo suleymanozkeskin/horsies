@@ -1,8 +1,8 @@
 [package]
-name = "horsies-test-support"
+name = "perennial-test-support"
 version = "0.1.0-alpha.1"
 edition = "2021"
-description = "Test databases, test processes and database polls of the horsies Rust end-to-end and parity tests"
+description = "Test databases, test processes and database polls of the Perennial Rust end-to-end and parity tests"
 publish = false
 
 [dependencies]

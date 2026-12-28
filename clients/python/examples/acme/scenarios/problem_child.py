@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-from horsies import Err, Ok
+from perennial import Err, Ok
 
 from .. import simulate, store, tuning
 from ..domain import CatalogEntry, Order

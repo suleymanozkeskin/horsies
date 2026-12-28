@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Config, Database, Definitions, Execution, NoError, Schedule,
     SchedulePattern, ScheduleSet, Scheduler, Task, TaskSpec, Worker,
 };
@@ -72,7 +72,7 @@ pub struct TickIn {
 
 pub struct Tick;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Tick {
     const NAME: &'static str = "sch03_tick";
     type Input = TickIn;

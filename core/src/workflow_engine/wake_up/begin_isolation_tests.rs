@@ -21,7 +21,7 @@ async fn claimed_at_the_crash_limit(h: &GraphTestHarness) -> ClaimedWakeUp {
     let _changed =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workflow_runs \
+                "UPDATE perennial.perennial_workflow_runs \
              SET wake_up_crash_count = $2, wake_up_placement = 2 WHERE id = $1",
                 &[&run, &CRASH_LIMIT],
             )
@@ -50,7 +50,7 @@ async fn a_run_that_begins_to_wait_during_the_begin_gets_its_notice_at_every_lev
         let waiter = h.db.connect().await;
         let shared_lock = format!(
             "SELECT pg_advisory_xact_lock_shared(1213354823, \
-                    horsies.horsies_workflow_run_lock_key('{run}'))"
+                    perennial.perennial_workflow_run_lock_key('{run}'))"
         );
         begin_to_wait(&waiter, &shared_lock, run, 2, 2).await;
         let pool = pool_at_server_level(h.db.client(), h.db.url(), level).await;

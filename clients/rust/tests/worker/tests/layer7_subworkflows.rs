@@ -4,14 +4,14 @@
 
 use std::time::Duration;
 
-use horsies::{DurableFunction, Graph, WaitError};
-use horsies_test_worker::harness::{Must, Suite, end_join_not_met, failed, succeeded};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::subworkflow::{DurableParentWf, GrandparentGraph, ParentGraph};
-use horsies_test_worker::tasks::workflow::{MaybeFailInput, WfCode};
+use perennial::{DurableFunction, Graph, WaitError};
+use perennial_test_worker::harness::{Must, Suite, end_join_not_met, failed, succeeded};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::subworkflow::{DurableParentWf, GrandparentGraph, ParentGraph};
+use perennial_test_worker::tasks::workflow::{MaybeFailInput, WfCode};
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
 #[tokio::test]

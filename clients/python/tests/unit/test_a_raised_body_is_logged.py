@@ -16,10 +16,10 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-import horsies
-from horsies.core.compile import compile_app_code, wrap_database_step_body, wrap_task_body
-from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
-from horsies.core.exception_text import exception_report
+import perennial
+from perennial.core.compile import compile_app_code, wrap_database_step_body, wrap_task_body
+from perennial.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
+from perennial.core.exception_text import exception_report
 
 _TASK_RUN = uuid.UUID(int=1)
 _WORKFLOW_RUN = uuid.UUID(int=2)
@@ -35,13 +35,13 @@ def _find(number: int) -> int:
 
 
 # SAFETY: the body takes its attempt, its transaction or its context, and does not read it.
-def _find_order(_context: object, number: int) -> horsies.Ok[int]:
-    return horsies.Ok(_find(number))
+def _find_order(_context: object, number: int) -> perennial.Ok[int]:
+    return perennial.Ok(_find(number))
 
 
 # SAFETY: the body takes its attempt, its transaction or its context, and does not read it.
-async def _find_order_async(_context: object, number: int) -> horsies.Ok[int]:
-    return horsies.Ok(_find(number))
+async def _find_order_async(_context: object, number: int) -> perennial.Ok[int]:
+    return perennial.Ok(_find(number))
 
 
 # SAFETY: a `SimpleNamespace` with the members that the wrap of a body reads stands in for the real object.
@@ -100,8 +100,8 @@ def _durable(body: Callable[..., object]) -> object:
     return wrap_blocking_durable_body(definition)(context)
 
 
-_RUN_TEXT = horsies.TaskRunId(_TASK_RUN).to_text()
-_WORKFLOW_TEXT = horsies.WorkflowRunId(_WORKFLOW_RUN).to_text()
+_RUN_TEXT = perennial.TaskRunId(_TASK_RUN).to_text()
+_WORKFLOW_TEXT = perennial.WorkflowRunId(_WORKFLOW_RUN).to_text()
 _TASK_SUBJECT = f"the body of the task 'find_order' (task run {_RUN_TEXT}, attempt 2)"
 _TASK_FIELDS = {'task_run_id': _RUN_TEXT, 'attempt': 2}
 _DURABLE_FIELDS = {'workflow_run_id': _WORKFLOW_TEXT}
@@ -126,14 +126,14 @@ def test_a_body_that_raises_gives_one_error_record_with_the_line_that_raised(
 ) -> None:
     run(body)
     (record,) = caplog.records
-    assert (record.levelno, record.name) == (logging.ERROR, 'horsies.worker')
+    assert (record.levelno, record.name) == (logging.ERROR, 'perennial.worker')
     first, *lines = record.getMessage().splitlines()
     assert first == f'{subject} raised ValueError'
     assert lines[0] == 'Traceback (most recent call last):'
     assert lines[-1] == 'ValueError: no order 7'
     assert _LINE_OF_THE_APP in record.getMessage()
     assert {name: value for name, value in vars(record).items() if name in _FIELDS} == fields
-    # The wrap of the body is a frame of horsies: a user cannot repair it.
+    # The wrap of the body is a frame of perennial: a user cannot repair it.
     assert 'compile.py' not in record.getMessage() and 'durable.py' not in record.getMessage()
 
 
@@ -149,9 +149,9 @@ def test_a_durable_body_that_raises_in_a_replay_test_gives_its_end_and_no_record
 
 def test_a_body_that_returns_gives_no_record(caplog: pytest.LogCaptureFixture) -> None:
     # SAFETY: the body does not read its attempt.
-    def body(attempt: object, number: int) -> horsies.Ok[int]:
+    def body(attempt: object, number: int) -> perennial.Ok[int]:
         _ = attempt
-        return horsies.Ok(number)
+        return perennial.Ok(number)
 
     _task(body)
     assert caplog.records == []
@@ -161,16 +161,16 @@ def test_an_attempt_that_the_core_gives_no_run_is_named_by_its_task(caplog: pyte
     definition: Any = _definition(_find_order)
     wrap_task_body(definition)[0](_attempt(task_run_id=None), b'7')
     (record,) = caplog.records
-    assert record.getMessage().startswith("the body of the task 'find_order' raised HorsiesDefect")
+    assert record.getMessage().startswith("the body of the task 'find_order' raised PerennialDefect")
 
 
 def test_a_graph_builder_that_raises_gives_one_error_record(caplog: pytest.LogCaptureFixture) -> None:
-    @horsies.graph('orders', version=1, execution=horsies.Execution.SHARED, check_inputs=(1,), deadline=timedelta(hours=1), retention=horsies.Retention.days(7))
-    def orders(g: horsies.GraphBuilder, number: int) -> horsies.GraphEnd[int]:
+    @perennial.graph('orders', version=1, execution=perennial.Execution.SHARED, check_inputs=(1,), deadline=timedelta(hours=1), retention=perennial.Retention.days(7))
+    def orders(g: perennial.GraphBuilder, number: int) -> perennial.GraphEnd[int]:
         _ = g
         raise ValueError(f'no graph {number}')
 
-    code: Any = compile_app_code(horsies.Definitions(workflows=(orders,)))
+    code: Any = compile_app_code(perennial.Definitions(workflows=(orders,)))
     builder = code['workflows']['graphs'][0]['builder']
     origin = {'kind': 'SENT_BY_CALLER'}
     with pytest.raises(ValueError, match='no graph 7'):

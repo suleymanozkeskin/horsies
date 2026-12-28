@@ -26,7 +26,7 @@ use crate::test_support::TestDatabase;
 const NOTICE_WAIT: Duration = Duration::from_secs(10);
 /// The channel whose notice tells a test that the notices before it
 /// arrived.
-const MARKER_CHANNEL: &str = "horsies_doorbell_marker";
+const MARKER_CHANNEL: &str = "perennial_doorbell_marker";
 
 fn bound(count: usize) -> NonZeroUsize {
     NonZeroUsize::new(count).expect("a bound above 0")
@@ -34,9 +34,9 @@ fn bound(count: usize) -> NonZeroUsize {
 
 #[test]
 fn the_doorbell_of_a_route_is_its_channel_within_the_channel_limit() {
-    assert_eq!(route_doorbell_channel(7).as_str(), "horsies_route_7");
+    assert_eq!(route_doorbell_channel(7).as_str(), "perennial_route_7");
     let widest = route_doorbell_channel(i32::MAX);
-    assert_eq!(widest.as_str(), "horsies_route_2147483647");
+    assert_eq!(widest.as_str(), "perennial_route_2147483647");
     assert!(widest.as_str().len() <= MAX_CHANNEL_NAME_BYTES);
 }
 
@@ -102,9 +102,9 @@ async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bo
         .expect("subscribe the marker");
 
     let channels = [
-        "horsies_route_3",
-        "horsies_route_5",
-        "horsies_route_8",
+        "perennial_route_3",
+        "perennial_route_5",
+        "perennial_route_8",
         QUEUE_PAUSE_NOTICE_CHANNEL,
     ];
     notify_then_mark(&database, &channels, &marker).await;
@@ -161,7 +161,7 @@ async fn the_notice_for_a_held_wake_up_rings_no_claim_loop() {
         database
             .client()
             .batch_execute(&format!(
-                "SELECT pg_notify('horsies_route_8', '{payload}'); \
+                "SELECT pg_notify('perennial_route_8', '{payload}'); \
                  SELECT pg_notify('{MARKER_CHANNEL}', 'x')"
             ))
             .await

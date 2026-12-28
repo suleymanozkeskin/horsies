@@ -1,6 +1,6 @@
 // The TypeScript side of the cross-language boundary tests.
 //
-// Commands (the database URL comes from HORSIES_XLANG_DATABASE_URL):
+// Commands (the database URL comes from PERENNIAL_XLANG_DATABASE_URL):
 //   worker | send | start | read <task run id>
 //
 // `worker` exits 3 and prints `REFUSAL <code> <detail>` on a refusal. `send` and `start` print
@@ -10,7 +10,7 @@
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   Retry,
   Schedule,
@@ -22,10 +22,10 @@ import {
   h,
   implement,
   ok,
-} from "../../clients/typescript/horsies/src/index.ts";
-import { loadDevAddon } from "../../clients/typescript/horsies/src/native/dev-addon.ts";
+} from "../../clients/typescript/perennial/src/index.ts";
+import { loadDevAddon } from "../../clients/typescript/perennial/src/native/dev-addon.ts";
 
-const loaded = loadDevAddon(process.env["HORSIES_NATIVE_ADDON_PATH"]);
+const loaded = loadDevAddon(process.env["PERENNIAL_NATIVE_ADDON_PATH"]);
 
 if (loaded.kind !== "loaded" && loaded.kind !== "otherLoadKept") {
   throw new Error(`the dev addon did not load: ${JSON.stringify(loaded)}`);
@@ -67,10 +67,10 @@ const definitions = Definitions({
 });
 
 function databaseUrl(): string {
-  const value = process.env["HORSIES_XLANG_DATABASE_URL"] ?? "";
+  const value = process.env["PERENNIAL_XLANG_DATABASE_URL"] ?? "";
 
   if (value.length === 0) {
-    throw new Error("HORSIES_XLANG_DATABASE_URL is not set");
+    throw new Error("PERENNIAL_XLANG_DATABASE_URL is not set");
   }
 
   return value;
@@ -90,8 +90,8 @@ function printRefusal(outcome: { readonly reason?: Reason; readonly error?: Reas
   process.stdout.write(`REFUSAL ${String(reason?.code)} ${reason?.detail ?? ""}\n`);
 }
 
-function createWorker(): Horsies {
-  const created = Horsies.create(definitions, {
+function createWorker(): Perennial {
+  const created = Perennial.create(definitions, {
     database: { url: databaseUrl() },
     worker: {
       name: "xlang-worker",
@@ -109,8 +109,8 @@ function createWorker(): Horsies {
   return created.value;
 }
 
-function createSender(): Horsies {
-  const created = Horsies.create(definitions, { database: { url: databaseUrl() } });
+function createSender(): Perennial {
+  const created = Perennial.create(definitions, { database: { url: databaseUrl() } });
 
   if (created.kind !== "OK") {
     throw new Error(`create refused: ${JSON.stringify(created.error)}`);

@@ -136,8 +136,8 @@ pub(super) struct OpenWait {
 fn open_wait_sql(leaves: &LeafNames) -> String {
     format!(
         "SELECT s.step_seq, s.static_input, s.due_at, s.remaining_members \
-         FROM horsies.horsies_workflow_run_open_waits ow \
-         JOIN horsies.{} s ON s.workflow_run_id = ow.workflow_run_id AND s.step_seq = ow.step_seq \
+         FROM perennial.perennial_workflow_run_open_waits ow \
+         JOIN perennial.{} s ON s.workflow_run_id = ow.workflow_run_id AND s.step_seq = ow.step_seq \
           AND s.retention_class_id = $2 \
          WHERE ow.workflow_run_id = $1 AND ow.kind IN (13, 14)",
         leaves.steps_leaf
@@ -861,7 +861,7 @@ async fn write_remaining(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = format!(
-        "UPDATE horsies.{} SET remaining_members = $4 \
+        "UPDATE perennial.{} SET remaining_members = $4 \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 AND state = 3",
         wait.leaves.steps_leaf
     );

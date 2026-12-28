@@ -316,7 +316,7 @@ async fn a_stop_of_a_step_whose_attempt_began_while_the_stop_waited_is_requested
         row.begin().await;
         let _locked = row
             .query(
-                "SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1 FOR UPDATE",
+                "SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = $1 FOR UPDATE",
                 &[&run],
             )
             .await;
@@ -336,7 +336,7 @@ async fn a_stop_of_a_step_whose_attempt_began_while_the_stop_waited_is_requested
     );
     let requested_after_the_begin = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_attempt_queue \
+        "SELECT count(*) FROM perennial.perennial_attempt_queue \
          WHERE workflow_run_id = $1 AND state = 5 AND stop_requested_at >= begun_at",
         &[&run],
     )

@@ -4,7 +4,7 @@
 //! The connect admits the schema chain once. A migration can commit later,
 //! with a `min_compatible_version` above the version of this build: then the
 //! build must stop using the database. The client re-reads the newest
-//! version and the highest `min_compatible_version` of `horsies_migrations`
+//! version and the highest `min_compatible_version` of `perennial_migrations`
 //! at most once per [`SCHEMA_CHECK_INTERVAL`], on a connection of its own
 //! pool: the read is never part of a caller's transaction.
 //!
@@ -44,7 +44,7 @@ static READ_SCHEMA_MAXIMA: TypedStatement = TypedStatement::new(
     "read_schema_maxima",
     "SELECT max(version) AS newest_version, \
             max(min_compatible_version) AS newest_minimum \
-     FROM horsies.horsies_migrations",
+     FROM perennial.perennial_migrations",
     &[],
 );
 

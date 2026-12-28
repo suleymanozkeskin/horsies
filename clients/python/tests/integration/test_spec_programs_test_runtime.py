@@ -7,8 +7,8 @@ from datetime import timedelta
 
 import pytest
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AlreadySent,
     CallName,
     Completed,
@@ -26,9 +26,9 @@ from tests.spec_programs_support import install_all_fake_clients
 MAX_STEPS = 500
 
 
-async def _idle(rt: horsies.TestRuntime) -> None:
+async def _idle(rt: perennial.TestRuntime) -> None:
     res = await rt.run_until_idle(max_items=MAX_STEPS)
-    assert isinstance(res, horsies.Ok), f'run_until_idle refused: {res}'
+    assert isinstance(res, perennial.Ok), f'run_until_idle refused: {res}'
 
 
 @pytest.mark.integration
@@ -40,8 +40,8 @@ async def test_program_1_quick_start_on_test_runtime(db_url: str) -> None:
     from quick_start.domain import WelcomeEmailInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
     from quick_start.tasks import send_welcome_email  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
-    created = await horsies.TestRuntime.create(DEFINITIONS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(DEFINITIONS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         sent = await rt.app.send(send_welcome_email, WelcomeEmailInput(user_name='Ada Lovelace', email='ada@example.test'))
         assert isinstance(sent, Sent), sent
@@ -60,11 +60,11 @@ async def test_program_2_keyed_send_lost_reply_is_repaired_by_the_same_call(db_u
     from keyed_send.domain import ReportFormat, ReportInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
     from keyed_send.tasks import generate_report  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
-    created = await horsies.TestRuntime.create(DEFINITIONS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(DEFINITIONS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         request = ReportInput(report_id='q4-2026', report_format=ReportFormat.PDF)
-        key = horsies.Once('report-q4-2026', keep=timedelta(days=1))
+        key = perennial.Once('report-q4-2026', keep=timedelta(days=1))
 
         rt.lose_next_reply(CallName.SEND)
         # The reply of the first copy is lost once: the call runs the same keyed call again inside its bound, and the
@@ -92,8 +92,8 @@ async def test_program_3_durable_order_on_test_runtime(db_url: str) -> None:
     from durable_order.shared import PaymentConfirmed  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
     from durable_order.workflow import process_order  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
-    created = await horsies.TestRuntime.create(DEFINITIONS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(DEFINITIONS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         order = OrderInput(
             order_id='ord-1001',
@@ -102,7 +102,7 @@ async def test_program_3_durable_order_on_test_runtime(db_url: str) -> None:
             shipping_address='42 Market St, San Francisco, CA',
             amount_cents=5_900,
         )
-        started = await rt.app.start_keyed(process_order, order, key=horsies.Once('order-ord-1001', keep=timedelta(days=7)))
+        started = await rt.app.start_keyed(process_order, order, key=perennial.Once('order-ord-1001', keep=timedelta(days=7)))
         assert isinstance(started, Started), started
         await _idle(rt)
 
@@ -119,7 +119,7 @@ async def test_program_3_durable_order_on_test_runtime(db_url: str) -> None:
         assert isinstance(ack, Replied), ack
         assert ack.value.order_id == 'ord-1001'
 
-        assert isinstance(await rt.clock.advance(timedelta(hours=1, minutes=1)), horsies.Ok)
+        assert isinstance(await rt.clock.advance(timedelta(hours=1, minutes=1)), perennial.Ok)
         await _idle(rt)
 
         shipped = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
@@ -137,8 +137,8 @@ async def test_program_4_graph_fanout_on_test_runtime(db_url: str) -> None:
     from graph_fanout.domain import BatchInput  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
     from graph_fanout.workflow import process_batch  # type: ignore[import-not-found]  # SAFETY: on sys.path since install_all_fake_clients; the frozen program has no stubs
 
-    created = await horsies.TestRuntime.create(DEFINITIONS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(DEFINITIONS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         batch = BatchInput(file_names=('2026-12-01.csv', 'corrupt-2026-12-02.csv', '2026-12-03.csv'))
         started = await rt.app.start(process_batch, batch)
@@ -161,22 +161,22 @@ async def test_program_5_operator_repair_on_test_runtime(db_url: str) -> None:
 
     should_crash = {'boom': True}
 
-    @horsies.durable_function('repairable_flow', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(hours=1))
-    async def repairable_flow(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+    @perennial.durable_function('repairable_flow', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1))
+    async def repairable_flow(ctx: perennial.AsyncWorkflowContext, x: int) -> perennial.WorkflowResult[int]:
         _ = ctx
         if should_crash['boom']:
             raise RuntimeError('simulated workflow code bug')
         return Ok(x + 10)
 
-    created = await horsies.TestRuntime.create(horsies.Definitions(workflows=(repairable_flow,)), url=db_url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(perennial.Definitions(workflows=(repairable_flow,)), url=db_url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         started = await rt.app.start(repairable_flow, 5)
         assert isinstance(started, Started), started
         await _idle(rt)
 
         state = await rt.app.state(started.run)
-        assert isinstance(state, horsies.Found), state
+        assert isinstance(state, perennial.Found), state
         assert isinstance(state.value.state, WorkflowRunQuarantined)
         assert state.value.state.code is WorkflowRunStateCode.QUARANTINED
 
@@ -203,10 +203,10 @@ async def test_program_6_acme_billing_on_test_runtime(db_url: str, monkeypatch: 
     admin3, name3, url3 = create_temp_database()
     try:
         for name, (_admin, _db_name, url) in zip(names, databases, strict=True):
-            monkeypatch.setenv('HORSIES_TEST_DATABASE_URL', url)
+            monkeypatch.setenv('PERENNIAL_TEST_DATABASE_URL', url)
             await getattr(acme_tests, name)()  # kein-slop: ignore[no-dynamic-getattr] -- the test names come from dir() of the frozen module: each one runs by name
-        created = await horsies.TestRuntime.create(DEFINITIONS, url=url3)
-        assert isinstance(created, horsies.Ok), created
+        created = await perennial.TestRuntime.create(DEFINITIONS, url=url3)
+        assert isinstance(created, perennial.Ok), created
         async with created.value as rt:
             started = await rt.app.start(
                 nightly_reconcile, ReconcileInput(tenant_id='acme', account_ids=('acc_1', 'acc_down_2', 'acc_3'))
@@ -214,7 +214,7 @@ async def test_program_6_acme_billing_on_test_runtime(db_url: str, monkeypatch: 
             assert isinstance(started, Started), started
             await _idle(rt)
             for _ in range(3):
-                assert isinstance(await rt.clock.advance(timedelta(minutes=1)), horsies.Ok)
+                assert isinstance(await rt.clock.advance(timedelta(minutes=1)), perennial.Ok)
                 await _idle(rt)
             summary = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
             assert isinstance(summary, Completed), summary

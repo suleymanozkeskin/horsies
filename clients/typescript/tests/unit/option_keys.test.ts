@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { requireKnownOptions, SEND_KEYS, STEP_KEYS, unknownOption } from "../../horsies/src/engine/option_keys.ts";
-import { HorsiesDefect } from "../../horsies/src/index.ts";
+import { requireKnownOptions, SEND_KEYS, STEP_KEYS, unknownOption } from "../../perennial/src/engine/option_keys.ts";
+import { PerennialDefect } from "../../perennial/src/index.ts";
 
 test("a key that the call takes, and a key with no value, are no unknown option", () => {
   assert.equal(unknownOption({ priority: 1, among: undefined }, SEND_KEYS), undefined);
@@ -22,6 +22,6 @@ test("an unknown key is OPTION_KEY_UNKNOWN with the key as its field", () => {
 test("a body call with an unknown key is a defect that names the call and the key", () => {
   assert.throws(
     () => requireKnownOptions("ctx.runStep", { queue: 1 }, STEP_KEYS),
-    (thrown) => thrown instanceof HorsiesDefect && thrown.message.includes("ctx.runStep") && thrown.message.includes("queue"),
+    (thrown) => thrown instanceof PerennialDefect && thrown.message.includes("ctx.runStep") && thrown.message.includes("queue"),
   );
 });

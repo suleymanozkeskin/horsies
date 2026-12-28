@@ -4,7 +4,7 @@ members = [
     "core",
     "core/derive",
     "core/check-rules",
-    "clients/rust/horsies",
+    "clients/rust/perennial",
     "clients/rust/macros",
     "core/tests/outside-client",
     "clients/python/bridge",
@@ -30,8 +30,8 @@ exclude = [
     "clients/rust/tests/docs-check",
 ]
 
-# The one version of the published crates (`horsies-core`, `horsies-core-derive`, `horsies-check-rules`,
-# `horsies`, `horsies-derive`). Each of them reads it with `version.workspace = true`. The `version` of a path
+# The one version of the published crates (`perennial-core`, `perennial-core-derive`, `perennial-check-rules`,
+# `perennial`, `perennial-derive`). Each of them reads it with `version.workspace = true`. The `version` of a path
 # dependency between them is the same text; `clients/python/tests/unit/test_release_metadata.py` checks that every
 # version agrees.
 [workspace.package]

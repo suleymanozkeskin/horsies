@@ -44,7 +44,7 @@ async fn register_limit(url: &str, bytes: usize) {
     let client = crate::test_support::connect(url).await;
     let changed = client
         .execute(
-            "UPDATE horsies.horsies_cluster_settings SET stored_value_limit = $1",
+            "UPDATE perennial.perennial_cluster_settings SET stored_value_limit = $1",
             &[&bytes],
         )
         .await
@@ -69,7 +69,7 @@ async fn every_form(url: &str, op: &str, source: Uuid) -> Vec<WireReply> {
         |once: Value| json!({ "source": source.to_string(), "reason": "again", "key": once });
     let mut replies = vec![call(&client, op, request(Value::Null), &[]).await];
     for once in [Value::Null, key("large input")] {
-        let args = json!({ "database": { "kind": "horsies" }, "call": request(once) });
+        let args = json!({ "database": { "kind": "engine" }, "call": request(once) });
         let mut caller = TestCallerTransaction::begin(url).await;
         let in_caller = format!("{op}_in_caller");
         let reply = call_in(&client, &in_caller, args, &[], &mut caller).await;

@@ -159,7 +159,7 @@ async fn durable_sleep_including_over_365_days_and_past_instant_sleep_complete_c
     let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
     let _ = h.drive_until_quiescent(None, 20).await;
 
-    // Past sleep completed immediately in the build slice; long_sleep is open in horsies_workflow_run_open_waits!
+    // Past sleep completed immediately in the build slice; long_sleep is open in perennial_workflow_run_open_waits!
     let past_step = match h
         .read_step(
             run_id,
@@ -330,13 +330,13 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
     let payload = plain_stored(br#"{"approved":true,"by":"alice"}"#);
     let sig_seq: i64 = client
         .query_one(
-            "INSERT INTO horsies.horsies_workflow_run_signals ( \
+            "INSERT INTO perennial.perennial_workflow_run_signals ( \
                  workflow_run_id, dedup_digest, request_id, payload_digest, \
                  signal_seq, arrived_at, signal_name_id, retention_class_id, \
                  accept_answer, payload \
              ) VALUES ( \
                  $1, $2, $3, $4, \
-                 nextval('horsies.horsies_workflow_run_signal_seq'), horsies.horsies_now(), $5, $6, \
+                 nextval('perennial.perennial_workflow_run_signal_seq'), perennial.perennial_now(), $5, $6, \
                  1, $7 \
              ) RETURNING signal_seq",
             &[
@@ -354,9 +354,9 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
         .get(0);
     client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+            "INSERT INTO perennial.perennial_workflow_run_inbox ( \
                  workflow_run_id, seq, kind, signal_seq \
-             ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), 2, $2)",
+             ) VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), 2, $2)",
             &[&run_id, &sig_seq],
         )
         .await
@@ -378,7 +378,7 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
     let no_limit_key_digest: Option<Uuid> = None;
     let status: String = client
         .query_one(
-            "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7)",
+            "SELECT perennial.perennial_arm_wake_up($1, $2, $3, $4, $5, $6, $7)",
             &[
                 &run_id,
                 &h.workflow_class_id,
@@ -471,7 +471,7 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
         uuid_time_birth_at(expected_cid).unwrap()
     );
 
-    // End the step task via `horsies_end_task_run_batch` (BEFORE running parent's next wake-up)!
+    // End the step task via `perennial_end_task_run_batch` (BEFORE running parent's next wake-up)!
     h.finish_running_attempt(
         &running,
         TaskHandlerOutcome::ok_json(&json!({"v": 123})),
@@ -481,11 +481,11 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
 
     let client = crate::test_support::connect(h.db.url()).await;
 
-    // 1. Single-store invariant: `horsies_task_run_ends.result` MUST be NULL for origin = 4!
+    // 1. Single-store invariant: `perennial_task_run_ends.result` MUST be NULL for origin = 4!
     let end_row = client
         .query_one(
             "SELECT outcome, result IS NULL AS res_null, error_data IS NULL AS err_null \
-             FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+             FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
             &[&running.claimed.task_run_id],
         )
         .await
@@ -499,10 +499,10 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
         "origin=4 must NOT duplicate payload on task_run_ends"
     );
 
-    // 2. Step outcome written once to `horsies_workflow_run_step_outcomes`!
+    // 2. Step outcome written once to `perennial_workflow_run_step_outcomes`!
     let out_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes \
+            "SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes \
              WHERE workflow_run_id = $1 AND step_seq = 1 AND outcome_kind = 1",
             &[&run_id],
         )
@@ -514,7 +514,7 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
     // 3. Atomic inbox item (kind = 1) + armed wake-up row in same commit!
     let inbox_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
+            "SELECT count(*) FROM perennial.perennial_workflow_run_inbox \
              WHERE workflow_run_id = $1 AND kind = 1 AND step_seq = 1 AND outcome_kind = 1",
             &[&run_id],
         )
@@ -525,7 +525,7 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
 
     let wake_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_wake_up_queue \
+            "SELECT count(*) FROM perennial.perennial_wake_up_queue \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run_id],
         )
@@ -622,15 +622,15 @@ async fn the_step_state_check_accepts_each_state_of_the_enum_and_refuses_another
     let client = crate::test_support::connect(pool.url()).await;
     let state_rule = crate::test_support::schema_rules::rule_expression(
         &client,
-        "horsies_workflow_run_steps",
-        "horsies_workflow_run_steps_state_known",
+        "perennial_workflow_run_steps",
+        "perennial_workflow_run_steps_state_known",
     )
     .await;
     client
         .batch_execute(&format!(
-            "CREATE TEMP TABLE step_state_probe (LIKE horsies.horsies_workflow_run_steps); \
+            "CREATE TEMP TABLE step_state_probe (LIKE perennial.perennial_workflow_run_steps); \
              ALTER TABLE step_state_probe \
-                 ADD CONSTRAINT horsies_workflow_run_steps_state_known CHECK ({state_rule}); \
+                 ADD CONSTRAINT perennial_workflow_run_steps_state_known CHECK ({state_rule}); \
              DO $$ DECLARE c record; BEGIN \
                  FOR c IN SELECT attname FROM pg_attribute \
                           WHERE attrelid = 'step_state_probe'::regclass AND attnum > 0 \
@@ -645,7 +645,7 @@ async fn the_step_state_check_accepts_each_state_of_the_enum_and_refuses_another
         .query_one(
             "SELECT count(*) FROM pg_constraint \
              WHERE conrelid = 'step_state_probe'::regclass \
-               AND conname = 'horsies_workflow_run_steps_state_known'",
+               AND conname = 'perennial_workflow_run_steps_state_known'",
             &[],
         )
         .await
@@ -691,11 +691,11 @@ async fn deliver_signal_and_arm(
     let pay_digest = Uuid::from_u128(0x2345_6789_abcd_ef01_2345_6789_abcd_ef01);
     let sig_seq: i64 = client
         .query_one(
-            "INSERT INTO horsies.horsies_workflow_run_signals \
+            "INSERT INTO perennial.perennial_workflow_run_signals \
              (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, \
               signal_name_id, retention_class_id, accept_answer, payload) \
-             VALUES ($1, $2, $3, $4, nextval('horsies.horsies_workflow_run_signal_seq'), \
-                     horsies.horsies_now(), $5, $6, 1, $7) RETURNING signal_seq",
+             VALUES ($1, $2, $3, $4, nextval('perennial.perennial_workflow_run_signal_seq'), \
+                     perennial.perennial_now(), $5, $6, 1, $7) RETURNING signal_seq",
             &[
                 &run_id,
                 &dedup,
@@ -711,8 +711,8 @@ async fn deliver_signal_and_arm(
         .get(0);
     client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_inbox (workflow_run_id, seq, kind, signal_seq) \
-             VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), 2, $2)",
+            "INSERT INTO perennial.perennial_workflow_run_inbox (workflow_run_id, seq, kind, signal_seq) \
+             VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), 2, $2)",
             &[&run_id, &sig_seq],
         )
         .await
@@ -728,7 +728,7 @@ async fn deliver_signal_and_arm(
     let (no_limit, no_key): (Option<i32>, Option<Uuid>) = (None, None);
     let status: String = client
         .query_one(
-            "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7)",
+            "SELECT perennial.perennial_arm_wake_up($1, $2, $3, $4, $5, $6, $7)",
             &[
                 &run_id,
                 &h.workflow_class_id,

@@ -207,7 +207,7 @@ async fn declare_dead(database: &TestDatabase, worker_id: i32) {
     let declared = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1 AND dead_at IS NULL",
             &[&worker_id],
         )
@@ -227,7 +227,7 @@ async fn until_the_serving_worker_takes_a_snapshot(scene: &Scene) {
                 .database
                 .client()
                 .query_one(
-                    "SELECT count(*) FROM horsies.horsies_worker_states WHERE worker_id > $1",
+                    "SELECT count(*) FROM perennial.perennial_worker_states WHERE worker_id > $1",
                     &[&scene.lost_worker_id],
                 )
                 .await
@@ -244,8 +244,8 @@ async fn beat_once(database: &TestDatabase, worker_id: i32) {
     let beat = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET beat_count = beat_count + 1, alive_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_workers \
+             SET beat_count = beat_count + 1, alive_at = perennial.perennial_now() \
              WHERE worker_id = $1 AND dead_at IS NULL",
             &[&worker_id],
         )
@@ -269,7 +269,7 @@ async fn beat_while_the_serving_worker_observes(scene: &Scene) -> Instant {
                 .database
                 .client()
                 .query_one(
-                    "SELECT count(*) FROM horsies.horsies_worker_states WHERE worker_id > $1",
+                    "SELECT count(*) FROM perennial.perennial_worker_states WHERE worker_id > $1",
                     &[&scene.lost_worker_id],
                 )
                 .await
@@ -334,7 +334,7 @@ async fn the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_
         .database
         .client()
         .query_one(
-            "SELECT dead_at IS NOT NULL, stopped_at IS NULL FROM horsies.horsies_workers \
+            "SELECT dead_at IS NOT NULL, stopped_at IS NULL FROM perennial.perennial_workers \
              WHERE worker_id = $1",
             &[&scene.lost_worker_id],
         )
@@ -394,8 +394,8 @@ async fn a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_inte
         .database
         .client()
         .query_one(
-            "SELECT (SELECT dead_at IS NULL FROM horsies.horsies_workers WHERE worker_id = $1), \
-                    (SELECT count(*) FROM horsies.horsies_attempt_queue \
+            "SELECT (SELECT dead_at IS NULL FROM perennial.perennial_workers WHERE worker_id = $1), \
+                    (SELECT count(*) FROM perennial.perennial_attempt_queue \
                      WHERE task_run_id = $2 AND state = 3)",
             &[&scene.lost_worker_id, &scene.run],
         )

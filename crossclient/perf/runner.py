@@ -894,7 +894,7 @@ def _require_clean_stop(
     worker: StartedWorker,
 ) -> None:
     """A drained worker exits 0 after SIGTERM (the stop contract of
-    ``horsies worker``).
+    ``perennial worker``).
 
     Raises:
         RuntimeError: it exited with another code, or was killed.

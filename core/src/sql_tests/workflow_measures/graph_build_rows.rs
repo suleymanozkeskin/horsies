@@ -89,14 +89,14 @@ const CONFIRM_RECORDS: [&str; 1] = ["HEAP_CONFIRM"];
 /// The tables of the build and dispatch inserts, with the rows that this
 /// build inserts into each.
 const BUILD_INSERTS: [(&str, i64); 8] = [
-    ("horsies_workflow_run_steps", NODES),
-    ("horsies_task_runs", 2),
-    ("horsies_attempt_queue", 2),
-    ("horsies_workflow_runs", 1),
-    ("horsies_wake_up_queue", 1),
-    ("horsies_workflow_run_open_waits", 2),
-    ("horsies_workflow_run_ready_steps", 3),
-    ("horsies_workflow_run_step_outcomes", 1),
+    ("perennial_workflow_run_steps", NODES),
+    ("perennial_task_runs", 2),
+    ("perennial_attempt_queue", 2),
+    ("perennial_workflow_runs", 1),
+    ("perennial_wake_up_queue", 1),
+    ("perennial_workflow_run_open_waits", 2),
+    ("perennial_workflow_run_ready_steps", 3),
+    ("perennial_workflow_run_step_outcomes", 1),
 ];
 
 fn task(step: i32, dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
@@ -225,7 +225,7 @@ impl BuiltStep {
 async fn built_steps(observer: &Client, run: Uuid) -> Vec<BuiltStep> {
     observer
         .query(
-            "SELECT * FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq",
+            "SELECT * FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
         .await
@@ -249,8 +249,8 @@ async fn numbers_of(observer: &Client, sql: &str, run: Uuid) -> Vec<i32> {
 async fn approval_id(observer: &Client) -> i32 {
     observer
         .query_one(
-            "SELECT s.signal_name_id FROM horsies.horsies_signal_names s \
-             JOIN horsies.horsies_workflows w ON w.workflow_id = s.workflow_id \
+            "SELECT s.signal_name_id FROM perennial.perennial_signal_names s \
+             JOIN perennial.perennial_workflows w ON w.workflow_id = s.workflow_id \
              WHERE w.name = $1 AND s.name = $2",
             &[&GRAPH, &SIGNAL],
         )
@@ -330,7 +330,7 @@ async fn assert_side_rows(observer: &Client, run: Uuid, steps: &[BuiltStep]) {
     let task_runs: Vec<Uuid> = steps.iter().filter_map(|step| step.task_run_id).collect();
     let entries: i64 = observer
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs t JOIN horsies.horsies_attempt_queue q \
+            "SELECT count(*) FROM perennial.perennial_task_runs t JOIN perennial.perennial_attempt_queue q \
              ON q.task_run_id = t.id WHERE t.id = ANY($1) AND t.workflow_run_id = $2",
             &[&task_runs, &run],
         )
@@ -345,25 +345,25 @@ async fn assert_side_rows(observer: &Client, run: Uuid, steps: &[BuiltStep]) {
         .iter()
         .find_map(|step| step.child_workflow_run_id)
         .expect("the child step names its run");
-    let child_entry = "SELECT r.build_stage::int4 FROM horsies.horsies_workflow_runs r \
-                       JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+    let child_entry = "SELECT r.build_stage::int4 FROM perennial.perennial_workflow_runs r \
+                       JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id \
                        WHERE r.id = $1";
     assert_eq!(numbers_of(observer, child_entry, child).await, vec![2]);
-    let waits = "SELECT step_seq FROM horsies.horsies_workflow_run_open_waits \
+    let waits = "SELECT step_seq FROM perennial.perennial_workflow_run_open_waits \
                  WHERE workflow_run_id = $1 ORDER BY step_seq";
     assert_eq!(
         numbers_of(observer, waits, run).await,
         vec![SLEEP, SIGNAL_WAIT]
     );
-    let ready = "SELECT step_seq FROM horsies.horsies_workflow_run_ready_steps \
+    let ready = "SELECT step_seq FROM perennial.perennial_workflow_run_ready_steps \
                  WHERE workflow_run_id = $1 ORDER BY step_seq";
     let expected_ready = vec![READY_TASKS[0], READY_TASKS[1], AFTER_PAST_SLEEP];
     assert_eq!(numbers_of(observer, ready, run).await, expected_ready);
-    let outcomes = "SELECT step_seq FROM horsies.horsies_workflow_run_step_outcomes \
+    let outcomes = "SELECT step_seq FROM perennial.perennial_workflow_run_step_outcomes \
                     WHERE workflow_run_id = $1 AND outcome_kind = 1";
     assert_eq!(numbers_of(observer, outcomes, run).await, vec![PAST_SLEEP]);
     let counters = "SELECT unnest(ARRAY[open_steps, failed_steps, next_ended_rank]) \
-                    FROM horsies.horsies_workflow_runs WHERE id = $1";
+                    FROM perennial.perennial_workflow_runs WHERE id = $1";
     assert_eq!(
         numbers_of(observer, counters, run).await,
         vec![OPEN_STEPS, 0, FIRST_ENDED_RANK + 1]
@@ -440,7 +440,7 @@ fn records_of(parts: &serde_json::Value, table: &str, types: &[&str]) -> i64 {
 async fn a_graph_build_writes_no_update_record_of_a_step_row() {
     let h = harness().await;
     let parts = build_in_a_window(&h).await;
-    let steps = "horsies_workflow_run_steps";
+    let steps = "perennial_workflow_run_steps";
     assert_eq!(records_of(&parts, steps, &INSERT_RECORDS), NODES, "{parts}");
     assert_eq!(records_of(&parts, steps, &UPDATE_RECORDS), 0, "{parts}");
     h.teardown().await;
@@ -462,14 +462,14 @@ async fn a_graph_build_updates_its_run_row_once_with_its_counters_and_its_shape(
     let parts = build_in_a_window(&h).await;
     let versions = ["UPDATE", "HOT_UPDATE", "UPDATE+INIT", "HOT_UPDATE+INIT"];
     assert_eq!(
-        records_of(&parts, "horsies_workflow_runs", &versions),
+        records_of(&parts, "perennial_workflow_runs", &versions),
         RUN_ROW_VERSIONS_OF_A_BUILD_WAKE_UP,
         "{parts}"
     );
     let observer = h.db.connect().await;
     let frozen = observer
         .query_one(
-            "SELECT build_stage::int4, shape_id IS NOT NULL FROM horsies.horsies_workflow_runs \
+            "SELECT build_stage::int4, shape_id IS NOT NULL FROM perennial.perennial_workflow_runs \
              WHERE form = 1 AND parent_workflow_run_id IS NULL",
             &[],
         )
@@ -505,8 +505,8 @@ async fn a_build_whose_open_wait_row_already_exists_fails_on_the_key_and_writes_
     let observer = h.db.connect().await;
     let _inserted = observer
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
-             VALUES ($1, horsies.horsies_now() + interval '1 hour', $2, 5)",
+            "INSERT INTO perennial.perennial_workflow_run_open_waits (workflow_run_id, due_at, step_seq, kind) \
+             VALUES ($1, perennial.perennial_now() + interval '1 hour', $2, 5)",
             &[&run, &SLEEP],
         )
         .await
@@ -525,9 +525,9 @@ async fn a_build_whose_open_wait_row_already_exists_fails_on_the_key_and_writes_
         "{refused}"
     );
     let steps =
-        "SELECT step_seq FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1";
+        "SELECT step_seq FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1";
     assert_eq!(numbers_of(&observer, steps, run).await, Vec::<i32>::new());
-    let stage = "SELECT build_stage::int4 FROM horsies.horsies_workflow_runs WHERE id = $1";
+    let stage = "SELECT build_stage::int4 FROM perennial.perennial_workflow_runs WHERE id = $1";
     assert_eq!(numbers_of(&observer, stage, run).await, vec![2]);
     h.teardown().await;
 }

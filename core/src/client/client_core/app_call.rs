@@ -127,7 +127,7 @@ impl ClientCore {
     /// The bound of the call holds the steps 2 to 4.
     ///
     /// Errors: the refusal of the step that ended the call. A defect panics
-    /// with a [`HorsiesDefect`](crate::refusal::HorsiesDefect) payload.
+    /// with a [`PerennialDefect`](crate::refusal::PerennialDefect) payload.
     pub(crate) async fn run_call<S: OperationSource>(
         &self,
         source: S,
@@ -206,7 +206,7 @@ impl ClientCore {
     /// The answer of a call that needs no schema, when the database was never
     /// installed: `Some` only for an operation that states one
     /// ([`CoreOperation::ANSWER_ON_NEVER_INSTALLED`]) and a connect that met
-    /// no schema `horsies`. Every other state of the connect is for the call
+    /// no schema `perennial`. Every other state of the connect is for the call
     /// itself to meet, the schema check of a connected client too: a wait for
     /// a connection here would come before the one of the call. The check
     /// connects as the call does and keeps no state.

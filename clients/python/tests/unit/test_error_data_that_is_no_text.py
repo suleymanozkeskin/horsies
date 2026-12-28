@@ -8,9 +8,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from horsies import AttemptEnded, AttemptFailed, DeployCode, DeployError, EncodedValue, Found, NotRead
-from horsies._catalog import wire_ops as wo
-from horsies.core.wire_reads import decode_attempts_reply
+from perennial import AttemptEnded, AttemptFailed, DeployCode, DeployError, EncodedValue, Found, NotRead
+from perennial._catalog import wire_ops as wo
+from perennial.core.wire_reads import decode_attempts_reply
 
 _AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
 

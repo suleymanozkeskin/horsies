@@ -76,8 +76,8 @@ async fn start_run_with_timer(h: &GraphTestHarness, timer: Timer) -> Uuid {
     };
     let client = crate::test_support::connect(h.db.url()).await;
     let sql = format!(
-        "UPDATE horsies.horsies_workflow_runs \
-         SET {column} = horsies.horsies_now() + $2::float8 * interval '1 second' \
+        "UPDATE perennial.perennial_workflow_runs \
+         SET {column} = perennial.perennial_now() + $2::float8 * interval '1 second' \
          WHERE id = $1"
     );
     client
@@ -137,7 +137,7 @@ async fn ending_cause_and_state(h: &GraphTestHarness, run: Uuid) -> (Option<i16>
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT ending_cause, state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT ending_cause, state FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
+import { isInstant } from "../../perennial/src/engine/value_kinds.ts";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ import {
   Duration,
   EndHook,
   EndRequest,
-  Horsies,
+  Perennial,
   Patch,
   Queue,
   QuorumOf,
@@ -36,8 +36,8 @@ import {
   ignore,
   implement,
   ok,
-} from "horsies";
-import type { CodecContext, ValueCodec, WorkerId } from "horsies";
+} from "perennial-engine";
+import type { CodecContext, ValueCodec, WorkerId } from "perennial-engine";
 
 import { assertKind, assertOk, assertDone, quarantineOf, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -1576,11 +1576,11 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       });
 
       // Write a self-contained worker + child-host script so the live worker runs with the same xorCodec
-      const tmpDir = mkdtempSync(path.join(tmpdir(), "horsies-codec-test-"));
+      const tmpDir = mkdtempSync(path.join(tmpdir(), "perennial-codec-test-"));
       const workerScript = path.join(tmpDir, "codec_worker.ts");
 
-      const horsiesIndexUrl = pathToFileURL(
-        path.resolve(import.meta.dirname, "../../horsies/src/index.ts"),
+      const perennialIndexUrl = pathToFileURL(
+        path.resolve(import.meta.dirname, "../../perennial/src/index.ts"),
       ).href;
 
 
@@ -1588,7 +1588,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Queue,
   Retention,
   Retry,
@@ -1599,7 +1599,7 @@ import {
   h,
   implement,
   ok,
-} from ${JSON.stringify(horsiesIndexUrl)};
+} from ${JSON.stringify(perennialIndexUrl)};
 
 const MAGIC = new Uint8Array([0x48, 0x53, 0x58, 0x01]);
 const XOR_KEY = 0x5a;
@@ -1683,8 +1683,8 @@ const defs = Definitions({
   ],
 });
 
-const dbUrl = process.env["HORSIES_CODEC_DB_URL"] ?? "";
-const created = Horsies.create(defs, {
+const dbUrl = process.env["PERENNIAL_CODEC_DB_URL"] ?? "";
+const created = Perennial.create(defs, {
   database: { url: dbUrl },
   valueCodec: xorCodec,
   worker: {
@@ -1712,7 +1712,7 @@ process.exit(0);
       writeFileSync(workerScript, scriptSource, "utf8");
 
       const child = spawn(process.execPath, [workerScript], {
-        env: { ...process.env, HORSIES_CODEC_DB_URL: dbUrl },
+        env: { ...process.env, PERENNIAL_CODEC_DB_URL: dbUrl },
         stdio: ["ignore", "pipe", "pipe"],
       });
 
@@ -1722,14 +1722,14 @@ process.exit(0);
       });
 
       const client = assertOk(
-        Horsies.create(defs, {
+        Perennial.create(defs, {
           database: { url: dbUrl },
           valueCodec: xorCodec,
         }),
       );
 
       const erasedClient = assertOk(
-        Horsies.create(defs, {
+        Perennial.create(defs, {
           database: { url: dbUrl },
           valueCodec: erasedCodec,
         }),
@@ -1798,7 +1798,7 @@ process.exit(0);
 
         try {
           const rows = await pg.query<{ readonly input: Buffer }>(
-            "SELECT input FROM horsies.horsies_task_runs LIMIT 5",
+            "SELECT input FROM perennial.perennial_task_runs LIMIT 5",
           );
 
           assert.ok(rows.rows.length >= 1);

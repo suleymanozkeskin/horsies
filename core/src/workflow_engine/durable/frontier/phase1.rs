@@ -657,7 +657,7 @@ async fn store_segment_step_limit_in(
     cx: &Phase1Context<'_>,
 ) -> Result<(), BrokerError> {
     let sql = format!(
-        "UPDATE horsies.{} SET segment_step_limit = $3 \
+        "UPDATE perennial.{} SET segment_step_limit = $3 \
          WHERE id = $1 AND retention_class_id = $2",
         cx.leaves.run_leaf
     );
@@ -922,13 +922,13 @@ async fn apply_inbox_item(
 }
 
 /// The defect of the inbox item `item` that breaks the CHECK
-/// `horsies_workflow_run_inbox_shape_by_kind`: `what` says how. Pure.
+/// `perennial_workflow_run_inbox_shape_by_kind`: `what` says how. Pure.
 fn inbox_shape_defect(cx: &Phase1Context<'_>, item: &InboxItemRow, what: &str) -> BrokerError {
     RowDecodeError::Shape {
         statement: LOAD_INBOX_ITEMS.name(),
         reason: format!(
             "inbox item {} (kind {}) of workflow run {} {what} (CHECK \
-             horsies_workflow_run_inbox_shape_by_kind)",
+             perennial_workflow_run_inbox_shape_by_kind)",
             item.seq, item.kind, cx.begun.workflow_run_id
         ),
     }
@@ -1065,7 +1065,7 @@ fn ended_child_without_row(
         "the child run {child_run_id} of step {step_seq} of durable run {}, which has ended,",
         cx.begun.workflow_run_id
     );
-    ContractBreach::row_missing(child, "horsies_workflow_runs")
+    ContractBreach::row_missing(child, "perennial_workflow_runs")
 }
 
 /// The breach of the step `step_seq` that `named_by` (an inbox item or an open
@@ -1102,12 +1102,12 @@ async fn mirror_completed_children_in(
              SELECT u.step_seq, u.child_run_id, r.id, r.result_or_error \
              FROM unnest($4::int4[], $5::uuid[]) AS u(step_seq, child_run_id) \
              LEFT JOIN LATERAL ( \
-                 SELECT c.id, c.result_or_error FROM horsies.{} AS c \
+                 SELECT c.id, c.result_or_error FROM perennial.{} AS c \
                  WHERE c.id = u.child_run_id AND c.retention_class_id = $2 \
                  OFFSET 0 \
              ) AS r ON true \
          ), mirrored AS ( \
-             INSERT INTO horsies.{} ( \
+             INSERT INTO perennial.{} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, \
                  error_code_id, outcome_kind, retention_class_id, envelope \
              ) \
@@ -1220,7 +1220,7 @@ async fn insert_child_failed_outcome(
     let code = stored_error_code_of(&code_str, &format!("child run {}", child_run.id))?;
     let err_id = lookup_error_code_id_in(tx, cx.log, &code, cx.deadline).await?;
     let ins_out_sql = format!(
-        "INSERT INTO horsies.{} ( \
+        "INSERT INTO perennial.{} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, \
              error_code_id, outcome_kind, retention_class_id, envelope \
          ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
@@ -1548,7 +1548,7 @@ async fn enter_ending_by_command(
                 cx.begun.workflow_run_id,
             )?;
         run.state = 4;
-        // `horsies_enter_workflow_ending` keeps the end of a run that is
+        // `perennial_enter_workflow_ending` keeps the end of a run that is
         // already ending and only widens its policy.
         if run.intended_end.is_none() {
             run.intended_end = Some(intended);
@@ -1736,7 +1736,7 @@ async fn complete_due_sleep(
     state.run.open_steps = (state.run.open_steps - 1).max(0);
     state.run_counters_dirty = true;
     let upd_sql = format!(
-        "UPDATE horsies.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5 \
+        "UPDATE perennial.{} SET state = 4::smallint, ended_at = $4, ended_rank = $5 \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
            AND state = 3",
         cx.leaves.steps_leaf
@@ -1858,7 +1858,7 @@ async fn complete_stop_steps(
     state.run.open_steps = (state.run.open_steps - 1).max(0);
     state.run_counters_dirty = true;
     let upd_sql = format!(
-        "UPDATE horsies.{} \
+        "UPDATE perennial.{} \
          SET state = 4::smallint, remaining_members = 0, ended_at = $4, ended_rank = $5 \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3 \
            AND state = 3",
@@ -1916,7 +1916,7 @@ async fn update_stop_steps_remaining(
 ) -> Result<(), BrokerError> {
     let wseq = state.steps[idx].step_seq;
     let upd_rem_sql = format!(
-        "UPDATE horsies.{} SET remaining_members = $4 \
+        "UPDATE perennial.{} SET remaining_members = $4 \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
         cx.leaves.steps_leaf
     );
@@ -1973,7 +1973,7 @@ pub(super) async fn write_counters_in(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = format!(
-        "UPDATE horsies.{} \
+        "UPDATE perennial.{} \
          SET open_steps = $3, failed_steps = $4, next_ended_rank = $5 \
          WHERE id = $1 AND retention_class_id = $2",
         leaves.run_leaf

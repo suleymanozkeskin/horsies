@@ -1,4 +1,4 @@
-use horsies::{
+use perennial::{
     CancelScope, Client, CommandApplied, CommandOutcome, PageRequest, Reason, RunEndKind,
     RunFilter, RunSummary, Task, TaskRunId, TaskRunOpenCode, TaskRunQueue, TaskRunState,
     sets::TaskCancelReason,

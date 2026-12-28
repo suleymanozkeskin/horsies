@@ -33,8 +33,8 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt;
-use horsies_core::operations::wire::{AppCall, WireCall, WireCallKind};
-use horsies_core::refusal::{CoreComponent, HorsiesDefect};
+use perennial_core::operations::wire::{AppCall, WireCall, WireCallKind};
+use perennial_core::refusal::{CoreComponent, PerennialDefect};
 use pyo3::prelude::*;
 use tracing::instrument::WithSubscriber;
 
@@ -95,7 +95,7 @@ pub enum Guarded<T> {
     Done(T),
     /// The operation raised a defect or panicked; the core runs on.
     Panicked {
-        defect: HorsiesDefect,
+        defect: PerennialDefect,
     },
     /// A core background task panicked while the operation ran.
     CoreStopped(PanicReport),

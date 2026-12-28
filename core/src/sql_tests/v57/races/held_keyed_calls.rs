@@ -1,4 +1,4 @@
-//! Races of a keyed send in a caller's transaction, which horsies holds as a
+//! Races of a keyed send in a caller's transaction, which Perennial holds as a
 //! queued command and applies after the caller's commit. The caller's
 //! transaction writes only the command row: it holds no key row and no limit
 //! key lock, so a send of the same key and the end of the key's holder do
@@ -27,7 +27,7 @@ use crate::broker::enqueue_task::{
     apply_send_items_on_tx, SendItemOutcome, SendLimitDisposition, SendMode,
 };
 use crate::broker::outbox::{
-    call_answer_horsies, send_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
+    call_answer_perennial, send_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
     CallRefusedAtApply, CallerSendOutcome, DeferredCallRecord,
 };
 use crate::broker::terminalization::{end_task_run, EndBatchOptions, EndTaskRunItem};
@@ -44,7 +44,7 @@ const KEY: &str = "held.key";
 /// The commands that one relay pass of these races takes at most.
 const RELAY_PASS_BATCH: usize = 16;
 
-/// The horsies database, where a same-database caller's commands live.
+/// The Perennial database, where a same-database caller's commands live.
 fn main_database() -> AppDatabaseName {
     AppDatabaseName::parse("main").expect("a database name")
 }
@@ -91,7 +91,7 @@ async fn held_in_a_caller_tx<T>(
 }
 
 async fn answer(fx: &TaskSendFixture, call: &DeferredCallRecord) -> CallAnswerOutcome {
-    call_answer_horsies(&fx.core, StatementLog::Off, &main_database(), call)
+    call_answer_perennial(&fx.core, StatementLog::Off, &main_database(), call)
         .await
         .expect("the call's answer")
 }
@@ -99,7 +99,7 @@ async fn answer(fx: &TaskSendFixture, call: &DeferredCallRecord) -> CallAnswerOu
 async fn queued_commands(observer: &Client) -> i64 {
     count(
         observer,
-        "SELECT count(*) FROM horsies.horsies_caller_commands WHERE state = 1",
+        "SELECT count(*) FROM perennial.perennial_caller_commands WHERE state = 1",
         &[],
     )
     .await
@@ -311,7 +311,7 @@ async fn a_keyed_send_that_waits_for_a_first_send_that_rolls_back_is_sent() {
     second_tx.commit(deadline).await.expect("commit the second");
     let holder: Uuid = observer
         .query_one(
-            "SELECT subject_id FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
+            "SELECT subject_id FROM perennial.perennial_idempotency_keys WHERE key_digest = $1",
             &[&second.once.as_ref().expect("a key").key_digest],
         )
         .await
@@ -387,7 +387,7 @@ async fn a_repeatable_read_keyed_send_that_waits_for_a_committed_first_send_is_a
     let _rolled = second_tx.rollback(deadline).await;
     let runs: i64 = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1",
         &[&second.task_run_id],
     )
     .await;

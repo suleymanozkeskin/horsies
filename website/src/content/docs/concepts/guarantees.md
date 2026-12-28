@@ -1,7 +1,7 @@
 ---
 title: Guarantees
 section: shared
-summary: The guarantees of horsies 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet.
+summary: The guarantees of Perennial 0.9.0 that a test proves, each with its precondition and the named test that proves it, and the intended behaviour that no test run proves yet.
 related: [fencing-token, task-lifecycle, ../workers/heartbeats-recovery, ../operations/deployment-topology, ../operations/send-in-your-transaction, ../quick-start/first-durable-function, ../configuration/remote-postgres]
 tags: [guarantees, proof, tests, durable functions, replay, signals, caller transaction, outbox, fault harness, preconditions]
 ---
@@ -18,7 +18,7 @@ A guarantee holds only under its precondition. The section [Not Proven](#not-pro
 
 ## What the Guarantees Cover
 
-horsies has two forms of workflow on one engine: a graph, and a durable function. A durable function is an async or a blocking function whose calls on its context are recorded. After a wait or a crash, it replays the record and continues where it stopped. Each form runs its steps as tasks on the same queues, with the same execution modes.
+Perennial has two forms of workflow on one engine: a graph, and a durable function. A durable function is an async or a blocking function whose calls on its context are recorded. After a wait or a crash, it replays the record and continues where it stopped. Each form runs its steps as tasks on the same queues, with the same execution modes.
 
 | Area | What the guarantees say |
 | ---- | ----------------------- |
@@ -34,7 +34,7 @@ Each row has these columns:
 
 - **Id**: the name of the guarantee.
 - **Promise ids**: the promise ids from `spec/model/promises.toml` that the row states.
-- **Guarantee**: what horsies claims.
+- **Guarantee**: what Perennial claims.
 - **Precondition**: what must be true for the claim to hold.
 - **Python proof**: the status, and the Python tests that ran. The [Proof Index](#proof-index) lists them with their result.
 - **Not covered by the proof**: intended behaviour near the guarantee that the listed tests do not check. Do not depend on it.
@@ -69,12 +69,12 @@ The status states the Python client only. Tests of the core, of the Rust client 
 To run one Python proof:
 
 ```bash
-export HORSIES_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55433/postgres
+export PERENNIAL_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55433/postgres
 cd clients/python
 python -m pytest tests/e2e/test_cluster_live.py::test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_of_its_run -q
 ```
 
-The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_py_`). They refuse a URL with port 5432 on any host, and a local URL with no port. Use a disposable PostgreSQL server on another port.
+The tests create and drop databases with the prefix `PERENNIAL_TEST_DATABASE_PREFIX` (default `perennial_py_`). They refuse a URL with port 5432 on any host, and a local URL with no port. Use a disposable PostgreSQL server on another port.
 
 ## Task Execution
 
@@ -87,7 +87,7 @@ The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFI
 | `parent-death` | `L11` | A child process exits within 3 s when its worker parent is killed while the task runs. | None. | Partly proven. 1 test, all passed ([index](#proof-parent-death)) | A parent that is paused instead of killed. |
 | `drain-on-stop` | `L12`, `R13` | After `SIGTERM` to every process of the worker, a running task finishes. A task that still runs at the drain deadline ends with the system failure `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` or `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, and the worker records it within 8 s of the stop (drain limit 2 s in the test). A task that holds the GIL past the claim lease is not failed as stale. | None. | Proven. 3 tests, all passed ([index](#proof-drain-on-stop)) | None |
 | `cancel-running` | `C16`, `X12` | A cancel that a running body refuses leaves the body running. A cancel that stops it ends the run `Cancelled`. A cancel of a thread run that waits for a seat ends it `Cancelled`, and its body never starts. The body reads the cause `TIMEOUT_PASSED` after a timeout, and a later cancel does not change that cause. | None. | Partly proven. 3 tests, all passed ([index](#proof-cancel-running)) | A lost cancel notice. |
-| `fencing-token` | `C19`, `RR5` | A later attempt of a task run that is not a rerun gives a strictly greater token (the token of attempt n is n), and the run id stays the same. Each execution seat gives the token of attempt 1 for the first attempt of its run. Two reads of the token in one attempt give the same token. See [Fencing Token](/horsies/concepts/fencing-token/). | You compare the tokens of one operation key only. | Proven by scenario. 1 scenario test asserts that two reads in one attempt agree; 3 other tests passed ([index](#proof-fencing-token)) | The token across a rerun. A store that refuses a stale write after a real pause. |
+| `fencing-token` | `C19`, `RR5` | A later attempt of a task run that is not a rerun gives a strictly greater token (the token of attempt n is n), and the run id stays the same. Each execution seat gives the token of attempt 1 for the first attempt of its run. Two reads of the token in one attempt give the same token. See [Fencing Token](/perennial/concepts/fencing-token/). | You compare the tokens of one operation key only. | Proven by scenario. 1 scenario test asserts that two reads in one attempt agree; 3 other tests passed ([index](#proof-fencing-token)) | The token across a rerun. A store that refuses a stale write after a real pause. |
 | `queue-and-cluster-caps` | `C4`, `C5` | A cluster cap holds the number of running tasks across two workers. A queue cap holds the number of running tasks of that queue across two workers. | None. | Partly proven. 2 tests, all passed ([index](#proof-queue-and-cluster-caps)) | Queue priority has no proof of its ordering wording. |
 | `database-outage-worker-stays` | `L4`, `L5` | A worker whose database does not answer keeps running for 6 s, and logs that it tries again with the connection error. | None. | Partly proven. 1 test, all passed ([index](#proof-database-outage-worker-stays)) | The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: it is stored once, or the task ends as an attempt lost with its worker. |
 | `two-token-reads-in-attempt` | `C19` | Two reads of the fencing token in one attempt give the same token; the body raises if they differ. | None. | Proven by scenario. 1 test ([index](#proof-two-token-reads-in-attempt)) | None |
@@ -115,7 +115,7 @@ The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFI
 | `segments` | `D45p`, `D50p` | `ctx.segment_steps_left()` is at least 1 in each segment that the test runs. `ctx.new_segment` rolls the run into a fresh segment, and the run ends with the result of the last segment. | None. | Partly proven. 1 test, all passed ([index](#proof-segments)) | A run that fills a segment (`SEGMENT_FULL`) and an operator command on it: core test only. |
 | `end-request-and-operator-commands` | `P8-7`, `G7`, `G19`, `R33p`, `R42p` | `app.request_end` delivers the request to `EndRequest.arrival()`, and `end_run_cancelled()` ends the run `Cancelled`. `pause` and `resume` move a run to paused and back. A run that crashed its turn up to the limit is quarantined, and the operator commands `fail` and `cancel` end a quarantined run. | The crash limit of the worker policy bounds the turns. | Partly proven. 2 tests, all passed ([index](#proof-end-request-and-operator-commands)) | Quarantine by a real process crash. `move_to_version`. |
 | `run-limit-wait-cycle-refused` | `P8-1` | Two durable functions with a run limit that run each other are refused when the app is created, with `RUN_LIMIT_WAIT_CYCLE` for each limit. | None. | Proven. 1 test, all passed ([index](#proof-run-limit-wait-cycle-refused)) | None |
-| `database-step-atomic` | `O05p`, `O06p`, `O07p` | A database step runs its SQL and `tx.now.send` in one transaction inside a durable function on a live worker. A `tx.now.send_batch` in a database step completes every batch run. A `tx.now.send` commits or rolls back with the caller SQL. | The horsies tables are in the database of the step. | Partly proven. 3 tests, all passed ([index](#proof-database-step-atomic)) | A `tx.now.send_batch` in a database step is proven in integration only. |
+| `database-step-atomic` | `O05p`, `O06p`, `O07p` | A database step runs its SQL and `tx.now.send` in one transaction inside a durable function on a live worker. A `tx.now.send_batch` in a database step completes every batch run. A `tx.now.send` commits or rolls back with the caller SQL. | The Perennial tables are in the database of the step. | Partly proven. 3 tests, all passed ([index](#proof-database-step-atomic)) | A `tx.now.send_batch` in a database step is proven in integration only. |
 | `replay-sends-no-step-again` | `D04p` | A replay of a recorded step sends no task again. | None. | Proven by scenario. 2 tests ([index](#proof-replay-sends-no-step-again)) | None |
 | `journal-mismatch` | `D44p`, `D31p` | A changed call sequence quarantines the run at the first changed position. No run fails, and no step runs twice. | None. | Proven by scenario. 1 test ([index](#proof-journal-mismatch)) | None |
 | `versions-and-move-to-version` | `D40p`, `P8-10` | A start of a version that no worker registers is refused. A run keeps its version. `move_to_version` switches a run after a verified replay and leaves it intact on refusal. | None. | Proven by scenario. 1 test ([index](#proof-versions-and-move-to-version)) | None |
@@ -126,10 +126,10 @@ The tests create and drop databases with the prefix `HORSIES_TEST_DATABASE_PREFI
 
 | Id | Promise ids | Guarantee | Precondition | Python proof | Not covered by the proof |
 | -- | -- | --------- | ------------ | ------------ | ---------------- |
-| `send-and-rerun-in-caller-transaction` | `R07p`, `O15p`, `O22p` | A committed rerun in a caller transaction is a new task that names its source, and it is not visible before the commit. A rolled back rerun writes nothing. A send or a rerun after a failed statement is refused as an aborted transaction (`TRANSACTION_ALREADY_ABORTED`) and writes nothing. A blocking `transaction(...)` commits a send with the caller SQL and rolls it back on abort. | The horsies tables are in the database of the transaction. The commit of the caller is not lost. | Partly proven. 3 tests, all passed ([index](#proof-send-and-rerun-in-caller-transaction)) | A connection lost before the commit, on a real database failure. |
-| `outbox-relay` | `O18p`, `O16p`, `O17p`, `O21p`, `O19p` | A call in a transaction on another database is written into `horsies_app_outbox` of that database, and a relay applies it after the commit. `held_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call. | The app declares the separate database as an app database. | Proven by scenario. 4 tests ([index](#proof-outbox-relay)) | None |
-| `unkeyed-send-in-transaction` | `R07p`, `O22p` | On the horsies database, a send or a start with no key is written in your transaction. Its run is readable at the commit, and a rollback leaves no run. | The horsies tables are in the database of the transaction. | Proven by scenario. 3 tests ([index](#proof-unkeyed-send-in-transaction)) | A connection lost before the commit on a real database failure. |
-| `keyed-send-start-signal-in-transaction` | `R07p`, `O15p`, `O16p` | A keyed send, a keyed start and a signal in your transaction are held in `horsies_caller_commands`, and a relay of the worker applies them after your commit. | The horsies tables or a declared app database hold the call. | Proven by scenario. 4 tests ([index](#proof-keyed-send-start-signal-in-transaction)) | None |
+| `send-and-rerun-in-caller-transaction` | `R07p`, `O15p`, `O22p` | A committed rerun in a caller transaction is a new task that names its source, and it is not visible before the commit. A rolled back rerun writes nothing. A send or a rerun after a failed statement is refused as an aborted transaction (`TRANSACTION_ALREADY_ABORTED`) and writes nothing. A blocking `transaction(...)` commits a send with the caller SQL and rolls it back on abort. | The Perennial tables are in the database of the transaction. The commit of the caller is not lost. | Partly proven. 3 tests, all passed ([index](#proof-send-and-rerun-in-caller-transaction)) | A connection lost before the commit, on a real database failure. |
+| `outbox-relay` | `O18p`, `O16p`, `O17p`, `O21p`, `O19p` | A call in a transaction on another database is written into `perennial_app_outbox` of that database, and a relay applies it after the commit. `held_answer` answers `CallNotCommittedYet`, `CallNotYetApplied`, `CallNotCommitted`, `OutcomeUnknowable`, or the answer of the verb of the call. | The app declares the separate database as an app database. | Proven by scenario. 4 tests ([index](#proof-outbox-relay)) | None |
+| `unkeyed-send-in-transaction` | `R07p`, `O22p` | On the Perennial database, a send or a start with no key is written in your transaction. Its run is readable at the commit, and a rollback leaves no run. | The Perennial tables are in the database of the transaction. | Proven by scenario. 3 tests ([index](#proof-unkeyed-send-in-transaction)) | A connection lost before the commit on a real database failure. |
+| `keyed-send-start-signal-in-transaction` | `R07p`, `O15p`, `O16p` | A keyed send, a keyed start and a signal in your transaction are held in `perennial_caller_commands`, and a relay of the worker applies them after your commit. | The Perennial tables or a declared app database hold the call. | Proven by scenario. 4 tests ([index](#proof-keyed-send-start-signal-in-transaction)) | None |
 
 ## Schedules
 
@@ -437,7 +437,7 @@ Each entry lists the Python tests of one row with the result of the run that thi
 
 These tests exist by name in this tree. They did not run for this page, so they give no status. Run them to extend a row.
 
-### Core (`cargo test -p horsies-core`)
+### Core (`cargo test -p perennial-core`)
 
 | Area | Test | File |
 | ---- | ---- | ---- |
@@ -485,10 +485,10 @@ These tests exist by name in this tree. They did not run for this page, so they 
 
 Each item is the intended behaviour. No test that ran for this page checks it. A named test (core, Rust or TypeScript) exists for some items. It did not run.
 
-- **Transaction pooler.** A worker behind a transaction pooler with a direct session URL runs a task and a graph. The test `test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results` in `clients/python/tests/e2e/test_second_set_live.py` is skipped unless `HORSIES_TEST_DATABASE_URL_TRANSACTION` names a transaction pooler.
+- **Transaction pooler.** A worker behind a transaction pooler with a direct session URL runs a task and a graph. The test `test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results` in `clients/python/tests/e2e/test_second_set_live.py` is skipped unless `PERENNIAL_TEST_DATABASE_URL_TRANSACTION` names a transaction pooler.
 - **A signal at the moment of a suspend.** The signal is not lost and not used twice. The live-worker scenario tests send signals around the suspend, not into the suspend commit. No test races a signal against a suspend.
 - **A loss of the database during an end write.** The effect on the result that a body returned during an outage has no test.
-- **Replication and failover.** A failover loses no commit under synchronous replication. Under asynchronous replication a failover can lose the last commits. See [Deployment Topology](/horsies/operations/deployment-topology/). The fault manifest names `sync-replication-no-loss` and `async-failover-loss-bounded`; no test ran for this page.
+- **Replication and failover.** A failover loses no commit under synchronous replication. Under asynchronous replication a failover can lose the last commits. See [Deployment Topology](/perennial/operations/deployment-topology/). The fault manifest names `sync-replication-no-loss` and `async-failover-loss-bounded`; no test ran for this page.
 - **The fencing token across a rerun.** The token of a rerun is greater than every attempt before it. Core tests `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run` and `the_token_of_a_rerun_attempt_outranks_every_attempt_before_it_in_the_chain`: not run. The live rerun scenarios do not read the token of a rerun.
 
 ## The Fault Harness
@@ -504,18 +504,18 @@ A verdict of a fault row is a proof only for the code that the row ran against. 
 
 ## Stated Limits
 
-- **A repeated effect after a lost attempt.** A body that ran when its worker was lost can run again, on another worker, when its retry policy retries a lost attempt. A write of the body to another system happens again. Use the [fencing token and the operation key](/horsies/concepts/fencing-token/). Proof: `attempt-lost-with-worker`.
+- **A repeated effect after a lost attempt.** A body that ran when its worker was lost can run again, on another worker, when its retry policy retries a lost attempt. A write of the body to another system happens again. Use the [fencing token and the operation key](/perennial/concepts/fencing-token/). Proof: `attempt-lost-with-worker`.
 - **A side effect outside a recorded call.** A durable function runs again from its first line on each turn. A helper that has a side effect and does not go through a recorded call repeats on each replay. Put the effect in a step. No test runs this case.
 - **A step that an outside system saw.** A step that loses its claim stops at its next recorded call. An effect between the last record and the stop can repeat once. The operation key of the step lets the outside system drop the repeat. No test runs this case.
-- **A send with an unknown outcome.** `MaybeSent` and `MaybeKeyedSent` mean that the send may have committed. A keyed send (`MaybeKeyedSent`) is repaired by the same call again or by `app.repeat(maybe)`. An unkeyed send is repaired by `app.repeat(maybe)`. See [Getting Started](/horsies/quick-start/getting-started/). No test of this page runs a lost reply.
-- **What joins your transaction.** A plain send commits alone. A send, a start or a rerun with no key in your transaction joins it when the horsies tables are in the database of that transaction, or when the app declares the database of the transaction as an app database: the call is then written into the outbox of that database. A keyed call and a signal take effect after your commit, when the relay applied them. Proof of the first two cases: `send-and-rerun-in-caller-transaction`; the outbox, unkeyed and held cases are in `outbox-relay`, `unkeyed-send-in-transaction` and `keyed-send-start-signal-in-transaction`.
+- **A send with an unknown outcome.** `MaybeSent` and `MaybeKeyedSent` mean that the send may have committed. A keyed send (`MaybeKeyedSent`) is repaired by the same call again or by `app.repeat(maybe)`. An unkeyed send is repaired by `app.repeat(maybe)`. See [Getting Started](/perennial/quick-start/getting-started/). No test of this page runs a lost reply.
+- **What joins your transaction.** A plain send commits alone. A send, a start or a rerun with no key in your transaction joins it when the Perennial tables are in the database of that transaction, or when the app declares the database of the transaction as an app database: the call is then written into the outbox of that database. A keyed call and a signal take effect after your commit, when the relay applied them. Proof of the first two cases: `send-and-rerun-in-caller-transaction`; the outbox, unkeyed and held cases are in `outbox-relay`, `unkeyed-send-in-transaction` and `keyed-send-start-signal-in-transaction`.
 - **A guarantee that reads a record.** It holds only while the record exists. A key replays only inside its keep window.
 
 ## Things to Avoid
 
 **Don't treat an item of "Not Proven" as false.** It means that no test that ran proves the claim. Do not depend on it either.
 
-**Don't depend on a guarantee without its precondition.** Check the precondition column. For replication, read [Deployment Topology](/horsies/operations/deployment-topology/).
+**Don't depend on a guarantee without its precondition.** Check the precondition column. For replication, read [Deployment Topology](/perennial/operations/deployment-topology/).
 
 **Don't read a test-runtime proof as a live-worker proof.** A test-runtime test has no worker process and no real kill.
 

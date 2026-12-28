@@ -6,7 +6,7 @@ from typing import get_args
 
 import pytest
 
-from horsies._codes import BuiltInCode, NodeEndFailure, StepEndFailure, TaskRunEndFailure
+from perennial._codes import BuiltInCode, NodeEndFailure, StepEndFailure, TaskRunEndFailure
 
 CODES_OF_THE_TASK_FAMILIES = (
     BuiltInCode.WORKER_RESOLUTION_ERROR,

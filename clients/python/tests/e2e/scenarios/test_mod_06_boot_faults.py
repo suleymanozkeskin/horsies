@@ -13,7 +13,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -52,15 +52,15 @@ class Pair:
     """The task run and the durable run that a phase sends before its worker starts."""
 
     tag: str
-    task: horsies.AnyTaskRunRef
-    durable: horsies.AnyDurableRunRef
+    task: perennial.AnyTaskRunRef
+    durable: perennial.AnyDurableRunRef
 
     @property
     def keys(self) -> tuple[str, str]:
         return (f'{self.tag}-task', f'{self.tag}-durable')
 
     @property
-    def runs(self) -> tuple[horsies.AnyTaskRunRef, horsies.AnyDurableRunRef]:
+    def runs(self) -> tuple[perennial.AnyTaskRunRef, perennial.AnyDurableRunRef]:
         return (self.task, self.durable)
 
 
@@ -69,7 +69,7 @@ def worker_env(budget: pathlib.Path, fault: BootFault, failures: int) -> dict[st
     return {FAULT_VARIABLE: fault.value, BUDGET_VARIABLE: str(budget)}
 
 
-async def send_pair(app: horsies.AsyncHorsies, prog: Program, tag: str) -> Pair:
+async def send_pair(app: perennial.AsyncPerennial, prog: Program, tag: str) -> Pair:
     task = await send_task(app, prog.boot_task, Job(key=f'{tag}-task'))
     durable = await start_run(app, prog.boot_durable, Job(key=f'{tag}-durable'))
     return Pair(tag=tag, task=task, durable=durable)
@@ -91,31 +91,31 @@ def wait_for_exit(worker: WorkerProcess) -> tuple[int, float]:
     return code, time.monotonic() - began
 
 
-async def check_nothing_claimed(app: horsies.AsyncHorsies, url: str, pair: Pair) -> None:
+async def check_nothing_claimed(app: perennial.AsyncPerennial, url: str, pair: Pair) -> None:
     """The runs of a worker that never booted a child stay as sent: the task run waits with no attempt, the durable run has
     had no wake-up, and no body started."""
     state = await app.state(pair.task)
     # guarantee: X13
-    assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
+    assert isinstance(state, perennial.Found) and isinstance(state.value.state, perennial.TaskRunOpen), state
     # guarantee: L13
-    assert state.value.state.code is horsies.TaskRunStateCode.WAITING, state
+    assert state.value.state.code is perennial.TaskRunStateCode.WAITING, state
     assert await inv.attempts(app, pair.task) == (), f'{pair.tag}: the task run was claimed'
-    wake_ups = inv.events_of(await inv.history(app, pair.durable), horsies.WakeUpEndedEvent)
+    wake_ups = inv.events_of(await inv.history(app, pair.durable), perennial.WakeUpEndedEvent)
     assert wake_ups == [], f'{pair.tag}: the durable run had a wake-up: {wake_ups}'
-    assert isinstance(await app.wait(pair.durable, max_wait=timedelta(0)), horsies.StillOpen)
+    assert isinstance(await app.wait(pair.durable, max_wait=timedelta(0)), perennial.StillOpen)
     assert [s for s in ledger.body_starts(url) if s.key in pair.keys] == [], f'{pair.tag}: a body started'
 
 
-async def check_served_with_one_attempt(app: horsies.AsyncHorsies, pair: Pair) -> list[tuple[Any, object]]:
+async def check_served_with_one_attempt(app: perennial.AsyncPerennial, pair: Pair) -> list[tuple[Any, object]]:
     """Both runs end Completed, and the task run has exactly one attempt: the failed boots charged none."""
     outcomes: list[tuple[Any, object]] = []
     for key, run in zip(pair.keys, pair.runs, strict=True):
         end = await app.wait(run, max_wait=DEATH_BOUND)
-        assert end == horsies.Completed(Done(key=key)), f'{key}: {end}'
+        assert end == perennial.Completed(Done(key=key)), f'{key}: {end}'
         outcomes.append((run, end))
     (attempt,) = await attempts_of_run(app, pair.task)
     assert attempt.number == 1 and attempt.claims == 1, f'{pair.tag}: {attempt}'
-    assert isinstance(attempt.end, horsies.AttemptCompleted), f'{pair.tag}: {attempt}'
+    assert isinstance(attempt.end, perennial.AttemptCompleted), f'{pair.tag}: {attempt}'
     return outcomes
 
 
@@ -198,8 +198,8 @@ async def test_mod_06_boot_faults_cost_no_attempt_and_a_worker_whose_children_ca
             app, scenario.url, {('boot', pair.keys[0]): pair.task for pair in pairs.values()}
         )
         for pair in pairs.values():
-            codes = [e.ended_how for e in inv.events_of(await inv.history(app, pair.durable), horsies.WakeUpEndedEvent)]
-            assert horsies.WakeUpEndCode.WORKER_LOST not in codes and horsies.WakeUpEndCode.SEAT_DEFECT not in codes, codes
+            codes = [e.ended_how for e in inv.events_of(await inv.history(app, pair.durable), perennial.WakeUpEndedEvent)]
+            assert perennial.WakeUpEndCode.WORKER_LOST not in codes and perennial.WakeUpEndCode.SEAT_DEFECT not in codes, codes
         await inv.check_no_stuck_run(app)
 
 

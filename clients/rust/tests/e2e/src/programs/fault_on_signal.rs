@@ -5,7 +5,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     Execution, NoError, RunStop, Signal, Worker, WorkflowContext,
 };
@@ -33,7 +33,7 @@ pub struct Label {
 }
 
 pub struct FaultOnSignal;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for FaultOnSignal {
     const NAME: &'static str = "surface_fault_on_signal";
     const VERSION: u16 = 1;

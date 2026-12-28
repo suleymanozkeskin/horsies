@@ -74,7 +74,7 @@ fn send_values(class: i16, queues: &[&str]) -> String {
         "NULL".to_owned(),
         "NULL".to_owned(),
         "0".to_owned(),
-        "'horsies_route_'".to_owned(),
+        "'perennial_route_'".to_owned(),
         "'send'".to_owned(),
         LOCK_NS_CALL.to_string(),
     ]

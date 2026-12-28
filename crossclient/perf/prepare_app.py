@@ -7,11 +7,11 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     Database,
     Definitions,
     Err,
-    Horsies,
+    Perennial,
     IsolatedProcesses,
     Ok,
     Worker,
@@ -26,10 +26,10 @@ from crossclient.perf.public_calls import (
 from crossclient.perf.scenarios import perf_ballast_task
 from crossclient.perf.worker_drain import drain_dsn_from_environment, perf_drain_noop
 
-logging.getLogger('horsies').setLevel(logging.WARNING)
+logging.getLogger('perennial').setLevel(logging.WARNING)
 
 
-def _build_prepare_app() -> Horsies:
+def _build_prepare_app() -> Perennial:
     defs = Definitions(
         tasks=(
             perf_ballast_task,
@@ -39,7 +39,7 @@ def _build_prepare_app() -> Horsies:
         ),
         workflows=(perf_public_workflow,),
     )
-    created = Horsies.create(
+    created = Perennial.create(
         defs,
         database=Database(url=drain_dsn_from_environment()),
         worker=Worker(
@@ -57,7 +57,7 @@ def _build_prepare_app() -> Horsies:
         case Ok(value=app):
             return app
         case Err(error=invalid):
-            raise RuntimeError(f'Horsies.create refused in prepare_app: {invalid}')
+            raise RuntimeError(f'Perennial.create refused in prepare_app: {invalid}')
 
 
 app = _build_prepare_app()

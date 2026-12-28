@@ -5,20 +5,22 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     CheckProblemCode, Client, CommandOutcome, LiveCheckAnswer, QuarantineReason, Reason,
     ReasonCode, RunEndKind, RunningSteps, SendOutcome, SignalDelivery, SignalOutcome, StartOutcome,
     WaitAnswer, WorkflowRunEvent, WorkflowRunState,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::{check_fresh_app_reads, program_problem_rows, wait_quarantined};
-use horsies_e2e::programs::monthly_report::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::invariants::{self, body_key, completed_text, effect_set};
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::obs_ver_helpers::{
+    check_fresh_app_reads, program_problem_rows, wait_quarantined,
+};
+use perennial_e2e::programs::monthly_report::{
     self, APPROVE, Approve, Month, MonthlyReportRef, Ping, Pong, Report,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(60);
@@ -352,9 +354,9 @@ async fn scenario(mode: Mode) {
             )],
         )
         .await;
-        invariants::check_origin(&app, run, &horsies::Origin::SentByCaller).await;
+        invariants::check_origin(&app, run, &perennial::Origin::SentByCaller).await;
     }
-    let m2_workers: HashSet<horsies::WorkerId> = invariants::history(&app, &m2)
+    let m2_workers: HashSet<perennial::WorkerId> = invariants::history(&app, &m2)
         .await
         .into_iter()
         .filter_map(|row| match row.event {
@@ -363,7 +365,7 @@ async fn scenario(mode: Mode) {
         })
         .collect();
     assert_eq!(m2_workers, HashSet::from([build1_again_id]));
-    let m1_workers: Vec<horsies::WorkerId> = invariants::history(&app, &m1)
+    let m1_workers: Vec<perennial::WorkerId> = invariants::history(&app, &m1)
         .await
         .into_iter()
         .filter_map(|row| match row.event {
@@ -373,7 +375,7 @@ async fn scenario(mode: Mode) {
         .collect();
     assert_eq!(m1_workers.first(), Some(&build1_id), "{m1_workers:?}");
     assert_eq!(m1_workers.last(), Some(&build2_id), "{m1_workers:?}");
-    let m3_workers: HashSet<horsies::WorkerId> = invariants::history(&app, &m3)
+    let m3_workers: HashSet<perennial::WorkerId> = invariants::history(&app, &m3)
         .await
         .into_iter()
         .filter_map(|row| match row.event {

@@ -5,20 +5,20 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
-use horsies::{
-    BlockingTask, HorsiesError, NoError, NotCompleted, Task, TaskCall, TaskRunRef, Value,
+use perennial::{
+    BlockingTask, NoError, NotCompleted, PerennialError, Task, TaskCall, TaskRunRef, Value,
     WaitError,
     sets::{TaskRunEndFailure, TaskRunEndReason},
 };
-use horsies_test_support::poll;
-use horsies_test_support::tokio_postgres::Client as Connection;
-use horsies_test_worker::harness::{Must, Suite, failed, succeeded};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::basic::{Pid, PidInput};
-use horsies_test_worker::tasks::classes::{MillisInput, SharedSleep, ThreadSleep};
+use perennial_test_support::poll;
+use perennial_test_support::tokio_postgres::Client as Connection;
+use perennial_test_worker::harness::{Must, Suite, failed, succeeded};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::basic::{Pid, PidInput};
+use perennial_test_worker::tasks::classes::{MillisInput, SharedSleep, ThreadSleep};
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,10 +91,10 @@ async fn refuse_the_begins_of(connection: &Connection, task_name: &str) {
     connection
         .batch_execute(&format!(
             "CREATE FUNCTION public.refuse_the_begin() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
-             IF EXISTS (SELECT 1 FROM horsies.horsies_task_names n \
+             IF EXISTS (SELECT 1 FROM perennial.perennial_task_names n \
                         WHERE n.task_name_id = NEW.task_name_id AND n.name = TG_ARGV[0]) THEN \
              RAISE EXCEPTION 'the begin is refused' USING ERRCODE = '42501'; END IF; RETURN NEW; END $$; \
-             CREATE TRIGGER refuse_the_begins BEFORE UPDATE ON horsies.horsies_attempt_queue FOR EACH ROW \
+             CREATE TRIGGER refuse_the_begins BEFORE UPDATE ON perennial.perennial_attempt_queue FOR EACH ROW \
              WHEN (OLD.state = 2 AND NEW.state = 3) EXECUTE FUNCTION public.refuse_the_begin('{task_name}')"
         ))
         .await
@@ -113,8 +113,8 @@ struct QueuedAttempt {
 async fn queued_attempt(connection: &Connection, task_name: &str) -> QueuedAttempt {
     let row = connection
         .query_one(
-            "SELECT q.claims::int8, q.attempt::int8, q.failed_begins::int8 FROM horsies.horsies_attempt_queue q \
-             JOIN horsies.horsies_task_names n ON n.task_name_id = q.task_name_id WHERE n.name = $1",
+            "SELECT q.claims::int8, q.attempt::int8, q.failed_begins::int8 FROM perennial.perennial_attempt_queue q \
+             JOIN perennial.perennial_task_names n ON n.task_name_id = q.task_name_id WHERE n.name = $1",
             &[&task_name],
         )
         .await
@@ -163,7 +163,7 @@ async fn a_refused_begin_charges_nothing(refused: Mode) {
         "a refused begin charges nothing"
     );
     connection
-        .batch_execute("DROP TRIGGER refuse_the_begins ON horsies.horsies_attempt_queue")
+        .batch_execute("DROP TRIGGER refuse_the_begins ON perennial.perennial_attempt_queue")
         .await
         .must("end the refusal");
 
@@ -202,7 +202,7 @@ async fn refuse_the_begins_with_the_marked_priority(connection: &Connection) {
         .batch_execute(&format!(
             "CREATE FUNCTION public.refuse_the_marked_run() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
              RAISE EXCEPTION 'the row of the run is refused' USING ERRCODE = '23514'; END $$; \
-             CREATE TRIGGER refuse_the_marked_run BEFORE UPDATE ON horsies.horsies_attempt_queue FOR EACH ROW \
+             CREATE TRIGGER refuse_the_marked_run BEFORE UPDATE ON perennial.perennial_attempt_queue FOR EACH ROW \
              WHEN (OLD.state = 2 AND NEW.state = 3 AND NEW.priority = {REFUSED_PRIORITY}) \
              EXECUTE FUNCTION public.refuse_the_marked_run()"
         ))
@@ -220,7 +220,7 @@ async fn a_counted_refusal_ends_the_run<In, T, E>(
 ) where
     In: Value,
     T: Value + Debug,
-    E: HorsiesError + Debug,
+    E: PerennialError + Debug,
 {
     let suite = Suite::start(BIN, Instance::Default).await;
     let _worker = suite.worker(profile).await;

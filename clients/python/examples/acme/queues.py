@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from horsies import Cap, Queue
+from perennial import Cap, Queue
 
 QUEUE_PAYMENTS: Final[Queue] = Queue('payments', priority=1, cap=Cap.at_most(4))
 QUEUE_FULFILLMENT: Final[Queue] = Queue('fulfillment', priority=10, cap=Cap.at_most(8))

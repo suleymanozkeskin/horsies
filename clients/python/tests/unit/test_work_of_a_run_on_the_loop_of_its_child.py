@@ -13,8 +13,8 @@ from typing import Any, Final, cast
 
 import pytest
 
-import horsies._core as _core
-from horsies.core.worker.child_loop import (
+import perennial._core as _core
+from perennial.core.worker.child_loop import (
     RunCallsExecutor,
     set_executor_and_task_factory,
     wrap_those_of_the_start_hook,

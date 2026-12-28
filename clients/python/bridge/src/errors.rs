@@ -19,33 +19,33 @@ use crate::defect::CoreDefect;
 use crate::process_core::{CallRefusal, PanicRuleFixed as RuleFixed, StartFailure};
 
 create_exception!(
-    horsies._core,
+    perennial._core,
     CoreError,
     PyException,
     "Base of the errors raised at the core boundary."
 );
 create_exception!(
-    horsies._core,
+    perennial._core,
     ForkedAfterCoreStart,
     CoreError,
     "This process was forked without exec after the core started in its parent. \
      The core cannot run in such a child. args: (core_pid, this_pid, advice)."
 );
 create_exception!(
-    horsies._core,
+    perennial._core,
     CoreStopped,
     CoreError,
     "A core background task panicked, so the core is stopped in this process. \
      args: (subject, cause) of the first panic."
 );
 create_exception!(
-    horsies._core,
+    perennial._core,
     RuntimeStartFailed,
     CoreError,
     "The core runtime or its log forwarder could not start. args: (cause,)."
 );
 create_exception!(
-    horsies._core,
+    perennial._core,
     CoreCallTimedOut,
     CoreError,
     "A blocking call did not end within its bound. \
@@ -53,21 +53,21 @@ create_exception!(
      and 'outcome_unknown' for a write, which runs on to its end."
 );
 create_exception!(
-    horsies._core,
+    perennial._core,
     TooManyPendingCalls,
     CoreError,
     "The event loop already has the most core calls in flight that it may have. \
      args: (subject, bound)."
 );
 create_exception!(
-    horsies._core,
+    perennial._core,
     PanicRuleFixed,
     CoreDefect,
     "The panic rule of this process was set to another rule before, or fixed when the core \
      started. args: (current_rule,)."
 );
 create_exception!(
-    horsies._core,
+    perennial._core,
     NotMainThread,
     CoreDefect,
     "A run form was called off the main thread, where Python runs signal handlers. \
@@ -76,7 +76,7 @@ create_exception!(
 
 /// The advice of `ForkedAfterCoreStart`.
 pub const FORK_ADVICE: &str =
-    "start child processes that call horsies with exec: use the 'spawn' or 'forkserver' start method";
+    "start child processes that call Perennial with exec: use the 'spawn' or 'forkserver' start method";
 
 /// The Python error of a call that cannot use the core.
 pub fn refusal_error(refusal: CallRefusal) -> PyErr {

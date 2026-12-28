@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, Config, Database, FeedEvent, Origin, PageRequest, RunEndKind, RunFilter, RunId,
     RunSummary, SendOutcome, SignalDelivery, SignalOutcome, StartOutcome, StepKind,
     VersionMoveOutcome, WaitAnswer, WorkflowRunEvent, WorkflowRunId,
@@ -13,18 +13,18 @@ use horsies::{
         SendDeploy, SendReason, StartDeploy, StartReason, VersionMoveDeploy, VersionMoveReason,
     },
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
-use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
+use perennial_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::obs_ver_helpers::{
     check_fresh_app_reads, child_run_ref, feed_since, task_run_refs, wait_suspended_in, watch_feed,
 };
-use horsies_e2e::programs::pricing::{
+use perennial_e2e::programs::pricing::{
     self, BEGIN, Begin, GO, Go, Label, PriceFamilyRef, PriceRunRef, Priced,
 };
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const MODE: Mode = Mode::SharedAsync;
@@ -160,7 +160,7 @@ async fn scenario() {
         "V2 waiting for Go on worker B",
     )
     .await;
-    let v2_workers: HashSet<horsies::WorkerId> = invariants::history(&app, &v2_run)
+    let v2_workers: HashSet<perennial::WorkerId> = invariants::history(&app, &v2_run)
         .await
         .into_iter()
         .filter_map(|row| match row.event {
@@ -170,7 +170,7 @@ async fn scenario() {
         .collect();
     // guarantee: D42p
     assert_eq!(v2_workers, HashSet::from([b_id.clone()]));
-    let p_workers: Vec<horsies::WorkerId> = invariants::history(&app, &p_run)
+    let p_workers: Vec<perennial::WorkerId> = invariants::history(&app, &p_run)
         .await
         .into_iter()
         .filter_map(|row| match row.event {
@@ -300,7 +300,7 @@ async fn scenario() {
         .position(|row| matches!(&row.event, WorkflowRunEvent::VersionMoved { .. }))
         .expect("the moved event");
     let after_move = &p_rows[moved_at..];
-    let after_move_workers: HashSet<horsies::WorkerId> = after_move
+    let after_move_workers: HashSet<perennial::WorkerId> = after_move
         .iter()
         .filter_map(|row| match &row.event {
             WorkflowRunEvent::WakeUpEnded { worker, .. } => Some(worker.clone()),
@@ -370,7 +370,7 @@ async fn scenario() {
         "the child of F waiting for Go",
     )
     .await;
-    let child_wake_workers: HashSet<horsies::WorkerId> = invariants::history(&app, &child_ref)
+    let child_wake_workers: HashSet<perennial::WorkerId> = invariants::history(&app, &child_ref)
         .await
         .iter()
         .filter_map(|row| match &row.event {
@@ -507,7 +507,7 @@ async fn scenario() {
         .iter()
         .position(|row| matches!(&row.event, WorkflowRunEvent::VersionMoveRefused { .. }))
         .expect("the refused event");
-    let refused_workers: Vec<horsies::WorkerId> = q_rows[refused_at..]
+    let refused_workers: Vec<perennial::WorkerId> = q_rows[refused_at..]
         .iter()
         .filter_map(|row| match &row.event {
             WorkflowRunEvent::WakeUpEnded { worker, .. } => Some(worker.clone()),
@@ -573,7 +573,7 @@ async fn scenario() {
     let open_runs = app
         .ops()
         .list_runs(
-            RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]),
+            RunFilter::open_workflow_runs().states(&[perennial::OpenWorkflowRunState::Active]),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await

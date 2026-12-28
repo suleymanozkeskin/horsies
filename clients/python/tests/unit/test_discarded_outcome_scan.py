@@ -1,14 +1,14 @@
-"""`scan_discarded_outcomes`: `_ = <call of horsies>` is a host problem, `ignore(...)` and a looked-at outcome are not."""
+"""`scan_discarded_outcomes`: `_ = <call of perennial>` is a host problem, `ignore(...)` and a looked-at outcome are not."""
 
 from __future__ import annotations
 
 
-import horsies
-from horsies import AsyncAttempt, AsyncWorkflowContext, Ok, TaskResult, WorkflowResult
-from horsies.core.client_checks import HostSubject, scan_discarded_outcomes
+import perennial
+from perennial import AsyncAttempt, AsyncWorkflowContext, Ok, TaskResult, WorkflowResult
+from perennial.core.client_checks import HostSubject, scan_discarded_outcomes
 
 
-@horsies.task('scan_target', execution=horsies.Execution.SHARED, timeout=__import__('datetime').timedelta(seconds=5))
+@perennial.task('scan_target', execution=perennial.Execution.SHARED, timeout=__import__('datetime').timedelta(seconds=5))
 async def _target(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
     _ = attempt
     return Ok(x)
@@ -20,13 +20,13 @@ async def _discards_a_send(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
 
 
 async def _ignores_a_send(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
-    horsies.ignore(await attempt.app.send(_target, x))
+    perennial.ignore(await attempt.app.send(_target, x))
     return Ok(x)
 
 
 async def _looks_at_a_send(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
     match await attempt.app.send(_target, x):
-        case horsies.Sent():
+        case perennial.Sent():
             pass
         case _:
             pass
@@ -54,7 +54,7 @@ def test_a_discarded_step_that_is_passed_up_is_a_host_problem() -> None:
     assert '_ = ctx.run_step(...)' in str(finding['detail'])
 
 
-def test_a_discarded_call_of_horsies_is_a_host_problem_with_its_line() -> None:
+def test_a_discarded_call_of_perennial_is_a_host_problem_with_its_line() -> None:
     findings = scan_discarded_outcomes(_discards_a_send, HostSubject('TASK', name='x'))
     assert [f['code'] for f in findings] == ['OUTCOME_DISCARDED_WITHOUT_IGNORE']
     assert findings[0]['subject'] == {'kind': 'TASK', 'name': 'x'}
@@ -70,5 +70,5 @@ def test_ignore_and_a_looked_at_outcome_are_no_problem() -> None:
     assert scan_discarded_outcomes(_looks_at_a_send, HostSubject('TASK', name='s')) == []
 
 
-def test_a_discarded_value_that_is_no_call_of_horsies_is_no_problem() -> None:
+def test_a_discarded_value_that_is_no_call_of_perennial_is_no_problem() -> None:
     assert scan_discarded_outcomes(_discards_a_plain_value, HostSubject('TASK', name='s')) == []

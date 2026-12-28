@@ -42,28 +42,28 @@ static RUN_LIMIT_ROWS: TypedStatement = TypedStatement::new(
                  ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000)::bigint END \
                 AS place_reuse_after_us, \
             place_reuse_from, when_full, key_field, scope \
-     FROM horsies.horsies_run_limits WHERE name = ANY ($1::text[]) \
+     FROM perennial.perennial_run_limits WHERE name = ANY ($1::text[]) \
      ORDER BY name LIMIT $2::bigint",
     &[ParameterType::TextArray, ParameterType::Int8],
 );
 
 static TASK_LIMIT_ROWS: TypedStatement = TypedStatement::new(
     "check_live_task_limit_rows",
-    "SELECT name, run_limit_id, run_limit_scope FROM horsies.horsies_task_names \
+    "SELECT name, run_limit_id, run_limit_scope FROM perennial.perennial_task_names \
      WHERE name = ANY ($1::text[]) ORDER BY name LIMIT $2::bigint",
     &[ParameterType::TextArray, ParameterType::Int8],
 );
 
 static QUEUE_ROWS: TypedStatement = TypedStatement::new(
     "check_live_queue_rows",
-    "SELECT name, queue_id FROM horsies.horsies_queues WHERE name = ANY ($1::text[]) \
+    "SELECT name, queue_id FROM perennial.perennial_queues WHERE name = ANY ($1::text[]) \
      ORDER BY name LIMIT $2::bigint",
     &[ParameterType::TextArray, ParameterType::Int8],
 );
 
 static WORKFLOW_FORM_ROWS: TypedStatement = TypedStatement::new(
     "check_live_workflow_form_rows",
-    "SELECT name, form FROM horsies.horsies_workflows WHERE name = ANY ($1::text[]) \
+    "SELECT name, form FROM perennial.perennial_workflows WHERE name = ANY ($1::text[]) \
      ORDER BY name LIMIT $2::bigint",
     &[ParameterType::TextArray, ParameterType::Int8],
 );
@@ -75,8 +75,8 @@ static VERSION_ROWS: TypedStatement = TypedStatement::new(
             v.run_deadline_kind, \
             (EXTRACT(EPOCH FROM v.run_deadline_length) * 1000000)::int8 AS deadline_us, \
             v.signal_name_ids, v.hook_target_ids \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_versions v \
+     JOIN perennial.perennial_workflows f ON f.workflow_id = v.workflow_id \
      WHERE f.name = ANY ($1::text[]) ORDER BY f.name, v.version LIMIT $2::bigint",
     &[ParameterType::TextArray, ParameterType::Int8],
 );
@@ -92,16 +92,16 @@ static VERSION_WAIT_EDGES: TypedStatement = TypedStatement::new(
 static SIGNAL_ROWS: TypedStatement = TypedStatement::new(
     "check_live_signal_rows",
     "SELECT f.name AS workflow, sn.name AS signal, sn.signal_name_id \
-     FROM horsies.horsies_signal_names sn \
-     JOIN horsies.horsies_workflows f ON f.workflow_id = sn.workflow_id \
+     FROM perennial.perennial_signal_names sn \
+     JOIN perennial.perennial_workflows f ON f.workflow_id = sn.workflow_id \
      WHERE f.name = ANY ($1::text[]) ORDER BY sn.signal_name_id LIMIT $2::bigint",
     &[ParameterType::TextArray, ParameterType::Int8],
 );
 
 static SCHEDULE_OWNER_ROWS: TypedStatement = TypedStatement::new(
     "check_live_schedule_owner_rows",
-    "SELECT n.name, d.owner, d.schedule_set FROM horsies.horsies_schedule_names n \
-     JOIN horsies.horsies_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
+    "SELECT n.name, d.owner, d.schedule_set FROM perennial.perennial_schedule_names n \
+     JOIN perennial.perennial_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
      WHERE n.name = ANY ($1::text[]) ORDER BY n.name LIMIT $2::bigint",
     &[ParameterType::TextArray, ParameterType::Int8],
 );

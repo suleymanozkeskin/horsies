@@ -1,4 +1,4 @@
-//! Render `_catalog/catalog.py`: every closed code enum of horsies-core,
+//! Render `_catalog/catalog.py`: every closed code enum of perennial-core,
 //! generated once from core catalogs and closed-code tables.
 //!
 //! All public enums inherit `Enum` with string values equal to their wire
@@ -13,18 +13,18 @@
     clippy::unused_result_ok
 )]
 
-use horsies_core::catalog::{
+use perennial_core::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, CodeCatalog, CodeEnum, DeadlineCause,
     DeployCode, InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind,
     SeatEndCode, TaskRunStateCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause,
     WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES, TIMEOUT_CODES,
 };
-use horsies_core::check::CheckProblemCode;
-use horsies_core::client::ClientFamily;
-use horsies_core::definitions::{ExecutionMode, RunLimitWhenFull, Weekday};
-use horsies_core::operations::CallName;
-use horsies_core::refusal::{CallField, DefectCauseCode, RefusalCode};
-use horsies_core::testing::CrashPoint;
+use perennial_core::check::CheckProblemCode;
+use perennial_core::client::ClientFamily;
+use perennial_core::definitions::{ExecutionMode, RunLimitWhenFull, Weekday};
+use perennial_core::operations::CallName;
+use perennial_core::refusal::{CallField, DefectCauseCode, RefusalCode};
+use perennial_core::testing::CrashPoint;
 
 use crate::python_text::{docstring, string_literal, GENERATED_HEADER};
 
@@ -315,7 +315,7 @@ fn catalog_enum_specs() -> Vec<EnumSpec> {
         from_code_catalog(<ClientFamily as CodeEnum>::CATALOG),
         from_wire_texts(
             "BuiltInCode",
-            "Built-in failure codes written by horsies for task runs, attempts, and steps.",
+            "Built-in failure codes written by Perennial for task runs, attempts, and steps.",
             &built_in,
         ),
         from_wire_texts(
@@ -475,7 +475,7 @@ fn weekday_texts() -> [&'static str; 7] {
 /// Render `_catalog/__init__.py`.
 pub fn render_package_init(module_names: &[&str]) -> String {
     let mut text = format!("{GENERATED_HEADER}\n");
-    text.push_str("\"\"\"Generated modules from horsies-core.\n\nModules: ");
+    text.push_str("\"\"\"Generated modules from perennial-core.\n\nModules: ");
     text.push_str(&module_names.join(", "));
     text.push_str(".\n\"\"\"\n");
     text
@@ -485,7 +485,7 @@ pub fn render_package_init(module_names: &[&str]) -> String {
 pub fn render_catalog_module() -> String {
     let specs = all_enum_specs();
     let mut text = format!("{GENERATED_HEADER}\n");
-    text.push_str("\"\"\"Closed code catalogs generated from horsies-core.\"\"\"\n\n");
+    text.push_str("\"\"\"Closed code catalogs generated from perennial-core.\"\"\"\n\n");
     text.push_str("from __future__ import annotations\n\n");
     text.push_str("from enum import Enum\nfrom typing import Final\n\n");
     text.push_str(&render_all_exports(&specs));

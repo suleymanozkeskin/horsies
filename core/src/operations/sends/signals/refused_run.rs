@@ -136,9 +136,9 @@ pub(crate) async fn read_refused_run_facts(
     };
     let sql = format!(
         "SELECT wf.name AS workflow_name, w.state, w.ended_at \
-         FROM horsies.{} w \
-         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         FROM perennial.{} w \
+         JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
          WHERE w.id = $1 AND w.retention_class_id = $2",
         leaves.run
     );

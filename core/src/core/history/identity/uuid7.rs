@@ -145,13 +145,13 @@ pub fn mint_task_id_at(timestamp_ms: i64) -> Result<Uuid, Uuid7Error> {
 }
 
 /// Domain tag for deterministic schedule fire UUIDv7 identifiers.
-pub const DOMAIN_SCHEDULE_FIRE_ID: &[u8] = b"horsies:0.9:schedule_fire_id";
+pub const DOMAIN_SCHEDULE_FIRE_ID: &[u8] = b"perennial:0.9:schedule_fire_id";
 
 /// Fallible deterministic schedule fire UUIDv7 builder.
 ///
 /// Layout:
 /// - Bytes 0..6: 48-bit big-endian UTC Unix millisecond `fire_time.timestamp_millis()`
-///   (matching `horsies_uuid_time()` and `uuid7_birth_at()`).
+///   (matching `perennial_uuid_time()` and `uuid7_birth_at()`).
 /// - Version nibble (bits 48..52): `7` (`0x7`).
 /// - Variant bits (bits 64..66): RFC 9562 (`10`).
 /// - Remaining 74 bits: leading 74 bits of length-prefixed SHA-256 over
@@ -209,7 +209,7 @@ pub fn mint_schedule_fire_id(schedule_name: &str, fire_time: DateTime<Utc>) -> U
 ///
 /// Layout:
 /// - Bytes 0..6: 48-bit big-endian UTC Unix millisecond `timestamp_ms`
-///   (matching `horsies_uuid_time()`).
+///   (matching `perennial_uuid_time()`).
 /// - Version nibble (bits 48..52): `8` (`0x8`).
 /// - Variant bits (bits 64..66): RFC 9562 (`10`).
 /// - Remaining 74 bits: leading 74 bits of length-prefixed SHA-256 over
@@ -250,7 +250,7 @@ pub fn try_mint_engine_v8_id(
 }
 
 /// Deterministic engine-made UUIDv8 builder preserving the exact 48-bit UTC
-/// millisecond prefix so `horsies_uuid_time()` extracts `timestamp_ms`.
+/// millisecond prefix so `perennial_uuid_time()` extracts `timestamp_ms`.
 ///
 /// # Panics
 ///
@@ -303,8 +303,16 @@ mod tests {
         let run_id = mint_task_id_at(ts_ms).unwrap();
         let step_seq = 7_i32.to_be_bytes();
 
-        let id_a = mint_engine_v8_id(ts_ms, b"horsies:step_task", &[run_id.as_bytes(), &step_seq]);
-        let id_b = mint_engine_v8_id(ts_ms, b"horsies:step_task", &[run_id.as_bytes(), &step_seq]);
+        let id_a = mint_engine_v8_id(
+            ts_ms,
+            b"perennial:step_task",
+            &[run_id.as_bytes(), &step_seq],
+        );
+        let id_b = mint_engine_v8_id(
+            ts_ms,
+            b"perennial:step_task",
+            &[run_id.as_bytes(), &step_seq],
+        );
         assert_eq!(id_a, id_b);
         assert!(is_engine_uuid8(id_a));
         assert!(!is_client_uuid7(id_a));
@@ -318,8 +326,11 @@ mod tests {
         assert_eq!(uuid7_birth_at(id_a), None);
 
         // Domain separation and framing boundaries produce distinct IDs.
-        let other_domain =
-            mint_engine_v8_id(ts_ms, b"horsies:child_wf", &[run_id.as_bytes(), &step_seq]);
+        let other_domain = mint_engine_v8_id(
+            ts_ms,
+            b"perennial:child_wf",
+            &[run_id.as_bytes(), &step_seq],
+        );
         assert_ne!(id_a, other_domain);
 
         let frame_a = mint_engine_v8_id(ts_ms, b"dom", &[b"ab", b"c"]);

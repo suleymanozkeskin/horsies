@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
-import { parseOriginJson } from "../../horsies/src/engine/wire_convert.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
+import { parseOriginJson } from "../../perennial/src/engine/wire_convert.ts";
 
 const RUN_UUID = "00000000-0000-0000-0000-0000000000aa";
 
@@ -10,12 +10,12 @@ function defectMessage(action: () => unknown): string {
   try {
     action();
   } catch (error) {
-    assert.ok(error instanceof HorsiesDefect);
+    assert.ok(error instanceof PerennialDefect);
 
     return error.message;
   }
 
-  return assert.fail("expected a HorsiesDefect");
+  return assert.fail("expected a PerennialDefect");
 }
 
 describe("a fact that the core always gives is a defect when the wire lacks it", () => {
@@ -52,7 +52,7 @@ describe("a fact that the core always gives is a defect when the wire lacks it",
 
 describe("the fencing token of an attempt", () => {
   it("a missing token is a defect", async () => {
-    const { requiredFencingToken } = await import("../../horsies/src/engine/attempt.ts");
+    const { requiredFencingToken } = await import("../../perennial/src/engine/attempt.ts");
 
     assert.match(defectMessage(() => requiredFencingToken(null)), /no fencing token/);
     assert.match(defectMessage(() => requiredFencingToken(undefined)), /no fencing token/);

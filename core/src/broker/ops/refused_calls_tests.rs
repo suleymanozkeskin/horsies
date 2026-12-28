@@ -69,10 +69,10 @@ async fn store_refused(fixture: &TaskSendFixture, refusal: &CallRefusedAtApply, 
     let client = connect(fixture.pool.url()).await;
     let written = client
         .execute(
-            "INSERT INTO horsies.horsies_caller_commands \
+            "INSERT INTO perennial.perennial_caller_commands \
              (command_id, queued_at, applied_at, kind, state, answer, answer_detail) \
              SELECT $1, t.at, t.at, 3, 2, $2, $3 \
-             FROM (SELECT horsies.horsies_now() - $4::text::interval AS at) t",
+             FROM (SELECT perennial.perennial_now() - $4::text::interval AS at) t",
             &[&command_id, &code.to_db_code(), &detail, &age],
         )
         .await
@@ -120,7 +120,7 @@ async fn the_index_of_the_refused_calls_serves_the_read() {
         .expect("explain the read");
     let plan: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
     let plan = plan.join("\n");
-    assert!(plan.contains("horsies_caller_commands_refused"), "{plan}");
+    assert!(plan.contains("perennial_caller_commands_refused"), "{plan}");
     assert!(!plan.contains("Seq Scan"), "{plan}");
     assert!(!plan.contains("Sort"), "{plan}");
 }

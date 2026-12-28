@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -17,7 +17,7 @@ const LABEL = "T";
 const MACHINE_SLACK_MS = 3000;
 const END_AFTER_KILL_BOUND_MS = helpersI.DEATH_WATCH_BOUND_MS + MACHINE_SLACK_MS;
 
-async function beatOf(app: H.Horsies, worker: H.WorkerId): Promise<H.Instant> {
+async function beatOf(app: H.Perennial, worker: H.WorkerId): Promise<H.Instant> {
   const health = await app.ops.health();
 
   // guarantee: B23
@@ -116,9 +116,9 @@ describe("FLT-09 recovery bound", () => {
         );
 
         // crash_traceable: the end names the killed worker and the recovery.
-        assert.equal(ended.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(ended));
+        assert.equal(ended.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(ended));
 
-        if (ended.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+        if (ended.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
           assert.equal(ended.end.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(ended));
           assert.equal(ended.end.endedBy, "RECOVERY", JSON.stringify(ended));
         }

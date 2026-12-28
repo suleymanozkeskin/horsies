@@ -11,8 +11,8 @@
 //!   core pools; an integration test installs through its public API.
 //! - A fixture whose setup never changes prepares one database per process
 //!   ([`PreparedDatabase`]): its tests copy that one in place of the template.
-//! - Every name starts with one prefix, `HORSIES_TEST_DATABASE_PREFIX`
-//!   (default `horsies_test_`), the variable of the Python suites
+//! - Every name starts with one prefix, `PERENNIAL_TEST_DATABASE_PREFIX`
+//!   (default `perennial_test_`), the variable of the Python suites
 //!   (`clients/python/tests/session_database.py`): `<prefix>rs_<32 hex>` for a test
 //!   database and `<prefix>rstpl_<32 hex>` for a template. Runs that share
 //!   one server set different prefixes.
@@ -21,18 +21,18 @@
 //!   creation, a process drops the inactive databases and templates of this
 //!   prefix that an earlier process left. The sweep runs once and before any
 //!   database of the process exists, so it never meets one of them.
-//! - The server URL comes from `HORSIES_TEST_DATABASE_URL` only: there is no
+//! - The server URL comes from `PERENNIAL_TEST_DATABASE_URL` only: there is no
 //!   fallback to `DATABASE_URL`, `.env`, `DB_PASSWORD`, or `localhost`.
 //!
 //! The library compiles this file into its tests; an integration test
-//! includes it with `#[path]`. So it names the library `horsies_core` and
+//! includes it with `#[path]`. So it names the library `perennial_core` and
 //! uses only its public API.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use horsies_core::db::{
+use perennial_core::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     DEFAULT_SOCKET_SETTINGS,
 };
@@ -44,13 +44,13 @@ use uuid::Uuid;
 
 /// The variable that names the test PostgreSQL server (shared with the
 /// Rust client, Python, and TypeScript suites).
-pub(crate) const SERVER_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL";
+pub(crate) const SERVER_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL";
 
 /// The variable of the name prefix, shared with the Python suites.
-pub(crate) const DATABASE_PREFIX_VARIABLE: &str = "HORSIES_TEST_DATABASE_PREFIX";
+pub(crate) const DATABASE_PREFIX_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_PREFIX";
 
 /// The prefix when the variable is unset or empty.
-pub(crate) const DEFAULT_DATABASE_PREFIX: &str = "horsies_test_";
+pub(crate) const DEFAULT_DATABASE_PREFIX: &str = "perennial_test_";
 
 /// The longest prefix: `<prefix>rstpl_<32 hex>` then stays inside
 /// PostgreSQL's 63-byte identifier limit (Python's bound too).
@@ -69,15 +69,15 @@ const ADMIN_DATABASE: &str = "postgres";
 /// lock together ([`COPY_LOCK_SQL`]): PostgreSQL copies one template several times
 /// at once.
 const SETUP_LOCK_SQL: &str =
-    "SELECT pg_advisory_lock(hashtextextended('horsies_core_test_database_setup', 0))";
+    "SELECT pg_advisory_lock(hashtextextended('perennial_core_test_database_setup', 0))";
 const SETUP_UNLOCK_SQL: &str =
-    "SELECT pg_advisory_unlock(hashtextextended('horsies_core_test_database_setup', 0))";
+    "SELECT pg_advisory_unlock(hashtextextended('perennial_core_test_database_setup', 0))";
 
 /// The shared form of the setup lock, held while a database is created.
 const COPY_LOCK_SQL: &str =
-    "SELECT pg_advisory_lock_shared(hashtextextended('horsies_core_test_database_setup', 0))";
+    "SELECT pg_advisory_lock_shared(hashtextextended('perennial_core_test_database_setup', 0))";
 const COPY_UNLOCK_SQL: &str =
-    "SELECT pg_advisory_unlock_shared(hashtextextended('horsies_core_test_database_setup', 0))";
+    "SELECT pg_advisory_unlock_shared(hashtextextended('perennial_core_test_database_setup', 0))";
 
 /// Whether the default collation of the connected database ignores
 /// punctuation at the first level: `_b` sorts as `b`, between `a` and `ok`.
@@ -109,7 +109,7 @@ static RUNTIME_DATABASES: LazyLock<Mutex<HashMap<RuntimeId, RuntimeDatabaseCell>
 ///
 /// # Panics
 ///
-/// When `HORSIES_TEST_DATABASE_PREFIX` is not a lowercase identifier of at
+/// When `PERENNIAL_TEST_DATABASE_PREFIX` is not a lowercase identifier of at
 /// most 24 bytes that ends in `_` (`[a-z][a-z0-9_]{0,22}_`), or is not
 /// Unicode: the run is set up wrongly.
 pub(crate) fn database_name_prefix() -> String {
@@ -182,7 +182,7 @@ pub(crate) fn resolve_server_url(
     }
 }
 
-/// The URL of the test server. Panics when `HORSIES_TEST_DATABASE_URL` is
+/// The URL of the test server. Panics when `PERENNIAL_TEST_DATABASE_URL` is
 /// unset or empty.
 pub(crate) fn server_url() -> String {
     resolve_server_url(|name| std::env::var(name).ok())
@@ -261,7 +261,7 @@ pub(crate) async fn server_address(db_url: &str) -> SocketAddr {
 /// Gives every registered worker of the database at `url` the death span
 /// `span`, for a test whose reaper judges after a short time.
 pub(crate) async fn set_death_spans(url: &str, span: std::time::Duration) {
-    let change = "UPDATE horsies.horsies_workers \
+    let change = "UPDATE perennial.perennial_workers \
                   SET death_span = $1::bigint * interval '1 microsecond'";
     set_a_span_of_every_worker(url, change, span).await;
 }
@@ -269,7 +269,7 @@ pub(crate) async fn set_death_spans(url: &str, span: std::time::Duration) {
 /// Gives every registered worker of the database at `url` the settle span
 /// `span`, for a test whose reaper settles begun work after a short time.
 pub(crate) async fn set_settle_spans(url: &str, span: std::time::Duration) {
-    let change = "UPDATE horsies.horsies_workers \
+    let change = "UPDATE perennial.perennial_workers \
                   SET settle_span = $1::bigint * interval '1 microsecond'";
     set_a_span_of_every_worker(url, change, span).await;
 }

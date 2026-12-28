@@ -3,8 +3,8 @@
 import asyncio
 import sys
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     DurableRunRef,
     EncodedWorkflowRunRef,
     Err,
@@ -43,7 +43,7 @@ def current_quarantine(status: WorkflowRunState) -> Quarantine | None:
 MAX_RUNS = 100
 
 
-async def list_quarantined_for_workflow(app: AsyncHorsies, workflow_name: str) -> list[RunSummary]:
+async def list_quarantined_for_workflow(app: AsyncPerennial, workflow_name: str) -> list[RunSummary]:
     """At most MAX_RUNS runs of all versions of the workflow, from one page."""
     match await app.ops.database_time():
         case Found(snapshot_time):
@@ -59,7 +59,7 @@ async def list_quarantined_for_workflow(app: AsyncHorsies, workflow_name: str) -
             raise SystemExit(f"list_runs refused ({reason.code}, retry {reason.retry}): {reason.detail}")
 
 
-async def repair_run(app: AsyncHorsies, run: EncodedWorkflowRunRef, quarantine: Quarantine) -> RunRepairReport:
+async def repair_run(app: AsyncPerennial, run: EncodedWorkflowRunRef, quarantine: Quarantine) -> RunRepairReport:
     """The repair that the quarantine reason calls for. Any other reason is left alone."""
     run_text = run.id.to_text()
     match quarantine.reason:
@@ -78,7 +78,7 @@ async def repair_run(app: AsyncHorsies, run: EncodedWorkflowRunRef, quarantine: 
             return RunRepairReport(run_text, RepairAction.LEFT_ALONE, f"left alone ({other_reason})")
 
 
-async def repair_workflow(app: AsyncHorsies, workflow_name: str) -> None:
+async def repair_workflow(app: AsyncPerennial, workflow_name: str) -> None:
     reports: list[RunRepairReport] = []
     for summary in await list_quarantined_for_workflow(app, workflow_name):
         # The list names the form of each run, so the tool makes the ref of that form from the id alone.
@@ -116,7 +116,7 @@ async def main() -> None:
             async with app:
                 await repair_workflow(app, workflow_name)
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 if __name__ == "__main__":

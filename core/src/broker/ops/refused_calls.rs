@@ -1,7 +1,7 @@
 //! The held calls that were refused at their apply in a recent window, counted
 //! by refusal code.
 //!
-//! A refused call has its answer in `horsies_caller_commands` until the sweep
+//! A refused call has its answer in `perennial_caller_commands` until the sweep
 //! of the request records. The caller committed, and a program that never reads
 //! the answer does not learn of the refusal: the health report and the live
 //! check show it to an operator.
@@ -81,14 +81,14 @@ impl From<OutboxError> for RefusedCallsError {
 }
 
 /// `answer = 3` is the predicate of the index
-/// `horsies_caller_commands_refused`: written out, so that a prepared statement
+/// `perennial_caller_commands_refused`: written out, so that a prepared statement
 /// can use it.
 pub(crate) static READ_REFUSED_CALLS: TypedStatement = TypedStatement::new(
     "ops_read_refused_calls",
-    "SELECT c.kind, c.answer_detail, c.applied_at, horsies.horsies_now() AS read_at \
-     FROM horsies.horsies_caller_commands c \
+    "SELECT c.kind, c.answer_detail, c.applied_at, perennial.perennial_now() AS read_at \
+     FROM perennial.perennial_caller_commands c \
      WHERE c.answer = 3 \
-       AND c.applied_at >= horsies.horsies_now() - ($1::bigint * interval '1 second') \
+       AND c.applied_at >= perennial.perennial_now() - ($1::bigint * interval '1 second') \
      ORDER BY c.applied_at DESC \
      LIMIT $2",
     &[ParameterType::Int8, ParameterType::Int8],

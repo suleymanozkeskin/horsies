@@ -2,8 +2,8 @@
 
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     Completed,
@@ -28,7 +28,7 @@ from billing.shared import (
 )
 
 
-@horsies.task(
+@perennial.task(
     "verify_ledger_row",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=20),
@@ -50,7 +50,7 @@ async def verify_ledger_row(
     return Ok(LedgerRowResult(account_id=input.account_id, discrepancy_cents=row.diff_cents))
 
 
-@horsies.task(
+@perennial.task(
     "finalize_reconciliation",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),

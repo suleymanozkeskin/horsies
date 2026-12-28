@@ -22,7 +22,7 @@ describe("a detached failure with a value that has no text", () => {
 
         assert.equal(ended.status, 0, `signal=${String(ended.signal)} stderr=${ended.stderr}`);
         assert.equal(ended.stdout, "still running\n");
-        assert.match(ended.stderr, /horsies child: (unhandled rejection|uncaught error) of a detached body part/u);
+        assert.match(ended.stderr, /perennial child: (unhandled rejection|uncaught error) of a detached body part/u);
       });
     }
   }

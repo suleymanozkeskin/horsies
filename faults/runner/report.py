@@ -165,7 +165,7 @@ def write_run_report(
     json_path.write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
 
     md_lines: list[str] = [
-        '# Horsies Proof Matrix Run Report',
+        '# Perennial Proof Matrix Run Report',
         '',
         f'- **Run ID:** `{metadata.run_id}`',
         f'- **Commit:** `{metadata.git_sha or "unknown"}`',

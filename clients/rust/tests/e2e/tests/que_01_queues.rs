@@ -5,25 +5,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     Client, CommandOutcome, RunEndKind, RunSummary, StartOutcome, StepFacts, StepKind,
     TaskRunFacts, TaskRunId, TaskRunQueue, WaitAnswer, WorkflowRef, WorkflowRunEvent,
 };
-use horsies_e2e::flt_helpers::{check_queue_state, max_overlap};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::invariants::{self, BodyKey, StepAddress, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix_helpers::wait_step_run_id;
-use horsies_e2e::obs_ver_helpers::check_fresh_app_reads;
-use horsies_e2e::programs::queues::{
+use perennial_e2e::flt_helpers::{check_queue_state, max_overlap};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::invariants::{self, BodyKey, StepAddress, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix_helpers::wait_step_run_id;
+use perennial_e2e::obs_ver_helpers::check_fresh_app_reads;
+use perennial_e2e::programs::queues::{
     self as program, BLOCKER_GATE, BULK_CAP, BULK_QUEUE, CAPPED_FAN_STEPS, CLUSTER_CAP,
     CLUSTER_FAN_BULK, CLUSTER_FAN_URGENT, CLUSTER_GATE, FAN_GATE, REPORT_NODES, REPORTS_QUEUE, Ran,
     ReportGraphRef, RunIn, SINGLE_HOLD_GATE, SWEEP_PRIORITIES, StepIn, Stepped, TaskRef,
     URGENT_QUEUE, URGENT_STEPS,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -111,7 +111,7 @@ async fn standing(url: &str, body: &str, keys: &BTreeSet<String>) -> usize {
         .count()
 }
 
-fn wake_up_spans(events: &[horsies::HistoryRow]) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+fn wake_up_spans(events: &[perennial::HistoryRow]) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
     events
         .iter()
         .filter_map(|row| match &row.event {
@@ -176,7 +176,7 @@ async fn scenario(mode: Mode) {
     })
     .await;
     let _blocker = match blocker {
-        horsies::SendOutcome::Sent(sent) => sent.run,
+        perennial::SendOutcome::Sent(sent) => sent.run,
         other => panic!("the blocker: {other:?}"),
     };
     wait_until(
@@ -337,7 +337,7 @@ async fn scenario(mode: Mode) {
         ))
         .await;
     let single = match single {
-        horsies::SendOutcome::Sent(sent) => sent.run,
+        perennial::SendOutcome::Sent(sent) => sent.run,
         other => panic!("the single bulk task: {other:?}"),
     };
     wait_until(

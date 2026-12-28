@@ -1,4 +1,4 @@
-//! Plain domain records of graph fan-out and fan-in. No horsies name.
+//! Plain domain records of graph fan-out and fan-in. No Perennial name.
 
 use serde::{Deserialize, Serialize};
 

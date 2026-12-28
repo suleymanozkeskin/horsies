@@ -3,12 +3,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { ignoreOutcome, makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { decodeDeclaredOrSystemErrorOutcome } from "../../horsies/src/engine/app.ts";
-import { bodyOutcomeEndAnswer, judgeBodyEnd, returnedOutcomeAnswer } from "../../horsies/src/engine/body_end.ts";
-import type { BodyEndVerdict, BodyOutcomeEndAnswer } from "../../horsies/src/engine/body_end.ts";
-import { reviveDeclaredOrSystemError } from "../../horsies/src/engine/schema.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { ignoreOutcome, makeDeclaredError, makeOutcome, OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { decodeDeclaredOrSystemErrorOutcome } from "../../perennial/src/engine/app.ts";
+import { bodyOutcomeEndAnswer, judgeBodyEnd, returnedOutcomeAnswer } from "../../perennial/src/engine/body_end.ts";
+import type { BodyEndVerdict, BodyOutcomeEndAnswer } from "../../perennial/src/engine/body_end.ts";
+import { reviveDeclaredOrSystemError } from "../../perennial/src/engine/schema.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 function answerOf(verdict: BodyEndVerdict): BodyOutcomeEndAnswer {
   if (verdict.kind === "CLEAN" || verdict.kind === "RETURNED_FAILED_OUTCOME") {
@@ -315,7 +315,7 @@ describe("end of body", () => {
     assert.deepEqual(judgeBodyEnd(declared, ledger), { kind: "CLEAN" });
   });
 
-  it("an Err that holds a reason of horsies is a returned failed outcome", () => {
+  it("an Err that holds a reason of Perennial is a returned failed outcome", () => {
     const ledger = new OutcomeLedger();
     const failed = makeOutcome("ERR", { error: REASON }, ledger, "ctx.record");
 

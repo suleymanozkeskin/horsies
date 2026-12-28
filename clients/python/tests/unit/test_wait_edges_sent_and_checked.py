@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-import horsies
-from horsies.core.compile import compile_check_inputs
+import perennial
+from perennial.core.compile import compile_check_inputs
 from tests.wait_edge_programs import (
     LIMIT_CYCLE,
     LIMIT_CYCLE_THROUGH_UNLIMITED,
@@ -18,7 +18,7 @@ from tests.wait_edge_programs import (
 )
 
 
-def _sent_edges(definitions: horsies.Definitions) -> dict[str, dict[str, list[str]]]:
+def _sent_edges(definitions: perennial.Definitions) -> dict[str, dict[str, list[str]]]:
     # SAFETY: `compile_check_inputs` returns a bridge dict whose `definitions` entry is the dict of the app definitions
     app_definitions = cast('dict[str, Any]', compile_check_inputs(definitions)['definitions'])
     # SAFETY: the `workflow_versions` entry of the app definitions is the list of workflow version dicts
@@ -32,11 +32,11 @@ def _sent_edges(definitions: horsies.Definitions) -> dict[str, dict[str, list[st
     }
 
 
-def _problem_codes(definitions: horsies.Definitions) -> list[str]:
-    result = horsies.check(definitions)
-    if isinstance(result, horsies.Ok):
+def _problem_codes(definitions: perennial.Definitions) -> list[str]:
+    result = perennial.check(definitions)
+    if isinstance(result, perennial.Ok):
         return []
-    assert isinstance(result.error, horsies.InvalidConfig), result.error
+    assert isinstance(result.error, perennial.InvalidConfig), result.error
     return [problem.code.value for problem in result.error.problems]
 
 

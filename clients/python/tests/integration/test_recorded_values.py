@@ -10,10 +10,10 @@ from typing import Never
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
-from horsies._catalog.defaults import STORED_VALUE_MAXIMUM
+import perennial.sets
+from perennial._catalog.defaults import STORED_VALUE_MAXIMUM
 from tests.flow_support import open_runtime, run_idle, run_state_of
 from tests.task_support import WEEK
 
@@ -50,7 +50,7 @@ COMPUTES: dict[str, Callable[[], object]] = {
 }
 
 # SAFETY: the recorded values have several types; the answers are only compared.
-ANSWERS: list[horsies.Ok[object] | horsies.Err[horsies.InvalidCall[horsies.sets.RecordedValueInvalid]]] = []
+ANSWERS: list[perennial.Ok[object] | perennial.Err[perennial.InvalidCall[perennial.sets.RecordedValueInvalid]]] = []
 
 
 @pytest.fixture(autouse=True)
@@ -60,21 +60,21 @@ def no_answers() -> Iterator[None]:
     ANSWERS.clear()
 
 
-@horsies.durable_function('records_twice', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK)
-async def records_twice(ctx: horsies.AsyncWorkflowContext, which: str) -> horsies.WorkflowResult[str]:
+@perennial.durable_function('records_twice', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK)
+async def records_twice(ctx: perennial.AsyncWorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     """Records in its first wake-up, sleeps, and reads the record again in the second one."""
     ANSWERS.append(await ctx.record(COMPUTES[which]))
     await ctx.sleep(timedelta(minutes=1))
-    return horsies.Ok('woke up')
+    return perennial.Ok('woke up')
 
 
-@horsies.durable_function(
-    'records_twice_blocking', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK
+@perennial.durable_function(
+    'records_twice_blocking', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
 )
-def records_twice_blocking(ctx: horsies.WorkflowContext, which: str) -> horsies.WorkflowResult[str]:
+def records_twice_blocking(ctx: perennial.WorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     ANSWERS.append(ctx.record(COMPUTES[which]))
     ctx.sleep(timedelta(minutes=1))
-    return horsies.Ok('woke up')
+    return perennial.Ok('woke up')
 
 
 def end_the_program() -> str:
@@ -82,93 +82,93 @@ def end_the_program() -> str:
     raise SystemExit(2)
 
 
-@horsies.durable_function('takes_an_exit', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK)
-async def takes_an_exit(ctx: horsies.AsyncWorkflowContext, which: str) -> horsies.WorkflowResult[str]:
+@perennial.durable_function('takes_an_exit', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK)
+async def takes_an_exit(ctx: perennial.AsyncWorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     """Takes the `SystemExit` of its recorded function and goes on."""
     with contextlib.suppress(SystemExit):
         _ = await ctx.record(end_the_program)
     await ctx.sleep(timedelta(minutes=1))
-    return horsies.Ok(which)
+    return perennial.Ok(which)
 
 
-@horsies.durable_function(
-    'takes_an_exit_blocking', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK
+@perennial.durable_function(
+    'takes_an_exit_blocking', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
 )
-def takes_an_exit_blocking(ctx: horsies.WorkflowContext, which: str) -> horsies.WorkflowResult[str]:
+def takes_an_exit_blocking(ctx: perennial.WorkflowContext, which: str) -> perennial.WorkflowResult[str]:
     with contextlib.suppress(SystemExit):
         _ = ctx.record(end_the_program)
     ctx.sleep(timedelta(minutes=1))
-    return horsies.Ok(which)
+    return perennial.Ok(which)
 
 
-RECORDS = horsies.Definitions(workflows=(records_twice, records_twice_blocking, takes_an_exit, takes_an_exit_blocking))
+RECORDS = perennial.Definitions(workflows=(records_twice, records_twice_blocking, takes_an_exit, takes_an_exit_blocking))
 BODIES = [records_twice, records_twice_blocking]
 
 
 async def _answers_of_both_wake_ups(
-    db_url: str, body: horsies.DurableFunction[str, str, Never], which: str
+    db_url: str, body: perennial.DurableFunction[str, str, Never], which: str
 ) -> tuple[
     # SAFETY: the recorded values have several types; the answers are only compared.
-    horsies.Ok[object] | horsies.Err[horsies.InvalidCall[horsies.sets.RecordedValueInvalid]],
-    horsies.Ok[object] | horsies.Err[horsies.InvalidCall[horsies.sets.RecordedValueInvalid]],
+    perennial.Ok[object] | perennial.Err[perennial.InvalidCall[perennial.sets.RecordedValueInvalid]],
+    perennial.Ok[object] | perennial.Err[perennial.InvalidCall[perennial.sets.RecordedValueInvalid]],
 ]:
     runtime = await open_runtime(RECORDS, db_url)
     async with runtime:
         started = await runtime.app.start(body, which)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await run_idle(runtime)
         moved = await runtime.clock.advance(timedelta(minutes=2))
-        assert isinstance(moved, horsies.Ok), moved
+        assert isinstance(moved, perennial.Ok), moved
         await run_idle(runtime)
         ended = await runtime.app.wait(started.run, max_wait=timedelta(seconds=5))
-    assert ended == horsies.Completed('woke up')
+    assert ended == perennial.Completed('woke up')
     first, replayed = ANSWERS
     return first, replayed
 
 
 @pytest.mark.parametrize('body', BODIES, ids=['async', 'blocking'])
 async def test_a_recorded_value_reads_as_the_return_type_of_its_function_in_every_wake_up(
-    db_url: str, body: horsies.DurableFunction[str, str, Never]
+    db_url: str, body: perennial.DurableFunction[str, str, Never]
 ) -> None:
     first, replayed = await _answers_of_both_wake_ups(db_url, body, 'typed')
-    assert first == horsies.Ok(Quote(amount=3, parts=(1, 2)))
+    assert first == perennial.Ok(Quote(amount=3, parts=(1, 2)))
     assert replayed == first
 
 
 @pytest.mark.parametrize('which', ['untyped', 'plain'])
 @pytest.mark.parametrize('body', BODIES, ids=['async', 'blocking'])
 async def test_a_recorded_value_of_a_function_with_no_return_type_is_its_plain_json_in_every_wake_up(
-    db_url: str, body: horsies.DurableFunction[str, str, Never], which: str
+    db_url: str, body: perennial.DurableFunction[str, str, Never], which: str
 ) -> None:
     first, replayed = await _answers_of_both_wake_ups(db_url, body, which)
-    assert first == horsies.Ok({'amount': 3, 'parts': [1, 2]})
+    assert first == perennial.Ok({'amount': 3, 'parts': [1, 2]})
     assert replayed == first
 
 
 @pytest.mark.parametrize('which', ['over_the_limit', 'above_the_stored_maximum'])
 @pytest.mark.parametrize('body', BODIES, ids=['async', 'blocking'])
 async def test_a_recorded_value_over_the_size_limit_is_refused_in_every_wake_up(
-    db_url: str, body: horsies.DurableFunction[str, str, Never], which: str
+    db_url: str, body: perennial.DurableFunction[str, str, Never], which: str
 ) -> None:
     """The body sleeps after the refusal, so the refused record leaves its run able to go on."""
     first, replayed = await _answers_of_both_wake_ups(db_url, body, which)
-    assert isinstance(first, horsies.Err), str(first)[:200]
-    assert (first.error.code, first.error.field) == (horsies.InvalidCallCode.VALUE_TOO_LARGE, 'compute'), first
+    assert isinstance(first, perennial.Err), str(first)[:200]
+    assert (first.error.code, first.error.field) == (perennial.InvalidCallCode.VALUE_TOO_LARGE, 'compute'), first
     assert replayed == first
 
 
 @pytest.mark.parametrize('body', [takes_an_exit, takes_an_exit_blocking], ids=['async', 'blocking'])
 async def test_a_recorded_function_that_ends_the_program_holds_the_run_also_when_the_body_takes_the_exit(
-    db_url: str, body: horsies.DurableFunction[str, str, Never]
+    db_url: str, body: perennial.DurableFunction[str, str, Never]
 ) -> None:
     runtime = await open_runtime(RECORDS, db_url)
     async with runtime:
         started = await runtime.app.start(body, 'went on')
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await run_idle(runtime)
         state = await run_state_of(runtime, started.run)
-    assert isinstance(state, horsies.WorkflowRunQuarantined), state
-    assert state.quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, state.quarantine
+    assert isinstance(state, perennial.WorkflowRunQuarantined), state
+    assert state.quarantine.reason is perennial.QuarantineReason.WORKFLOW_CODE_RAISED, state.quarantine
     assert 'SystemExit' in state.quarantine.detail, state.quarantine
 
 
@@ -179,18 +179,18 @@ async def test_a_recorded_value_that_does_not_fit_the_return_type_of_its_functio
     runtime = await open_runtime(RECORDS, db_url)
     async with runtime:
         started = await runtime.app.start(records_twice, 'typed')
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await run_idle(runtime)
         with pytest.MonkeyPatch.context() as deployed:
             deployed.setitem(make_quote.__annotations__, 'return', int)
             moved = await runtime.clock.advance(timedelta(minutes=2))
-            assert isinstance(moved, horsies.Ok), moved
+            assert isinstance(moved, perennial.Ok), moved
             await run_idle(runtime)
             state = await run_state_of(runtime, started.run)
-        assert isinstance(state, horsies.WorkflowRunQuarantined), state
+        assert isinstance(state, perennial.WorkflowRunQuarantined), state
         unblocked = await runtime.app.unblock(started.run, quarantine=state.quarantine.id, reason='the type is back')
-        assert isinstance(unblocked, horsies.Applied), unblocked
+        assert isinstance(unblocked, perennial.Applied), unblocked
         await run_idle(runtime)
         ended = await runtime.app.wait(started.run, max_wait=timedelta(seconds=5))
-    assert state.quarantine.reason is horsies.QuarantineReason.RECORD_UNREADABLE, state
-    assert ended == horsies.Completed('woke up')
+    assert state.quarantine.reason is perennial.QuarantineReason.RECORD_UNREADABLE, state
+    assert ended == perennial.Completed('woke up')

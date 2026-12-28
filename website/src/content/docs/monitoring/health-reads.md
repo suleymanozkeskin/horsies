@@ -17,8 +17,8 @@ A read returns an outcome. It does not raise for an expected failure. A read wri
 | `app.ops.health()` | The workers and the eight health checks of the cluster. |
 | `app.ops.database_time()` | The clock of the database. |
 | `app.ops.registered_workflow(name, version=None)` | The versions of a workflow that workers registered, each with its queue, its execution mode and the time of its registration. |
-| `app.queues.state(name)`, `app.limits.state(name)` | See [Queues, Limits and the Feed](/horsies/monitoring/broker-methods/). |
-| `app.schedules.state(name)`, `app.schedules.fires(name, ...)` | See [Schedule Config](/horsies/scheduling/schedule-config/). |
+| `app.queues.state(name)`, `app.limits.state(name)` | See [Queues, Limits and the Feed](/perennial/monitoring/broker-methods/). |
+| `app.schedules.state(name)`, `app.schedules.fires(name, ...)` | See [Schedule Config](/perennial/scheduling/schedule-config/). |
 
 Each read returns `Found(value)` or `NotRead(reason)`. `reason` has a closed `code`: `InvalidCall` for a wrong argument, `DeployError` for a cause that an operator fixes (a missing schema, a refused login), and `TransientError` for a cause that can clear. `app.state` can also give `RunNotFound`, `RunDroppedByRetention`, `RunDroppedOutsideRetention`, `RunNotFoundMayStillCommit` and `RunOfAnotherDefinition`. A transient cause is safe to repeat, because a read changes nothing.
 
@@ -31,8 +31,8 @@ import asyncio
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Cap, Definitions, Execution, Ok, Queue, RunLimit, TaskResult, WhenFull
+import perennial
+from perennial import AsyncAttempt, Cap, Definitions, Execution, Ok, Queue, RunLimit, TaskResult, WhenFull
 
 REPORTS = Queue("reports", priority=40, cap=Cap.at_most(2))
 EXPORT_LIMIT = RunLimit("exports", initial_max_open=1, when_full=WhenFull.WAIT)
@@ -44,13 +44,13 @@ class Job:
     seconds: float
 
 
-@horsies.task("build_report", execution=Execution.SHARED, timeout=timedelta(seconds=30), queue=REPORTS)
+@perennial.task("build_report", execution=Execution.SHARED, timeout=timedelta(seconds=30), queue=REPORTS)
 async def build_report(attempt: AsyncAttempt, input: Job) -> TaskResult[str]:
     await asyncio.sleep(input.seconds)
     return Ok(f"report {input.name}")
 
 
-@horsies.task("export_rows", execution=Execution.SHARED, timeout=timedelta(seconds=30), run_limit=EXPORT_LIMIT)
+@perennial.task("export_rows", execution=Execution.SHARED, timeout=timedelta(seconds=30), run_limit=EXPORT_LIMIT)
 async def export_rows(attempt: AsyncAttempt, input: Job) -> TaskResult[str]:
     await asyncio.sleep(input.seconds)
     return Ok(f"export {input.name}")
@@ -65,7 +65,7 @@ DEFINITIONS = Definitions(tasks=(build_report, export_rows))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -75,8 +75,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -84,7 +84,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -102,8 +102,8 @@ import os
 from datetime import timedelta
 from typing import Never
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Err,
     FeedEmpty,
@@ -123,11 +123,11 @@ from tasks import Job, build_report, export_rows
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.feed.register("monitor-docs", start=FeedStart.NOW, max_lag=timedelta(hours=1)):
@@ -196,7 +196,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Start the worker with `horsies worker app:app`, then run the script.
+Start the worker with `perennial worker app:app`, then run the script.
 
 ```text
 queue reports: CLAIMING, waiting 2, claimed 2
@@ -241,13 +241,13 @@ A set that you leave out is every member of it. An empty set is refused with `In
 
 `before` holds only runs whose time is before it: the time of the id of an open run, the end of an ended run, and the start of the quarantine of a quarantined run. The lists of open runs come newest first, the lists of ended runs with the last end first.
 
-No filter lists the open and the ended runs together. To see both, read the open list first and the ended list after it: a run that ends in between is in both lists, and none is missed. To follow every change, read the event feed. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
+No filter lists the open and the ended runs together. To see both, read the open list first and the ended list after it: a run that ends in between is in both lists, and none is missed. To follow every change, read the event feed. See [Queues, Run Limits and the Event Feed](/perennial/monitoring/broker-methods/).
 
 A row holds the id of its run and its `form`. Make the ref from both, and act on it: no read for each run is needed.
 
 ```python title="pause_listed.py"
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     DurableRunRef,
     EncodedWorkflowRunRef,
     Found,
@@ -268,7 +268,7 @@ def ref_of(row: WorkflowRunSummary) -> EncodedWorkflowRunRef:
             return GraphRunRef.of_id(row.run_id)
 
 
-async def pause_listed(app: AsyncHorsies, workflow: str) -> None:
+async def pause_listed(app: AsyncPerennial, workflow: str) -> None:
     match await app.ops.list_runs(RunFilter.open_workflow_runs(workflow=workflow), page_size=100):
         case Found(page):
             for row in page.items:
@@ -285,7 +285,7 @@ async def pause_listed(app: AsyncHorsies, workflow: str) -> None:
 
 ## `app.ops.health()`
 
-The report has `workers`, `checks` and `refused_held_calls`. See [Worker & Database Health](/horsies/monitoring/worker-health/) for the fields of a worker. A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`.
+The report has `workers`, `checks` and `refused_held_calls`. See [Worker & Database Health](/perennial/monitoring/worker-health/) for the fields of a worker. A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`.
 
 | Check | Fails when |
 |-------|------------|
@@ -303,7 +303,7 @@ The report has `workers`, `checks` and `refused_held_calls`. See [Worker & Datab
 
 ### Refused Held Calls
 
-`refused_held_calls` counts the calls of `tx.after_commit`, and of an app outbox, that were refused at their apply. The transaction of the caller committed, and the run was not made. `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `by_code` has one entry for each refusal code, with `code` and `calls`, the most frequent first. It is a fact, and no check fails for it: a key conflict or a full run limit is a normal result of a call. A deploy code or an invalid call code needs a repair. The metric [`horsies.held_calls.refused`](/horsies/observability/metric-reference/#horsiesheld_callsrefused) counts the same refusals.
+`refused_held_calls` counts the calls of `tx.after_commit`, and of an app outbox, that were refused at their apply. The transaction of the caller committed, and the run was not made. `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `by_code` has one entry for each refusal code, with `code` and `calls`, the most frequent first. It is a fact, and no check fails for it: a key conflict or a full run limit is a normal result of a call. A deploy code or an invalid call code needs a repair. The metric [`perennial.held_calls.refused`](/perennial/observability/metric-reference/#perennialheld_callsrefused) counts the same refusals.
 
 ## `app.state(run)`
 

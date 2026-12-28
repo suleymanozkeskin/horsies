@@ -7,11 +7,11 @@
     "node": ">=22"
   },
   "scripts": {
-    "check": "horsies check",
+    "check": "perennial check",
     "test": "tsx --test tests/invoice-lifecycle.test.ts"
   },
   "dependencies": {
-    "horsies": "^1.0.0",
+    "perennial-engine": "^1.0.0",
     "pg": "^8.13.0"
   },
   "devDependencies": {
@@ -20,7 +20,7 @@
     "tsx": "^4.19.0",
     "typescript": "^5.9.0"
   },
-  "horsies": {
+  "perennial": {
     "definitions": {
       "module": "./src/app.ts",
       "export": "DEFINITIONS"

@@ -12,10 +12,10 @@ from typing import Final, LiteralString, cast
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
-from horsies._outcome_support import (
+import perennial.sets
+from perennial._outcome_support import (
     begin_ledger,
     end_ledger,
     is_instance_of_class_without_marking,
@@ -30,18 +30,18 @@ from horsies._outcome_support import (
 )
 
 
-_REASON: Final[horsies.BuiltInFailure] = horsies.BuiltInFailure(
-    code=horsies.BuiltInCode.TASK_TIMEOUT,
+_REASON: Final[perennial.BuiltInFailure] = perennial.BuiltInFailure(
+    code=perennial.BuiltInCode.TASK_TIMEOUT,
     ended_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
-    subject=horsies.ReasonSubject(call=horsies.CallName.WAIT, target=None),
+    subject=perennial.ReasonSubject(call=perennial.CallName.WAIT, target=None),
     detail='planned',
 )
 
 
-def _tracked_not_completed() -> tuple[tuple[LookedAtLedger, Token[LookedAtLedger | None]], horsies.NotCompleted]:
+def _tracked_not_completed() -> tuple[tuple[LookedAtLedger, Token[LookedAtLedger | None]], perennial.NotCompleted]:
     ledger, token = begin_ledger()
     # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
-    outcome = horsies.NotCompleted(horsies.NotCompleted)  # type: ignore[arg-type]
+    outcome = perennial.NotCompleted(perennial.NotCompleted)  # type: ignore[arg-type]
     _ = track_failed_outcome(outcome, 'WAIT')
     return (ledger, token), outcome
 
@@ -50,7 +50,7 @@ def test_isinstance_of_the_exact_class_marks_the_outcome_as_looked_at() -> None:
     (ledger, token), outcome = _tracked_not_completed()
     try:
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
-        assert isinstance(outcome, horsies.NotCompleted)
+        assert isinstance(outcome, perennial.NotCompleted)
         assert isinstance(judge_body_end(None, ledger), BodyEndClean)
     finally:
         end_ledger(token)
@@ -60,7 +60,7 @@ def test_a_class_pattern_marks_the_outcome_as_looked_at() -> None:
     (ledger, token), outcome = _tracked_not_completed()
     try:
         match outcome:
-            case horsies.NotCompleted():
+            case perennial.NotCompleted():
                 pass
             case _:
                 pytest.fail('the class pattern did not match')
@@ -72,7 +72,7 @@ def test_a_class_pattern_marks_the_outcome_as_looked_at() -> None:
 def test_a_check_for_another_class_does_not_mark_the_outcome() -> None:
     (ledger, token), outcome = _tracked_not_completed()
     try:
-        assert not isinstance(outcome, horsies.NotSent)
+        assert not isinstance(outcome, perennial.NotSent)
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
     finally:
         end_ledger(token)
@@ -81,14 +81,14 @@ def test_a_check_for_another_class_does_not_mark_the_outcome() -> None:
 def test_the_check_without_marking_leaves_the_outcome_open() -> None:
     (ledger, token), outcome = _tracked_not_completed()
     try:
-        assert is_instance_of_class_without_marking(outcome, horsies.NotCompleted)
+        assert is_instance_of_class_without_marking(outcome, perennial.NotCompleted)
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
     finally:
         end_ledger(token)
 
 
-def _end_of_a_step() -> horsies.Completed[int] | horsies.NotCompleted:
-    return track_failed_outcome(horsies.NotCompleted(_REASON), 'WAIT')
+def _end_of_a_step() -> perennial.Completed[int] | perennial.NotCompleted:
+    return track_failed_outcome(perennial.NotCompleted(_REASON), 'WAIT')
 
 
 def test_a_read_of_the_reason_marks_the_outcome_as_looked_at() -> None:
@@ -96,7 +96,7 @@ def test_a_read_of_the_reason_marks_the_outcome_as_looked_at() -> None:
     ledger, token = begin_ledger()
     try:
         end = _end_of_a_step()
-        if isinstance(end, horsies.Completed):
+        if isinstance(end, perennial.Completed):
             pytest.fail('the step did not complete')
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
         assert end.reason is _REASON
@@ -109,7 +109,7 @@ def test_a_read_of_the_run_of_a_maybe_outcome_marks_it_as_looked_at() -> None:
     ledger, token = begin_ledger()
     try:
         # SAFETY: the reason is no lost reply on purpose: only the read of `run` counts here.
-        maybe = track_failed_outcome(horsies.MaybeSent(cast('horsies.sets.MaybeReason', _REASON), 'the run'), 'SEND')
+        maybe = track_failed_outcome(perennial.MaybeSent(cast('perennial.sets.MaybeReason', _REASON), 'the run'), 'SEND')
         assert isinstance(judge_body_end(None, ledger), UnhandledMaybeOutcome)
         assert maybe.run == 'the run'
         assert isinstance(judge_body_end(None, ledger), BodyEndClean)
@@ -138,16 +138,16 @@ def test_a_read_of_the_data_of_a_declared_error_marks_it_as_looked_at() -> None:
         end_ledger(token)
 
 
-def _line_of_a_log(outcome: horsies.NotCompleted) -> str:
+def _line_of_a_log(outcome: perennial.NotCompleted) -> str:
     return f'the step ended: {outcome}'
 
 
-def _equals(outcome: horsies.NotCompleted) -> bool:
-    return outcome == horsies.NotCompleted(_REASON)
+def _equals(outcome: perennial.NotCompleted) -> bool:
+    return outcome == perennial.NotCompleted(_REASON)
 
 
-def _equals_on_the_right(outcome: horsies.NotCompleted) -> bool:
-    return horsies.NotCompleted(_REASON) == outcome
+def _equals_on_the_right(outcome: perennial.NotCompleted) -> bool:
+    return perennial.NotCompleted(_REASON) == outcome
 
 
 @pytest.mark.parametrize(
@@ -163,17 +163,17 @@ def _equals_on_the_right(outcome: horsies.NotCompleted) -> bool:
         pytest.param(copy.copy, id='copy'),
     ],
 )
-def test_a_text_a_comparison_and_a_copy_are_no_look(use: Callable[[horsies.NotCompleted], object]) -> None:
+def test_a_text_a_comparison_and_a_copy_are_no_look(use: Callable[[perennial.NotCompleted], object]) -> None:
     ledger, token = begin_ledger()
     try:
-        outcome = track_failed_outcome(horsies.NotCompleted(_REASON), 'WAIT')
+        outcome = track_failed_outcome(perennial.NotCompleted(_REASON), 'WAIT')
         _ = use(outcome)
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
     finally:
         end_ledger(token)
 
 
-class _Described(horsies.Error, code='LEDGER_DESCRIBED'):
+class _Described(perennial.Error, code='LEDGER_DESCRIBED'):
     amount: int
     note: str = 'none'
 
@@ -200,7 +200,7 @@ def test_the_own_text_of_a_declared_error_is_no_look_and_its_own_method_is_one()
 
 
 def test_a_failed_outcome_stays_frozen_and_keeps_its_text() -> None:
-    outcome, error = horsies.NotCompleted(_REASON), _Described(amount=7)
+    outcome, error = perennial.NotCompleted(_REASON), _Described(amount=7)
     assert repr(outcome) == f'NotCompleted(reason={_REASON!r})'
     assert dataclasses.asdict(error) == {'amount': 7, 'note': 'none'}
     assert dataclasses.replace(error, note='late').note == 'late'
@@ -211,14 +211,14 @@ def test_a_failed_outcome_stays_frozen_and_keeps_its_text() -> None:
 
 def test_the_outcome_keeps_its_public_class_name_and_equality() -> None:
     # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
-    first = horsies.NotCompleted(horsies.NotCompleted)  # type: ignore[arg-type]
+    first = perennial.NotCompleted(perennial.NotCompleted)  # type: ignore[arg-type]
     # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
-    second = horsies.NotCompleted(horsies.NotCompleted)  # type: ignore[arg-type]
+    second = perennial.NotCompleted(perennial.NotCompleted)  # type: ignore[arg-type]
     assert type(first).__name__ == 'NotCompleted'
     assert first == second
 
 
-class _Declined(horsies.Error, code='LEDGER_DECLINED'):
+class _Declined(perennial.Error, code='LEDGER_DECLINED'):
     reason: str
 
 
@@ -262,19 +262,19 @@ def test_a_class_pattern_of_the_declared_error_marks_it_as_looked_at() -> None:
 def test_a_declared_error_that_the_body_returns_in_an_err_counts_as_looked_at() -> None:
     (ledger, token), error = _tracked_declared_error()
     try:
-        assert isinstance(judge_body_end(horsies.Err(error), ledger), BodyEndClean)
-        assert isinstance(judge_body_end(horsies.Err(_Declined(reason='another')), ledger), UnhandledFailedOutcome)
+        assert isinstance(judge_body_end(perennial.Err(error), ledger), BodyEndClean)
+        assert isinstance(judge_body_end(perennial.Err(_Declined(reason='another')), ledger), UnhandledFailedOutcome)
     finally:
         end_ledger(token)
 
 
-@pytest.mark.parametrize('answer', [horsies.First('payment', _Declined(reason='no funds')), horsies.FirstOfList(0, _Declined(reason='no funds'))])
-def test_ignore_of_the_answer_of_a_first_member_discards_the_failed_outcome_in_it(answer: horsies.First[LiteralString, _Declined] | horsies.FirstOfList[_Declined]) -> None:
+@pytest.mark.parametrize('answer', [perennial.First('payment', _Declined(reason='no funds')), perennial.FirstOfList(0, _Declined(reason='no funds'))])
+def test_ignore_of_the_answer_of_a_first_member_discards_the_failed_outcome_in_it(answer: perennial.First[LiteralString, _Declined] | perennial.FirstOfList[_Declined]) -> None:
     ledger, token = begin_ledger()
     try:
         came_first = track_if_failed(answer, 'WAIT')
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
-        horsies.ignore(came_first)
+        perennial.ignore(came_first)
         assert isinstance(judge_body_end(None, ledger), BodyEndClean)
     finally:
         end_ledger(token)
@@ -284,8 +284,8 @@ def test_a_declared_error_keeps_its_class_name_code_and_equality() -> None:
     first = _Declined(reason='x')
     assert type(first).__name__ == '_Declined'
     assert first == _Declined(reason='x')
-    # kein-slop: ignore[no-literal-getattr] -- `__horsies_error_code__` is set by the error decorator and is not declared on the class type
-    assert getattr(first, '__horsies_error_code__') == 'LEDGER_DECLINED'
+    # kein-slop: ignore[no-literal-getattr] -- `__perennial_error_code__` is set by the error decorator and is not declared on the class type
+    assert getattr(first, '__perennial_error_code__') == 'LEDGER_DECLINED'
 
 
 # --- The hidden subclass is the public class to every reader: equality, repr, codec, copy, pickle ---
@@ -299,29 +299,29 @@ def _public_class_instance(cls: type[object], **fields: object) -> object:
     return made
 
 
-def _cancelled() -> horsies.Cancelled:
-    return horsies.Cancelled(
-        code=horsies.CancelCause.CANCELLED_BY_OPERATOR,
+def _cancelled() -> perennial.Cancelled:
+    return perennial.Cancelled(
+        code=perennial.CancelCause.CANCELLED_BY_OPERATOR,
         ended_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        subject=horsies.ReasonSubject(call=horsies.CallName.CANCEL_RUN, target=None),
+        subject=perennial.ReasonSubject(call=perennial.CallName.CANCEL_RUN, target=None),
         detail='stopped',
     )
 
 
-def test_an_outcome_of_horsies_equals_an_outcome_of_the_public_class_in_both_directions() -> None:
-    made = horsies.NotCompleted(_cancelled())
-    user_made = _public_class_instance(horsies.NotCompleted, reason=made.reason)
-    assert type(user_made) is horsies.NotCompleted
-    assert type(made) is not horsies.NotCompleted
+def test_an_outcome_of_perennial_equals_an_outcome_of_the_public_class_in_both_directions() -> None:
+    made = perennial.NotCompleted(_cancelled())
+    user_made = _public_class_instance(perennial.NotCompleted, reason=made.reason)
+    assert type(user_made) is perennial.NotCompleted
+    assert type(made) is not perennial.NotCompleted
     assert made == user_made
     assert user_made == made
     assert hash(made) == hash(user_made)
-    assert made != _public_class_instance(horsies.NotCompleted, reason='another')
+    assert made != _public_class_instance(perennial.NotCompleted, reason='another')
     # SAFETY: the reason is the class `NotCompleted` on purpose: the test compares a `NotSent` with a `NotCompleted` of the same reason
-    assert made != horsies.NotSent(horsies.NotCompleted)  # type: ignore[arg-type]
+    assert made != perennial.NotSent(perennial.NotCompleted)  # type: ignore[arg-type]
 
 
-def test_a_declared_error_of_horsies_equals_one_of_the_public_class_in_both_directions() -> None:
+def test_a_declared_error_of_perennial_equals_one_of_the_public_class_in_both_directions() -> None:
     made = _Declined(reason='no funds')
     user_made = _public_class_instance(_Declined, reason='no funds')
     assert type(user_made) is _Declined
@@ -333,19 +333,19 @@ def test_a_declared_error_of_horsies_equals_one_of_the_public_class_in_both_dire
 
 def test_the_repr_names_the_public_class() -> None:
     assert repr(_Declined(reason='x')) == "_Declined(reason='x')"
-    assert repr(horsies.NotCompleted(_cancelled())).startswith('NotCompleted(reason=Cancelled(')
+    assert repr(perennial.NotCompleted(_cancelled())).startswith('NotCompleted(reason=Cancelled(')
 
 
 def test_the_codec_encodes_a_made_value_as_it_encodes_a_public_class_one() -> None:
-    from horsies.core.codec import encode_value
+    from perennial.core.codec import encode_value
 
     reason = _cancelled()
-    made = horsies.NotCompleted(reason)
-    user_made = _public_class_instance(horsies.NotCompleted, reason=reason)
+    made = perennial.NotCompleted(reason)
+    user_made = _public_class_instance(perennial.NotCompleted, reason=reason)
     assert encode_value(made) == encode_value(user_made)
     # SAFETY: the reason 5 is not a run end reason on purpose: the test pins that both forms refuse it identically
-    bad_made = horsies.NotCompleted(5)  # type: ignore[arg-type] -- intentional non-reason to verify both forms refuse it identically
-    bad_user_made = _public_class_instance(horsies.NotCompleted, reason=5)
+    bad_made = perennial.NotCompleted(5)  # type: ignore[arg-type] -- intentional non-reason to verify both forms refuse it identically
+    bad_user_made = _public_class_instance(perennial.NotCompleted, reason=5)
     assert encode_value(bad_made) == encode_value(bad_user_made)
     declared = _Declined(reason='no funds')
     assert encode_value(declared) == encode_value(_public_class_instance(_Declined, reason='no funds'))
@@ -362,7 +362,7 @@ def test_a_comparison_is_not_a_look() -> None:
 
 @pytest.mark.parametrize('how', ['copy', 'deepcopy', 'pickle'])
 def test_copy_and_pickle_give_an_equal_value_that_the_ledger_still_sees(how: str) -> None:
-    original = horsies.NotCompleted(_cancelled())
+    original = perennial.NotCompleted(_cancelled())
     match how:
         case 'copy':
             again = copy.copy(original)
@@ -378,7 +378,7 @@ def test_copy_and_pickle_give_an_equal_value_that_the_ledger_still_sees(how: str
     try:
         _ = track_failed_outcome(again, 'WAIT')
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
-        assert isinstance(again, horsies.NotCompleted)
+        assert isinstance(again, perennial.NotCompleted)
         assert isinstance(judge_body_end(None, ledger), BodyEndClean)
     finally:
         end_ledger(token)
@@ -390,11 +390,11 @@ def test_a_look_at_any_time_before_the_body_ends_counts_also_after_the_outcome_w
         stored: list[object] = []
         for call in ('WAIT_ONE', 'WAIT_TWO'):
             # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
-            stored.append(track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), call))  # type: ignore[arg-type]
+            stored.append(track_failed_outcome(perennial.NotCompleted(perennial.NotCompleted), call))  # type: ignore[arg-type]
         assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
         for outcome in stored:  # the looks come later, when the list is matched
             match outcome:
-                case horsies.NotCompleted():
+                case perennial.NotCompleted():
                     pass
                 case _:
                     pytest.fail('the class pattern did not match')
@@ -407,22 +407,22 @@ def test_the_first_outcome_that_nobody_looked_at_is_named_with_its_call_and_clas
     ledger, token = begin_ledger()
     try:
         # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
-        first = horsies.NotCompleted(horsies.NotCompleted)  # type: ignore[arg-type]
+        first = perennial.NotCompleted(perennial.NotCompleted)  # type: ignore[arg-type]
         _ = track_failed_outcome(first, 'WAIT')
         # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
-        _ = track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), 'RUN_STEP')  # type: ignore[arg-type]
+        _ = track_failed_outcome(perennial.NotCompleted(perennial.NotCompleted), 'RUN_STEP')  # type: ignore[arg-type]
         assert judge_body_end(None, ledger) == UnhandledFailedOutcome(call='WAIT', outcome_type='NotCompleted')
     finally:
         end_ledger(token)
 
 
 def test_a_returned_failed_outcome_ends_as_returned_with_its_call_class_and_reason_code() -> None:
-    from horsies import CallName, ReasonSubject, RunNotFound
+    from perennial import CallName, ReasonSubject, RunNotFound
 
     ledger, token = begin_ledger()
     try:
         reason = RunNotFound(subject=ReasonSubject(call=CallName.WAIT, target=None), detail='no such run')
-        returned = horsies.NotRead(reason)
+        returned = perennial.NotRead(reason)
         _ = track_failed_outcome(returned, 'WAIT')
         assert judge_body_end(returned, ledger) == FailedOutcomeReturned(
             call='WAIT', outcome_type='NotRead', reason_code='RUN_NOT_FOUND'
@@ -433,14 +433,14 @@ def test_a_returned_failed_outcome_ends_as_returned_with_its_call_class_and_reas
 
 def test_the_end_of_a_task_body_names_the_core_end_kinds() -> None:
     # SAFETY: the test pins the private `_task_end_in_pieces`; no public name reaches the end kinds of a task body
-    from horsies.core.codec import WalkWork
-    from horsies.core.compile import _task_end_in_pieces  # pyright: ignore[reportPrivateUsage]  # SAFETY: the comment above says why
-    from horsies.core.pieces import at_once
+    from perennial.core.codec import WalkWork
+    from perennial.core.compile import _task_end_in_pieces  # pyright: ignore[reportPrivateUsage]  # SAFETY: the comment above says why
+    from perennial.core.pieces import at_once
 
     ledger, token = begin_ledger()
     try:
         # SAFETY: the reason is the class `NotCompleted` itself on purpose: the test needs an outcome of that class, not a real run end reason
-        _ = track_failed_outcome(horsies.NotCompleted(horsies.NotCompleted), 'WAIT')  # type: ignore[arg-type]
+        _ = track_failed_outcome(perennial.NotCompleted(perennial.NotCompleted), 'WAIT')  # type: ignore[arg-type]
         assert at_once(_task_end_in_pieces(None, ledger, object, WalkWork(limit=None)), None) == {
             'kind': 'UNHANDLED_FAILED_OUTCOME',
             'call': 'WAIT',

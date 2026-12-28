@@ -10,7 +10,7 @@ tags: [internals, serialization, codec, strict JSON, stored values]
 
 The database stores values. It does not store class identity. The reader declares the type, and the declared type drives each decode.
 
-- A definition declares the type of its input and of its result. `AsyncHorsies.create` (TypeScript `Horsies.create`, Rust `Client::create`) returns `Err(InvalidConfig)` for a type that cannot cross the wire.
+- A definition declares the type of its input and of its result. `AsyncPerennial.create` (TypeScript `Perennial.create`, Rust `Client::create`) returns `Err(InvalidConfig)` for a type that cannot cross the wire.
 
 ## Stored Value Form
 
@@ -46,17 +46,17 @@ The Python client writes these JSON forms:
 
 A run ref that was made from an id alone (`of_id`) has `null` for the name and the version. The three refs have three JSON forms, so an input can have a field of the type `AnyWorkflowRunRef` or `AnyRunRef`, which takes a ref of any run.
 
-TypeScript writes an `Instant` as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` text and `bytes` as padded base64 text. See [Wire Types](/horsies/typescript/tasks/wire-types/) for each TypeScript type.
+TypeScript writes an `Instant` as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` text and `bytes` as padded base64 text. See [Wire Types](/perennial/typescript/tasks/wire-types/) for each TypeScript type.
 
 ### Memory of Python Records
 
-Declare a dataclass that passes through tasks with `@dataclass(frozen=True, slots=True)`. The stored form is the same with and without slots. A record without slots keeps its fields in a `__dict__`, and horsies reads that `__dict__` when it writes the record. On CPython 3.13, a record of five fields takes 72 bytes with slots. Without slots it takes 112 bytes, and 176 bytes after horsies has written it. These numbers do not include the values of the fields. A record with slots has no weak reference and no `functools.cached_property`; use `weakref_slot=True` for weak references.
+Declare a dataclass that passes through tasks with `@dataclass(frozen=True, slots=True)`. The stored form is the same with and without slots. A record without slots keeps its fields in a `__dict__`, and Perennial reads that `__dict__` when it writes the record. On CPython 3.13, a record of five fields takes 72 bytes with slots. Without slots it takes 112 bytes, and 176 bytes after Perennial has written it. These numbers do not include the values of the fields. A record with slots has no weak reference and no `functools.cached_property`; use `weakref_slot=True` for weak references.
 
 ### Unions
 
 A stored value holds the JSON form and not the type that wrote it. The Python client gives the JSON value to the first type of the union that writes this value: `int | str`, `float | int` and a union of dataclasses with a required `Literal` field of their own read back as they were written.
 
-Two types that share one JSON form cannot stand in one union, because a value of one type would read back as a value of the other. `horsies check` and the start of an app refuse such a union with `UNION_MEMBERS_SHARE_JSON_FORM`:
+Two types that share one JSON form cannot stand in one union, because a value of one type would read back as a value of the other. `perennial check` and the start of an app refuse such a union with `UNION_MEMBERS_SHARE_JSON_FORM`:
 
 | Union | Shared form |
 |-------|-------------|
@@ -77,8 +77,8 @@ These three files define the tasks, the app of the worker and a producer. The ta
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Err, Execution, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Err, Execution, Ok, TaskResult
 
 
 @dataclass(frozen=True)
@@ -94,21 +94,21 @@ class OrderSummary:
     total: float
 
 
-class CardDeclined(horsies.Error, code="CARD_DECLINED"):
+class CardDeclined(perennial.Error, code="CARD_DECLINED"):
     decline_code: str
 
 
-@horsies.task("summarize_order", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("summarize_order", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def summarize_order(attempt: AsyncAttempt, input: OrderInput) -> TaskResult[OrderSummary]:
     return Ok(OrderSummary(order_id=input.order_id, total=input.quantity * input.price))
 
 
-@horsies.task("charge_card", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("charge_card", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def charge_card(attempt: AsyncAttempt, input: str) -> TaskResult[str, CardDeclined]:
     return Err(CardDeclined(decline_code="05"))
 
 
-@horsies.task("explode", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("explode", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def explode(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     raise ValueError("bad input: " + input)
 
@@ -122,7 +122,7 @@ DEFINITIONS = Definitions(tasks=(summarize_order, charge_card, explode))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -132,12 +132,12 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -150,17 +150,17 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, Sent
+from perennial import AsyncPerennial, Database, Err, Ok, Sent
 
 from tasks import DEFINITIONS, OrderInput, charge_card, explode, summarize_order
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.send(summarize_order, OrderInput(order_id="o-1", quantity=3, price=2.5)):
@@ -183,7 +183,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Run `horsies worker app:app`, then `python producer.py`. The producer prints:
+Run `perennial worker app:app`, then `python producer.py`. The producer prints:
 
 ```text
 summarize_order: Completed
@@ -195,8 +195,8 @@ These queries read the stored forms of the three task runs.
 
 ```sql
 SELECT n.name, encode(r.input, 'escape') AS input
-FROM horsies.horsies_task_runs r
-JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id
+FROM perennial.perennial_task_runs r
+JOIN perennial.perennial_task_names n ON n.task_name_id = r.task_name_id
 ORDER BY n.name;
 ```
 
@@ -215,9 +215,9 @@ SELECT n.name, e.outcome,
        e.error_message,
        encode(e.error_data, 'escape') AS error_data,
        c.code
-FROM horsies.horsies_task_run_ends e
-JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id
-LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id
+FROM perennial.perennial_task_run_ends e
+JOIN perennial.perennial_task_names n ON n.task_name_id = e.task_name_id
+LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id
 ORDER BY n.name;
 ```
 
@@ -234,22 +234,22 @@ ORDER BY n.name;
 
 | Fact | Column | Form |
 |------|--------|------|
-| Input of a task run | `horsies_task_runs.input` | Header, then the JSON of the input. A dataclass is a JSON object of its fields |
-| Value of a completed task run that no workflow step owns | `horsies_task_run_ends.result` | Header, then the JSON of the value |
-| Outcome of a task run | `horsies_task_run_ends.outcome` | `1` completed, `2` failed, `3` cancelled, `4` expired |
-| Error code | `horsies_task_run_ends.error_code_id` | A row of `horsies_error_codes`. The code starts with `A-Z`, then uses 0 to 63 bytes of `A-Z`, `0-9` and `_` |
-| Error message | `horsies_task_run_ends.error_message` | Text. It is NULL for a declared error |
-| Data of a declared error | `horsies_task_run_ends.error_data` | Header, then the JSON of the data of the error |
-| Value of a succeeded workflow step | `horsies_workflow_run_step_outcomes.envelope` | Header, then the JSON of the value |
-| Input and result of a workflow run | `horsies_workflow_runs.input`, `result_or_error` | Header, then JSON |
-| Signal payload | `horsies_workflow_run_signals.payload` | The value codec output of the canonical encoding of the signal value |
-| Published value | `horsies_task_run_published_values.value`, `horsies_workflow_run_published_values` | A task run: one stored value for each run and name. A workflow run: the table has no value column. The value is the outcome envelope of the step that published it |
+| Input of a task run | `perennial_task_runs.input` | Header, then the JSON of the input. A dataclass is a JSON object of its fields |
+| Value of a completed task run that no workflow step owns | `perennial_task_run_ends.result` | Header, then the JSON of the value |
+| Outcome of a task run | `perennial_task_run_ends.outcome` | `1` completed, `2` failed, `3` cancelled, `4` expired |
+| Error code | `perennial_task_run_ends.error_code_id` | A row of `perennial_error_codes`. The code starts with `A-Z`, then uses 0 to 63 bytes of `A-Z`, `0-9` and `_` |
+| Error message | `perennial_task_run_ends.error_message` | Text. It is NULL for a declared error |
+| Data of a declared error | `perennial_task_run_ends.error_data` | Header, then the JSON of the data of the error |
+| Value of a succeeded workflow step | `perennial_workflow_run_step_outcomes.envelope` | Header, then the JSON of the value |
+| Input and result of a workflow run | `perennial_workflow_runs.input`, `result_or_error` | Header, then JSON |
+| Signal payload | `perennial_workflow_run_signals.payload` | The value codec output of the canonical encoding of the signal value |
+| Published value | `perennial_task_run_published_values.value`, `perennial_workflow_run_published_values` | A task run: one stored value for each run and name. A workflow run: the table has no value column. The value is the outcome envelope of the step that published it |
 
-A workflow run reads the same forms. For the graph example of [First Graph](/horsies/quick-start/first-graph/), the input and the result of the run (`state` 7 is completed) read:
+A workflow run reads the same forms. For the graph example of [First Graph](/perennial/quick-start/first-graph/), the input and the result of the run (`state` 7 is completed) read:
 
 ```sql
 SELECT state, encode(input, 'escape') AS input, encode(result_or_error, 'escape') AS result_or_error
-FROM horsies.horsies_workflow_runs;
+FROM perennial.perennial_workflow_runs;
 ```
 
 ```text
@@ -281,11 +281,11 @@ A task that returns a value above the limit ends with `RESULT_TOO_LARGE`:
 - The encode itself stops when the JSON text is above 268,435,456 bytes, and the rest of the value is not read. This holds with a value codec too, also when the codec would make the text shorter.
 - The Python and TypeScript clients encode a large value in pieces, and they decode a large input before the body in pieces too. The event loop turns between two pieces, so the other runs of the process go on. In Python the write and the parse of the JSON text are one piece each.
 
-An encode above the bound is refused before the write. See [Database Schema](/horsies/internals/database-schema/#stored-values).
+An encode above the bound is refused before the write. See [Database Schema](/perennial/internals/database-schema/#stored-values).
 
 ## Value Codec
 
-A value codec transforms stored values, for example to encrypt or to compress them. The Python client takes it in `AsyncHorsies.create(..., value_codec=)`, TypeScript in `Horsies.create(definitions, { valueCodec })`, and Rust in `Config::value_codec`. A codec has two methods:
+A value codec transforms stored values, for example to encrypt or to compress them. The Python client takes it in `AsyncPerennial.create(..., value_codec=)`, TypeScript in `Perennial.create(definitions, { valueCodec })`, and Rust in `Config::value_codec`. A codec has two methods:
 
 | Method | Arguments | Returns |
 |--------|-----------|---------|
@@ -296,7 +296,7 @@ A value codec transforms stored values, for example to encrypt or to compress th
 - `context.role` is the role of the value. `context.root` is the root of its run tree. Every reader gives the codec the role and the root that the writer gave: also a durable body that reads or awaits a value of another run.
 - A `decode` that returns `None` makes the value read as erased.
 - A codec that raises is reported as the refusal `VALUE_CODEC_REFUSED`. It does not crash the process.
-- A codec that raises while a worker applies a [held call](/horsies/operations/send-in-your-transaction/) does not end the call. The call stays queued, the worker applies the calls after it, and it tries the call again until the codec reads the value.
+- A codec that raises while a worker applies a [held call](/perennial/operations/send-in-your-transaction/) does not end the call. The call stays queued, the worker applies the calls after it, and it tries the call again until the codec reads the value.
 - When the codec raises on the value of a `ctx` call of a durable body, or on a stored outcome, signal or answer that the call reads, the call records nothing and the wake-up ends. The worker releases the run, and the run is due again after 5 seconds. The next wake-up makes the call again. The run is not quarantined, and no crash is counted.
 - The same applies when the codec raises on the input of a durable run or on the value that its body returned, or when the worker has no `value_codec` and a stored value needs one. The next wake-up replays the body to its end.
 - A graph follows the same rule: when the codec raises on the input of the run, on the input of a node, or on a value that a node or the output of the run needs, the run is due again after 5 seconds. The nodes that started go on.
@@ -323,7 +323,7 @@ The core reads and writes JSON text with these rules:
 A value that user code builds has two more rules:
 
 - At most 200 levels of arrays and objects, so the engine has room for the levels that it puts around a value. The data of a declared error has at most 199 levels, because the error object around it is one level.
-- No key that only the engine writes: a key that starts with `__h_` or `__horsies_`, and the key `__builtin_task_code__`.
+- No key that only the engine writes: a key that starts with `__h_` or `__perennial_`, and the key `__builtin_task_code__`.
 
 The value that a body returns has these rules in every client. A task run or a step that returns another value fails with `RETURN_VALUE_NOT_STORABLE`. A workflow run is quarantined with that reason and keeps its recorded steps, so a corrected build and an unblock complete it.
 

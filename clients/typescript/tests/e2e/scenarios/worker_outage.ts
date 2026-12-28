@@ -81,7 +81,7 @@ class WatchingConnection {
 
   constructor(commit: WatchedCommit) {
     this.commit = commit;
-    this.requests = new TextsInOrder([Buffer.from(`horsies.${commit.function}(`)]);
+    this.requests = new TextsInOrder([Buffer.from(`perennial.${commit.function}(`)]);
   }
 
   noteRequest(piece: Buffer): void {

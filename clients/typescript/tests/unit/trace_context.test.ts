@@ -9,7 +9,7 @@ import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-ho
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 
-import { contextTrace, sendTrace } from "../../horsies/src/engine/trace_context.ts";
+import { contextTrace, sendTrace } from "../../perennial/src/engine/trace_context.ts";
 
 function install(): void {
   otel.context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
@@ -114,7 +114,7 @@ describe("the trace context of the caller's active span", () => {
 
       // The second failure is not told: a program that sends often must not fill its log.
       assert.equal(warnings.length, 1);
-      assert.equal(warnings[0]?.name, "HorsiesWarning");
+      assert.equal(warnings[0]?.name, "PerennialWarning");
       assert.match(warnings[0]?.message ?? "", /the propagator of the program failed/u);
     } finally {
       process.off("warning", collect);

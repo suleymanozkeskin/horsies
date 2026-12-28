@@ -41,7 +41,7 @@ async fn command_rows(fixture: &TaskSendFixture) -> i64 {
     let client = crate::test_support::connect(fixture.pool.url()).await;
     client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_operator_commands WHERE kind = $1",
+            "SELECT count(*) FROM perennial.perennial_operator_commands WHERE kind = $1",
             &[&OPERATOR_COMMAND_WORKER_DRAIN],
         )
         .await
@@ -62,7 +62,7 @@ async fn a_drain_of_a_live_worker_sets_the_request_and_writes_the_command_row() 
     let client = crate::test_support::connect(fixture.pool.url()).await;
     let row = client
         .query_one(
-            "SELECT drain_requested_at, drain_command_id FROM horsies.horsies_workers \
+            "SELECT drain_requested_at, drain_command_id FROM perennial.perennial_workers \
              WHERE worker_id = $1",
             &[&fixture.ids.worker_id],
         )
@@ -131,7 +131,7 @@ async fn a_drain_of_a_declared_dead_worker_is_refused() {
     let client = crate::test_support::connect(fixture.pool.url()).await;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
+            "UPDATE perennial.perennial_workers SET dead_at = perennial.perennial_now() WHERE worker_id = $1",
             &[&fixture.ids.worker_id],
         )
         .await
@@ -157,9 +157,9 @@ async fn a_command_id_of_another_subject_is_refused_as_reused() {
     let client = crate::test_support::connect(fixture.pool.url()).await;
     client
         .execute(
-            "INSERT INTO horsies.horsies_workers (worker_id, beat_count, booted_at, alive_at, pid, \
+            "INSERT INTO perennial.perennial_workers (worker_id, beat_count, booted_at, alive_at, pid, \
                  hostname, process_name, capabilities, schema_version, death_span, settle_span, claim_lease) \
-             VALUES ($1, 0, horsies.horsies_now(), horsies.horsies_now(), 1, 'h', 'p', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds')",
+             VALUES ($1, 0, perennial.perennial_now(), perennial.perennial_now(), 1, 'h', 'p', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds')",
             &[&other],
         )
         .await

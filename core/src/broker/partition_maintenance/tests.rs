@@ -39,7 +39,7 @@ async fn register_period_class(
     leaf_days: i16,
 ) {
     sql::query(
-        "INSERT INTO horsies.horsies_retention_classes \
+        "INSERT INTO perennial.perennial_retention_classes \
              (retention_class_id, family, kind, period_days, leaf_days) \
          VALUES ($1, $2, 1, $3, $4)",
     )
@@ -54,7 +54,7 @@ async fn register_period_class(
 
 async fn register_forever_class(pool: &TestPool, class_id: i16, family: i16) {
     sql::query(
-        "INSERT INTO horsies.horsies_retention_classes \
+        "INSERT INTO perennial.perennial_retention_classes \
              (retention_class_id, family, kind, period_days, leaf_days) \
          VALUES ($1, $2, 2, NULL, NULL)",
     )
@@ -67,7 +67,7 @@ async fn register_forever_class(pool: &TestPool, class_id: i16, family: i16) {
 
 async fn db_today_utc(pool: &TestPool) -> NaiveDate {
     let text: String = sql::query_scalar(
-        "SELECT to_char((horsies.horsies_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD')",
+        "SELECT to_char((perennial.perennial_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD')",
     )
     .fetch_one(pool)
     .await
@@ -80,7 +80,7 @@ async fn reloptions_of(pool: &TestPool, relname: &str) -> Vec<String> {
         "SELECT c.reloptions::text[] \
          FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = 'horsies' AND c.relname = $1",
+         WHERE n.nspname = 'perennial' AND c.relname = $1",
     )
     .bind(relname)
     .fetch_one(pool)
@@ -89,7 +89,7 @@ async fn reloptions_of(pool: &TestPool, relname: &str) -> Vec<String> {
     options.unwrap_or_default()
 }
 
-/// The CHECKs of `horsies.<relname>` that are its own: not those that a
+/// The CHECKs of `perennial.<relname>` that are its own: not those that a
 /// partition has from its parent.
 async fn own_check_count(pool: &TestPool, relname: &str) -> i64 {
     sql::query_scalar(
@@ -97,7 +97,7 @@ async fn own_check_count(pool: &TestPool, relname: &str) -> i64 {
          FROM pg_constraint con \
          JOIN pg_class c ON c.oid = con.conrelid \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = 'horsies' \
+         WHERE n.nspname = 'perennial' \
            AND c.relname = $1 \
            AND con.contype = 'c' \
            AND con.conislocal",
@@ -108,13 +108,13 @@ async fn own_check_count(pool: &TestPool, relname: &str) -> i64 {
     .expect("count the own CHECKs of the relation")
 }
 
-/// The partition bound of `horsies.<relname>`, as PostgreSQL prints it.
+/// The partition bound of `perennial.<relname>`, as PostgreSQL prints it.
 async fn partition_bound_of(pool: &TestPool, relname: &str) -> String {
     sql::query_scalar(
         "SELECT pg_get_expr(c.relpartbound, c.oid) \
          FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = 'horsies' AND c.relname = $1",
+         WHERE n.nspname = 'perennial' AND c.relname = $1",
     )
     .bind(relname)
     .fetch_one(pool)
@@ -128,7 +128,7 @@ fn uuid_in_range(lower_id: Uuid, offset_ms: u64) -> Uuid {
 }
 
 async fn relation_exists(pool: &TestPool, relname: &str) -> bool {
-    sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
+    sql::query_scalar("SELECT to_regclass('perennial.' || $1) IS NOT NULL")
         .bind(relname)
         .fetch_one(pool)
         .await
@@ -155,7 +155,7 @@ async fn try_insert_task_run(
 ) -> Result<u64, tokio_postgres::Error> {
     client
         .execute(
-            "INSERT INTO horsies.horsies_task_runs \
+            "INSERT INTO perennial.perennial_task_runs \
                  (id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
                   key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
                   trace_id, sent_at, due_at, deadline, task_name_id, route_id, options_id, \
@@ -165,7 +165,7 @@ async fn try_insert_task_run(
              VALUES \
                  ($1, NULL, NULL, NULL, $1, \
                   NULL, NULL, NULL, NULL, \
-                  NULL, horsies.horsies_now(), horsies.horsies_now(), NULL, 1, 1, 1, \
+                  NULL, perennial.perennial_now(), perennial.perennial_now(), NULL, 1, 1, 1, \
                   NULL, NULL, NULL, NULL, NULL, \
                   50, 3, $2, 1, NULL, NULL, \
                   NULL, 1, '\\x00'::bytea, NULL, NULL)",
@@ -180,7 +180,7 @@ async fn try_insert_task_run(
 /// is fixed, so the name of the leaf is a constant: the scan of the partition
 /// seeds (`tests/partition_seed_guard.rs`) then reads the statement that names
 /// the leaf, and asks for its guard.
-const TASK_RUNS_LEAF_OF_THE_BOUND_TEST: &str = "horsies_task_runs_c1_20010101";
+const TASK_RUNS_LEAF_OF_THE_BOUND_TEST: &str = "perennial_task_runs_c1_20010101";
 
 /// An instant of the day of [`TASK_RUNS_LEAF_OF_THE_BOUND_TEST`].
 fn noon_of_the_bound_test_day() -> chrono::DateTime<Utc> {
@@ -202,7 +202,7 @@ async fn try_insert_task_run_into_its_leaf(
     client
         .execute(
             &format!(
-                "INSERT INTO horsies.{TASK_RUNS_LEAF_OF_THE_BOUND_TEST} \
+                "INSERT INTO perennial.{TASK_RUNS_LEAF_OF_THE_BOUND_TEST} \
                      (id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
                       key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
                       trace_id, sent_at, due_at, deadline, task_name_id, route_id, options_id, \
@@ -212,7 +212,7 @@ async fn try_insert_task_run_into_its_leaf(
                  VALUES \
                      ($1, NULL, NULL, NULL, $1, \
                       NULL, NULL, NULL, NULL, \
-                      NULL, horsies.horsies_now(), horsies.horsies_now(), NULL, 1, 1, 1, \
+                      NULL, perennial.perennial_now(), perennial.perennial_now(), NULL, 1, 1, 1, \
                       NULL, NULL, NULL, NULL, NULL, \
                       50, 3, $2, 1, NULL, NULL, \
                       NULL, 1, '\\x00'::bytea, NULL, NULL)"
@@ -224,7 +224,7 @@ async fn try_insert_task_run_into_its_leaf(
 
 async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRange, run_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies.horsies_workflow_runs \
+        "INSERT INTO perennial.perennial_workflow_runs \
              (id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
               limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
               started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
@@ -243,7 +243,7 @@ async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRang
              ($1, $1, NULL, $1, NULL, \
               NULL, NULL, NULL, \
               NULL, NULL, NULL, NULL, \
-              horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, NULL, NULL, \
+              perennial.perennial_now(), perennial.perennial_now(), NULL, NULL, NULL, NULL, \
               NULL, NULL, NULL, NULL, \
               NULL, NULL, 1, NULL, \
               NULL, 0, 0, 1, NULL, \
@@ -253,7 +253,7 @@ async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRang
               0, 0, 1, 2, \
               1, NULL, NULL, NULL, $2, '\\x00'::bytea, \
               NULL, NULL, NULL, NULL, 1, \
-              horsies.horsies_mint_trace_id(), horsies.horsies_mint_span_id())",
+              perennial.perennial_mint_trace_id(), perennial.perennial_mint_span_id())",
     )
     .bind(run_id)
     .bind(covered.retention_class_id)
@@ -264,8 +264,8 @@ async fn insert_open_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRang
 
 async fn finish_workflow_run(pool: &TestPool, covered: &CoveredWorkflowRange, run_id: Uuid) {
     sql::query(
-        "UPDATE horsies.horsies_workflow_runs \
-         SET state = 7, ended_at = horsies.horsies_now(), ended_xact_id = 1 \
+        "UPDATE perennial.perennial_workflow_runs \
+         SET state = 7, ended_at = perennial.perennial_now(), ended_xact_id = 1 \
          WHERE id = $1 AND retention_class_id = $2",
     )
     .bind(run_id)
@@ -289,10 +289,10 @@ async fn insert_feed_event_row(
     );
     let payload = vec![0_u8; 58];
     sql::query(
-        "INSERT INTO horsies.horsies_feed_events \
+        "INSERT INTO perennial.perennial_feed_events \
              (position, xact_id, sequenced_at, event_count, events) \
          VALUES \
-             ($1, 1, horsies.horsies_now() - make_interval(days => $2), 1, $3)",
+             ($1, 1, perennial.perennial_now() - make_interval(days => $2), 1, $3)",
     )
     .bind(position)
     .bind(age_days)
@@ -305,7 +305,7 @@ async fn insert_feed_event_row(
 /// Verifies aligned `ceil(period/16)` leaf creation for `period=14` (`leaf_days=1`),
 /// `period=365` (`leaf_days=23`), `period=18250` (`leaf_days=1141`), and forever
 /// classes across all task and workflow fact tables, exact `reloptions` (including
-/// `fillfactor=63` on `horsies_workflow_run_steps`), pre-validated range CHECKs,
+/// `fillfactor=63` on `perennial_workflow_run_steps`), pre-validated range CHECKs,
 /// idempotency, and zero-wait non-blocking `ATTACH PARTITION` while another
 /// session holds `ROW EXCLUSIVE` on the parent.
 #[tokio::test]
@@ -451,7 +451,7 @@ async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
     assert_eq!(second.leaves_attached, 0);
     assert_eq!(second.ranges_recorded, 0);
 
-    // Non-blocking attach check: hold ROW EXCLUSIVE on horsies_task_runs in
+    // Non-blocking attach check: hold ROW EXCLUSIVE on perennial_task_runs in
     // another open transaction while attaching a brand-new future window on
     // the same class!
     let covered_today = covered_task_range(&core, 1, Utc::now()).await;
@@ -492,7 +492,7 @@ async fn aligned_leaf_creation_storage_profiles_and_non_blocking_attach() {
     core.close();
 }
 
-/// Replays the `horsies_id_range_admit` + tried-lock close race:
+/// Replays the `perennial_id_range_admit` + tried-lock close race:
 /// - While an admitted creator transaction is open, close answers `Busy`
 ///   immediately without waiting.
 /// - Once the creator commits with no live rows, close moves the range to
@@ -594,7 +594,7 @@ async fn admit_id_ranges_and_tried_lock_close_race_replay() {
     core.close();
 }
 
-/// Verifies that live attempts in `horsies_attempt_queue` and open workflow
+/// Verifies that live attempts in `perennial_attempt_queue` and open workflow
 /// runs (`ended_at IS NULL`) block close past `upper_id + 5 min`, and that a
 /// pinned range (`state = 5`, `purged_at IS NOT NULL`) closes cleanly to
 /// `state = 2` once live work finishes.
@@ -611,17 +611,17 @@ async fn live_work_blocks_close_and_pinned_range_closes_when_clear() {
     let wf_range = covered_workflow_range(&core, 3, past_a).await;
     let pinned_range = covered_task_range(&core, 1, past_b).await;
 
-    // 1. Live attempt in horsies_attempt_queue blocks task_range close.
+    // 1. Live attempt in perennial_attempt_queue blocks task_range close.
     let attempt_id = uuid_in_range(task_range.lower_id, 10);
     sql::query(
-        "INSERT INTO horsies.horsies_attempt_queue \
+        "INSERT INTO perennial.perennial_attempt_queue \
              (task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, \
               claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, \
               stop_requested_at, deadline, route_id, worker_id, task_name_id, run_limit_id, \
               priority, state, attempt, claims, origin, suspect_count, stop_cause, \
               retention_class_id, queue_stripe, cluster_stripe) \
          VALUES \
-             ($1, NULL, NULL, horsies.horsies_now(), NULL, NULL, \
+             ($1, NULL, NULL, perennial.perennial_now(), NULL, NULL, \
               NULL, NULL, NULL, NULL, NULL, \
               NULL, NULL, 1, NULL, 1, NULL, \
               50, 1, 1, 0, 1, 0, NULL, \
@@ -638,8 +638,8 @@ async fn live_work_blocks_close_and_pinned_range_closes_when_clear() {
 
     // 3. Pinned range (state = 5, purged_at IS NOT NULL) with no live work.
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges \
-         SET state = 5, purged_at = horsies.horsies_now() \
+        "UPDATE perennial.perennial_partition_ranges \
+         SET state = 5, purged_at = perennial.perennial_now() \
          WHERE range_id = $1",
     )
     .bind(pinned_range.range_id)
@@ -710,7 +710,7 @@ async fn live_work_blocks_close_and_pinned_range_closes_when_clear() {
     ));
 
     // Clear live attempt and finish open workflow run -> both ranges now close.
-    sql::query("DELETE FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
+    sql::query("DELETE FROM perennial.perennial_attempt_queue WHERE task_run_id = $1")
         .bind(attempt_id)
         .execute(&pool)
         .await
@@ -730,7 +730,7 @@ async fn live_work_blocks_close_and_pinned_range_closes_when_clear() {
 ///   `lock_timeout` (`55P03`), leaves `inhdetachpending = true`, and returns
 ///   `DetachDeferred`.
 /// - After the reader commits, the next pass runs `DETACH FINALIZE` + `DROP TABLE`
-///   across all leaves and preserves the `horsies_partition_ranges` row at
+///   across all leaves and preserves the `perennial_partition_ranges` row at
 ///   `state = 4` with `dropped_at` set.
 /// - Workflow range drop drops all 14 fact leaves cleanly.
 #[tokio::test]
@@ -752,8 +752,8 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
 
     // Move closed_at to 12 hours ago (less than period_days = 1): must NOT drop.
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges \
-         SET closed_at = horsies.horsies_now() - interval '12 hours' \
+        "UPDATE perennial.perennial_partition_ranges \
+         SET closed_at = perennial.perennial_now() - interval '12 hours' \
          WHERE range_id IN ($1, $2)",
     )
     .bind(task_range.range_id)
@@ -772,8 +772,8 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
 
     // Expire task_range (closed 2 days ago >= 1 day period).
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges \
-         SET closed_at = horsies.horsies_now() - interval '2 days' \
+        "UPDATE perennial.perennial_partition_ranges \
+         SET closed_at = perennial.perennial_now() - interval '2 days' \
          WHERE range_id = $1",
     )
     .bind(task_range.range_id)
@@ -781,7 +781,7 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
     .await
     .expect("expire task range");
 
-    // Hold an open reader transaction on horsies_task_runs so DETACH CONCURRENTLY
+    // Hold an open reader transaction on perennial_task_runs so DETACH CONCURRENTLY
     // sets inhdetachpending = true and hits session lock_timeout (55P03).
     let reader = crate::test_support::connect(pool.url()).await;
     reader
@@ -789,9 +789,9 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
         .await
         .expect("begin reader tx");
     let _count: i64 = reader
-        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_task_runs", &[])
         .await
-        .expect("read horsies_task_runs")
+        .expect("read perennial_task_runs")
         .get(0);
 
     let deferred = drop_expired_ranges(
@@ -820,7 +820,7 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
          FROM pg_inherits i \
          JOIN pg_class c ON c.oid = i.inhrelid \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = 'horsies' AND c.relname = $1",
+         WHERE n.nspname = 'perennial' AND c.relname = $1",
     )
     .bind(first_task_leaf.as_str())
     .fetch_one(&pool)
@@ -908,8 +908,8 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
 
     // Expire workflow range and drop all 14 leaves.
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges \
-         SET closed_at = horsies.horsies_now() - interval '2 days' \
+        "UPDATE perennial.perennial_partition_ranges \
+         SET closed_at = perennial.perennial_now() - interval '2 days' \
          WHERE range_id = $1",
     )
     .bind(wf_range.range_id)
@@ -938,8 +938,8 @@ async fn drop_pass_respects_period_handles_lock_timeout_and_finalizes_to_state_4
     core.close();
 }
 
-/// Verifies feed leaf creation (`horsies_feed_make_leaf`) and feed leaf drop
-/// (`horsies_feed_drop_decision` -> `DETACH CONCURRENTLY` -> `DROP TABLE` ->
+/// Verifies feed leaf creation (`perennial_feed_make_leaf`) and feed leaf drop
+/// (`perennial_feed_drop_decision` -> `DETACH CONCURRENTLY` -> `DROP TABLE` ->
 /// `state = 3`), including reader lag gating.
 #[tokio::test]
 async fn feed_leaf_creation_and_drop_decision_lifecycle() {
@@ -965,7 +965,7 @@ async fn feed_leaf_creation_and_drop_decision_lifecycle() {
     .await
     .expect("coverage creates feed lead leaves");
     let attached_count: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_feed_leaves WHERE state = 1")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_feed_leaves WHERE state = 1")
             .fetch_one(&pool)
             .await
             .expect("count attached feed leaves");
@@ -975,17 +975,17 @@ async fn feed_leaf_creation_and_drop_decision_lifecycle() {
     );
 
     // Populate the top position (10) of leaf 1 with an event sequenced 10 days ago
-    // and advance horsies_feed_counter.next_position to 11 so leaf 1 is full.
+    // and advance perennial_feed_counter.next_position to 11 so leaf 1 is full.
     insert_feed_event_row(&pool, &leaf1, 10, 10).await;
-    sql::query("UPDATE horsies.horsies_feed_counter SET next_position = 11")
+    sql::query("UPDATE perennial.perennial_feed_counter SET next_position = 11")
         .execute(&pool)
         .await
         .expect("advance feed counter past leaf 1");
 
     // Register a reader at position 1 with max_lag = 20 days -> blocks drop!
     sql::query(
-        "INSERT INTO horsies.horsies_feed_readers (reader_id, position, moved_at, max_lag, name) \
-         VALUES (1, 1, horsies.horsies_now(), interval '20 days', 'slow-reader')",
+        "INSERT INTO perennial.perennial_feed_readers (reader_id, position, moved_at, max_lag, name) \
+         VALUES (1, 1, perennial.perennial_now(), interval '20 days', 'slow-reader')",
     )
     .execute(&pool)
     .await
@@ -998,7 +998,7 @@ async fn feed_leaf_creation_and_drop_decision_lifecycle() {
     assert!(relation_exists(&pool, &leaf1.leaf_name).await);
 
     // Advance the reader past leaf 1 (position = 11) -> leaf 1 drops cleanly!
-    sql::query("UPDATE horsies.horsies_feed_readers SET position = 11 WHERE reader_id = 1")
+    sql::query("UPDATE perennial.perennial_feed_readers SET position = 11 WHERE reader_id = 1")
         .execute(&pool)
         .await
         .expect("advance reader past leaf 1");
@@ -1019,10 +1019,10 @@ async fn feed_leaf_creation_and_drop_decision_lifecycle() {
 
     let (dropped_below, leaf_state, has_dropped_at): (i64, i16, bool) = sql::query_as(
         "SELECT \
-             (SELECT dropped_below FROM horsies.horsies_feed_counter), \
+             (SELECT dropped_below FROM perennial.perennial_feed_counter), \
              state, \
              dropped_at IS NOT NULL \
-         FROM horsies.horsies_feed_leaves \
+         FROM perennial.perennial_feed_leaves \
          WHERE lower_position = 1",
     )
     .fetch_one(&pool)
@@ -1101,9 +1101,9 @@ async fn a_row_outside_its_range_is_refused_by_the_leaf_and_by_the_table() {
 /// The feed leaf that covers position 1: the first leaf of the feed. Its name is
 /// a constant, so the scan of the partition seeds
 /// (`tests/partition_seed_guard.rs`) reads the statement that names it.
-const FIRST_FEED_LEAF: &str = "horsies_feed_events_p1";
+const FIRST_FEED_LEAF: &str = "perennial_feed_events_p1";
 
-/// A new feed leaf has no CHECK of its own: `horsies_feed_make_leaf` drops
+/// A new feed leaf has no CHECK of its own: `perennial_feed_make_leaf` drops
 /// the range CHECK after the attach. The partition bound holds the range,
 /// and the leaf refuses a position outside it.
 #[tokio::test]
@@ -1127,9 +1127,9 @@ async fn a_new_feed_leaf_keeps_no_check_and_refuses_a_position_outside_its_range
     let refused = client
         .execute(
             &format!(
-                "INSERT INTO horsies.{FIRST_FEED_LEAF} \
+                "INSERT INTO perennial.{FIRST_FEED_LEAF} \
                      (position, xact_id, sequenced_at, event_count, events) \
-                 VALUES ($1, 1, horsies.horsies_now(), 1, '\\x00'::bytea)"
+                 VALUES ($1, 1, perennial.perennial_now(), 1, '\\x00'::bytea)"
             ),
             &[&covered.upper_position],
         )
@@ -1183,7 +1183,7 @@ async fn leaf_ddl_of<T, F: Future<Output = T>>(work: F) -> (Vec<LoggedLeafDdl>, 
     let statements = capture
         .events()
         .into_iter()
-        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.target == "perennial.sql")
         .filter_map(|event| {
             let name = event.field("statement")?.to_owned();
             NEW_LEAF_DDL
@@ -1265,7 +1265,7 @@ async fn a_leaf_detached_from_outside_is_attached_again_by_three_ddl_statements(
     insert_task_run(&client, &covered, stored).await;
     client
         .batch_execute(&format!(
-            "ALTER TABLE horsies.{} DETACH PARTITION horsies.{}",
+            "ALTER TABLE perennial.{} DETACH PARTITION perennial.{}",
             plan.class_partition, plan.leaf
         ))
         .await
@@ -1296,7 +1296,7 @@ async fn a_leaf_detached_from_outside_is_attached_again_by_three_ddl_statements(
     assert_eq!(own_check_count(&pool, plan.leaf.as_str()).await, 0);
     let kept: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1",
             &[&stored],
         )
         .await
@@ -1380,7 +1380,7 @@ async fn the_attach_of_a_leaf_that_the_engine_detached_reads_no_row_of_it() {
     // The control: a plain detach leaves no proof, and the attach reads the rows.
     client
         .batch_execute(&format!(
-            "ALTER TABLE horsies.{} DETACH PARTITION horsies.{}",
+            "ALTER TABLE perennial.{} DETACH PARTITION perennial.{}",
             plan.class_partition, plan.leaf
         ))
         .await
@@ -1434,7 +1434,7 @@ async fn thirty_two_page_analyze_skips_empty_and_analyzes_grown_leaf_once() {
             .flatten();
     assert!(last_analyze_before.is_none());
 
-    // Fill the open horsies_task_runs leaf beyond 32 heap pages (256 KiB)
+    // Fill the open perennial_task_runs leaf beyond 32 heap pages (256 KiB)
     // using deterministic UUIDs inside [covered.lower_id, covered.upper_id).
     let lower_ms = uuid_timestamp_millis(covered.lower_id);
     let ids: Vec<Uuid> = (1_i64..=3_000_i64)
@@ -1445,7 +1445,7 @@ async fn thirty_two_page_analyze_skips_empty_and_analyzes_grown_leaf_once() {
         })
         .collect();
     sql::query(
-        "INSERT INTO horsies.horsies_task_runs \
+        "INSERT INTO perennial.perennial_task_runs \
              (id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
               key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
               trace_id, sent_at, due_at, deadline, task_name_id, route_id, options_id, \
@@ -1455,7 +1455,7 @@ async fn thirty_two_page_analyze_skips_empty_and_analyzes_grown_leaf_once() {
          SELECT \
              u, NULL, NULL, NULL, u, \
              NULL, NULL, NULL, NULL, \
-             NULL, horsies.horsies_now(), horsies.horsies_now(), NULL, 1, 1, 1, \
+             NULL, perennial.perennial_now(), perennial.perennial_now(), NULL, 1, 1, 1, \
              NULL, NULL, NULL, NULL, NULL, \
              50, 3, $2, 1, NULL, NULL, \
              NULL, 1, '\\x00'::bytea, NULL, NULL \
@@ -1465,10 +1465,10 @@ async fn thirty_two_page_analyze_skips_empty_and_analyzes_grown_leaf_once() {
     .bind(covered.retention_class_id)
     .execute(&pool)
     .await
-    .expect("bulk seed horsies_task_runs leaf past 32 heap pages");
+    .expect("bulk seed perennial_task_runs leaf past 32 heap pages");
 
     let size_bytes: i64 =
-        sql::query_scalar("SELECT pg_relation_size(('horsies.' || $1)::regclass)")
+        sql::query_scalar("SELECT pg_relation_size(('perennial.' || $1)::regclass)")
             .bind(leaf.as_str())
             .fetch_one(&pool)
             .await
@@ -1513,13 +1513,13 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
     register_period_class(&pool, 1, 1, 1, 1).await;
 
     // Seed an expired closed range that unexpectedly still has a live attempt
-    // in horsies_attempt_queue: drop must reopen it (state = 1, closed_at = NULL)
+    // in perennial_attempt_queue: drop must reopen it (state = 1, closed_at = NULL)
     // and keep all 6 leaves intact.
     let past = Utc::now() - ChronoDuration::days(6);
     let guarded_range = covered_task_range(&core, 1, past).await;
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges \
-         SET state = 2, closed_at = horsies.horsies_now() - interval '2 days' \
+        "UPDATE perennial.perennial_partition_ranges \
+         SET state = 2, closed_at = perennial.perennial_now() - interval '2 days' \
          WHERE range_id = $1",
     )
     .bind(guarded_range.range_id)
@@ -1529,14 +1529,14 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
 
     let live_id = uuid_in_range(guarded_range.lower_id, 42);
     sql::query(
-        "INSERT INTO horsies.horsies_attempt_queue \
+        "INSERT INTO perennial.perennial_attempt_queue \
              (task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, \
               claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, \
               stop_requested_at, deadline, route_id, worker_id, task_name_id, run_limit_id, \
               priority, state, attempt, claims, origin, suspect_count, stop_cause, \
               retention_class_id, queue_stripe, cluster_stripe) \
          VALUES \
-             ($1, NULL, NULL, horsies.horsies_now(), NULL, NULL, \
+             ($1, NULL, NULL, perennial.perennial_now(), NULL, NULL, \
               NULL, NULL, NULL, NULL, NULL, \
               NULL, NULL, 1, NULL, 1, NULL, \
               50, 1, 1, 0, 1, 0, NULL, \
@@ -1645,7 +1645,7 @@ async fn release_ddl_lock(holder: tokio_postgres::Client, relation: &str) {
 
 async fn init_feed_counter(fx: &TaskSendFixture) {
     sql::query(
-        "INSERT INTO horsies.horsies_feed_counter (next_position, dropped_below) \
+        "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) \
          VALUES (1, 1) ON CONFLICT ((true)) DO NOTHING",
     )
     .execute(&fx.pool)
@@ -1656,7 +1656,7 @@ async fn init_feed_counter(fx: &TaskSendFixture) {
 /// The oldest range of the class: its id, state code and lower date.
 async fn oldest_range(fx: &TaskSendFixture, class: i16) -> (i32, i16, NaiveDate) {
     let row = sql::query(
-        "SELECT range_id, state, lower_id FROM horsies.horsies_partition_ranges \
+        "SELECT range_id, state, lower_id FROM perennial.perennial_partition_ranges \
          WHERE retention_class_id = $1 ORDER BY range_id LIMIT 1",
     )
     .bind(class)
@@ -1681,7 +1681,7 @@ async fn a_leaf_creation_that_another_session_holds_is_left_to_it_and_made_at_th
     fx.advance_clock(3 * DAY).await;
     let today = db_today_utc(&fx.pool).await;
     let (lower_date, _upper) = *aligned_ranges_ahead(today, 1, 2).last().expect("a window");
-    let leaf = period_leaf_name("horsies_task_runs", class, lower_date).expect("a leaf name");
+    let leaf = period_leaf_name("perennial_task_runs", class, lower_date).expect("a leaf name");
     let holder = hold_ddl_lock(fx.pool.url(), leaf.as_str()).await;
 
     let report =
@@ -1691,7 +1691,7 @@ async fn a_leaf_creation_that_another_session_holds_is_left_to_it_and_made_at_th
     assert!(report.units_held_by_another_worker >= 1, "{report:?}");
     assert!(!relation_exists(&fx.pool, leaf.as_str()).await);
     let rows: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_partition_ranges \
+        "SELECT count(*) FROM perennial.perennial_partition_ranges \
          WHERE retention_class_id = $1 AND lower_id = $2",
     )
     .bind(class)
@@ -1726,8 +1726,9 @@ async fn a_detach_that_another_session_holds_is_left_to_it_and_dropped_at_the_ne
     assert!(closed.closed_count() >= 1, "{closed:?}");
     fx.advance_clock(15 * DAY).await;
 
-    let leaf = period_leaf_name("horsies_task_runs", class, lower_date).expect("a leaf name");
-    let parent = class_partition_name("horsies_task_runs", class).expect("a class partition name");
+    let leaf = period_leaf_name("perennial_task_runs", class, lower_date).expect("a leaf name");
+    let parent =
+        class_partition_name("perennial_task_runs", class).expect("a class partition name");
     let holder = hold_ddl_lock(fx.pool.url(), parent.as_str()).await;
     let held = drop_expired_ranges(&fx.core, StatementLog::Off, &DropOptions::default())
         .await
@@ -1767,10 +1768,12 @@ async fn a_feed_leaf_creation_that_another_session_holds_is_left_to_it() {
     let fx = TaskSendFixture::new().await;
     init_feed_counter(&fx).await;
     // Two leaf widths of positions were sequenced: the feed needs more leaves ahead.
-    sql::query("UPDATE horsies.horsies_feed_counter SET next_position = next_position + 134217728")
-        .execute(&fx.pool)
-        .await
-        .expect("advance the feed counter");
+    sql::query(
+        "UPDATE perennial.perennial_feed_counter SET next_position = next_position + 134217728",
+    )
+    .execute(&fx.pool)
+    .await
+    .expect("advance the feed counter");
     let holder = hold_ddl_lock(fx.pool.url(), FEED_EVENTS).await;
 
     let report =
@@ -1854,17 +1857,19 @@ async fn two_workers_running_every_maintenance_pass_at_the_same_time_leave_one_c
     .await
     .expect("the settling pass");
 
-    let stuck: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_partition_ranges WHERE state = 3")
-            .fetch_one(&fx.pool)
-            .await
-            .expect("count the detaching ranges");
+    let stuck: i64 = sql::query_scalar(
+        "SELECT count(*) FROM perennial.perennial_partition_ranges WHERE state = 3",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the detaching ranges");
     assert_eq!(stuck, 0, "no range stays detaching");
-    let dropped: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_partition_ranges WHERE state = 4")
-            .fetch_one(&fx.pool)
-            .await
-            .expect("count the dropped ranges");
+    let dropped: i64 = sql::query_scalar(
+        "SELECT count(*) FROM perennial.perennial_partition_ranges WHERE state = 4",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the dropped ranges");
     assert!(dropped >= 1, "a range was dropped");
     let orphan_leaves: String = sql::query_scalar(
         "SELECT count(*)::text || ' e.g. ' \
@@ -1874,13 +1879,13 @@ async fn two_workers_running_every_maintenance_pass_at_the_same_time_leave_one_c
          JOIN pg_namespace n ON n.oid = c.relnamespace \
          JOIN pg_class p ON p.oid = i.inhparent \
          LEFT JOIN LATERAL ( \
-             SELECT r.state FROM horsies.horsies_partition_ranges r \
-             WHERE c.relname = 'horsies_task_runs_c' || r.retention_class_id \
-                               || '_' || to_char(horsies.horsies_uuid_time(r.lower_id) \
+             SELECT r.state FROM perennial.perennial_partition_ranges r \
+             WHERE c.relname = 'perennial_task_runs_c' || r.retention_class_id \
+                               || '_' || to_char(perennial.perennial_uuid_time(r.lower_id) \
                                                  AT TIME ZONE 'UTC', 'YYYYMMDD') \
              LIMIT 1) st ON true \
-         WHERE n.nspname = 'horsies' AND c.relkind = 'r' \
-           AND p.relname LIKE 'horsies\\_task\\_runs\\_c%' \
+         WHERE n.nspname = 'perennial' AND c.relkind = 'r' \
+           AND p.relname LIKE 'perennial\\_task\\_runs\\_c%' \
            AND coalesce(st.state, 0) NOT IN (1, 2, 5)",
     )
     .fetch_one(&fx.pool)
@@ -1938,7 +1943,7 @@ async fn forever_class_never_pruned() {
     .await
     .expect("a coverage pass");
     let ranges_after_coverage: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_partition_ranges WHERE retention_class_id = $1",
+        "SELECT count(*) FROM perennial.perennial_partition_ranges WHERE retention_class_id = $1",
     )
     .bind(class)
     .fetch_one(&fx.pool)
@@ -1992,7 +1997,7 @@ async fn forever_class_never_pruned() {
         .expect("a maintenance pass");
     }
     let kept: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
             .bind(id)
             .fetch_one(&fx.pool)
             .await
@@ -2000,7 +2005,7 @@ async fn forever_class_never_pruned() {
     assert_eq!(kept, 1, "a forever record stays");
     let planted_state: (i16, bool, bool) = sql::query_as(
         "SELECT state, purged_at IS NULL, dropped_at IS NULL \
-         FROM horsies.horsies_partition_ranges WHERE range_id = $1",
+         FROM perennial.perennial_partition_ranges WHERE range_id = $1",
     )
     .bind(planted_range)
     .fetch_one(&fx.pool)
@@ -2037,8 +2042,8 @@ async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_wor
         .expect("close past ranges");
     assert_eq!(closed.closed_count(), 2, "{closed:?}");
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges \
-         SET closed_at = horsies.horsies_now() - interval '2 days' \
+        "UPDATE perennial.perennial_partition_ranges \
+         SET closed_at = perennial.perennial_now() - interval '2 days' \
          WHERE range_id IN ($1, $2)",
     )
     .bind(older.range_id)
@@ -2055,9 +2060,9 @@ async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_wor
     let reader = crate::test_support::connect(pool.url()).await;
     reader.batch_execute("BEGIN").await.expect("begin reader");
     let _count: i64 = reader
-        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_task_runs", &[])
         .await
-        .expect("read horsies_task_runs")
+        .expect("read perennial_task_runs")
         .get(0);
     let short = DropOptions {
         detach_lock_timeout_micros: 150_000,
@@ -2079,7 +2084,7 @@ async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_wor
     drop(reader);
 
     // Take the older range out of the next pass: its leaf stays pending.
-    sql::query("UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() WHERE range_id = $1")
+    sql::query("UPDATE perennial.perennial_partition_ranges SET state = 2, closed_at = perennial.perennial_now() WHERE range_id = $1")
         .bind(older.range_id)
         .execute(&pool)
         .await
@@ -2101,7 +2106,7 @@ async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_wor
     assert!(!relation_exists(&pool, newer_leaf.as_str()).await);
 
     // Both ranges are candidates again; two passes run at once.
-    sql::query("UPDATE horsies.horsies_partition_ranges SET state = 3 WHERE range_id = $1")
+    sql::query("UPDATE perennial.perennial_partition_ranges SET state = 3 WHERE range_id = $1")
         .bind(older.range_id)
         .execute(&pool)
         .await
@@ -2125,7 +2130,7 @@ async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_wor
     );
     assert!(!relation_exists(&pool, older_leaf.as_str()).await);
     let dropped: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_partition_ranges WHERE range_id IN ($1, $2) AND state = 4",
+        "SELECT count(*) FROM perennial.perennial_partition_ranges WHERE range_id IN ($1, $2) AND state = 4",
     )
     .bind(older.range_id)
     .bind(newer.range_id)
@@ -2156,7 +2161,7 @@ async fn a_failed_candidate_read_keeps_its_retry_rule() {
     let locker = locked.connect().await;
     locker
         .batch_execute(
-            "BEGIN; LOCK TABLE horsies.horsies_partition_ranges IN ACCESS EXCLUSIVE MODE",
+            "BEGIN; LOCK TABLE perennial.perennial_partition_ranges IN ACCESS EXCLUSIVE MODE",
         )
         .await
         .expect("lock the candidate table");
@@ -2175,7 +2180,7 @@ async fn a_failed_candidate_read_keeps_its_retry_rule() {
 
     let gone = TestDatabase::create().await;
     gone.client()
-        .batch_execute("DROP TABLE horsies.horsies_partition_ranges CASCADE")
+        .batch_execute("DROP TABLE perennial.perennial_partition_ranges CASCADE")
         .await
         .expect("drop the candidate table");
     let pool = session_core_pool_for_test_url(gone.url(), 2);
@@ -2204,8 +2209,8 @@ async fn expired_closed_task_range(
         .expect("close past ranges");
     assert!(closed.closed_count() >= 1, "{closed:?}");
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges \
-         SET closed_at = horsies.horsies_now() - interval '2 days' \
+        "UPDATE perennial.perennial_partition_ranges \
+         SET closed_at = perennial.perennial_now() - interval '2 days' \
          WHERE range_id = $1",
     )
     .bind(range.range_id)
@@ -2216,7 +2221,7 @@ async fn expired_closed_task_range(
 }
 
 async fn state_of_range(pool: &TestPool, range_id: i32) -> i16 {
-    sql::query_scalar("SELECT state FROM horsies.horsies_partition_ranges WHERE range_id = $1")
+    sql::query_scalar("SELECT state FROM perennial.perennial_partition_ranges WHERE range_id = $1")
         .bind(range_id)
         .fetch_one(pool)
         .await
@@ -2279,12 +2284,12 @@ async fn a_range_whose_leaves_were_detached_or_dropped_out_of_band_is_still_drop
     let gone_leaf = period_leaf_name(second_table, 1, range.lower_date).unwrap();
     let first_parent = class_partition_name(first_table, 1).unwrap();
     sql::query(&format!(
-        "ALTER TABLE horsies.{first_parent} DETACH PARTITION horsies.{detached_leaf}"
+        "ALTER TABLE perennial.{first_parent} DETACH PARTITION perennial.{detached_leaf}"
     ))
     .execute(&pool)
     .await
     .expect("detach one leaf out of band");
-    sql::query(&format!("DROP TABLE horsies.{gone_leaf}"))
+    sql::query(&format!("DROP TABLE perennial.{gone_leaf}"))
         .execute(&pool)
         .await
         .expect("drop another leaf out of band");
@@ -2336,8 +2341,8 @@ async fn a_pass_bounded_to_zero_ranges_acts_on_no_range() {
         .expect("an unbounded close pass");
     assert_eq!(closed.closed_count(), 2, "{closed:?}");
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges \
-         SET closed_at = horsies.horsies_now() - interval '2 days' \
+        "UPDATE perennial.perennial_partition_ranges \
+         SET closed_at = perennial.perennial_now() - interval '2 days' \
          WHERE range_id IN ($1, $2)",
     )
     .bind(older.range_id)
@@ -2413,9 +2418,9 @@ async fn a_cancelled_detach_frees_the_ddl_lock_of_its_parent() {
     let reader = crate::test_support::connect(pool.url()).await;
     reader.batch_execute("BEGIN").await.expect("begin reader");
     let _count: i64 = reader
-        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_task_runs", &[])
         .await
-        .expect("read horsies_task_runs")
+        .expect("read perennial_task_runs")
         .get(0);
     let pass_pool = Arc::clone(&core);
     let pass = tokio::spawn(async move {
@@ -2510,7 +2515,7 @@ async fn a_coverage_pass_records_the_failing_class_and_covers_the_classes_after_
     let table = TASK_FACT_TABLES[0].table_name;
     let failing_partition = class_partition_name(table, 2).unwrap();
     sql::query(&format!(
-        "CREATE TABLE horsies.{failing_partition} (stray int)"
+        "CREATE TABLE perennial.{failing_partition} (stray int)"
     ))
     .execute(&pool)
     .await
@@ -2540,7 +2545,7 @@ async fn a_coverage_pass_records_the_failing_class_and_covers_the_classes_after_
     assert!(relation_exists(&pool, class_partition_name(table, 1).unwrap().as_str()).await);
     assert!(relation_exists(&pool, class_partition_name(table, 3).unwrap().as_str()).await);
 
-    sql::query(&format!("DROP TABLE horsies.{failing_partition}"))
+    sql::query(&format!("DROP TABLE perennial.{failing_partition}"))
         .execute(&pool)
         .await
         .expect("remove the cause");
@@ -2602,7 +2607,7 @@ async fn a_coverage_pass_makes_the_one_leaf_and_the_one_range_row_that_are_missi
     assert!(first.ranges_recorded > 1, "{first:?}");
     let today = db_today_utc(&pool).await;
     let leaf = period_leaf_name(TASK_FACT_TABLES[0].table_name, 1, today).unwrap();
-    sql::query(&format!("DROP TABLE horsies.{leaf}"))
+    sql::query(&format!("DROP TABLE perennial.{leaf}"))
         .execute(&pool)
         .await
         .expect("drop one leaf");
@@ -2610,7 +2615,7 @@ async fn a_coverage_pass_makes_the_one_leaf_and_the_one_range_row_that_are_missi
     assert_eq!((again.leaves_attached, again.ranges_recorded), (1, 0));
     assert!(relation_exists(&pool, leaf.as_str()).await);
 
-    sql::query("DELETE FROM horsies.horsies_partition_ranges WHERE lower_id = $1")
+    sql::query("DELETE FROM perennial.perennial_partition_ranges WHERE lower_id = $1")
         .bind(boundary_uuid(today))
         .execute(&pool)
         .await
@@ -2702,7 +2707,7 @@ async fn a_drop_pass_records_the_failing_range_and_drops_the_range_after_it() {
     let table = TASK_FACT_TABLES[0].table_name;
     let older_leaf = period_leaf_name(table, 1, older.lower_date).unwrap();
     sql::query(&format!(
-        "CREATE VIEW horsies.leaf_reader AS SELECT * FROM horsies.{older_leaf}"
+        "CREATE VIEW perennial.leaf_reader AS SELECT * FROM perennial.{older_leaf}"
     ))
     .execute(&pool)
     .await
@@ -2727,7 +2732,7 @@ async fn a_drop_pass_records_the_failing_range_and_drops_the_range_after_it() {
     assert_eq!(state_of_range(&pool, newer.range_id).await, 4);
     assert!(relation_exists(&pool, older_leaf.as_str()).await);
 
-    sql::query("DROP VIEW horsies.leaf_reader")
+    sql::query("DROP VIEW perennial.leaf_reader")
         .execute(&pool)
         .await
         .expect("remove the cause");
@@ -2823,7 +2828,7 @@ async fn boot_coverage_waits_for_a_held_leaf_and_writes_the_range_row_after_the_
     assert_eq!(report.units_wait_timed_out, 0, "{report:?}");
     assert!(report.failures.is_empty(), "{report:?}");
     let rows: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_partition_ranges \
+        "SELECT count(*) FROM perennial.perennial_partition_ranges \
          WHERE retention_class_id = $1 AND lower_id = $2",
     )
     .bind(class)
@@ -2867,7 +2872,7 @@ async fn boot_coverage_reports_wait_timed_out_when_the_holder_exceeds_the_boot_d
     assert_eq!(report.units_held_by_another_worker, 0, "{report:?}");
     assert!(!relation_exists(&fx.pool, leaf.as_str()).await);
     let rows: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_partition_ranges \
+        "SELECT count(*) FROM perennial.perennial_partition_ranges \
          WHERE retention_class_id = $1 AND lower_id = $2",
     )
     .bind(class)
@@ -2888,7 +2893,7 @@ async fn boot_coverage_reports_wait_timed_out_when_the_holder_exceeds_the_boot_d
     assert_eq!(later.units_wait_timed_out, 0, "{later:?}");
     assert!(relation_exists(&fx.pool, leaf.as_str()).await);
     let rows_after: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_partition_ranges \
+        "SELECT count(*) FROM perennial.perennial_partition_ranges \
          WHERE retention_class_id = $1 AND lower_id = $2",
     )
     .bind(class)

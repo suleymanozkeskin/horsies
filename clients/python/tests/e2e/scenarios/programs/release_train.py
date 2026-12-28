@@ -24,9 +24,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Never
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_e import GATED_TIMEOUT, effect_core, sync_task
 from tests.e2e.scenarios.programs.common import LOSS_CODES, RETRY_DELAY, Mode, mixed_worker, worker_app
@@ -45,15 +45,15 @@ TESTS: Final = ('x', 'y', 'z')
 PROBE_MEMBERS: Final = ('fast', 'held')
 
 
-class BuildBroken(horsies.Error, code='BUILD_BROKEN'):
+class BuildBroken(perennial.Error, code='BUILD_BROKEN'):
     name: str
 
 
-class SuiteFailed(horsies.Error, code='TEST_FAILED'):
+class SuiteFailed(perennial.Error, code='TEST_FAILED'):
     name: str
 
 
-class LintFailed(horsies.Error, code='LINT_FAILED'):
+class LintFailed(perennial.Error, code='LINT_FAILED'):
     train_id: str
 
 
@@ -85,7 +85,7 @@ class Tested:
 @dataclass(frozen=True)
 class NoteIn:
     train_id: str
-    outcomes: tuple[horsies.sets.GraphChildNodeOutcome[Built], ...]
+    outcomes: tuple[perennial.sets.GraphChildNodeOutcome[Built], ...]
 
 
 @dataclass(frozen=True)
@@ -99,13 +99,13 @@ class Note:
 @dataclass(frozen=True)
 class ProbeNoteIn:
     train_id: str
-    outcomes: tuple[horsies.sets.GraphChildNodeOutcome[Built], ...]
+    outcomes: tuple[perennial.sets.GraphChildNodeOutcome[Built], ...]
 
 
 @dataclass(frozen=True)
 class QuorumIn:
     train_id: str
-    outcomes: tuple[horsies.sets.NodeOutcome[Tested, SuiteFailed], ...]
+    outcomes: tuple[perennial.sets.NodeOutcome[Tested, SuiteFailed], ...]
 
 
 @dataclass(frozen=True)
@@ -134,8 +134,8 @@ class DocsIn:
 @dataclass(frozen=True)
 class AuditIn:
     train_id: str
-    lint: horsies.sets.NodeOutcome[Linted, LintFailed]
-    docs: horsies.sets.GraphChildNodeOutcome[Built]
+    lint: perennial.sets.NodeOutcome[Linted, LintFailed]
+    docs: perennial.sets.GraphChildNodeOutcome[Built]
 
 
 @dataclass(frozen=True)
@@ -145,9 +145,9 @@ class Audit:
     docs: str
 
 
-@horsies.signal('cmp08_go', buffer_limit=1)
+@perennial.signal('cmp08_go', buffer_limit=1)
 @dataclass(frozen=True)
-class Go(horsies.Signal[Never]):
+class Go(perennial.Signal[Never]):
     build: str
 
 
@@ -157,7 +157,7 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
     if type(outcome).__name__ == 'NodeNotEnded':
         return 'NOT_ENDED'
     match outcome:
-        case horsies.Completed():
+        case perennial.Completed():
             return 'COMPLETED'
         case BuildBroken():
             return 'DECLARED BUILD_BROKEN'
@@ -165,53 +165,53 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
             return 'DECLARED TEST_FAILED'
         case LintFailed():
             return 'DECLARED LINT_FAILED'
-        case horsies.NotCompleted(horsies.EndJoinNotMet()):
+        case perennial.NotCompleted(perennial.EndJoinNotMet()):
             return 'FAILED EndJoinNotMet'
-        case horsies.NotCompleted(horsies.NodeSkipped()):
+        case perennial.NotCompleted(perennial.NodeSkipped()):
             return 'SKIPPED'
-        case horsies.NotCompleted(horsies.BuiltInFailure() as reason):
+        case perennial.NotCompleted(perennial.BuiltInFailure() as reason):
             return f'FAILED {reason.code.value}'
-        case horsies.NotCompleted(horsies.Cancelled() as reason):
+        case perennial.NotCompleted(perennial.Cancelled() as reason):
             return f'CANCELLED {reason.code.value}'
-        case horsies.NotCompleted(horsies.DeadlinePassed() as reason):
+        case perennial.NotCompleted(perennial.DeadlinePassed() as reason):
             return f'DEADLINE_PASSED {reason.code.value}'
         case _:
             return f'OTHER {outcome!r}'
 
 
-def _gated_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> horsies.TaskResult[Built, BuildBroken]:
+def _gated_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> perennial.TaskResult[Built, BuildBroken]:
     """The task of `build_c`: stands at the gate, then fails with its declared error (no effect)."""
     ledger.record_start('break', value.name, facts)
     closed = ledger.wait_gate(TRAIN_GATE)
     if closed is not None:
         raise RuntimeError(f'break {value.name}: the gate {closed.gate} was never opened')
-    return horsies.Err(BuildBroken(name=value.name))
+    return perennial.Err(BuildBroken(name=value.name))
 
 
-def _lint_core(facts: ledger.AttemptFacts, value: LintIn) -> horsies.TaskResult[Linted, LintFailed]:
+def _lint_core(facts: ledger.AttemptFacts, value: LintIn) -> perennial.TaskResult[Linted, LintFailed]:
     ledger.record_start('lint_attempts', value.train_id, facts)
     ledger.apply_effect('lint_attempts', value.train_id, facts)
-    return horsies.Err(LintFailed(train_id=value.train_id))
+    return perennial.Err(LintFailed(train_id=value.train_id))
 
 
-def _inner_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> horsies.TaskResult[Built, BuildBroken]:
+def _inner_break_core(facts: ledger.AttemptFacts, value: BuildIn) -> perennial.TaskResult[Built, BuildBroken]:
     ledger.record_start('inner_break', value.name, facts)
-    return horsies.Err(BuildBroken(name=value.name))
+    return perennial.Err(BuildBroken(name=value.name))
 
 
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    release_train: horsies.Graph[Train, QuorumValue]
-    build_ok: horsies.Graph[BuildIn, Built]
-    build_hold: horsies.Graph[BuildIn, Built]
-    build_fail: horsies.Graph[BuildIn, Built]
-    run_test: horsies.DurableFunction[TestIn, Tested, SuiteFailed]
-    docs_graph: horsies.Graph[DocsIn, Built]
-    announce_docs: horsies.DurableFunction[DocsIn, Built, Never]
-    deep_graph: horsies.Graph[BuildIn, Built]
-    inner_graph: horsies.Graph[BuildIn, Built]
+    definitions: perennial.Definitions
+    release_train: perennial.Graph[Train, QuorumValue]
+    build_ok: perennial.Graph[BuildIn, Built]
+    build_hold: perennial.Graph[BuildIn, Built]
+    build_fail: perennial.Graph[BuildIn, Built]
+    run_test: perennial.DurableFunction[TestIn, Tested, SuiteFailed]
+    docs_graph: perennial.Graph[DocsIn, Built]
+    announce_docs: perennial.DurableFunction[DocsIn, Built, Never]
+    deep_graph: perennial.Graph[BuildIn, Built]
+    inner_graph: perennial.Graph[BuildIn, Built]
     build_task: Any
     break_task: Any
     inner_break_task: Any
@@ -222,7 +222,7 @@ class Program:
     lint_task: Any
     publish_task: Any
     audit_task: Any
-    any_probe: horsies.Graph[Train, Note]
+    any_probe: perennial.Graph[Train, Note]
     probe_note_task: Any
 
 
@@ -230,7 +230,7 @@ class Program:
 def program(mode: Mode) -> Program:
     assert not mode.blocking, 'CMP-08 runs on async bodies (isolated and shared_async)'
     execution = mode.execution
-    loss_retry = horsies.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=LOSS_CODES)
+    loss_retry = perennial.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=LOSS_CODES)
 
     build_task = sync_task(
         'cmp08_build', mode, effect_core('build', lambda v: v.name, lambda v: Built(name=v.name)),
@@ -303,110 +303,110 @@ def program(mode: Mode) -> Program:
 
     check = (BuildIn(name='check'),)
 
-    @horsies.graph('cmp08_build_ok', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
-    def build_ok(g: horsies.GraphBuilder, value: BuildIn) -> horsies.GraphEnd[Built]:
+    @perennial.graph('cmp08_build_ok', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    def build_ok(g: perennial.GraphBuilder, value: BuildIn) -> perennial.GraphEnd[Built]:
         work = g.task('work', build_task, value)
-        return g.end(output=work, completes_when=horsies.AllOf(work))
+        return g.end(output=work, completes_when=perennial.AllOf(work))
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp08_build_hold', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check, signals=(Go,)
     )
-    def build_hold(g: horsies.GraphBuilder, value: BuildIn) -> horsies.GraphEnd[Built]:
+    def build_hold(g: perennial.GraphBuilder, value: BuildIn) -> perennial.GraphEnd[Built]:
         hold = g.signal_wait('hold', Go, until=HOLD_WINDOW)
-        work = g.task('work', build_task, value, waits_for=horsies.AllOf(hold))
-        return g.end(output=work, completes_when=horsies.AllOf(work))
+        work = g.task('work', build_task, value, waits_for=perennial.AllOf(hold))
+        return g.end(output=work, completes_when=perennial.AllOf(work))
 
-    @horsies.graph('cmp08_build_fail', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
-    def build_fail(g: horsies.GraphBuilder, value: BuildIn) -> horsies.GraphEnd[Built]:
+    @perennial.graph('cmp08_build_fail', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    def build_fail(g: perennial.GraphBuilder, value: BuildIn) -> perennial.GraphEnd[Built]:
         broken = g.task('broken', break_task, value)
-        seal = g.task('seal', build_task, value, waits_for=horsies.AllOf(broken))
-        return g.end(output=seal, completes_when=horsies.AllOf(seal))
+        seal = g.task('seal', build_task, value, waits_for=perennial.AllOf(broken))
+        return g.end(output=seal, completes_when=perennial.AllOf(seal))
 
-    @horsies.graph('cmp08_inner_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
-    def inner_graph(g: horsies.GraphBuilder, value: BuildIn) -> horsies.GraphEnd[Built]:
+    @perennial.graph('cmp08_inner_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    def inner_graph(g: perennial.GraphBuilder, value: BuildIn) -> perennial.GraphEnd[Built]:
         broken = g.task('broken', inner_break_task, value)
-        seal = g.task('seal', build_task, value, waits_for=horsies.AllOf(broken))
-        return g.end(output=seal, completes_when=horsies.AllOf(seal))
+        seal = g.task('seal', build_task, value, waits_for=perennial.AllOf(broken))
+        return g.end(output=seal, completes_when=perennial.AllOf(seal))
 
-    @horsies.graph('cmp08_deep_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
-    def deep_graph(g: horsies.GraphBuilder, value: BuildIn) -> horsies.GraphEnd[Built]:
+    @perennial.graph('cmp08_deep_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check)
+    def deep_graph(g: perennial.GraphBuilder, value: BuildIn) -> perennial.GraphEnd[Built]:
         inner = g.child('inner', inner_graph, BuildIn(name=f'{value.name}-inner'))
-        return g.end(output=inner, completes_when=horsies.AllOf(inner))
+        return g.end(output=inner, completes_when=perennial.AllOf(inner))
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp08_docs_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(DocsIn(train_id='check'),)
     )
-    def docs_graph(g: horsies.GraphBuilder, value: DocsIn) -> horsies.GraphEnd[Built]:
+    def docs_graph(g: perennial.GraphBuilder, value: DocsIn) -> perennial.GraphEnd[Built]:
         work = g.task('work', docs_task, value)
-        return g.end(output=work, completes_when=horsies.AllOf(work))
+        return g.end(output=work, completes_when=perennial.AllOf(work))
 
-    @horsies.durable_function('cmp08_run_test', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def run_test(ctx: horsies.AsyncWorkflowContext, value: TestIn) -> horsies.WorkflowResult[Tested, SuiteFailed]:
+    @perennial.durable_function('cmp08_run_test', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def run_test(ctx: perennial.AsyncWorkflowContext, value: TestIn) -> perennial.WorkflowResult[Tested, SuiteFailed]:
         match value.name:
             case 'x':
                 match await ctx.run_step(test_gated_step, value):
-                    case horsies.Completed(done):
-                        return horsies.Ok(done)
-                    case horsies.NotCompleted() as failure:
+                    case perennial.Completed(done):
+                        return perennial.Ok(done)
+                    case perennial.NotCompleted() as failure:
                         return failure
             case 'y':
                 match await ctx.run_step(test_ok_step, value):
-                    case horsies.Completed(done):
-                        return horsies.Ok(done)
-                    case horsies.NotCompleted() as failure:
+                    case perennial.Completed(done):
+                        return perennial.Ok(done)
+                    case perennial.NotCompleted() as failure:
                         return failure
             case _:
-                return horsies.Err(SuiteFailed(name=value.name))
+                return perennial.Err(SuiteFailed(name=value.name))
 
-    @horsies.durable_function('cmp08_announce_docs', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def announce_docs(ctx: horsies.AsyncWorkflowContext, value: DocsIn) -> horsies.WorkflowResult[Built]:
+    @perennial.durable_function('cmp08_announce_docs', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def announce_docs(ctx: perennial.AsyncWorkflowContext, value: DocsIn) -> perennial.WorkflowResult[Built]:
         match await ctx.run_step(announce_task, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp08_any_probe', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Train(train_id='check'),)
     )
-    def any_probe(g: horsies.GraphBuilder, value: Train) -> horsies.GraphEnd[Note]:
+    def any_probe(g: perennial.GraphBuilder, value: Train) -> perennial.GraphEnd[Note]:
         fast = g.child('fast', build_ok, BuildIn(name='fast'))
         held = g.child('held', build_hold, BuildIn(name='held'))
         first = g.task(
             'first', probe_note_task,
-            ProbeNoteIn(train_id=value.train_id, outcomes=horsies.outcomes_of([fast, held])),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
-            waits_for=horsies.AnyOf(fast, held),
+            ProbeNoteIn(train_id=value.train_id, outcomes=perennial.outcomes_of([fast, held])),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
+            waits_for=perennial.AnyOf(fast, held),
         )
-        return g.end(output=first, completes_when=horsies.AllOf(first, held.ended()))
+        return g.end(output=first, completes_when=perennial.AllOf(first, held.ended()))
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp08_release_train', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Train(train_id='check'),),
     )
-    def release_train(g: horsies.GraphBuilder, value: Train) -> horsies.GraphEnd[QuorumValue]:
+    def release_train(g: perennial.GraphBuilder, value: Train) -> perennial.GraphEnd[QuorumValue]:
         build_a = g.child('build_a', build_ok, BuildIn(name='a'))
         build_b = g.child('build_b', build_hold, BuildIn(name='b'))
-        build_c = g.child('build_c', build_fail, BuildIn(name='c'), waits_for=horsies.AllOf(build_a))
+        build_c = g.child('build_c', build_fail, BuildIn(name='c'), waits_for=perennial.AllOf(build_a))
         first_build = g.task(
             'first_build', note_task,
-            NoteIn(train_id=value.train_id, outcomes=horsies.outcomes_of([build_a])),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
-            waits_for=horsies.AnyOf(build_a, build_b, build_c),
+            NoteIn(train_id=value.train_id, outcomes=perennial.outcomes_of([build_a])),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
+            waits_for=perennial.AnyOf(build_a, build_b, build_c),
         )
         test_x = g.child('test_x', run_test, TestIn(name='x'))
         test_y = g.child('test_y', run_test, TestIn(name='y'))
         test_z = g.child('test_z', run_test, TestIn(name='z'))
         quorum = g.task(
             'quorum', quorum_task,
-            QuorumIn(train_id=value.train_id, outcomes=horsies.outcomes_of([test_x, test_y, test_z])),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
-            waits_for=horsies.QuorumOf(2, test_x, test_y, test_z),
+            QuorumIn(train_id=value.train_id, outcomes=perennial.outcomes_of([test_x, test_y, test_z])),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
+            waits_for=perennial.QuorumOf(2, test_x, test_y, test_z),
         )
         lint = g.task('lint', lint_task, LintIn(train_id=value.train_id))
-        docs = g.child('docs', docs_graph, DocsIn(train_id=value.train_id), waits_for=horsies.AllOf(lint))
+        docs = g.child('docs', docs_graph, DocsIn(train_id=value.train_id), waits_for=perennial.AllOf(lint))
         publish_docs = g.task(
-            'publish_docs', publish_task, DocsIn(train_id=value.train_id), waits_for=horsies.AllOf(docs)
+            'publish_docs', publish_task, DocsIn(train_id=value.train_id), waits_for=perennial.AllOf(docs)
         )
         announce = g.child(
-            'announce_docs', announce_docs, DocsIn(train_id=value.train_id), waits_for=horsies.AllOf(publish_docs)
+            'announce_docs', announce_docs, DocsIn(train_id=value.train_id), waits_for=perennial.AllOf(publish_docs)
         )
         audit = g.task(
             'audit', audit_task,
@@ -414,15 +414,15 @@ def program(mode: Mode) -> Program:
                 train_id=value.train_id, lint=lint.outcome(),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
                 docs=docs.outcome(),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
             ),
-            waits_for=horsies.AllOf(lint.ended(), docs.ended()),
+            waits_for=perennial.AllOf(lint.ended(), docs.ended()),
         )
         deep = g.child('deep', deep_graph, BuildIn(name='deep'))
         return g.end(
             output=quorum,
-            completes_when=horsies.AllOf(quorum, audit, first_build, announce.ended(), deep.ended()),
+            completes_when=perennial.AllOf(quorum, audit, first_build, announce.ended(), deep.ended()),
         )
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(
             build_task, break_task, inner_break_task, note_task, probe_note_task, test_ok_step, test_gated_step, quorum_task, lint_task,
             publish_task, docs_task, announce_task, audit_task,
@@ -442,12 +442,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'cmp08-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async)."""
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':

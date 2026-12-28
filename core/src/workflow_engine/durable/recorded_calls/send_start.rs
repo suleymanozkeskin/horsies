@@ -64,7 +64,7 @@ use crate::workflow_engine::start_statement::{
 /// Opens the savepoint of a call's apply: a refused apply rolls back to it.
 static SAVEPOINT_CALL: SqlScript = SqlScript::new(
     "durable_recorded_call_savepoint",
-    "SAVEPOINT horsies_recorded_call",
+    "SAVEPOINT perennial_recorded_call",
 );
 /// Closes the savepoint of an applied call: the apply's rows stay, and the
 /// step, its outcome and the run counters that follow are written by the top
@@ -73,12 +73,12 @@ static SAVEPOINT_CALL: SqlScript = SqlScript::new(
 /// transaction and the update of the subtransaction).
 static RELEASE_CALL: SqlScript = SqlScript::new(
     "durable_recorded_call_release_savepoint",
-    "RELEASE SAVEPOINT horsies_recorded_call",
+    "RELEASE SAVEPOINT perennial_recorded_call",
 );
 /// Undoes a refused apply and closes its savepoint, for the same reason.
 static ROLLBACK_AND_RELEASE_CALL: SqlScript = SqlScript::new(
     "durable_recorded_call_rollback_and_release_savepoint",
-    "ROLLBACK TO SAVEPOINT horsies_recorded_call; RELEASE SAVEPOINT horsies_recorded_call",
+    "ROLLBACK TO SAVEPOINT perennial_recorded_call; RELEASE SAVEPOINT perennial_recorded_call",
 );
 
 /// The limit place of the run that a recorded send or start made.
@@ -488,7 +488,7 @@ impl DurableContext {
         step: &NewRecordedStep,
         recorded: &T,
     ) -> Result<(), DurableBodyError> {
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -521,7 +521,7 @@ impl DurableContext {
         step: &NewRecordedStep,
         prepared: &crate::core::history::enqueue::PreparedTaskSend,
     ) -> Result<RecordedSend, DurableBodyError> {
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -595,7 +595,7 @@ impl DurableContext {
         step: &NewRecordedStep,
         prepared: &PreparedWorkflowStart,
     ) -> Result<RecordedStart, DurableBodyError> {
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database

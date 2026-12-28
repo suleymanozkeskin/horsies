@@ -1,21 +1,21 @@
 // A value that does not fit its schema ends the wake-up, whatever the body does after it: the refusal comes before the core
 // gets the call, and a body that catches it and returns a value would complete without the call. Each later call throws the
 // same refusal, and the core gets no call. A scripted core stands for the native one. Needs the addon for the ids: set
-// HORSIES_NATIVE_ADDON_PATH.
+// PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { durableBodyAnswer, encodeDurableResultToNativeAnswer } from "../../horsies/src/engine/app.ts";
-import type { NativeDurableAnswer } from "../../horsies/src/engine/bridge.ts";
-import { ChangeOf } from "../../horsies/src/engine/context.ts";
-import type { WorkflowContextWithLedger } from "../../horsies/src/engine/context.ts";
-import { defineDurableFunction, definePublishedValue, defineTask } from "../../horsies/src/engine/definitions.ts";
-import { HorsiesDefect } from "../../horsies/src/defect.ts";
-import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { durableBodyAnswer, encodeDurableResultToNativeAnswer } from "../../perennial/src/engine/app.ts";
+import type { NativeDurableAnswer } from "../../perennial/src/engine/bridge.ts";
+import { ChangeOf } from "../../perennial/src/engine/context.ts";
+import type { WorkflowContextWithLedger } from "../../perennial/src/engine/context.ts";
+import { defineDurableFunction, definePublishedValue, defineTask } from "../../perennial/src/engine/definitions.ts";
+import { PerennialDefect } from "../../perennial/src/defect.ts";
+import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { scriptedContext } from "../support/fake_durable_core.ts";
 
 const RUN_UUID = "01990000-0000-7000-8000-000000000001";
@@ -77,7 +77,7 @@ describe("a call of a durable function with a value that does not fit its schema
       const answer = await answerOfABodyThatCatches(ctx, call);
 
       assert.equal(answer.kind, "RAISED");
-      assert.equal(answer.errorType, "HorsiesDefect");
+      assert.equal(answer.errorType, "PerennialDefect");
       assert.match(answer.message ?? "", /expected safe integer/u);
       assert.equal(calls.length, 0);
     });
@@ -92,7 +92,7 @@ describe("a call of a durable function with a value that does not fit its schema
     }
 
     assert.equal(thrown.length, 2);
-    assert.ok(thrown[0] instanceof HorsiesDefect);
+    assert.ok(thrown[0] instanceof PerennialDefect);
     assert.equal(thrown[0], thrown[1]);
     assert.equal(calls.length, 0);
   });

@@ -1,9 +1,9 @@
 """Fault Row L37: Rust and TypeScript worker images (per-client, per-cell rows).
 
-Exercises compiled Rust (``horsies-fault-rust``) and Node TypeScript
+Exercises compiled Rust (``perennial-fault-rust``) and Node TypeScript
 (``faults/tier1/clients/typescript/main.ts``) worker/reaper containers on
-client-family-isolated PostgreSQL databases (``horsies_faults_rust`` and
-``horsies_faults_ts``) through each client's own public SDK (via ``ctl``
+client-family-isolated PostgreSQL databases (``perennial_faults_rust`` and
+``perennial_faults_ts``) through each client's own public SDK (via ``ctl``
 subcommands executed inside ``client-rust`` and ``client-ts``).
 
 Each ``(client, sub-case)`` runs as its own isolated pytest test and records its
@@ -15,8 +15,8 @@ failure in one client/sub-case never colours another cell:
   both non-retryable (``FAILED / ATTEMPT_LOST_WITH_WORKER``) and retryable
   (``COMPLETED`` on attempt 2 with ``<= 1`` fenced external write) tasks.
 - ``L37-rust-L3-start`` / ``L37-ts-L3-start`` (``unstarted-is-not-a-crash/clients``):
-  downstream ``reset_peer`` hitting ``horsies_start_attempt`` replies after
-  commit, proven via ``horsies_finalize_unstarted_released_total{from="running"} >= 1``
+  downstream ``reset_peer`` hitting ``perennial_start_attempt`` replies after
+  commit, proven via ``perennial_finalize_unstarted_released_total{from="running"} >= 1``
   and public ``claim_count >= 2``.
 - ``L37-rust-L3-claim`` / ``L37-ts-L3-claim``
   (``unstarted-is-not-a-crash/lost-claim-reply-clients``): downstream
@@ -261,7 +261,7 @@ def _build_client_spec(env: FaultEnv, client: L37Client) -> ClientSpec:
                 '',
             ).strip() or _derive_client_db_url(
                 env.direct_db_url,
-                'horsies_faults_rust',
+                'perennial_faults_rust',
                 'fault_runner_rust_direct',
             )
             return ClientSpec(
@@ -274,9 +274,9 @@ def _build_client_spec(env: FaultEnv, client: L37Client) -> ClientSpec:
                 worker_session_app_name='fault_worker_rust_session',
                 reaper_app_name='fault_reaper_rust',
                 reaper_session_app_name='fault_reaper_rust_session',
-                ctl_prefix=('horsies-fault-rust', 'ctl'),
+                ctl_prefix=('perennial-fault-rust', 'ctl'),
                 direct_db_url=rust_db_url,
-                db_name='horsies_faults_rust',
+                db_name='perennial_faults_rust',
                 metrics_url='http://worker-rust:9100',
             )
         case L37Client.TYPESCRIPT:
@@ -285,7 +285,7 @@ def _build_client_spec(env: FaultEnv, client: L37Client) -> ClientSpec:
                 '',
             ).strip() or _derive_client_db_url(
                 env.direct_db_url,
-                'horsies_faults_ts',
+                'perennial_faults_ts',
                 'fault_runner_ts_direct',
             )
             return ClientSpec(
@@ -300,7 +300,7 @@ def _build_client_spec(env: FaultEnv, client: L37Client) -> ClientSpec:
                 reaper_session_app_name='fault_reaper_ts_session',
                 ctl_prefix=('node', '/workspace/faults/tier1/clients/typescript/main.ts', 'ctl'),
                 direct_db_url=ts_db_url,
-                db_name='horsies_faults_ts',
+                db_name='perennial_faults_ts',
                 metrics_url='http://worker-ts:9100',
             )
 
@@ -312,7 +312,7 @@ def _ensure_database_exists(admin_db_url: str, db_name: str) -> None:
         with conn.cursor() as cur:
             cur.execute('SELECT 1 FROM pg_database WHERE datname = %s', (db_name,))
             if cur.fetchone() is None:
-                cur.execute(f'CREATE DATABASE "{db_name}" OWNER horsies')
+                cur.execute(f'CREATE DATABASE "{db_name}" OWNER perennial')
     set_database_idle_timeout(admin_db_url, db_name)
 
 
@@ -320,10 +320,10 @@ def _truncate_client_db_if_initialized(db_url: str) -> None:
     ensure_external_tables(db_url)
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT to_regclass('horsies_tasks') IS NOT NULL")
+            cur.execute("SELECT to_regclass('perennial_tasks') IS NOT NULL")
             row = cur.fetchone()
-            has_horsies_schema = bool(row[0]) if row is not None else False
-    if has_horsies_schema:
+            has_perennial_schema = bool(row[0]) if row is not None else False
+    if has_perennial_schema:
         truncate_all(db_url)
     else:
         with psycopg.connect(db_url, autocommit=False) as conn:
@@ -1103,7 +1103,7 @@ async def _execute_client_l3_claim_row(env: FaultEnv, client: L37Client, *, row_
 
 
 # --------------------------------------------------------------------------- #
-# L3-start (lost horsies_start_attempt reply after commit) on client worker
+# L3-start (lost perennial_start_attempt reply after commit) on client worker
 # --------------------------------------------------------------------------- #
 
 
@@ -1112,7 +1112,7 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
     spec = _build_client_spec(env, client)
     fault_label = (
         f'{spec.display_name} worker downstream reset_peer '
-        f'(toxicity={L3_START_RESET_TOXICITY}) hitting horsies_start_attempt reply after commit'
+        f'(toxicity={L3_START_RESET_TOXICITY}) hitting perennial_start_attempt reply after commit'
     )
     invariant_label = (
         f'{spec.display_name}: no task ends FAILED (ATTEMPT_LOST_WITH_WORKER) with zero body runs; '
@@ -1120,7 +1120,7 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
     )
     precondition_label = (
         f'{spec.display_name} worker container built and created with --metrics-listen; '
-        'horsies_release_unstarted_attempt active'
+        'perennial_release_unstarted_attempt active'
     )
     if not _prepare_client_environment(
         env,

@@ -13,9 +13,9 @@ import { defineConfig } from "oxlint";
 // first in `ignorePatterns`.
 export default defineConfig({
   categories: { correctness: "error" },
-  // `horsies/src/api/types.ts` and the lint fixture hold the declarations of `spec/typescript/horsies.d.ts` one for one;
+  // `perennial/src/api/types.ts` and the lint fixture hold the declarations of `spec/typescript/perennial.d.ts` one for one;
   // they are not reformatted, so that a diff against the d.ts stays readable.
-  ignorePatterns: ["lint/anti-slop/**", "horsies/src/api/types.ts", "eslint-plugin/tests/fixtures/horsies.d.ts"],
+  ignorePatterns: ["lint/anti-slop/**", "perennial/src/api/types.ts", "eslint-plugin/tests/fixtures/perennial.d.ts"],
   jsPlugins: [{ name: "anti-slop", specifier: "./lint/anti-slop/index.ts" }],
   rules: {
     "anti-slop/no-module-mocking": "error",
@@ -36,7 +36,7 @@ export default defineConfig({
     {
       // The generated decoders and wire codecs parse unvalidated wire JSON values
       // and tell members of `WireJson` apart by their runtime type.
-      files: ["horsies/src/_catalog/events.ts", "horsies/src/_catalog/wire_common.ts"],
+      files: ["perennial/src/_catalog/events.ts", "perennial/src/_catalog/wire_common.ts"],
       rules: {
         "anti-slop/no-runtime-typeof": "off",
       },
@@ -47,37 +47,37 @@ export default defineConfig({
       // unknown user/wire/driver values at the I/O boundary and narrow them with
       // `typeof`.
       files: [
-        "horsies/src/engine/schema.ts",
-        "horsies/src/engine/caller_site.ts",
-        "horsies/src/engine/json_text.ts",
-        "horsies/src/engine/value_kinds.ts",
-        "horsies/src/engine/wire_convert.ts",
-        "horsies/src/engine/results.ts",
-        "horsies/src/engine/run_limit_key.ts",
-        "horsies/src/engine/caller_tx.ts",
-        "horsies/src/engine/graph.ts",
-        "horsies/src/engine/serialize.ts",
-        "horsies/src/engine/definitions.ts",
-        "horsies/src/engine/bridge.ts",
-        "horsies/src/engine/ids.ts",
-        "horsies/src/engine/units.ts",
-        "horsies/src/engine/seat_marker.ts",
-        "horsies/src/engine/seat_protocol.ts",
-        "horsies/src/engine/seat_pool.ts",
-        "horsies/src/engine/seat_thread_entry.ts",
-        "horsies/src/engine/seat_worker.ts",
-        "horsies/src/engine/app.ts",
-        "horsies/src/engine/left_work.ts",
-        "horsies/src/engine/attempt.ts",
-        "horsies/src/engine/context.ts",
-        "horsies/src/engine/subsurfaces.ts",
-        "horsies/src/tools/bin.ts",
-        "horsies/src/tools/result.ts",
+        "perennial/src/engine/schema.ts",
+        "perennial/src/engine/caller_site.ts",
+        "perennial/src/engine/json_text.ts",
+        "perennial/src/engine/value_kinds.ts",
+        "perennial/src/engine/wire_convert.ts",
+        "perennial/src/engine/results.ts",
+        "perennial/src/engine/run_limit_key.ts",
+        "perennial/src/engine/caller_tx.ts",
+        "perennial/src/engine/graph.ts",
+        "perennial/src/engine/serialize.ts",
+        "perennial/src/engine/definitions.ts",
+        "perennial/src/engine/bridge.ts",
+        "perennial/src/engine/ids.ts",
+        "perennial/src/engine/units.ts",
+        "perennial/src/engine/seat_marker.ts",
+        "perennial/src/engine/seat_protocol.ts",
+        "perennial/src/engine/seat_pool.ts",
+        "perennial/src/engine/seat_thread_entry.ts",
+        "perennial/src/engine/seat_worker.ts",
+        "perennial/src/engine/app.ts",
+        "perennial/src/engine/left_work.ts",
+        "perennial/src/engine/attempt.ts",
+        "perennial/src/engine/context.ts",
+        "perennial/src/engine/subsurfaces.ts",
+        "perennial/src/tools/bin.ts",
+        "perennial/src/tools/result.ts",
         // The end-of-body judge reads the unparsed return value of a user body; the body scan reads the nodes of an
         // injected parser; the write outcomes read the plan of a repaired call. Each narrows at its own boundary.
-        "horsies/src/engine/body_end.ts",
-        "horsies/src/check/body_scan.ts",
-        "horsies/src/api/write_outcomes.ts",
+        "perennial/src/engine/body_end.ts",
+        "perennial/src/check/body_scan.ts",
+        "perennial/src/api/write_outcomes.ts",
         // Tests narrow the outcomes and the caught values that the code under test gives.
         "tests/**",
       ],

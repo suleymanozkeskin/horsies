@@ -1,18 +1,22 @@
 //! Host code registry (`AppCodeParts`) bridging TypeScript task bodies,
 //! database step bodies, durable bodies, graph builders, stored value type
 //! checks, child start hooks, notice handlers, and `TestRuntime` stand-ins to
-//! `horsies-core` through `JsCallback`.
+//! `perennial-core` through `JsCallback`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use horsies_core::catalog::BuiltInCode;
-use horsies_core::client::{AttemptHandle, ClientFamily};
-use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
-use horsies_core::host::step_statements::run_step_statement;
-use horsies_core::host::{
+use napi::bindgen_prelude::{
+    check_status, sys, BigInt, FnArgs, Function, Object, ToNapiValue, Uint8Array,
+};
+use napi_derive::napi;
+use perennial_core::catalog::BuiltInCode;
+use perennial_core::client::{AttemptHandle, ClientFamily};
+use perennial_core::events::{encode_event, AnyEvent, FeedNotice};
+use perennial_core::host::step_statements::run_step_statement;
+use perennial_core::host::{
     current_attempt, end_path_latch, refused_return, returned_step_output,
     returned_workflow_output, run_cancel_signal, run_task_attempt, AppCodeParts, AppCodec,
     AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
@@ -27,15 +31,11 @@ use horsies_core::host::{
     TextGraphBuilder, UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord,
     WorkflowCode, WorkflowCodeKey,
 };
-use horsies_core::refusal::{BoundedText, RegisteredName};
-use horsies_core::testing::{
+use perennial_core::refusal::{BoundedText, RegisteredName};
+use perennial_core::testing::{
     AsyncStandIn, AttemptView, DatabaseStepStandIn, StandInFailure, StandInResult,
 };
-use horsies_core::values::JsonText;
-use napi::bindgen_prelude::{
-    check_status, sys, BigInt, FnArgs, Function, Object, ToNapiValue, Uint8Array,
-};
-use napi_derive::napi;
+use perennial_core::values::JsonText;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -513,7 +513,7 @@ pub fn build_app_code_parts(
 
     let codec = match (dto.has_value_codec, callbacks.value_codec.as_ref()) {
         (true, Some(codec)) => {
-            AppCodec::Codec(Arc::clone(codec) as Arc<dyn horsies_core::values::ValueCodec>)
+            AppCodec::Codec(Arc::clone(codec) as Arc<dyn perennial_core::values::ValueCodec>)
         }
         (true, None) => {
             return Err(
@@ -1462,7 +1462,7 @@ fn body_built_in_end(code: BuiltInCode, message: Option<String>) -> RawTaskResul
             code.as_str()
         )
     });
-    horsies_core::host::task_body_built_in_end(code, message)
+    perennial_core::host::task_body_built_in_end(code, message)
 }
 
 fn task_unhandled(message: &str) -> RawTaskResult {

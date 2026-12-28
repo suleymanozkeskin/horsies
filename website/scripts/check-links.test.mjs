@@ -227,15 +227,15 @@ describe('command line', () => {
 	const run = (directory) => spawnSync(process.execPath, [SCRIPT, directory], { encoding: 'utf8' });
 
 	test('exits 0 when every link resolves under the configured base path', () => {
-		const result = run(writeSite({ 'index.html': '<a href="/horsies/guide/">x</a>', 'guide/index.html': '' }));
+		const result = run(writeSite({ 'index.html': '<a href="/perennial/guide/">x</a>', 'guide/index.html': '' }));
 		expect(result.status).toBe(0);
 	});
 
 	test('exits 1 and names the page and link when a link is broken', () => {
-		const result = run(writeSite({ 'index.html': '<a href="/horsies/absent/">x</a>' }));
+		const result = run(writeSite({ 'index.html': '<a href="/perennial/absent/">x</a>' }));
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain('index.html');
-		expect(result.stderr).toContain('/horsies/absent/');
+		expect(result.stderr).toContain('/perennial/absent/');
 	});
 
 	test('exits 2 when the build output is missing', () => {

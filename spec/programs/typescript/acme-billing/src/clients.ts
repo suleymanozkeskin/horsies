@@ -1,4 +1,4 @@
-// Outside services of acme-billing. Declared, not built here. No horsies name.
+// Outside services of acme-billing. Declared, not built here. No Perennial name.
 
 // language rule: TypeScript has no keyword arguments, so the named arguments of a call are one object.
 

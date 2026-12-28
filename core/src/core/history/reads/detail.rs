@@ -16,7 +16,7 @@ use crate::core::value_codec::ValueErased;
 use crate::feed::event::TaskRunEndCause;
 
 /// Why a by-id read found neither a live queue entry nor a stored task run row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::CodeCatalog)]
 #[code_catalog(module = "history", values = "equal_text")]
 pub enum TaskAbsenceReason {
     /// No covering period range was dropped, detaching, pinned, purged, or open:
@@ -65,7 +65,7 @@ impl fmt::Display for TaskAbsenceReason {
     }
 }
 
-/// One covering row observed in `horsies_partition_ranges` during absence
+/// One covering row observed in `perennial_partition_ranges` during absence
 /// classification, together with the look at its leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RangeAbsenceObservation {
@@ -164,7 +164,7 @@ pub enum RunQueue {
 }
 
 /// A task run whose invocation and queue disagree: the stored rows do not
-/// hold (CHECK `horsies_task_runs_route_by_invocation`: a queued run, and
+/// hold (CHECK `perennial_task_runs_route_by_invocation`: a queued run, and
 /// only a queued run, has a route, and every route serves a queue).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RunQueueShapeError {
@@ -207,7 +207,7 @@ impl RunQueue {
     }
 }
 
-/// Immutable creation facts read from a `horsies_task_runs` partition leaf.
+/// Immutable creation facts read from a `perennial_task_runs` partition leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRunRecord {
     pub task_run_id: Uuid,
@@ -269,7 +269,7 @@ impl TaskRunRecord {
     }
 }
 
-/// Live attempt facts read from `horsies_attempt_queue`.
+/// Live attempt facts read from `perennial_attempt_queue`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveAttemptFacts {
     pub state: AttemptQueueState,
@@ -313,7 +313,7 @@ impl LiveAttemptFacts {
     }
 }
 
-/// Terminal end facts read from a `horsies_task_run_ends` partition leaf.
+/// Terminal end facts read from a `perennial_task_run_ends` partition leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRunEndRecord {
     pub task_run_id: Uuid,
@@ -371,14 +371,14 @@ pub struct TaskRunDetail {
 /// Status of one entry in a task run's ordered attempt history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskAttemptEntryStatus {
-    /// Currently live in `horsies_attempt_queue`.
+    /// Currently live in `perennial_attempt_queue`.
     Live(AttemptQueueState),
-    /// Began and was superseded by a retry (`horsies_task_run_superseded_attempts`).
+    /// Began and was superseded by a retry (`perennial_task_run_superseded_attempts`).
     Superseded,
-    /// Began, then the worker released it at a drain (`horsies_attempt_drain_releases`).
+    /// Began, then the worker released it at a drain (`perennial_attempt_drain_releases`).
     /// The attempt continues.
     ReleasedAtDrain,
-    /// Final attempt recorded on `horsies_task_run_ends`.
+    /// Final attempt recorded on `perennial_task_run_ends`.
     Final(RunEndKind),
 }
 

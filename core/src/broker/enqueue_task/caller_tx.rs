@@ -1,6 +1,6 @@
 //! The task send on the caller's transaction.
 //!
-//! [`apply_send_in_caller`] writes unkeyed task runs inline into the horsies
+//! [`apply_send_in_caller`] writes unkeyed task runs inline into the Perennial
 //! database on a transaction that the caller owns: the same rows as the send
 //! of the engine transaction with `SendTxPolicy::EngineTransaction`, except
 //! that it takes no run-limit key lock, writes no route priority (the
@@ -108,7 +108,7 @@ static OWED_COLUMNS: &[CallerColumn] = &[
 static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::new(
     "enqueue_caller_insert_task_runs_queue_and_feed",
     "WITH inserted AS ( \
-         INSERT INTO horsies.horsies_task_runs ( \
+         INSERT INTO perennial.perennial_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
              key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, \
@@ -128,7 +128,7 @@ static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::
              u.due_at, CASE WHEN u.limited = 1 THEN 4::smallint ELSE 1::smallint END, NULL, \
              CASE WHEN u.limited = 1 THEN u.due_at END, 1::smallint, u.input, \
              CASE WHEN u.traced = 1 THEN u.trace_carrier END, NULL, \
-             CASE WHEN $21::smallint = 3 THEN nextval('horsies.horsies_rerun_epoch')::integer END \
+             CASE WHEN $21::smallint = 3 THEN nextval('perennial.perennial_rerun_epoch')::integer END \
          FROM unnest( \
              $1::uuid[], $2::smallint[], $3::uuid[], $4::uuid[], $5::smallint[], \
              $6::uuid[], $7::timestamptz[], $8::timestamptz[], $9::smallint[], $10::timestamptz[], \
@@ -144,7 +144,7 @@ static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::
          RETURNING id, origin, invocation, task_name_id, sent_at, \
                    rerun_of_task_run_id, sent_by_workflow_run_id, sent_by_step_seq \
      ), queued AS ( \
-         INSERT INTO horsies.horsies_attempt_queue ( \
+         INSERT INTO perennial.perennial_attempt_queue ( \
              task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
              lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
              begun_at, stop_requested_at, deadline, route_id, worker_id, \
@@ -172,13 +172,13 @@ static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::
          ) \
          ORDER BY q.task_run_id \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          count(*)::smallint, \
          string_agg( \
-             horsies.horsies_feed_event( \
+             perennial.perennial_feed_event( \
                  1::smallint, i.id, i.sent_by_workflow_run_id, i.origin, i.invocation, \
                  i.task_name_id::bigint, i.sent_at, \
                  CASE i.origin \
@@ -225,7 +225,7 @@ static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::
 /// `i`, and counts them.
 static CALLER_OWE_NOTICES: TypedStatement = TypedStatement::new(
     "enqueue_caller_owe_notices",
-    "SELECT count(horsies.horsies_owe_notice(n.channel, n.payload))::bigint AS owed, \
+    "SELECT count(perennial.perennial_owe_notice(n.channel, n.payload))::bigint AS owed, \
             pg_current_xact_id()::text::bigint AS caller_transaction \
      FROM unnest($1::text[], $2::text[]) AS n(channel, payload)",
     &[ParameterType::TextArray, ParameterType::TextArray],

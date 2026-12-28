@@ -16,7 +16,7 @@ from opentelemetry import metrics as otel_metrics
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader, NumberDataPoint
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -138,14 +138,14 @@ async def scrape(port: int) -> dict[str, list[tuple[dict[str, str], float]]]:
         if not isinstance(answer, HttpAnswered) or answer.status != 200:
             return None
         parsed = parse_metrics(answer.body.decode())
-        return parsed if 'horsies_worker_info' in parsed else None
+        return parsed if 'perennial_worker_info' in parsed else None
 
     parsed = await wait_until(read, bound=STEP_BOUND, what='the worker metrics endpoint serving')
     assert parsed is not None
     return parsed
 
 
-async def approval_open(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> bool | None:
+async def approval_open(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> bool | None:
     """True once the order waits for its approval; `None` before that, so that `wait_until` reads again."""
     return True if await wait_open(app, run) else None
 
@@ -168,30 +168,30 @@ async def test_obs_01_the_worker_metrics_match_the_history_of_a_composed_run(
         await live_worker_id(app, worker.pid)
         ledger.open_gate(url, PACK_GATE)
         started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         root = started.run
         # guarantee: E10p
-        assert producer_counts(producer_reader, 'horsies.workflow.started') == [
-            ({'horsies.workflow.name': 'cmp01_fulfil_batch', 'horsies.result': 'ok'}, 1)
+        assert producer_counts(producer_reader, 'perennial.workflow.started') == [
+            ({'perennial.workflow.name': 'cmp01_fulfil_batch', 'perennial.result': 'ok'}, 1)
         ]
 
-        async def order_run() -> horsies.AnyDurableRunRef | None:
+        async def order_run() -> perennial.AnyDurableRunRef | None:
             run_id = await inv.step_run_id(app, root, f'order_{ORDER_ID}', prog.fulfil_order)
             return None if run_id is None else prog.fulfil_order.ref(run_id)
 
         order = await wait_until(order_run, bound=STEP_BOUND, what='the order durable run')
         await wait_until(lambda: approval_open(app, order), bound=STEP_BOUND, what='the approval wait open')
         sent = await app.signal(order, Approved(approver=APPROVER), match_key=ORDER_ID)
-        assert isinstance(sent, horsies.Signaled), sent
+        assert isinstance(sent, perennial.Signaled), sent
         end = await wait_for_end(app, root, bound=STEP_BOUND + timedelta(seconds=10))
-        assert end == horsies.Completed(REPORT), end
+        assert end == perennial.Completed(REPORT), end
 
         # Wait for the feed sequencer and the metrics endpoint to reflect every ended run.
         async def counters_ready() -> bool | None:
             parsed = await scrape(port)
             ready = (
-                metric_total(parsed, 'horsies_runs_ended_total') >= 9
-                and metric_total(parsed, 'horsies_feed_pending_groups') == 0
+                metric_total(parsed, 'perennial_runs_ended_total') >= 9
+                and metric_total(parsed, 'perennial_feed_pending_groups') == 0
             )
             return True if ready else None
 
@@ -200,52 +200,52 @@ async def test_obs_01_the_worker_metrics_match_the_history_of_a_composed_run(
 
         # Task attempts: price failed once with PRICING_BUSY and completed once; the five other task bodies completed.
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_task_attempts_total', task='cmp01_price_batch', outcome='FAILED', error_code='PRICING_BUSY') == 1, metrics.get('horsies_task_attempts_total')
+        assert metric_total(metrics, 'perennial_task_attempts_total', task='cmp01_price_batch', outcome='FAILED', error_code='PRICING_BUSY') == 1, metrics.get('perennial_task_attempts_total')
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_task_attempts_total', task='cmp01_price_batch', outcome='COMPLETED') == 1, metrics.get('horsies_task_attempts_total')
+        assert metric_total(metrics, 'perennial_task_attempts_total', task='cmp01_price_batch', outcome='COMPLETED') == 1, metrics.get('perennial_task_attempts_total')
         for task_name, count in (
             ('cmp01_reserve_stock', 1), ('cmp01_pack_item', 1), ('cmp01_seal_box', 1), ('cmp01_ship_order', 1),
             ('cmp01_summarize', 1),
         ):
             # guarantee: E10p
-            assert metric_total(metrics, 'horsies_task_attempts_total', task=task_name, outcome='COMPLETED') == count, (task_name, metrics.get('horsies_task_attempts_total'))
+            assert metric_total(metrics, 'perennial_task_attempts_total', task=task_name, outcome='COMPLETED') == count, (task_name, metrics.get('perennial_task_attempts_total'))
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_task_retries_total', task='cmp01_price_batch', error_code='PRICING_BUSY') == 1, metrics.get('horsies_task_retries_total')
+        assert metric_total(metrics, 'perennial_task_retries_total', task='cmp01_price_batch', error_code='PRICING_BUSY') == 1, metrics.get('perennial_task_retries_total')
 
         # Runs ended: three workflow runs (root, order, pack) and six task runs, all COMPLETED.
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_runs_ended_total', family='workflow', end='COMPLETED') == 3, metrics.get('horsies_runs_ended_total')
+        assert metric_total(metrics, 'perennial_runs_ended_total', family='workflow', end='COMPLETED') == 3, metrics.get('perennial_runs_ended_total')
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_runs_ended_total', family='task', end='COMPLETED') == 6, metrics.get('horsies_runs_ended_total')
+        assert metric_total(metrics, 'perennial_runs_ended_total', family='task', end='COMPLETED') == 6, metrics.get('perennial_runs_ended_total')
 
         # Wake-up, step and feed counters equal the rows that the history holds.
         with psycopg.connect(url, autocommit=True) as connection:
             wake_ups = connection.execute(
-                'SELECT count(*), coalesce(sum(steps_recorded), 0) FROM horsies.horsies_workflow_run_wake_ups'
+                'SELECT count(*), coalesce(sum(steps_recorded), 0) FROM perennial.perennial_workflow_run_wake_ups'
             ).fetchone()
-            feed_events = connection.execute('SELECT count(*) FROM horsies.horsies_feed_events').fetchone()
+            feed_events = connection.execute('SELECT count(*) FROM perennial.perennial_feed_events').fetchone()
         assert wake_ups is not None and feed_events is not None
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_workflow_wake_ups_total') == wake_ups[0], (metric_total(metrics, 'horsies_workflow_wake_ups_total'), wake_ups[0])
+        assert metric_total(metrics, 'perennial_workflow_wake_ups_total') == wake_ups[0], (metric_total(metrics, 'perennial_workflow_wake_ups_total'), wake_ups[0])
         # guarantee: E10p
-        assert 0 < metric_total(metrics, 'horsies_workflow_steps_recorded_total') <= wake_ups[1], (metric_total(metrics, 'horsies_workflow_steps_recorded_total'), wake_ups[1])
+        assert 0 < metric_total(metrics, 'perennial_workflow_steps_recorded_total') <= wake_ups[1], (metric_total(metrics, 'perennial_workflow_steps_recorded_total'), wake_ups[1])
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_workflow_wake_up_duration_seconds_count') >= 1, metrics.get('horsies_workflow_wake_up_duration_seconds_count')
+        assert metric_total(metrics, 'perennial_workflow_wake_up_duration_seconds_count') >= 1, metrics.get('perennial_workflow_wake_up_duration_seconds_count')
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_feed_events_total') == feed_events[0], (metric_total(metrics, 'horsies_feed_events_total'), feed_events[0])
+        assert metric_total(metrics, 'perennial_feed_events_total') == feed_events[0], (metric_total(metrics, 'perennial_feed_events_total'), feed_events[0])
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_workflow_quarantines_total') == 0, metrics.get('horsies_workflow_quarantines_total')
+        assert metric_total(metrics, 'perennial_workflow_quarantines_total') == 0, metrics.get('perennial_workflow_quarantines_total')
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_workflow_hooks_not_started_total') == 0, metrics.get('horsies_workflow_hooks_not_started_total')
+        assert metric_total(metrics, 'perennial_workflow_hooks_not_started_total') == 0, metrics.get('perennial_workflow_hooks_not_started_total')
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_feed_pending_groups') == 0, metrics.get('horsies_feed_pending_groups')
+        assert metric_total(metrics, 'perennial_feed_pending_groups') == 0, metrics.get('perennial_feed_pending_groups')
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_retention_pinned_ranges') == 0, metrics.get('horsies_retention_pinned_ranges')
+        assert metric_total(metrics, 'perennial_retention_pinned_ranges') == 0, metrics.get('perennial_retention_pinned_ranges')
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_worker_info') == 1, metrics.get('horsies_worker_info')
+        assert metric_total(metrics, 'perennial_worker_info') == 1, metrics.get('perennial_worker_info')
         # The task duration and wake-up duration histograms have samples for the ended runs.
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_task_run_duration_seconds_count', task='cmp01_summarize') == 1, metrics.get('horsies_task_run_duration_seconds_count')
+        assert metric_total(metrics, 'perennial_task_run_duration_seconds_count', task='cmp01_summarize') == 1, metrics.get('perennial_task_run_duration_seconds_count')
 
         # One catalog: every served metric and label is in it, and a closed label has only its listed values.
         catalog = metric_catalog()
@@ -293,7 +293,7 @@ async def test_obs_01_ended_runs_are_counted_by_their_end(scenario: Scenario) ->
         # A damaged item fails the pack graph, and the order returns its error: two workflow runs end FAILED.
         damaged = Order(order_id='damaged', items=('a', 'b'), damaged_item='b')
         failed = await when_range_open(lambda: app.start(prog.fulfil_order, OrderIn(order=damaged, prices=prices)))
-        assert isinstance(failed, horsies.Started), failed
+        assert isinstance(failed, perennial.Started), failed
         failed_end = await wait_for_end(app, failed.run, bound=STEP_BOUND)
         assert failed_end == PackFailed(order_id='damaged'), failed_end
 
@@ -301,25 +301,25 @@ async def test_obs_01_ended_runs_are_counted_by_their_end(scenario: Scenario) ->
         # order itself ends CANCELLED.
         sound = Order(order_id='cancelled', items=('a',), damaged_item=None)
         waiting = await app.start(prog.fulfil_order, OrderIn(order=sound, prices=prices))
-        assert isinstance(waiting, horsies.Started), waiting
+        assert isinstance(waiting, perennial.Started), waiting
         await wait_until(lambda: approval_open(app, waiting.run), bound=STEP_BOUND, what='the approval wait open')
-        cancelled = await app.cancel(waiting.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='e10p')
-        assert isinstance(cancelled, horsies.Applied), cancelled
+        cancelled = await app.cancel(waiting.run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='e10p')
+        assert isinstance(cancelled, perennial.Applied), cancelled
         cancelled_end = await wait_for_end(app, waiting.run, bound=STEP_BOUND)
-        assert isinstance(cancelled_end, horsies.NotCompleted), cancelled_end
+        assert isinstance(cancelled_end, perennial.NotCompleted), cancelled_end
 
         async def all_counted() -> dict[str, list[tuple[dict[str, str], float]]] | None:
             parsed = await scrape(port)
             counted = (
-                metric_total(parsed, 'horsies_runs_ended_total', family='workflow') >= 4
-                and metric_total(parsed, 'horsies_feed_pending_groups') == 0
+                metric_total(parsed, 'perennial_runs_ended_total', family='workflow') >= 4
+                and metric_total(parsed, 'perennial_feed_pending_groups') == 0
             )
             return parsed if counted else None
 
         metrics = await wait_until(all_counted, bound=STEP_BOUND, what='the four ended workflow runs counted')
         for end, count in (('FAILED', 2), ('CANCELLED', 1), ('COMPLETED', 1)):
             # guarantee: E10p
-            assert metric_total(metrics, 'horsies_runs_ended_total', family='workflow', end=end) == count, (end, metrics.get('horsies_runs_ended_total'))
+            assert metric_total(metrics, 'perennial_runs_ended_total', family='workflow', end=end) == count, (end, metrics.get('perennial_runs_ended_total'))
 
 
 @pytest.mark.e2e
@@ -340,47 +340,47 @@ async def test_obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_h
             first request, and then at most once in 15 seconds."""
             status, _, body = await asgi_get(web, '/metrics')
             assert status == 200, (status, body[:500])
-            samples = parse_metrics(body.decode()).get('horsies_workflow_open_waits', [])
+            samples = parse_metrics(body.decode()).get('perennial_workflow_open_waits', [])
             return {labels['kind']: value for labels, value in samples}
 
         no_wait = {'SLEEP': 0, 'SIGNAL_WAIT': 0, 'WAIT_FOR_FIRST': 0, 'WAIT_FOR_ALL': 0, 'STOP_STEPS': 0}
         started = await when_range_open(lambda: app.start(prog.receiver, observed_metrics.ReceiverIn(awaited='second')))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
-        await wait_for_open_step(app, run, horsies.StepKind.WAIT_FOR_FIRST, what='the wait for a letter open')
+        await wait_for_open_step(app, run, perennial.StepKind.WAIT_FOR_FIRST, what='the wait for a letter open')
         # guarantee: E10p
         assert await open_waits() == {**no_wait, 'WAIT_FOR_FIRST': 1}
 
         # No wait of the run takes the first letter; the second one ends the run.
         for match_key in ('first', 'second'):
             sent = await app.signal(run, observed_metrics.Letter(text=match_key), match_key=match_key)
-            assert isinstance(sent, horsies.Signaled), (match_key, sent)
+            assert isinstance(sent, perennial.Signaled), (match_key, sent)
         end = await wait_for_end(app, run, bound=STEP_BOUND)
-        assert end == horsies.Completed(observed_metrics.ReceiverOut(text='second')), end
+        assert end == perennial.Completed(observed_metrics.ReceiverOut(text='second')), end
 
         # The run and the task run of its end hook.
         async def counters_ready() -> bool | None:
             parsed = await scrape(port)
             ready = (
-                metric_total(parsed, 'horsies_runs_ended_total') >= 2
-                and metric_total(parsed, 'horsies_feed_pending_groups') == 0
+                metric_total(parsed, 'perennial_runs_ended_total') >= 2
+                and metric_total(parsed, 'perennial_feed_pending_groups') == 0
             )
             return True if ready else None
 
         await wait_until(counters_ready, bound=STEP_BOUND, what='the metrics counters of the run and its end hook')
         metrics = await scrape(port)
-        signals = metrics.get('horsies_workflow_signals_total')
+        signals = metrics.get('perennial_workflow_signals_total')
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_workflow_signals_total', outcome='CONSUMED') == 1, signals
+        assert metric_total(metrics, 'perennial_workflow_signals_total', outcome='CONSUMED') == 1, signals
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_workflow_signals_total', outcome='NOT_CONSUMED_AT_END') == 1, signals
-        hooks = metrics.get('horsies_workflow_hooks_started_total')
+        assert metric_total(metrics, 'perennial_workflow_signals_total', outcome='NOT_CONSUMED_AT_END') == 1, signals
+        hooks = metrics.get('perennial_workflow_hooks_started_total')
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_workflow_hooks_started_total', family='task') == 1, hooks
+        assert metric_total(metrics, 'perennial_workflow_hooks_started_total', family='task') == 1, hooks
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_workflow_hooks_started_total', family='workflow') == 0, hooks
+        assert metric_total(metrics, 'perennial_workflow_hooks_started_total', family='workflow') == 0, hooks
         # guarantee: E10p
-        assert metric_total(metrics, 'horsies_workflow_hooks_not_started_total') == 0, metrics.get('horsies_workflow_hooks_not_started_total')
+        assert metric_total(metrics, 'perennial_workflow_hooks_not_started_total') == 0, metrics.get('perennial_workflow_hooks_not_started_total')
 
         async def no_wait_open() -> bool | None:
             return True if await open_waits() == no_wait else None

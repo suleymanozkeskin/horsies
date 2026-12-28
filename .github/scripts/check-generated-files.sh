@@ -57,11 +57,11 @@ class NativeModule(types.ModuleType):
         return self.__dict__[name]
 
 
-package = types.ModuleType('horsies')
-package.__path__ = ['clients/python/horsies']
-package.__file__ = 'clients/python/horsies/__init__.py'
-sys.modules['horsies'] = package
-package._core = sys.modules['horsies._core'] = NativeModule('horsies._core')
+package = types.ModuleType('perennial')
+package.__path__ = ['clients/python/perennial']
+package.__file__ = 'clients/python/perennial/__init__.py'
+sys.modules['perennial'] = package
+package._core = sys.modules['perennial._core'] = NativeModule('perennial._core')
 sys.argv = ['website/scripts/errors_reference.py', '--check', '--reasons', 'spec/model/reasons.toml']
 runpy.run_path(sys.argv[0], run_name='__main__')
 PY

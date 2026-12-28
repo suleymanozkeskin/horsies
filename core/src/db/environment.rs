@@ -23,7 +23,7 @@ pub enum VariableRule {
     /// The default of this URL parameter: it applies only when the URL does
     /// not set the parameter.
     DefaultFor(&'static str),
-    /// It applies whenever it is set, and horsies does not support it.
+    /// It applies whenever it is set, and Perennial does not support it.
     AlwaysApplies,
     /// `PGPASSFILE`: it applies when the password comes from the password
     /// file, that is when neither the URL nor `PGPASSWORD` gives one.

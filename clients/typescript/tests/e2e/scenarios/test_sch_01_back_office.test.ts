@@ -5,10 +5,10 @@
 // `test_ts_bug_limits_list_runs_workflow_summary.test.ts`).
 
 import assert from "node:assert/strict";
-import { Instant } from "../../../horsies/src/engine/value_kinds.ts";
+import { Instant } from "../../../perennial/src/engine/value_kinds.ts";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpers from "./helpers.ts";
@@ -40,7 +40,7 @@ const ALLOWED_REFUSALS: Readonly<Record<(typeof SCHEDULES)[number], ReadonlySet<
  * and for the limited `quota` the fire times that met the one open run. */
 const STEP_BOUND = harness.STEP_BOUND;
 
-async function waitRunsEnded(app: H.Horsies): Promise<void> {
+async function waitRunsEnded(app: H.Perennial): Promise<void> {
   await harness.waitUntil(
     async () => {
       const found = await app.ops.listRuns(H.RunFilter.openWorkflowRuns({ states: ["ACTIVE", "ENDING"] }), {

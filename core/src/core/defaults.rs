@@ -1,4 +1,4 @@
-//! Locked engine constants and default values for horsies 0.9.0.
+//! Locked engine constants and default values for Perennial 0.9.0.
 //!
 //! These constants mirror the baseline schema CHECK constraints, protocol wire
 //! bounds, and runtime defaults across core and client implementations.
@@ -27,13 +27,13 @@ pub const DEFAULT_STORED_VALUE_LIMIT_BYTES: u64 = 8_388_608;
 /// Maximum encoded size of a single recorded step value (1 MiB).
 pub const RECORDED_VALUE_MAXIMUM: u64 = 1_048_576;
 
-/// Maximum encoded byte length of `horsies_workflow_runs.quarantine_detail` (64 KiB).
+/// Maximum encoded byte length of `perennial_workflow_runs.quarantine_detail` (64 KiB).
 pub const QUARANTINE_DETAIL_MAXIMUM: usize = 65_536;
 
 /// Maximum UTF-8 byte length of stored task attempt error messages (64 KiB).
 pub const ERROR_MESSAGE_MAXIMUM: usize = 65_536;
 
-/// Maximum encoded byte length of `horsies_child_process_incidents.suspects` (64 KiB).
+/// Maximum encoded byte length of `perennial_child_process_incidents.suspects` (64 KiB).
 pub const INCIDENT_SUSPECTS_MAXIMUM: usize = 65_536;
 
 /// Maximum UTF-8 byte length of a JSON trace carrier (4 KiB).
@@ -58,13 +58,13 @@ pub const DEDUP_KEY_PLAIN_MAXIMUM: usize = 255;
 pub const OPERATOR_REASON_MAXIMUM: usize = 1_024;
 
 /// Maximum byte length of a caller command answer detail: the stored bound of
-/// `horsies_caller_commands.answer_detail` (check
-/// `horsies_caller_commands_detail_length`). A batch answer of 1,000 items is
+/// `perennial_caller_commands.answer_detail` (check
+/// `perennial_caller_commands_detail_length`). A batch answer of 1,000 items is
 /// 17,014 bytes.
 pub const COMMAND_ANSWER_DETAIL_MAXIMUM: usize = 32_768;
 
 /// Maximum UTF-8 byte length of a queue name: the stored bound of
-/// `horsies_queues.name` (check `horsies_queues_name_length`, 1 to 255 bytes),
+/// `perennial_queues.name` (check `perennial_queues_name_length`, 1 to 255 bytes),
 /// the bound of every other registered name ([`DEFINITION_NAME_MAX_BYTES`]). No
 /// notification channel carries the queue name.
 pub const QUEUE_NAME_MAX_BYTES: usize = 255;
@@ -100,10 +100,10 @@ pub const LEAF_LEAD_TIME_LEAVES: u16 = LEAF_LEAD_TIME_REQUIRED_LEAVES + 1;
 /// Maximum tolerated client clock skew in seconds (5 minutes).
 pub const MAX_CLIENT_CLOCK_SKEW_SECS: i64 = 300;
 
-/// Default retention window for `horsies_worker_states` snapshots in days.
+/// Default retention window for `perennial_worker_states` snapshots in days.
 pub const DEFAULT_WORKER_SNAPSHOT_DAYS: u16 = 7;
 
-/// Default retention window for `horsies_child_process_incidents` records in days.
+/// Default retention window for `perennial_child_process_incidents` records in days.
 pub const DEFAULT_INCIDENT_RECORD_DAYS: u16 = 30;
 
 /// Default retention window for caller and operator request records in days.
@@ -113,7 +113,7 @@ pub const DEFAULT_REQUEST_RECORD_DAYS: u16 = 1;
 pub const CLUSTER_WINDOW_MAX_DAYS: u16 =
     crate::broker::registries::MAX_CLUSTER_WINDOW_DAYS.unsigned_abs();
 
-/// Retention duration for `horsies_schedule_fire_refusals` records in days.
+/// Retention duration for `perennial_schedule_fire_refusals` records in days.
 pub const SCHEDULE_REFUSAL_KEEP_DAYS: u16 = 30;
 
 /// Minimum leaf relation size in 8 KiB pages before partition maintenance runs `ANALYZE`.
@@ -169,7 +169,7 @@ pub const DEFAULT_BATCHES_AT_ONCE: u32 = 4;
 pub const BATCHES_AT_ONCE_MAXIMUM: u32 =
     crate::broker::registries::BATCHES_AT_ONCE_MAXIMUM.unsigned_abs();
 
-/// Default shared lock table entries reserved for non-horsies applications.
+/// Default shared lock table entries reserved for non-perennial applications.
 pub const DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS: u32 = 1_000;
 
 /// Maximum attempt ends committed in a single end-batch transaction.
@@ -178,7 +178,7 @@ pub const END_BATCH_MAXIMUM: usize = 64;
 /// Maximum open entries scanned per `live_task_runs` page.
 pub const LIVE_SCAN_MAXIMUM: usize = 10_000;
 
-/// Saturation cap on `horsies_attempt_queue.claims` (`int2` max).
+/// Saturation cap on `perennial_attempt_queue.claims` (`int2` max).
 pub const ATTEMPT_CLAIMS_CAP: i16 = 32_767;
 
 /// Delay in seconds before releasing a claimed entry whose task body is absent on the worker.
@@ -212,7 +212,7 @@ pub const RELAY_BATCH: usize = 64;
 pub const APP_OUTBOX_RELAY_CONNECTIONS: u32 = 1;
 
 /// Owed-notice channel notifying workers that a held caller command is queued.
-pub const RELAY_NOTICE_CHANNEL: &str = "horsies_relay";
+pub const RELAY_NOTICE_CHANNEL: &str = "perennial_relay";
 
 /// Owed-notice payload written on [`RELAY_NOTICE_CHANNEL`].
 pub const RELAY_NOTICE_PAYLOAD: &str = "command";
@@ -220,7 +220,7 @@ pub const RELAY_NOTICE_PAYLOAD: &str = "command";
 /// Owed-notice channel that wakes the workers for the runs that wait for a
 /// pass: the waiters of a changed run, and a run that arrives at its run
 /// limit when it is due.
-pub const WAITING_RUNS_NOTICE_CHANNEL: &str = "horsies_waiting_runs";
+pub const WAITING_RUNS_NOTICE_CHANNEL: &str = "perennial_waiting_runs";
 
 /// Owed-notice payload written on [`WAITING_RUNS_NOTICE_CHANNEL`] with the
 /// change of a run that a durable function run waits for.
@@ -335,7 +335,7 @@ pub const FEED_SEQUENCE_BATCH: usize = 1_000;
 /// Shortest time between two looks of a feed sequencer at the pending groups, in milliseconds.
 pub const FEED_SEQUENCE_INTERVAL_MS: u64 = 100;
 
-/// Number of feed positions covered by each `horsies_feed_events` leaf partition (2^26).
+/// Number of feed positions covered by each `perennial_feed_events` leaf partition (2^26).
 pub const FEED_LEAF_POSITIONS: u64 = 67_108_864;
 
 /// Number of empty feed leaves pre-created ahead of the current counter.
@@ -353,7 +353,7 @@ pub const FEED_READER_MIN_LAG_SECS: u64 = 60;
 /// The notification channel on which the feed sequencer rings its doorbell: one
 /// notice per sequencer transaction that moved groups; the payload is the last
 /// position of the transaction.
-pub const FEED_DOORBELL_CHANNEL: &str = "horsies_feed_sequenced";
+pub const FEED_DOORBELL_CHANNEL: &str = "perennial_feed_sequenced";
 
 /// The most events that one window of a feed read holds (the API bound). A
 /// window holds whole groups, and a group holds at most this many events, so
@@ -391,7 +391,7 @@ pub const DEFAULT_WAKE_UP_LINGER_MICROS: u64 = 2_000_000;
 /// Maximum number of elements in monitoring snapshot diagnostic arrays.
 pub const MONITORING_LIST_CAP: usize = 64;
 
-/// Maximum queue ids recorded in a single `horsies_worker_states` snapshot row.
+/// Maximum queue ids recorded in a single `perennial_worker_states` snapshot row.
 pub const WORKER_SNAPSHOT_QUEUES_MAXIMUM: usize = 100;
 
 /// Duration in microseconds the worker parent waits for child exit after `SIGKILL`.
@@ -470,7 +470,7 @@ pub const LOCK_NS_APP_OUTBOX_CALL: i32 = 1_213_354_830;
 pub const LOCK_NS_FEED_SEQUENCER: i32 = 1_213_354_831;
 
 /// Advisory lock namespace for the relay lock of a separate app database's
-/// outbox, in the horsies database (`0x48525350`); second key:
+/// outbox, in the Perennial database (`0x48525350`); second key:
 /// `hashtext(<app database name>)`. Tried first in the transaction that
 /// applies an outbox row, and never waited for.
 pub const LOCK_NS_APP_OUTBOX_RELAY: i32 = 1_213_354_832;
@@ -489,7 +489,7 @@ pub const LOCK_NS_PARTITION_DDL: i32 = 1_213_354_833;
 pub const LOCK_NS_SCHEMA_REGISTRATION: i32 = 1_213_354_834;
 
 /// Advisory lock namespace of the open database step of a workflow run
-/// (`0x48525353`); second key: `horsies_workflow_run_lock_key(run)`. Only a
+/// (`0x48525353`); second key: `perennial_workflow_run_lock_key(run)`. Only a
 /// database step takes it, from the open of its attempt to its commit. It keeps
 /// the body of a step apart from the body of the same run on a session that a
 /// lost worker left open.

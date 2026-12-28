@@ -121,16 +121,16 @@ pub(crate) enum FeedHealthError {
 
 static READ_PENDING: TypedStatement = TypedStatement::new(
     "feed_health_read_pending",
-    "SELECT (SELECT count(*) FROM (SELECT 1 FROM horsies.horsies_feed_pending LIMIT $1) p) AS groups, \
-            (SELECT min(xact_id) FROM horsies.horsies_feed_pending) AS oldest_xact_id",
+    "SELECT (SELECT count(*) FROM (SELECT 1 FROM perennial.perennial_feed_pending LIMIT $1) p) AS groups, \
+            (SELECT min(xact_id) FROM perennial.perennial_feed_pending) AS oldest_xact_id",
     &[ParameterType::Int8],
 );
 
 static READ_COUNTER_FACTS: TypedStatement = TypedStatement::new(
     "feed_health_read_counter",
-    "SELECT coalesce((SELECT next_position - 1 FROM horsies.horsies_feed_counter), 0) AS position, \
-            (SELECT e.sequenced_at FROM horsies.horsies_feed_events e \
-             WHERE e.position = (SELECT next_position - 1 FROM horsies.horsies_feed_counter)) \
+    "SELECT coalesce((SELECT next_position - 1 FROM perennial.perennial_feed_counter), 0) AS position, \
+            (SELECT e.sequenced_at FROM perennial.perennial_feed_events e \
+             WHERE e.position = (SELECT next_position - 1 FROM perennial.perennial_feed_counter)) \
                 AS newest_sequenced_at",
     &[],
 );
@@ -138,9 +138,9 @@ static READ_COUNTER_FACTS: TypedStatement = TypedStatement::new(
 static READ_READERS: TypedStatement = TypedStatement::new(
     "feed_health_read_readers",
     "SELECT name, position, moved_at, \
-            extract(epoch FROM horsies.horsies_now() - moved_at)::float8 AS age_seconds, \
+            extract(epoch FROM perennial.perennial_now() - moved_at)::float8 AS age_seconds, \
             round(extract(epoch FROM max_lag)::numeric * 1000000)::int8 AS max_lag_micros \
-     FROM horsies.horsies_feed_readers ORDER BY name LIMIT $1",
+     FROM perennial.perennial_feed_readers ORDER BY name LIMIT $1",
     &[ParameterType::Int8],
 );
 

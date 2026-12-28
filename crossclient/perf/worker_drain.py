@@ -1,12 +1,12 @@
 """The app, the sends and the reads of the ``claim-finish`` scenario.
 
 One drain sends ``DRAIN_TASK_COUNT`` tasks of a no-op task with ``send``, then
-starts one worker with ``horsies worker`` (``worker_process.py``) and counts the
+starts one worker with ``perennial worker`` (``worker_process.py``) and counts the
 tasks that ended COMPLETED or FAILED until all are. The worker claims, runs and
 finishes them, so a drain measures the three together as throughput.
 
 With no telemetry (``AppTelemetry.NONE``), every call uses the 0.9.0 Python
-API: ``Horsies.create``, ``Definitions``, ``Database``, ``Worker``,
+API: ``Perennial.create``, ``Definitions``, ``Database``, ``Worker``,
 ``IsolatedProcesses``, ``Telemetry``, ``MetricsEndpoint``, ``@task``,
 ``app.send``, and ``app.close``. The apps with tracing are built by
 ``telemetry_apps.py``, which only those levels import.
@@ -27,13 +27,13 @@ from typing import Final, Never, assert_never
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from horsies import (
+from perennial import (
     Attempt,
     Database,
     Definitions,
     Err,
     Execution,
-    Horsies,
+    Perennial,
     IsolatedProcesses,
     MetricsEndpoint,
     Ok,
@@ -78,7 +78,7 @@ WORKER_STOP_TIMEOUT: Final = timedelta(seconds=60)
 """How long a drained worker gets to exit after SIGTERM."""
 
 WORKER_LOG_LEVEL: Final = 'WARNING'
-"""The log level of the ``horsies`` logger in the drain worker."""
+"""The log level of the ``perennial`` logger in the drain worker."""
 
 CHECKOUT_ROOT: Final = Path(__file__).resolve().parents[2]
 """The repository root: the working directory of the worker and its
@@ -88,7 +88,7 @@ the top-level package ``crossclient``."""
 IMPORT_PATH_VARIABLE: Final = 'PYTHONPATH'
 """The variable that puts ``CHECKOUT_ROOT`` first on the worker's ``sys.path``."""
 
-DRAIN_DSN_VARIABLE: Final = 'HORSIES_PERF_DRAIN_DSN'
+DRAIN_DSN_VARIABLE: Final = 'PERENNIAL_PERF_DRAIN_DSN'
 """The environment variable that gives the worker the database URL."""
 
 _DRAIN_TASK_TIMEOUT: Final = timedelta(seconds=30)
@@ -108,32 +108,32 @@ def perf_drain_noop(_attempt: Attempt, _inp: None) -> TaskResult[None, Never]:
 # out each statement that holds it (crossclient/perf/counters.py).
 _COUNT_TERMINAL_SQL = text("""
     SELECT count(*) AS perf_harness_read
-    FROM horsies.horsies_task_run_ends e
-    JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id
+    FROM perennial.perennial_task_run_ends e
+    JOIN perennial.perennial_task_names n ON n.task_name_id = e.task_name_id
     WHERE n.name = :task_name AND e.outcome IN (1, 2)
 """)
 
 _DELETE_ATTEMPTS_SQL = text("""
-    DELETE FROM horsies.horsies_attempt_queue
+    DELETE FROM perennial.perennial_attempt_queue
     WHERE task_run_id IN (
         SELECT r.id
-        FROM horsies.horsies_task_runs r
-        JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id
+        FROM perennial.perennial_task_runs r
+        JOIN perennial.perennial_task_names n ON n.task_name_id = r.task_name_id
         WHERE n.name = :task_name
     )
 """)
 
 _DELETE_ENDS_SQL = text("""
-    DELETE FROM horsies.horsies_task_run_ends
+    DELETE FROM perennial.perennial_task_run_ends
     WHERE task_name_id IN (
-        SELECT task_name_id FROM horsies.horsies_task_names WHERE name = :task_name
+        SELECT task_name_id FROM perennial.perennial_task_names WHERE name = :task_name
     )
 """)
 
 _DELETE_RUNS_SQL = text("""
-    DELETE FROM horsies.horsies_task_runs
+    DELETE FROM perennial.perennial_task_runs
     WHERE task_name_id IN (
-        SELECT task_name_id FROM horsies.horsies_task_names WHERE name = :task_name
+        SELECT task_name_id FROM perennial.perennial_task_names WHERE name = :task_name
     )
 """)
 
@@ -142,7 +142,7 @@ _DELETE_RUNS_SQL = text("""
 class DrainApp:
     """The app of the drain, and an optional span wrapper for each send."""
 
-    app: Horsies
+    app: Perennial
     span_factory: Callable[[], AbstractContextManager[object]] = nullcontext
 
 
@@ -164,8 +164,8 @@ def drain_worker_config() -> Worker:
 
 
 def configure_worker_logging() -> None:
-    """Set the ``horsies`` logger to ``WORKER_LOG_LEVEL``."""
-    logging.getLogger('horsies').setLevel(getattr(logging, WORKER_LOG_LEVEL))
+    """Set the ``perennial`` logger to ``WORKER_LOG_LEVEL``."""
+    logging.getLogger('perennial').setLevel(getattr(logging, WORKER_LOG_LEVEL))
 
 
 def drain_app(
@@ -181,7 +181,7 @@ def drain_app(
         if metrics is not None
         else Telemetry()
     )
-    created = Horsies.create(
+    created = Perennial.create(
         drain_definitions(),
         database=Database(url=dsn),
         worker=drain_worker_config() if with_worker else None,
@@ -191,7 +191,7 @@ def drain_app(
         case Ok(value=app):
             return DrainApp(app=app)
         case Err(error=invalid):
-            raise RuntimeError(f'Horsies.create refused: {invalid}')
+            raise RuntimeError(f'Perennial.create refused: {invalid}')
 
 
 def drain_dsn_from_environment() -> str:
@@ -270,8 +270,8 @@ def start_drain_worker(
     *,
     extra_environment: dict[str, str] | None = None,
 ) -> StartedWorker | WorkerStartFailed:
-    """Start ``horsies worker`` on the app of ``dsn`` and ``telemetry``, from
-    the ``horsies`` script of the environment of the harness. Starts a process;
+    """Start ``perennial worker`` on the app of ``dsn`` and ``telemetry``, from
+    the ``perennial`` script of the environment of the harness. Starts a process;
     it does not wait for the worker to be ready."""
     env = {
         DRAIN_DSN_VARIABLE: dsn,

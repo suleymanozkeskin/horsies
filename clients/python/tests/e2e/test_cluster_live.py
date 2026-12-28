@@ -14,9 +14,9 @@ from typing import Any
 import psutil
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e import integration_behaviour_apps as apps
 from tests.e2e.test_six_programs_live_worker import _id_range_not_open, _producer, _running_worker
 from tests.e2e.test_task_processes_live import _end, _until
@@ -27,13 +27,13 @@ ID_RANGE_WAIT_SECONDS = 60.0
 
 
 async def _sent[In, T, E](
-    app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], value: In, **kwargs: Any
-) -> horsies.TaskRunRef[In, T, E]:
+    app: perennial.AsyncPerennial, task: perennial.Task[In, T, E], value: In, **kwargs: Any
+) -> perennial.TaskRunRef[In, T, E]:
     """The run of a send; a send that meets `ID_RANGE_NOT_OPEN` is made again for up to `ID_RANGE_WAIT_SECONDS`."""
     deadline = time.monotonic() + ID_RANGE_WAIT_SECONDS
     while True:
         sent = await app.send(task, value, **kwargs)
-        if isinstance(sent, horsies.Sent):
+        if isinstance(sent, perennial.Sent):
             return sent.run
         # guarantee: C1
         assert _id_range_not_open(sent) and time.monotonic() < deadline, sent
@@ -52,11 +52,11 @@ async def _workers(db_url: str, *names: str) -> AsyncGenerator[list[subprocess.P
         yield processes
 
 
-async def _wait_for_workers(app: horsies.AsyncHorsies, count: int, *, seconds: float = 30) -> None:
+async def _wait_for_workers(app: perennial.AsyncPerennial, count: int, *, seconds: float = 30) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         health = await app.ops.health()
-        if isinstance(health, horsies.Found) and len(health.value.workers) >= count:
+        if isinstance(health, perennial.Found) and len(health.value.workers) >= count:
             await asyncio.sleep(1.0)  # the workers open their claim loops
             return
         await asyncio.sleep(0.2)
@@ -92,16 +92,16 @@ def _max_overlap(spans: list[tuple[float, float]]) -> int:
     return peak
 
 
-async def _worker_ids(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> list[str]:
+async def _worker_ids(app: perennial.AsyncPerennial, run: perennial.AnyTaskRunRef) -> list[str]:
     found = await app.attempts(run)
     # guarantee: C4
-    assert isinstance(found, horsies.Found), found
+    assert isinstance(found, perennial.Found), found
     return [attempt.worker.to_text() for attempt in found.value]
 
 
 async def _wait_all[In, T, E](
-    app: horsies.AsyncHorsies, runs: list[horsies.TaskRunRef[In, T, E]], *, seconds: float = 60
-) -> list[horsies.sets.TaskWaitOutcome[T, E]]:
+    app: perennial.AsyncPerennial, runs: list[perennial.TaskRunRef[In, T, E]], *, seconds: float = 60
+) -> list[perennial.sets.TaskWaitOutcome[T, E]]:
     return [await _end(app, run, seconds=seconds) for run in runs]
 
 
@@ -121,7 +121,7 @@ async def test_two_workers_both_claim_some_of_ten_tasks_and_every_task_completes
             outs = await _wait_all(app, runs)
             workers = {w for run in runs for w in await _worker_ids(app, run)}
     # guarantee: C5
-    assert all(isinstance(out, horsies.Completed) for out in outs), outs
+    assert all(isinstance(out, perennial.Completed) for out in outs), outs
     # guarantee: C19
     assert len(workers) == 2, f'one worker claimed every task: {workers}'
 
@@ -138,7 +138,7 @@ async def test_the_cluster_cap_holds_the_number_of_running_tasks_across_two_work
             runs = [await _sent(app, apps.slow, apps.Slow(path=str(path), seconds=1.0)) for _ in range(6)]
             outs = await _wait_all(app, runs)
     # guarantee: R7
-    assert all(isinstance(out, horsies.Completed) for out in outs), outs
+    assert all(isinstance(out, perennial.Completed) for out in outs), outs
     spans = _spans(path)
     # guarantee: R10
     assert len(spans) == 6
@@ -158,7 +158,7 @@ async def test_a_queue_cap_holds_the_number_of_running_tasks_of_that_queue_acros
             runs = [await _sent(app, apps.slow_cap_two, apps.Slow(path=str(path), seconds=1.0)) for _ in range(6)]
             outs = await _wait_all(app, runs)
     # guarantee: C9
-    assert all(isinstance(out, horsies.Completed) for out in outs), outs
+    assert all(isinstance(out, perennial.Completed) for out in outs), outs
     spans = _spans(path)
     assert len(spans) == 6
     assert _max_overlap(spans) == 2, 'the queue cap is 2: two run at once, never three (four children are free)'
@@ -176,7 +176,7 @@ async def test_two_queues_with_their_own_caps_run_at_the_same_time_and_each_stay
             runs = [await _sent(app, apps.slow_cap_one, apps.Slow(path=str(one), seconds=1.0)) for _ in range(3)]
             runs += [await _sent(app, apps.slow_cap_two, apps.Slow(path=str(two), seconds=1.0)) for _ in range(4)]
             outs = await _wait_all(app, runs)
-    assert all(isinstance(out, horsies.Completed) for out in outs), outs
+    assert all(isinstance(out, perennial.Completed) for out in outs), outs
     spans_one, spans_two = _spans(one), _spans(two)
     assert (len(spans_one), len(spans_two)) == (3, 4)
     assert _max_overlap(spans_one) == 1 and _max_overlap(spans_two) == 2
@@ -197,7 +197,7 @@ async def test_tasks_that_fail_free_their_cluster_cap_places_and_later_tasks_run
             later = [await _sent(app, apps.slow, apps.Slow(path=str(path), seconds=0.3)) for _ in range(3)]
             completed = await _wait_all(app, later)
     assert all(isinstance(out, apps.Boom) for out in failed), failed
-    assert all(isinstance(out, horsies.Completed) for out in completed), completed
+    assert all(isinstance(out, perennial.Completed) for out in completed), completed
     assert _max_overlap(_spans(path)) == 1
 
 
@@ -212,7 +212,7 @@ async def test_sends_made_while_other_tasks_run_also_complete(db_url: str, tmp_p
             await _until(lambda: path.exists() and path.read_text().count('start:') >= 2, seconds=20, what='tasks run')
             during = [await _sent(app, apps.slow, apps.Slow(path=str(path), seconds=0.3)) for _ in range(4)]
             outs = await _wait_all(app, first + during)
-    assert all(isinstance(out, horsies.Completed) for out in outs), outs
+    assert all(isinstance(out, perennial.Completed) for out in outs), outs
     assert len(_spans(path)) == 8
 
 
@@ -251,8 +251,8 @@ async def test_a_task_that_ran_when_its_worker_was_killed_fails_as_a_lost_attemp
             async with _workers(db_url, 'ig_short_lease_app'):
                 out = await _end(app, run, seconds=120)
                 facts = await app.attempts(run)
-    assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.BuiltInFailure), (out, facts)
-    assert out.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, out
+    assert isinstance(out, perennial.NotCompleted) and isinstance(out.reason, perennial.BuiltInFailure), (out, facts)
+    assert out.reason.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, out
 
 
 @pytest.mark.e2e
@@ -270,7 +270,7 @@ async def test_a_task_claimed_ahead_by_a_worker_that_is_killed_is_taken_by_a_liv
 
             async def _claimed() -> bool:
                 found = await app.attempts(ahead)
-                return isinstance(found, horsies.Found) and len(found.value) == 1
+                return isinstance(found, perennial.Found) and len(found.value) == 1
 
             deadline = time.monotonic() + 20
             while not await _claimed() and time.monotonic() < deadline:
@@ -282,7 +282,7 @@ async def test_a_task_claimed_ahead_by_a_worker_that_is_killed_is_taken_by_a_liv
                 out = await _end(app, ahead, seconds=60)
                 workers = await _worker_ids(app, ahead)
             _ = blocker
-    assert out == horsies.Completed('ahead'), out
+    assert out == perennial.Completed('ahead'), out
     assert len([line for line in path.read_text().split() if line.startswith('ahead')]) == 1, 'the body ran twice'
     assert workers[-1] != first_worker, workers
 
@@ -303,7 +303,7 @@ async def test_a_task_that_a_killed_worker_was_running_completes_on_another_work
             async with _workers(db_url, 'ig_short_lease_app'):
                 out = await _end(app, run, seconds=90)
                 workers = await _worker_ids(app, run)
-    assert isinstance(out, horsies.Completed), out
+    assert isinstance(out, perennial.Completed), out
     assert workers[0] == first_worker and workers[-1] != first_worker, workers
 
 
@@ -319,7 +319,7 @@ async def test_a_task_never_runs_twice_when_leases_are_short_and_two_workers_cla
             await _wait_for_workers(app, 2)
             runs = [await _sent(app, apps.token_task, apps.Token(path=str(path), token=t, seconds=1.5)) for t in tokens]
             outs = await _wait_all(app, runs)
-    assert outs == [horsies.Completed(t) for t in tokens], outs
+    assert outs == [perennial.Completed(t) for t in tokens], outs
     seen = [line.split(':')[0] for line in path.read_text().split()]
     assert sorted(seen) == sorted(tokens), f'a body ran twice or not at all: {seen}'
 
@@ -340,7 +340,7 @@ async def test_a_second_worker_that_starts_while_the_first_holds_a_claim_ahead_d
             async with _workers(db_url, 'ig_short_lease_app'):
                 outs = [await _end(app, blocker, seconds=60), await _end(app, ahead, seconds=60)]
                 workers = await _worker_ids(app, ahead)
-    assert outs == [horsies.Completed('blocker'), horsies.Completed('ahead')], outs
+    assert outs == [perennial.Completed('blocker'), perennial.Completed('ahead')], outs
     assert len([line for line in path.read_text().split() if line.startswith('ahead')]) == 1, 'the body ran twice'
     assert len(workers) == 1, workers
 
@@ -361,7 +361,7 @@ async def test_killing_one_of_three_workers_does_not_stop_the_others_and_more_th
             _kill_tree(processes[0])
             outs = await _wait_all(app, runs, seconds=120)
             finished_by = {(await _worker_ids(app, run))[-1] for run in runs}
-    assert all(isinstance(out, horsies.Completed) for out in outs), outs
+    assert all(isinstance(out, perennial.Completed) for out in outs), outs
     assert len(finished_by) >= 2, finished_by
 
 
@@ -377,4 +377,4 @@ async def test_each_execution_seat_gives_the_fencing_token_of_the_first_attempt_
             await _wait_for_workers(app, 1)
             runs = [await _sent(app, task, 0) for task in tasks]
             outs = await _wait_all(app, runs)
-    assert outs == [horsies.Completed(1)] * 4, outs
+    assert outs == [perennial.Completed(1)] * 4, outs

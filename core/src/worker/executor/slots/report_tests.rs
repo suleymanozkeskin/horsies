@@ -6,7 +6,7 @@
 //! writes a failure. The ends of a child exit are never read here: the one
 //! exit path (`settle_child_exit`) settles them for every occupant of the
 //! child. The stored rows are written by [`OutcomeWriter::settle`] through
-//! `horsies_end_task_run`, on a migrated database.
+//! `perennial_end_task_run`, on a migrated database.
 
 #![deny(
     clippy::too_many_lines,
@@ -338,8 +338,8 @@ type EndRow = (i16, Option<String>, Option<String>, Option<i16>);
 pub(super) async fn stored_end(fx: &TaskSendFixture, claimed: &ClaimedTask) -> Option<StoredEnd> {
     let row: Option<EndRow> = sql::query_as(
         "SELECT e.outcome, c.code, e.error_message, e.ended_how \
-             FROM horsies.horsies_task_run_ends e \
-             LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             FROM perennial.perennial_task_run_ends e \
+             LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
     )
     .bind(claimed.task_id)
@@ -356,11 +356,13 @@ pub(super) async fn stored_end(fx: &TaskSendFixture, claimed: &ClaimedTask) -> O
 }
 
 pub(super) async fn attempt_entry_count(fx: &TaskSendFixture, claimed: &ClaimedTask) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
-        .bind(claimed.task_id)
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count the attempt entry")
+    sql::query_scalar(
+        "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(claimed.task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the attempt entry")
 }
 
 pub(super) fn writer_of(fx: &TaskSendFixture) -> OutcomeWriter {
@@ -408,7 +410,7 @@ async fn a_task_error_is_stored_with_its_code_message_and_data() {
         })
     );
     let data: Option<Vec<u8>> = sql::query_scalar(
-        "SELECT error_data FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        "SELECT error_data FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
     )
     .bind(claimed.task_id)
     .fetch_one(&fx.pool)

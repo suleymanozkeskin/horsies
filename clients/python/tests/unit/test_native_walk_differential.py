@@ -18,8 +18,8 @@ from typing import Annotated, Literal, NotRequired, Protocol, Required, TypedDic
 
 import pydantic
 
-import horsies._core as _core
-from horsies import (
+import perennial._core as _core
+from perennial import (
     Completed,
     EncodedValue,
     Err,
@@ -30,9 +30,9 @@ from horsies import (
     WorkerId,
     WorkflowRunId,
 )
-from horsies.core import codec as _codec
-from horsies.core.codec import decode_bytes, decode_parsed, encode_value
-from horsies.core.codec_failures import (
+from perennial.core import codec as _codec
+from perennial.core.codec import decode_bytes, decode_parsed, encode_value
+from perennial.core.codec_failures import (
     AboveStoredMaximum,
     BytesNotJson,
     CoreRefusedValue,
@@ -45,8 +45,8 @@ from horsies.core.codec_failures import (
     TextNotUtf8,
     ValueRefused,
 )
-from horsies.core.codec_plan import plan_of
-from horsies.core.declared_members import encode_as_declared
+from perennial.core.codec_plan import plan_of
+from perennial.core.declared_members import encode_as_declared
 
 
 # --- Reference pure-Python oracle (mirrors pre-native behavior) ---
@@ -681,9 +681,9 @@ def test_shared_realistic_corpus_round_trip() -> None:
     """Verify the shared realistic corpus models decode and re-encode byte-for-byte."""
     corpus_dir = Path(__file__).resolve().parents[4] / 'crossclient' / 'bench_corpus'
     # SAFETY: `crossclient/bench_corpus/generate.py` exposes the `_CorpusGenModule` protocol attributes.
-    gen = cast('_CorpusGenModule', _load_module('_horsies_bench_generate', corpus_dir / 'generate.py'))
+    gen = cast('_CorpusGenModule', _load_module('_perennial_bench_generate', corpus_dir / 'generate.py'))
     # SAFETY: `crossclient/bench_corpus/models_py.py` exposes the `_CorpusModelsModule` dataclass types.
-    models = cast('_CorpusModelsModule', _load_module('_horsies_bench_models_py', corpus_dir / 'models_py.py'))
+    models = cast('_CorpusModelsModule', _load_module('_perennial_bench_models_py', corpus_dir / 'models_py.py'))
 
     datasets: tuple[tuple[str, type[object], Callable[[int, int], bytes]], ...] = (
         ('order_batch', models.OrderBatch, gen.generate_order_batch),

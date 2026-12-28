@@ -14,7 +14,7 @@ import {
   Retry,
   type Schema,
   type TaskResult,
-} from "horsies";
+} from "perennial-engine";
 
 import { fileProcessor } from "./clients";
 import type { BatchSummary, ProcessFileInput, ProcessFileOutput } from "./domain";

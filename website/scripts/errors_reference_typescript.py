@@ -1,5 +1,5 @@
 """Writes, or checks, the code lists of website/src/content/docs/typescript/tasks/errors.md from the unions of the
-TypeScript client (clients/typescript/horsies/src/api/types.ts).
+TypeScript client (clients/typescript/perennial/src/api/types.ts).
 
 The program owns each code list of the page and the number of codes that the page names: the three coded reasons, the
 family of `CallerTransactionFailed` and the codes of a configuration problem. The meanings in the tables are written by
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Final
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[2]
-TYPES: Final[Path] = REPOSITORY / 'clients' / 'typescript' / 'horsies' / 'src' / 'api' / 'types.ts'
+TYPES: Final[Path] = REPOSITORY / 'clients' / 'typescript' / 'perennial' / 'src' / 'api' / 'types.ts'
 PAGE: Final[Path] = REPOSITORY / 'website' / 'src' / 'content' / 'docs' / 'typescript' / 'tasks' / 'errors.md'
 
 EXIT_MATCHES: Final[int] = 0

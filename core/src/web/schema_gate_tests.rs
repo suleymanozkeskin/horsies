@@ -16,7 +16,7 @@ use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::operations::wire::families::sends::test_support::client_on;
 use crate::operations::CallName;
 use crate::refusal::{
-    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
+    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     RefusalDetail, RefusalKind, RefusalSubject, SchemaVersions, StoredWhat, SubjectTarget,
 };
 use crate::test_support::TestDatabase;
@@ -287,7 +287,7 @@ fn a_newer_or_older_schema_reports_the_found_and_the_client_version_as_numbers()
 }
 
 fn defect_of(cause: DefectCause) -> Box<dyn std::any::Any + Send> {
-    Box::new(HorsiesDefect {
+    Box::new(PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::Conversion),
         cause,
     })
@@ -332,7 +332,7 @@ fn any_other_defect_and_any_other_panic_unwinds_on() {
 
     let payload = other_defect.expect_err("a defect of another cause unwinds");
     let defect = payload
-        .downcast::<HorsiesDefect>()
+        .downcast::<PerennialDefect>()
         .expect("the defect itself unwinds");
     assert_eq!(defect.cause, DefectCause::ClientUsedAfterClose);
     let payload = plain_panic.expect_err("a plain panic unwinds");
@@ -345,22 +345,22 @@ fn any_other_defect_and_any_other_panic_unwinds_on() {
 
 /// A row above this build's version, with a minimum above it: no build of
 /// this version works on the database.
-const NEWER_ROW: &str = "INSERT INTO horsies.horsies_migrations \
+const NEWER_ROW: &str = "INSERT INTO perennial.perennial_migrations \
     (version, description, installed_on, checksum, execution_time, min_compatible_version) \
     VALUES (2, 'later', now(), '\\x00'::bytea, 0, 2)";
 
 /// A row above this build's version, with a minimum that this build meets: the
 /// later migration changed the schema in a way that every build of the line
 /// serves.
-const LATER_ROW_THIS_BUILD_SERVES: &str = "INSERT INTO horsies.horsies_migrations \
+const LATER_ROW_THIS_BUILD_SERVES: &str = "INSERT INTO perennial.perennial_migrations \
     (version, description, installed_on, checksum, execution_time, min_compatible_version) \
     VALUES (2, 'later', now(), '\\x01'::bytea, 0, 1)";
 
 /// The baseline row moved below the baseline version (the range CHECK that
 /// keeps real rows at 1 or above is dropped first).
-const VERSION_BELOW_THE_BASELINE: &str = "ALTER TABLE horsies.horsies_migrations \
-    DROP CONSTRAINT horsies_migrations_min_compatible_range; \
-    UPDATE horsies.horsies_migrations SET version = version - 1";
+const VERSION_BELOW_THE_BASELINE: &str = "ALTER TABLE perennial.perennial_migrations \
+    DROP CONSTRAINT perennial_migrations_min_compatible_range; \
+    UPDATE perennial.perennial_migrations SET version = version - 1";
 
 async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
     let database = TestDatabase::create().await;
@@ -417,7 +417,7 @@ async fn a_ledger_version_the_chain_does_not_ship_answers_409_not_own_chain() {
 
 #[tokio::test]
 async fn a_ledger_with_no_row_answers_409_not_own_chain() {
-    let (status, body) = code_after_ledger_edit("DELETE FROM horsies.horsies_migrations").await;
+    let (status, body) = code_after_ledger_edit("DELETE FROM perennial.perennial_migrations").await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "DATABASE_SCHEMA_NOT_OWN_CHAIN");
@@ -425,9 +425,10 @@ async fn a_ledger_with_no_row_answers_409_not_own_chain() {
 
 #[tokio::test]
 async fn a_ledger_row_with_the_text_of_another_build_answers_409_version_differs() {
-    let (status, body) =
-        code_after_ledger_edit("UPDATE horsies.horsies_migrations SET checksum = '\\x00'::bytea")
-            .await;
+    let (status, body) = code_after_ledger_edit(
+        "UPDATE perennial.perennial_migrations SET checksum = '\\x00'::bytea",
+    )
+    .await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT");
@@ -436,7 +437,8 @@ async fn a_ledger_row_with_the_text_of_another_build_answers_409_version_differs
 #[tokio::test]
 async fn a_database_of_another_client_family_answers_409_other_client_family() {
     let (status, body) =
-        code_after_ledger_edit("UPDATE horsies.horsies_client_family SET family = 'PYTHON'").await;
+        code_after_ledger_edit("UPDATE perennial.perennial_client_family SET family = 'PYTHON'")
+            .await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "DATABASE_OF_OTHER_CLIENT_FAMILY");
@@ -452,7 +454,7 @@ async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
             serde_json::Value::Null,
         ),
         (
-            "DELETE FROM horsies.horsies_migrations",
+            "DELETE FROM perennial.perennial_migrations",
             "LEDGER_EMPTY",
             serde_json::Value::Null,
         ),
@@ -481,7 +483,7 @@ async fn the_meta_route_of_a_ledger_text_of_another_build_answers_the_refusal() 
     let database = TestDatabase::create().await;
     database
         .client()
-        .batch_execute("UPDATE horsies.horsies_migrations SET checksum = '\\x00'::bytea")
+        .batch_execute("UPDATE perennial.perennial_migrations SET checksum = '\\x00'::bytea")
         .await
         .expect("edit the ledger");
     let handler = handler_on(database.url());

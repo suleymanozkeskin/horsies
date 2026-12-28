@@ -212,7 +212,7 @@ fn the_purge_of_a_pass_counts_its_deleted_rows_by_kind_over_all_its_ranges() {
     );
 }
 
-/// A reaper pass that purged rows counts them under `horsies.recovery.rows`;
+/// A reaper pass that purged rows counts them under `perennial.recovery.rows`;
 /// a purge that deleted nothing counts nothing.
 #[test]
 fn a_reaper_pass_with_a_purge_counts_the_purge_rows_and_one_without_rows_counts_none() {
@@ -278,15 +278,18 @@ fn a_failed_relay_pass_counts_one_failure_and_no_command_and_the_next_pass_count
         ..RelayPassReport::default()
     };
     watched.telemetry.relay_pass(
-        crate::telemetry::labels::RelaySource::HorsiesDatabase,
+        crate::telemetry::labels::RelaySource::PerennialDatabase,
         &next,
     );
     assert_eq!(
         counters(&watched, MetricId::RelayCommands),
         vec![
-            (vec!["horsies_database".to_owned(), "applied".to_owned()], 3),
             (
-                vec!["horsies_database".to_owned(), "replayed".to_owned()],
+                vec!["perennial_database".to_owned(), "applied".to_owned()],
+                3
+            ),
+            (
+                vec!["perennial_database".to_owned(), "replayed".to_owned()],
                 1
             ),
         ]

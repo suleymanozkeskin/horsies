@@ -74,7 +74,7 @@ use crate::workflow_engine::wake_up::{BeginWakeUpOutcome, BegunWakeUp};
 const HOOKED: &str = "wf.hooked";
 
 /// The name that only the commit command of these transactions has in its text.
-const RETURN_AT_THE_COMMIT: &str = "horsies_return_owed_permits";
+const RETURN_AT_THE_COMMIT: &str = "perennial_return_owed_permits";
 
 /// Cancels a run, and asks its running steps to stop.
 const CANCEL: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
@@ -83,7 +83,7 @@ const CANCEL: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
 
 static RELEASE_CLAIM: TypedStatement = TypedStatement::new(
     "test_release_claim",
-    "SELECT horsies.horsies_release_attempt($1, $2, $3) AS outcome",
+    "SELECT perennial.perennial_release_attempt($1, $2, $3) AS outcome",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
@@ -96,7 +96,7 @@ static BACKEND_PID: TypedStatement =
 
 static RETURN_OWED: TypedStatement = TypedStatement::new(
     "test_return_owed",
-    "SELECT horsies.horsies_return_owed_permits() AS returned",
+    "SELECT perennial.perennial_return_owed_permits() AS returned",
     &[],
 );
 
@@ -105,10 +105,10 @@ static RETURN_OWED: TypedStatement = TypedStatement::new(
 static RETURN_TWO_IN_MANY_CALLS: TypedStatement = TypedStatement::new(
     "test_return_two_in_many_calls",
     "WITH returned AS MATERIALIZED ( \
-         SELECT horsies.horsies_return_permits( \
+         SELECT perennial.perennial_return_permits( \
                     ARRAY[p.pool_id], ARRAY[1::smallint], \
                     ARRAY[CASE WHEN g.n IN (1, 3000) THEN 1 ELSE 0 END]) \
-         FROM horsies.horsies_queue_permit_pools p \
+         FROM perennial.perennial_queue_permit_pools p \
          CROSS JOIN generate_series(1, 3000) AS g(n) \
          WHERE p.kind = 2 \
      ) \
@@ -119,8 +119,8 @@ static RETURN_TWO_IN_MANY_CALLS: TypedStatement = TypedStatement::new(
 /// Returns more permits than the stripe has: its CHECK refuses the return.
 static RETURN_TOO_MANY: TypedStatement = TypedStatement::new(
     "test_return_too_many",
-    "SELECT horsies.horsies_return_permits(ARRAY[p.pool_id], ARRAY[1::smallint], ARRAY[1000]) \
-     FROM horsies.horsies_queue_permit_pools p WHERE p.kind = 2",
+    "SELECT perennial.perennial_return_permits(ARRAY[p.pool_id], ARRAY[1::smallint], ARRAY[1000]) \
+     FROM perennial.perennial_queue_permit_pools p WHERE p.kind = 2",
     &[],
 );
 
@@ -286,7 +286,7 @@ async fn a_long_list_of_owed_returns_loses_no_permit() {
     let taken: i64 =
         h.db.client()
             .query_one(
-                "SELECT sum(capacity - free)::int8 FROM horsies.horsies_queue_permit_stripes",
+                "SELECT sum(capacity - free)::int8 FROM perennial.perennial_queue_permit_stripes",
                 &[],
             )
             .await
@@ -302,7 +302,7 @@ async fn entries_of(h: &GraphTestHarness, owed: &str) -> Vec<(i16, i16, i32)> {
     h.db.client()
         .query(
             "SELECT pool_id, stripe, returned \
-             FROM horsies.horsies_owed_permit_returns_of($1) ORDER BY 1, 2",
+             FROM perennial.perennial_owed_permit_returns_of($1) ORDER BY 1, 2",
             &[&owed],
         )
         .await
@@ -654,7 +654,7 @@ async fn the_end_of_a_graph_run_returns_the_permit_of_its_wake_up_at_its_commit(
 async fn entry_state_of(h: &GraphTestHarness, claimed: &ClaimedAttempt) -> i16 {
     h.db.client()
         .query_one(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&claimed.task_run_id],
         )
         .await
@@ -793,13 +793,13 @@ async fn release_at_the_write_of_a_step_outcome(h: &GraphTestHarness, claimed: &
             "CREATE FUNCTION public.release_a_claim() RETURNS trigger LANGUAGE plpgsql AS $f$ \
              DECLARE v_outcome text; \
              BEGIN \
-             v_outcome := horsies.horsies_release_attempt( \
+             v_outcome := perennial.perennial_release_attempt( \
                  '{task_run_id}'::uuid, {worker_id}, {claim_generation}::bigint); \
              IF v_outcome IS DISTINCT FROM 'RELEASED' THEN \
              RAISE EXCEPTION 'the claim is not released: %', v_outcome; END IF; \
              RETURN NEW; END $f$; \
              CREATE TRIGGER release_a_claim_at_the_outcome \
-             BEFORE INSERT ON horsies.horsies_workflow_run_step_outcomes \
+             BEFORE INSERT ON perennial.perennial_workflow_run_step_outcomes \
              FOR EACH ROW EXECUTE FUNCTION public.release_a_claim()"
         ))
         .await

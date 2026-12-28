@@ -76,7 +76,7 @@ impl TaskSendDeadline {
 }
 
 /// How a run limit keys its runs: its scope, with the key field of a limit
-/// keyed by an input field (`horsies_run_limits.key_field`).
+/// keyed by an input field (`perennial_run_limits.key_field`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunLimitKeying {
     /// One key for the whole limit (`run_limit_scope = 1`).
@@ -100,7 +100,7 @@ impl RunLimitKeying {
 }
 
 /// Caller's declared run-limit binding for a task definition, verified against
-/// `horsies_task_names` in the deciding transaction: the name, the keying
+/// `perennial_task_names` in the deciding transaction: the name, the keying
 /// (with the key field of an input-field limit) and the key digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredRunLimitBinding {
@@ -751,7 +751,7 @@ pub struct PreparedEnqueueFacts {
 /// task row minted from the node carries.
 ///
 /// An engine-minted task row has no command fingerprint, no idempotency key and
-/// no retained input (`horsies_tasks_command_fingerprint_by_origin`).
+/// no retained input (`perennial_tasks_command_fingerprint_by_origin`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowTaskFacts {
     pub retention_class_key: String,

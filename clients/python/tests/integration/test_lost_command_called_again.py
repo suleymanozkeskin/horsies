@@ -16,117 +16,117 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import horsies
+import perennial
 from tests.flow_support import Num, ok_task, run_idle, run_state_of
 from tests.give_up_bounds import LOST_REPLY_GIVE_UP
 
-_WEEK = horsies.Retention.days(7)
-_QUEUE = horsies.Queue('sca_queue', priority=10)
-_OTHER_QUEUE = horsies.Queue('sca_queue_other', priority=10)
+_WEEK = perennial.Retention.days(7)
+_QUEUE = perennial.Queue('sca_queue', priority=10)
+_OTHER_QUEUE = perennial.Queue('sca_queue_other', priority=10)
 _LIMIT_NAME = 'sca_limit'
 _OTHER_LIMIT_NAME = 'sca_limit_other'
-_LIMIT = horsies.RunLimit(_LIMIT_NAME, initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
-_OTHER_LIMIT = horsies.RunLimit(_OTHER_LIMIT_NAME, initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
-_ENDS_AT_THE_NEXT_STEP = horsies.RunningSteps.STOP_RUNNING_STEPS
+_LIMIT = perennial.RunLimit(_LIMIT_NAME, initial_max_open=1, when_full=perennial.WhenFull.REFUSE)
+_OTHER_LIMIT = perennial.RunLimit(_OTHER_LIMIT_NAME, initial_max_open=1, when_full=perennial.WhenFull.REFUSE)
+_ENDS_AT_THE_NEXT_STEP = perennial.RunningSteps.STOP_RUNNING_STEPS
 
 
-@horsies.signal('sca_nudge', buffer_limit=4)
+@perennial.signal('sca_nudge', buffer_limit=4)
 @dataclass(frozen=True)
-class _Nudge(horsies.Signal[Never]):
+class _Nudge(perennial.Signal[Never]):
     value: int
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'sca_waiting',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=_WEEK,
     signals=(_Nudge,),
 )
-async def _waiting(ctx: horsies.AsyncWorkflowContext, data: Num) -> horsies.WorkflowResult[int]:
+async def _waiting(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:
     """Waits for one `_Nudge`: a run that stays open until a command ends it."""
     _ = data
     got = await ctx.wait(_Nudge.arrival(), until=timedelta(minutes=1))
-    if isinstance(got, horsies.SignalReceived):
-        return horsies.Ok(got.payload.value)
-    return horsies.Ok(0)
+    if isinstance(got, perennial.SignalReceived):
+        return perennial.Ok(got.payload.value)
+    return perennial.Ok(0)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'sca_raising',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=_WEEK,
 )
-async def _raising(ctx: horsies.AsyncWorkflowContext, data: Num) -> horsies.WorkflowResult[int]:
+async def _raising(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:
     """Raises at each wake-up: the engine quarantines the run, again after each unblock."""
     _ = (ctx, data)
     raise RuntimeError('the body raises at each wake-up')
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'sca_moving',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=_WEEK,
 )
-async def _moving_1(ctx: horsies.AsyncWorkflowContext, data: Num) -> horsies.WorkflowResult[int]:
+async def _moving_1(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(data.n)
+    return perennial.Ok(data.n)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'sca_moving',
     version=2,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=_WEEK,
 )
-async def _moving_2(ctx: horsies.AsyncWorkflowContext, data: Num) -> horsies.WorkflowResult[int]:
+async def _moving_2(ctx: perennial.AsyncWorkflowContext, data: Num) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(data.n + 1)
+    return perennial.Ok(data.n + 1)
 
 
-@horsies.task(
+@perennial.task(
     'sca_queue_task',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=10),
     cancel_grace=timedelta(seconds=1),
     retention=_WEEK,
     queue=_QUEUE,
     run_limit=_LIMIT,
 )
-async def _queue_task(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+async def _queue_task(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value.n)
+    return perennial.Ok(value.n)
 
 
-@horsies.task(
+@perennial.task(
     'sca_other_queue_task',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=10),
     cancel_grace=timedelta(seconds=1),
     retention=_WEEK,
     queue=_OTHER_QUEUE,
     run_limit=_OTHER_LIMIT,
 )
-async def _other_queue_task(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+async def _other_queue_task(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value.n)
+    return perennial.Ok(value.n)
 
 
-_DEFS = horsies.Definitions(
+_DEFS = perennial.Definitions(
     tasks=(ok_task, _queue_task, _other_queue_task),
     workflows=(_waiting, _raising, _moving_1, _moving_2),
 )
 
 
-async def _open(db_url: str) -> horsies.TestRuntime:
-    created = await horsies.TestRuntime.create(_DEFS, url=db_url, give_up_after=LOST_REPLY_GIVE_UP)
-    assert isinstance(created, horsies.Ok), created
+async def _open(db_url: str) -> perennial.TestRuntime:
+    created = await perennial.TestRuntime.create(_DEFS, url=db_url, give_up_after=LOST_REPLY_GIVE_UP)
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
@@ -134,23 +134,23 @@ class _LostReplyOutcome(Protocol):
     """A `Maybe` outcome of a lost reply: its reason is `LostReply`."""
 
     @property
-    def reason(self) -> horsies.LostReply: ...
+    def reason(self) -> perennial.LostReply: ...
 
 
 def _assert_same_call_reads_the_state(lost: _LostReplyOutcome) -> None:
     """The reason of `lost` is `LostReply` with `retry` `SAME_CALL_READS_THE_STATE`."""
-    assert lost.reason.retry is horsies.RetryCondition.SAME_CALL_READS_THE_STATE, lost
+    assert lost.reason.retry is perennial.RetryCondition.SAME_CALL_READS_THE_STATE, lost
 
 
-async def _started(rt: horsies.TestRuntime, workflow: horsies.DurableFunction[Num, int, Never], n: int) -> horsies.DurableRunRef[Num, int, Never]:
+async def _started(rt: perennial.TestRuntime, workflow: perennial.DurableFunction[Num, int, Never], n: int) -> perennial.DurableRunRef[Num, int, Never]:
     started = await rt.app.start(workflow, Num(n=n))
-    assert isinstance(started, horsies.Started), started
+    assert isinstance(started, perennial.Started), started
     return started.run
 
 
-async def _quarantine_of(rt: horsies.TestRuntime, run: horsies.AnyWorkflowRunRef) -> horsies.Quarantine:
+async def _quarantine_of(rt: perennial.TestRuntime, run: perennial.AnyWorkflowRunRef) -> perennial.Quarantine:
     state = await run_state_of(rt, run)
-    assert isinstance(state, horsies.WorkflowRunQuarantined), state
+    assert isinstance(state, perennial.WorkflowRunQuarantined), state
     return state.quarantine
 
 
@@ -160,18 +160,18 @@ async def test_a_task_cancel_called_again_after_a_lost_reply_answers_that_the_ru
     async with await _open(db_url) as rt:
         lost_run = await rt.app.send(ok_task, Num(n=1))
         fresh_run = await rt.app.send(ok_task, Num(n=2))
-        assert isinstance(lost_run, horsies.Sent) and isinstance(fresh_run, horsies.Sent), (lost_run, fresh_run)
-        rt.lose_reply_until_give_up(horsies.CallName.CANCEL_RUN)
-        lost = await rt.app.cancel(lost_run.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='lost cancel')
-        again = await rt.app.cancel(lost_run.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='lost cancel')
-        first = await rt.app.cancel(fresh_run.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='first cancel')
+        assert isinstance(lost_run, perennial.Sent) and isinstance(fresh_run, perennial.Sent), (lost_run, fresh_run)
+        rt.lose_reply_until_give_up(perennial.CallName.CANCEL_RUN)
+        lost = await rt.app.cancel(lost_run.run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='lost cancel')
+        again = await rt.app.cancel(lost_run.run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='lost cancel')
+        first = await rt.app.cancel(fresh_run.run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='first cancel')
 
-    assert isinstance(lost, horsies.MaybeApplied), lost
+    assert isinstance(lost, perennial.MaybeApplied), lost
     _assert_same_call_reads_the_state(lost)
     # The task run had not begun: the first cancel ended it, so the same call again finds the end it wrote.
-    assert isinstance(again, horsies.NotApplied) and isinstance(again.reason, horsies.RunAlreadyEnded), again
-    assert again.reason.end is horsies.RunEndKind.CANCELLED, again
-    assert isinstance(first, horsies.Applied), first
+    assert isinstance(again, perennial.NotApplied) and isinstance(again.reason, perennial.RunAlreadyEnded), again
+    assert again.reason.end is perennial.RunEndKind.CANCELLED, again
+    assert isinstance(first, perennial.Applied), first
 
 
 @pytest.mark.integration
@@ -183,13 +183,13 @@ async def test_pause_resume_and_cancel_of_a_workflow_run_called_again_after_a_lo
         run = await _started(rt, _waiting, 1)
         fresh = await _started(rt, _waiting, 2)
 
-        rt.lose_reply_until_give_up(horsies.CallName.PAUSE_WORKFLOW_RUN)
+        rt.lose_reply_until_give_up(perennial.CallName.PAUSE_WORKFLOW_RUN)
         lost_pause = await rt.app.pause(run, reason='lost pause')
         pause_again = await rt.app.pause(run, reason='lost pause')
-        rt.lose_reply_until_give_up(horsies.CallName.RESUME_WORKFLOW_RUN)
+        rt.lose_reply_until_give_up(perennial.CallName.RESUME_WORKFLOW_RUN)
         lost_resume = await rt.app.resume(run, reason='lost resume')
         resume_again = await rt.app.resume(run, reason='lost resume')
-        rt.lose_reply_until_give_up(horsies.CallName.CANCEL_RUN)
+        rt.lose_reply_until_give_up(perennial.CallName.CANCEL_RUN)
         lost_cancel = await rt.app.cancel(run, running_steps=_ENDS_AT_THE_NEXT_STEP, reason='lost cancel')
         cancel_again = await rt.app.cancel(run, running_steps=_ENDS_AT_THE_NEXT_STEP, reason='lost cancel')
         _ = await run_idle(rt)
@@ -201,18 +201,18 @@ async def test_pause_resume_and_cancel_of_a_workflow_run_called_again_after_a_lo
         first_cancel = await rt.app.cancel(fresh, running_steps=_ENDS_AT_THE_NEXT_STEP, reason='first cancel')
 
     for lost in (lost_pause, lost_resume, lost_cancel):
-        assert isinstance(lost, horsies.MaybeApplied), lost
+        assert isinstance(lost, perennial.MaybeApplied), lost
         _assert_same_call_reads_the_state(lost)
-    assert isinstance(pause_again, horsies.AlreadyInTargetState), pause_again
-    assert isinstance(resume_again, horsies.AlreadyInTargetState), resume_again
+    assert isinstance(pause_again, perennial.AlreadyInTargetState), pause_again
+    assert isinstance(resume_again, perennial.AlreadyInTargetState), resume_again
     # While the run is ending, the same cancel finds it in the state that the first cancel set.
-    assert isinstance(cancel_again, horsies.AlreadyInTargetState), cancel_again
-    assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.Cancelled), end
-    assert isinstance(cancel_after_the_end, horsies.NotApplied), cancel_after_the_end
-    assert isinstance(cancel_after_the_end.reason, horsies.RunAlreadyEnded), cancel_after_the_end
-    assert cancel_after_the_end.reason.end is horsies.RunEndKind.CANCELLED, cancel_after_the_end
+    assert isinstance(cancel_again, perennial.AlreadyInTargetState), cancel_again
+    assert isinstance(end, perennial.NotCompleted) and isinstance(end.reason, perennial.Cancelled), end
+    assert isinstance(cancel_after_the_end, perennial.NotApplied), cancel_after_the_end
+    assert isinstance(cancel_after_the_end.reason, perennial.RunAlreadyEnded), cancel_after_the_end
+    assert cancel_after_the_end.reason.end is perennial.RunEndKind.CANCELLED, cancel_after_the_end
     for first in (first_pause, first_resume, first_cancel):
-        assert isinstance(first, horsies.Applied), first
+        assert isinstance(first, perennial.Applied), first
 
 
 @pytest.mark.integration
@@ -221,22 +221,22 @@ async def test_a_fail_called_again_after_a_lost_reply_is_refused_while_the_run_e
     async with await _open(db_url) as rt:
         run = await _started(rt, _waiting, 1)
         fresh = await _started(rt, _waiting, 2)
-        rt.lose_reply_until_give_up(horsies.CallName.FAIL_WORKFLOW_RUN)
+        rt.lose_reply_until_give_up(perennial.CallName.FAIL_WORKFLOW_RUN)
         lost = await rt.app.fail(run, running_steps=_ENDS_AT_THE_NEXT_STEP, reason='lost fail')
         again = await rt.app.fail(run, running_steps=_ENDS_AT_THE_NEXT_STEP, reason='lost fail')
         _ = await run_idle(rt)
         after_the_end = await rt.app.fail(run, running_steps=_ENDS_AT_THE_NEXT_STEP, reason='lost fail')
         first = await rt.app.fail(fresh, running_steps=_ENDS_AT_THE_NEXT_STEP, reason='first fail')
 
-    assert isinstance(lost, horsies.MaybeApplied), lost
+    assert isinstance(lost, perennial.MaybeApplied), lost
     _assert_same_call_reads_the_state(lost)
     # A run that a fail made end is in ENDING, a state that refuses fail; after the end it has ended failed.
-    assert isinstance(again, horsies.NotApplied) and isinstance(again.reason, horsies.CommandNotAllowedInState), again
-    assert again.reason.state is horsies.WorkflowRunStateCode.ENDING, again
-    assert isinstance(after_the_end, horsies.NotApplied), after_the_end
-    assert isinstance(after_the_end.reason, horsies.RunAlreadyEnded), after_the_end
-    assert after_the_end.reason.end is horsies.RunEndKind.FAILED, after_the_end
-    assert isinstance(first, horsies.Applied), first
+    assert isinstance(again, perennial.NotApplied) and isinstance(again.reason, perennial.CommandNotAllowedInState), again
+    assert again.reason.state is perennial.WorkflowRunStateCode.ENDING, again
+    assert isinstance(after_the_end, perennial.NotApplied), after_the_end
+    assert isinstance(after_the_end.reason, perennial.RunAlreadyEnded), after_the_end
+    assert after_the_end.reason.end is perennial.RunEndKind.FAILED, after_the_end
+    assert isinstance(first, perennial.Applied), first
 
 
 @pytest.mark.integration
@@ -250,26 +250,26 @@ async def test_an_unblock_called_again_after_a_lost_reply_answers_not_quarantine
         _ = await run_idle(rt)
         quarantine = await _quarantine_of(rt, run)
         fresh_quarantine = await _quarantine_of(rt, fresh)
-        rt.lose_reply_until_give_up(horsies.CallName.UNBLOCK_WORKFLOW_RUN)
+        rt.lose_reply_until_give_up(perennial.CallName.UNBLOCK_WORKFLOW_RUN)
         lost = await rt.app.unblock(run, quarantine=quarantine.id, reason='lost unblock')
         again = await rt.app.unblock(run, quarantine=quarantine.id, reason='lost unblock')
         _ = await run_idle(rt)
         next_quarantine = await _quarantine_of(rt, run)
         after_a_new_quarantine = await rt.app.unblock(run, quarantine=quarantine.id, reason='lost unblock')
-        assert isinstance(after_a_new_quarantine, horsies.NotApplied), after_a_new_quarantine
-        assert isinstance(after_a_new_quarantine.reason, horsies.QuarantineNotCurrent), after_a_new_quarantine
+        assert isinstance(after_a_new_quarantine, perennial.NotApplied), after_a_new_quarantine
+        assert isinstance(after_a_new_quarantine.reason, perennial.QuarantineNotCurrent), after_a_new_quarantine
         current = after_a_new_quarantine.reason.current
         assert current is not None, after_a_new_quarantine
         # The id that the refusal names is the current quarantine: an unblock with it applies.
         unblock_of_the_current = await rt.app.unblock(run, quarantine=current, reason='unblock of the current one')
         first = await rt.app.unblock(fresh, quarantine=fresh_quarantine.id, reason='first unblock')
 
-    assert isinstance(lost, horsies.MaybeApplied), lost
+    assert isinstance(lost, perennial.MaybeApplied), lost
     _assert_same_call_reads_the_state(lost)
-    assert isinstance(again, horsies.NotApplied) and isinstance(again.reason, horsies.NotQuarantined), again
+    assert isinstance(again, perennial.NotApplied) and isinstance(again.reason, perennial.NotQuarantined), again
     assert next_quarantine.id != quarantine.id, (quarantine, next_quarantine)
-    assert isinstance(unblock_of_the_current, horsies.Applied), unblock_of_the_current
-    assert isinstance(first, horsies.Applied), first
+    assert isinstance(unblock_of_the_current, perennial.Applied), unblock_of_the_current
+    assert isinstance(first, perennial.Applied), first
 
 
 @pytest.mark.integration
@@ -281,27 +281,27 @@ async def test_an_end_request_and_a_version_move_called_again_after_a_lost_reply
     async with await _open(db_url) as rt:
         run = await _started(rt, _waiting, 1)
         fresh = await _started(rt, _waiting, 2)
-        rt.lose_reply_until_give_up(horsies.CallName.REQUEST_WORKFLOW_END)
+        rt.lose_reply_until_give_up(perennial.CallName.REQUEST_WORKFLOW_END)
         lost_end = await rt.app.request_end(run, window=window, reason='lost end request')
         end_again = await rt.app.request_end(run, window=window, reason='lost end request')
         first_end = await rt.app.request_end(fresh, window=window, reason='first end request')
 
         moving = await _started(rt, _moving_1, 1)
         fresh_moving = await _started(rt, _moving_1, 2)
-        rt.lose_reply_until_give_up(horsies.CallName.MOVE_WORKFLOW_TO_VERSION)
+        rt.lose_reply_until_give_up(perennial.CallName.MOVE_WORKFLOW_TO_VERSION)
         lost_move = await rt.app.move_to_version(moving, version=2, reason='lost move')
         move_again = await rt.app.move_to_version(moving, version=2, reason='lost move')
         first_move = await rt.app.move_to_version(fresh_moving, version=2, reason='first move')
 
     for lost in (lost_end, lost_move):
-        assert isinstance(lost, horsies.MaybeApplied), lost
+        assert isinstance(lost, perennial.MaybeApplied), lost
         _assert_same_call_reads_the_state(lost)
-    assert isinstance(end_again, horsies.EarlierEndRequestKept), end_again
-    assert isinstance(first_end, horsies.EndRequestRecorded), first_end
+    assert isinstance(end_again, perennial.EarlierEndRequestKept), end_again
+    assert isinstance(first_end, perennial.EndRequestRecorded), first_end
     # The same window from two calls, one after the other: the kept window is the earlier one.
     assert end_again.window_ends_at < first_end.window_ends_at, (end_again, first_end)
-    assert move_again == horsies.VersionMoveRecorded(version=2), move_again
-    assert first_move == horsies.VersionMoveRecorded(version=2), first_move
+    assert move_again == perennial.VersionMoveRecorded(version=2), move_again
+    assert first_move == perennial.VersionMoveRecorded(version=2), first_move
 
 
 @pytest.mark.integration
@@ -310,20 +310,20 @@ async def test_queue_limit_and_drain_commands_called_again_after_a_lost_reply_an
     db_url: str,
 ) -> None:
     async with await _open(db_url) as rt:
-        rt.lose_reply_until_give_up(horsies.CallName.PAUSE_QUEUE)
+        rt.lose_reply_until_give_up(perennial.CallName.PAUSE_QUEUE)
         lost_pause = await rt.app.queues.pause(_QUEUE.name, reason='lost pause')
         pause_again = await rt.app.queues.pause(_QUEUE.name, reason='lost pause')
-        rt.lose_reply_until_give_up(horsies.CallName.RESUME_QUEUE)
+        rt.lose_reply_until_give_up(perennial.CallName.RESUME_QUEUE)
         lost_resume = await rt.app.queues.resume(_QUEUE.name, reason='lost resume')
         resume_again = await rt.app.queues.resume(_QUEUE.name, reason='lost resume')
-        rt.lose_reply_until_give_up(horsies.CallName.SET_MAX_OPEN)
+        rt.lose_reply_until_give_up(perennial.CallName.SET_MAX_OPEN)
         lost_max = await rt.app.limits.set_max_open(_LIMIT_NAME, max_open=3, reason='lost bound')
         max_again = await rt.app.limits.set_max_open(_LIMIT_NAME, max_open=3, reason='lost bound')
 
         health = await rt.app.ops.health()
-        assert isinstance(health, horsies.Found) and len(health.value.workers) == 1, health
+        assert isinstance(health, perennial.Found) and len(health.value.workers) == 1, health
         worker = health.value.workers[0].id
-        rt.lose_reply_until_give_up(horsies.CallName.DRAIN_WORKER)
+        rt.lose_reply_until_give_up(perennial.CallName.DRAIN_WORKER)
         lost_drain = await rt.app.ops.drain_worker(worker, reason='lost drain')
         drain_again = await rt.app.ops.drain_worker(worker, reason='lost drain')
 
@@ -332,15 +332,15 @@ async def test_queue_limit_and_drain_commands_called_again_after_a_lost_reply_an
         first_max = await rt.app.limits.set_max_open(_OTHER_LIMIT_NAME, max_open=3, reason='first bound')
 
     for lost in (lost_pause, lost_resume, lost_max, lost_drain):
-        assert isinstance(lost, horsies.MaybeApplied), lost
+        assert isinstance(lost, perennial.MaybeApplied), lost
         _assert_same_call_reads_the_state(lost)
-    assert isinstance(pause_again, horsies.AlreadyInTargetState), pause_again
-    assert isinstance(resume_again, horsies.AlreadyInTargetState), resume_again
-    assert max_again == horsies.MaxOpenChanged(max_open=3, holders_above=0), max_again
-    assert isinstance(drain_again, horsies.AlreadyInTargetState), drain_again
-    assert isinstance(first_pause, horsies.Applied), first_pause
-    assert isinstance(first_resume, horsies.Applied), first_resume
-    assert first_max == horsies.MaxOpenChanged(max_open=3, holders_above=0), first_max
+    assert isinstance(pause_again, perennial.AlreadyInTargetState), pause_again
+    assert isinstance(resume_again, perennial.AlreadyInTargetState), resume_again
+    assert max_again == perennial.MaxOpenChanged(max_open=3, holders_above=0), max_again
+    assert isinstance(drain_again, perennial.AlreadyInTargetState), drain_again
+    assert isinstance(first_pause, perennial.Applied), first_pause
+    assert isinstance(first_resume, perennial.Applied), first_resume
+    assert first_max == perennial.MaxOpenChanged(max_open=3, holders_above=0), first_max
 
 
 @pytest.mark.integration
@@ -348,71 +348,71 @@ async def test_queue_limit_and_drain_commands_called_again_after_a_lost_reply_an
 async def test_schedule_writes_called_again_after_a_lost_reply_answer_the_name_the_state_and_the_fired_run(
     db_url: str,
 ) -> None:
-    pattern = horsies.SchedulePattern.hourly(minute=0)
+    pattern = perennial.SchedulePattern.hourly(minute=0)
     utc = ZoneInfo('UTC')
     fire_time = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     async with await _open(db_url) as rt:
         schedules = rt.app.schedules
 
-        rt.lose_reply_until_give_up(horsies.CallName.CREATE_SCHEDULE)
+        rt.lose_reply_until_give_up(perennial.CallName.CREATE_SCHEDULE)
         lost_create = await schedules.create('sca_sched', ok_task, Num(n=1), pattern=pattern, timezone=utc, catch_up=1, reason='lost create')
         create_again = await schedules.create('sca_sched', ok_task, Num(n=1), pattern=pattern, timezone=utc, catch_up=1, reason='lost create')
         first_create = await schedules.create('sca_fresh', ok_task, Num(n=1), pattern=pattern, timezone=utc, catch_up=1, reason='first create')
 
-        rt.lose_reply_until_give_up(horsies.CallName.CHANGE_SCHEDULE)
+        rt.lose_reply_until_give_up(perennial.CallName.CHANGE_SCHEDULE)
         lost_change = await schedules.change('sca_sched', ok_task, Num(n=2), pattern=pattern, timezone=utc, catch_up=1, reason='lost change')
         change_again = await schedules.change('sca_sched', ok_task, Num(n=2), pattern=pattern, timezone=utc, catch_up=1, reason='lost change')
         first_change = await schedules.change('sca_fresh', ok_task, Num(n=2), pattern=pattern, timezone=utc, catch_up=1, reason='first change')
 
-        rt.lose_reply_until_give_up(horsies.CallName.PAUSE_SCHEDULE)
+        rt.lose_reply_until_give_up(perennial.CallName.PAUSE_SCHEDULE)
         lost_pause = await schedules.pause('sca_sched', reason='lost pause')
         pause_again = await schedules.pause('sca_sched', reason='lost pause')
         first_pause = await schedules.pause('sca_fresh', reason='first pause')
-        rt.lose_reply_until_give_up(horsies.CallName.RESUME_SCHEDULE)
+        rt.lose_reply_until_give_up(perennial.CallName.RESUME_SCHEDULE)
         lost_resume = await schedules.resume('sca_sched', reason='lost resume')
         resume_again = await schedules.resume('sca_sched', reason='lost resume')
         first_resume = await schedules.resume('sca_fresh', reason='first resume')
 
-        rt.lose_reply_until_give_up(horsies.CallName.FIRE_SCHEDULE)
+        rt.lose_reply_until_give_up(perennial.CallName.FIRE_SCHEDULE)
         lost_fire = await schedules.fire('sca_sched', fire_time=fire_time, reason='lost fire')
         fire_again = await schedules.fire('sca_sched', fire_time=fire_time, reason='lost fire')
         first_fire = await schedules.fire('sca_fresh', fire_time=fire_time, reason='first fire')
         changed = await schedules.change('sca_sched', ok_task, Num(n=3), pattern=pattern, timezone=utc, catch_up=1, reason='new input')
         fire_after_a_change = await schedules.fire('sca_sched', fire_time=fire_time, reason='lost fire')
 
-        rt.lose_reply_until_give_up(horsies.CallName.REMOVE_SCHEDULE)
+        rt.lose_reply_until_give_up(perennial.CallName.REMOVE_SCHEDULE)
         lost_remove = await schedules.remove('sca_sched', reason='lost remove')
         remove_again = await schedules.remove('sca_sched', reason='lost remove')
         first_remove = await schedules.remove('sca_fresh', reason='first remove')
 
-    assert isinstance(lost_create, horsies.MaybeScheduleCreated), lost_create
-    assert isinstance(lost_fire, horsies.MaybeFired), lost_fire
-    assert isinstance(lost_change, horsies.MaybeApplied), lost_change
-    assert isinstance(lost_pause, horsies.MaybeApplied), lost_pause
-    assert isinstance(lost_resume, horsies.MaybeApplied), lost_resume
-    assert isinstance(lost_remove, horsies.MaybeApplied), lost_remove
+    assert isinstance(lost_create, perennial.MaybeScheduleCreated), lost_create
+    assert isinstance(lost_fire, perennial.MaybeFired), lost_fire
+    assert isinstance(lost_change, perennial.MaybeApplied), lost_change
+    assert isinstance(lost_pause, perennial.MaybeApplied), lost_pause
+    assert isinstance(lost_resume, perennial.MaybeApplied), lost_resume
+    assert isinstance(lost_remove, perennial.MaybeApplied), lost_remove
     for lost in (lost_create, lost_change, lost_pause, lost_resume, lost_fire, lost_remove):
         _assert_same_call_reads_the_state(lost)
 
-    assert isinstance(create_again, horsies.ScheduleAlreadyCreated), create_again
+    assert isinstance(create_again, perennial.ScheduleAlreadyCreated), create_again
     assert create_again.name == 'sca_sched' and create_again.next_fire_at is not None, create_again
-    assert isinstance(first_create, horsies.ScheduleCreated), first_create
+    assert isinstance(first_create, perennial.ScheduleCreated), first_create
     # A change writes its values again: the same change answers Applied whether or not the first one was applied.
-    assert isinstance(change_again, horsies.Applied), change_again
-    assert isinstance(first_change, horsies.Applied), first_change
-    assert isinstance(pause_again, horsies.AlreadyInTargetState), pause_again
-    assert isinstance(first_pause, horsies.Applied), first_pause
-    assert isinstance(resume_again, horsies.AlreadyInTargetState), resume_again
-    assert isinstance(first_resume, horsies.Applied), first_resume
-    assert isinstance(fire_again, horsies.AlreadyFired) and fire_again.fire_time == fire_time, fire_again
-    assert isinstance(first_fire, horsies.Fired) and first_fire.fire_time == fire_time, first_fire
+    assert isinstance(change_again, perennial.Applied), change_again
+    assert isinstance(first_change, perennial.Applied), first_change
+    assert isinstance(pause_again, perennial.AlreadyInTargetState), pause_again
+    assert isinstance(first_pause, perennial.Applied), first_pause
+    assert isinstance(resume_again, perennial.AlreadyInTargetState), resume_again
+    assert isinstance(first_resume, perennial.Applied), first_resume
+    assert isinstance(fire_again, perennial.AlreadyFired) and fire_again.fire_time == fire_time, fire_again
+    assert isinstance(first_fire, perennial.Fired) and first_fire.fire_time == fire_time, first_fire
     # The fire time holds the run of the first fire; after a change of the input, that run is another request's run.
-    assert isinstance(changed, horsies.Applied), changed
-    assert isinstance(fire_after_a_change, horsies.NotFired), fire_after_a_change
-    assert isinstance(fire_after_a_change.reason, horsies.FireTimeTakenByAnotherRun), fire_after_a_change
+    assert isinstance(changed, perennial.Applied), changed
+    assert isinstance(fire_after_a_change, perennial.NotFired), fire_after_a_change
+    assert isinstance(fire_after_a_change.reason, perennial.FireTimeTakenByAnotherRun), fire_after_a_change
     assert fire_after_a_change.reason.run_id == fire_again.run.id, (fire_after_a_change, fire_again)
-    assert isinstance(remove_again, horsies.NotApplied) and isinstance(remove_again.reason, horsies.ScheduleWasRemoved), remove_again
-    assert isinstance(first_remove, horsies.Applied), first_remove
+    assert isinstance(remove_again, perennial.NotApplied) and isinstance(remove_again.reason, perennial.ScheduleWasRemoved), remove_again
+    assert isinstance(first_remove, perennial.Applied), first_remove
 
 
 @pytest.mark.integration
@@ -420,20 +420,20 @@ async def test_schedule_writes_called_again_after_a_lost_reply_answer_the_name_t
 async def test_a_signal_or_start_called_again_after_a_lost_reply_delivers_the_signal_once(
     db_url: str,
 ) -> None:
-    key = horsies.Once.forever('sca-sos')
+    key = perennial.Once.forever('sca-sos')
     async with await _open(db_url) as rt:
-        rt.lose_reply_until_give_up(horsies.CallName.SIGNAL_OR_START)
+        rt.lose_reply_until_give_up(perennial.CallName.SIGNAL_OR_START)
         lost = await rt.app.signal_or_start(_waiting, Num(n=1), _Nudge(value=1), key=key, dedup_key='sca-dedup')
         again = await rt.app.signal_or_start(_waiting, Num(n=1), _Nudge(value=1), key=key, dedup_key='sca-dedup')
         first = await rt.app.signal_or_start(
-            _waiting, Num(n=2), _Nudge(value=2), key=horsies.Once.forever('sca-sos-fresh'), dedup_key='sca-dedup-fresh'
+            _waiting, Num(n=2), _Nudge(value=2), key=perennial.Once.forever('sca-sos-fresh'), dedup_key='sca-dedup-fresh'
         )
 
-    assert isinstance(lost, horsies.MaybeSignaledOrStarted), lost
-    assert isinstance(lost.reason, horsies.LostReply), lost
-    assert lost.reason.retry is horsies.RetryCondition.SAME_CALL_AGAIN, lost
+    assert isinstance(lost, perennial.MaybeSignaledOrStarted), lost
+    assert isinstance(lost.reason, perennial.LostReply), lost
+    assert lost.reason.retry is perennial.RetryCondition.SAME_CALL_AGAIN, lost
     # The first call started the run with the signal. The same call again writes nothing: the run holds the signal once.
-    assert isinstance(again, horsies.SignaledOpenRun) and again.run.id == lost.run.id, again
-    assert again.sent.delivery is horsies.SignalDelivery.DUPLICATE, again
+    assert isinstance(again, perennial.SignaledOpenRun) and again.run.id == lost.run.id, again
+    assert again.sent.delivery is perennial.SignalDelivery.DUPLICATE, again
 
-    assert isinstance(first, horsies.StartedWithSignal), first
+    assert isinstance(first, perennial.StartedWithSignal), first

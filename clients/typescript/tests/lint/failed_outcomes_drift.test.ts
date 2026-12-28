@@ -1,4 +1,4 @@
-// `FAILED_OUTCOME_KINDS` (`horsies/src/api/outcomes.ts`) names the outcomes that end a body as failed when nobody looked at
+// `FAILED_OUTCOME_KINDS` (`perennial/src/api/outcomes.ts`) names the outcomes that end a body as failed when nobody looked at
 // them. The API model says for each outcome what it is (`fact` in `spec/model/outcomes.toml`). This test fails when a
 // failure of the model is not in the list, or when the list holds an outcome that is no failure.
 
@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { TOML } from "bun";
 
-import { FAILED_OUTCOME_KINDS } from "../../horsies/src/api/outcomes.ts";
+import { FAILED_OUTCOME_KINDS } from "../../perennial/src/api/outcomes.ts";
 
 const MODEL_PATH = fileURLToPath(new URL("../../../../spec/model/outcomes.toml", import.meta.url));
 

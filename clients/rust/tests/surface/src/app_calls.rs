@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use horsies::sets::*;
-use horsies::*;
+use perennial::sets::*;
+use perennial::*;
 
 use crate::blocking_calls::Reconcile;
 use crate::definition_calls::registry;
@@ -103,7 +103,8 @@ pub fn config(url: &str) -> Config {
         .logs(LogFormat::Json)
         .metrics(MetricsEndpoint::new(9_100).host("0.0.0.0"))
         .otlp_trace_endpoint("http://otel:4317");
-    let orders = AppDatabase::new("orders", url, RelayWake::ListenOnDatabaseUrl).schema("horsies");
+    let orders =
+        AppDatabase::new("orders", url, RelayWake::ListenOnDatabaseUrl).schema("perennial");
     let billing = AppDatabase::new("billing", url, RelayWake::Poll(Duration::from_secs(1)));
     Config::new(database)
         .give_up_after(Duration::from_secs(2))
@@ -366,7 +367,7 @@ pub async fn reruns(
     }
 }
 
-/// The calls that a transaction on the horsies database writes in itself.
+/// The calls that a transaction on the Perennial database writes in itself.
 pub async fn transaction_now(
     app: &Client,
     connection: &mut TestConnection,
@@ -414,7 +415,7 @@ pub async fn transaction_now(
     }
 }
 
-/// The calls that a transaction on the horsies database holds until its commit.
+/// The calls that a transaction on the Perennial database holds until its commit.
 pub async fn transaction_after_commit(
     app: &Client,
     connection: &mut TestConnection,
@@ -503,7 +504,7 @@ async fn held_start(app: &Client, call: &HeldStart<DurableRunRef<Order, Receipt,
     }
 }
 
-/// The outcome of the apply of a held call, when horsies applied it.
+/// The outcome of the apply of a held call, when Perennial applied it.
 async fn resolved<D: HeldCall>(app: &Client, call: &D) -> Option<D::ApplyOutcome> {
     match app.held_answer(call).await {
         Ok(HeldAnswer::Resolved(outcome)) => Some(outcome),
@@ -915,7 +916,7 @@ fn attempt_text(attempt: &AttemptFacts) -> String {
             let end = match &ended.end {
                 AttemptEnd::Completed { ended_at } => ended_at.to_string(),
                 AttemptEnd::Failed { error, ended_at } => format!("{} {ended_at}", error.code),
-                AttemptEnd::EndedByHorsies {
+                AttemptEnd::EndedByEngine {
                     code,
                     ended_by,
                     ended_at,
@@ -1672,7 +1673,7 @@ pub async fn serve_and_close(app: Client, link: &TraceLink) -> u16 {
         .style_sheet_url("/brand.css");
     let request = WebUiRequest {
         method: "POST".to_owned(),
-        headers: vec![("x-horsies-intent".to_owned(), "command".to_owned())],
+        headers: vec![("x-perennial-intent".to_owned(), "command".to_owned())],
         body: b"{}".to_vec(),
         base_path: "/ops".to_owned(),
         ..WebUiRequest::get("/ops/api/meta")

@@ -4,7 +4,7 @@
 # Usage: POSTGRES_CONTAINER=<id> .github/scripts/scenario-server.sh
 #
 # A scenario runs several live workers, each with its own connections, so the default of 100 connections is too small.
-# idle_in_transaction_session_timeout is on, as horsies asks for: the server then ends the session of a frozen client.
+# idle_in_transaction_session_timeout is on, as perennial asks for: the server then ends the session of a frozen client.
 # fsync is off, as in prepare-test-server.sh: each DROP DATABASE forces a checkpoint, and with fsync on such a checkpoint
 # waits for the disk of the runner, 0.5 s on average. No test of these jobs kills this server and then reads its data.
 # ALTER SYSTEM takes effect at the restart.

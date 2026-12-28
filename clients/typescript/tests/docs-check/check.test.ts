@@ -49,7 +49,7 @@ describe("checkPages: a live compile with each compiler", () => {
   }, 120_000);
 
   test("a block of the client's API compiles against the client's source", () => {
-    const text = '```ts\nimport { Definitions } from "horsies";\nexport const definitions = Definitions;\n```\n';
+    const text = '```ts\nimport { Definitions } from "perennial-engine";\nexport const definitions = Definitions;\n```\n';
     const report = checkPages([page("docs/typescript/api.md", text)], floorless === undefined ? [] : [floorless]);
 
     expect(report.ok && report.value.state === "compiled" && report.value.runs.map((run) => run.state === "compiled" && run.problems)).toEqual([[]]);

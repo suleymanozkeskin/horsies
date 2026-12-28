@@ -17,7 +17,7 @@ import {
   Queue,
   Retention,
   Retry,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import type {
   Attempt,
   DurableFunctionDefinition,
@@ -27,8 +27,8 @@ import type {
   TaskImplementation,
   WorkflowContext,
   WorkflowImplementation,
-} from "../../horsies/src/index.ts";
-import type { ExecutionKind, TaskExecution } from "../../horsies/src/api/types.ts";
+} from "../../perennial/src/index.ts";
+import type { ExecutionKind, TaskExecution } from "../../perennial/src/api/types.ts";
 import { bodiesOfRun, isStopMade, LINE_EVERY_MS, startBody, type BodyWriter } from "./body_end_lines.ts";
 
 const BODIES = ["SHARED_ASYNC_TASK", "SHARED_THREAD_TASK", "ISOLATED_TASK", "INLINE_STEP", "BLOCKING_INLINE_STEP", "DATABASE_STEP", "DURABLE_BODY", "BLOCKING_DURABLE_BODY"] as const;

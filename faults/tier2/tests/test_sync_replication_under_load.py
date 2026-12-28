@@ -22,7 +22,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance as tier1_instance
 from faults.tier1.app.config import ProfileTiming
@@ -112,7 +112,7 @@ SELECT s.server_now_us, a.pid,
            JOIN pg_class c ON c.oid = l.relation
            WHERE l.pid = a.pid
              AND l.locktype = 'relation'
-             AND c.relname LIKE 'horsies_task_run_ends%%'
+             AND c.relname LIKE 'perennial_task_run_ends%%'
        ), false) AS is_end_write
 FROM sample s
 LEFT JOIN pg_stat_activity a
@@ -167,28 +167,28 @@ def _hold_s(timing: ProfileTiming) -> float:
     return timing.runner_heartbeat_s + after_deadline_s
 
 
-def _make_load_app(url: str, definitions: horsies.Definitions) -> horsies.AsyncHorsies:
-    created = horsies.AsyncHorsies.create(
+def _make_load_app(url: str, definitions: perennial.Definitions) -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(
         definitions,
-        database=horsies.Database(
+        database=perennial.Database(
             url=url,
             pool_size=LOAD_POOL_SIZE,
             acquire_timeout=timedelta(seconds=LOAD_ACQUIRE_TIMEOUT_S),
         ),
         give_up_after=timedelta(0),
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'load app create refused: {created.error}')
     return created.value
 
 
-def _make_read_app(url: str, definitions: horsies.Definitions, *, pool_size: int = 4) -> horsies.AsyncHorsies:
-    created = horsies.AsyncHorsies.create(
+def _make_read_app(url: str, definitions: perennial.Definitions, *, pool_size: int = 4) -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(
         definitions,
-        database=horsies.Database(url=url, pool_size=pool_size),
+        database=perennial.Database(url=url, pool_size=pool_size),
         give_up_after=timedelta(0),
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'read app create refused: {created.error}')
     return created.value
 
@@ -244,7 +244,7 @@ def _waiter_phase_observation(
 
 
 async def _sender_loop(
-    load_app: horsies.AsyncHorsies,
+    load_app: perennial.AsyncPerennial,
     outcomes: _LoadOutcomes,
     stop: asyncio.Event,
     *,
@@ -265,11 +265,11 @@ async def _sender_loop(
             outcomes.max_call_s = max(outcomes.max_call_s, elapsed)
             outcomes.send_outcomes += 1
             match outcome:
-                case horsies.Sent(run=run):
+                case perennial.Sent(run=run):
                     tid = db_uuid_of(run)
                     if tid not in outcomes.task_refs:
                         outcomes.task_refs[tid] = (run, label)
-                case horsies.NotSent() | horsies.MaybeSent():
+                case perennial.NotSent() | perennial.MaybeSent():
                     pass
                 case other:
                     outcomes.send_unexpected += 1
@@ -281,7 +281,7 @@ async def _sender_loop(
 
 
 async def _starter_loop(
-    load_app: horsies.AsyncHorsies,
+    load_app: perennial.AsyncPerennial,
     outcomes: _LoadOutcomes,
     stop: asyncio.Event,
     *,
@@ -310,11 +310,11 @@ async def _starter_loop(
             outcomes.max_call_s = max(outcomes.max_call_s, elapsed)
             outcomes.start_outcomes += 1
             match outcome:
-                case horsies.Started(run=run):
+                case perennial.Started(run=run):
                     wid = db_uuid_of(run)
                     if wid not in outcomes.workflow_refs:
                         outcomes.workflow_refs[wid] = (run, label)
-                case horsies.NotStarted() | horsies.MaybeStarted():
+                case perennial.NotStarted() | perennial.MaybeStarted():
                     pass
                 case other:
                     outcomes.start_unexpected += 1
@@ -346,7 +346,7 @@ async def _stage_gated_work(
             tier1_instance.fault_l1_finalize,
             {'run_id': run_id, 'case_id': cid, 'hold_timeout_s': 60.0},
         )
-        if not isinstance(sent, horsies.Sent):
+        if not isinstance(sent, perennial.Sent):
             raise RuntimeError(f'staged task send refused: {sent}')
         tid = db_uuid_of(sent.run)
         accepted_tasks[tid] = (sent.run, f'l1_ok:{cid}')
@@ -362,7 +362,7 @@ async def _stage_gated_work(
             hold_timeout_s=60.0,
         ),
     )
-    if not isinstance(started, horsies.Started):
+    if not isinstance(started, perennial.Started):
         raise RuntimeError(f'staged workflow start refused: {started}')
     accepted_workflows[db_uuid_of(started.run)] = (started.run, wf_label)
     await tier2_env.wait_marker_async(run_id, f'{wf_label}_A_ready.json', timeout_s=MARKER_TIMEOUT_S)
@@ -370,7 +370,7 @@ async def _stage_gated_work(
 
 
 async def _wait_staged_completions(
-    read_app: horsies.AsyncHorsies,
+    read_app: perennial.AsyncPerennial,
     *,
     accepted_tasks: dict[str, tuple[Any, str]],
     case_ids: list[str],
@@ -389,7 +389,7 @@ async def _wait_staged_completions(
         if (
             detail.task_row.status == 'COMPLETED'
             and len(detail.attempts) == 1
-            and isinstance(read, horsies.Completed)
+            and isinstance(read, perennial.Completed)
             and read.value == f'l1_ok:{cid}'
         ):
             tasks_ok += 1
@@ -493,7 +493,7 @@ async def _verify_history(
         with conn.cursor() as cur:
             if task_ids:
                 cur.execute(
-                    'SELECT COUNT(*)::int, COUNT(DISTINCT id)::int FROM horsies.horsies_task_runs '
+                    'SELECT COUNT(*)::int, COUNT(DISTINCT id)::int FROM perennial.perennial_task_runs '
                     'WHERE id = ANY(%s::uuid[])',
                     (task_ids,),
                 )
@@ -501,7 +501,7 @@ async def _verify_history(
                 if row is None or int(row[0]) != len(task_ids) or int(row[1]) != len(task_ids):
                     return False
                 cur.execute(
-                    'SELECT COUNT(*)::int FROM horsies.horsies_task_run_ends '
+                    'SELECT COUNT(*)::int FROM perennial.perennial_task_run_ends '
                     'WHERE task_run_id = ANY(%s::uuid[])',
                     (task_ids,),
                 )
@@ -510,7 +510,7 @@ async def _verify_history(
                     return False
             if workflow_ids:
                 cur.execute(
-                    'SELECT COUNT(*)::int FROM horsies.horsies_workflow_runs '
+                    'SELECT COUNT(*)::int FROM perennial.perennial_workflow_runs '
                     'WHERE id = ANY(%s::uuid[]) AND ended_at IS NOT NULL',
                     (workflow_ids,),
                 )
@@ -518,9 +518,9 @@ async def _verify_history(
                 if row is None or int(row[0]) != len(workflow_ids):
                     return False
                 cur.execute(
-                    'SELECT COUNT(*)::int FROM horsies.horsies_task_runs t '
+                    'SELECT COUNT(*)::int FROM perennial.perennial_task_runs t '
                     'WHERE t.workflow_run_id = ANY(%s::uuid[]) '
-                    'AND NOT EXISTS (SELECT 1 FROM horsies.horsies_task_run_ends e '
+                    'AND NOT EXISTS (SELECT 1 FROM perennial.perennial_task_run_ends e '
                     'WHERE e.task_run_id = t.id)',
                     (workflow_ids,),
                 )
@@ -557,9 +557,9 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
     post_fault_error: str | None = None
     fault_phase_started = False
     cleanup_errors: list[str] = []
-    load_app: horsies.AsyncHorsies | None = None
-    read_app: horsies.AsyncHorsies | None = None
-    verify_app: horsies.AsyncHorsies | None = None
+    load_app: perennial.AsyncPerennial | None = None
+    read_app: perennial.AsyncPerennial | None = None
+    verify_app: perennial.AsyncPerennial | None = None
     stop_event = asyncio.Event()
     load_tasks: list[asyncio.Task[None]] = []
     outcomes = _LoadOutcomes(task_refs={}, workflow_refs={})
@@ -617,7 +617,7 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
             load_app = _make_load_app(producer_url, definitions)
             read_app = _make_read_app(producer_url, definitions)
             warm = await load_app.ops.health()
-            if not isinstance(warm, horsies.Found):
+            if not isinstance(warm, perennial.Found):
                 raise RuntimeError(f'load app health read failed: {warm}')
         except Exception as exc:
             setup_error = f'{type(exc).__name__}: {exc}'
@@ -776,7 +776,7 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
                     if (
                         detail.task_row.status == 'COMPLETED'
                         and len(detail.attempts) == 1
-                        and isinstance(read, horsies.Completed)
+                        and isinstance(read, perennial.Completed)
                         and read.value == expected
                     ):
                         accepted_tasks[tid] = (ref, expected)
@@ -851,7 +851,7 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
                         detail is not None
                         and detail.task_row.status == 'COMPLETED'
                         and len(detail.attempts) == 1
-                        and isinstance(read, horsies.Completed)
+                        and isinstance(read, perennial.Completed)
                         and read.value == expected
                     ):
                         acked_tasks_preserved += 1
@@ -866,7 +866,7 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
                     if (
                         found is not None
                         and found.run.status == 'COMPLETED'
-                        and isinstance(read, horsies.Completed)
+                        and isinstance(read, perennial.Completed)
                     ):
                         acked_workflows_preserved += 1
                 acknowledged_results_exact = exact_all

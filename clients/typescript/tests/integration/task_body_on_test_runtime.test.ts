@@ -1,17 +1,17 @@
 // The body of a task on the test runtime: the end-of-body rule, `publish` and the outcomes of `TestRuntime`.
-// Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineTask, definePublishedValue, implement, Retention, Retry } from "../../horsies/src/engine/definitions.ts";
-import { err, ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
-import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
-import type { TaskResult } from "../../horsies/src/engine/types.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { Definitions, defineTask, definePublishedValue, implement, Retention, Retry } from "../../perennial/src/engine/definitions.ts";
+import { err, ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { TestRuntime } from "../../perennial/src/engine/test_runtime.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
+import { ignoreOutcome } from "../../perennial/src/api/outcomes.ts";
+import type { TaskResult } from "../../perennial/src/engine/types.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertDone } from "../support/outcomes.ts";
 
@@ -37,7 +37,7 @@ const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<num
     case "clean":
       return ok(1);
     case "unlooked":
-      // eslint-disable-next-line horsies/no-dropped-result -- the test drops the outcome on purpose
+      // eslint-disable-next-line perennial/no-dropped-result -- the test drops the outcome on purpose
       await failed();
 
       return ok(2);
@@ -55,14 +55,14 @@ const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<num
       return (await failed()) as unknown as TaskResult<number>;
     case "maybe_unlooked":
       // The test arms a lost reply, so this send is a MAYBE_SENT that the body drops on purpose.
-      // eslint-disable-next-line horsies/no-dropped-result -- the test drops the outcome on purpose
+      // eslint-disable-next-line perennial/no-dropped-result -- the test drops the outcome on purpose
       await attempt.app.send(Work, { mode: "clean" });
 
       return ok(7);
     case "maybe_after_failed_unlooked":
-      // eslint-disable-next-line horsies/no-dropped-result -- the test drops the outcome on purpose
+      // eslint-disable-next-line perennial/no-dropped-result -- the test drops the outcome on purpose
       await failed();
-      // eslint-disable-next-line horsies/no-dropped-result -- the test drops the outcome on purpose
+      // eslint-disable-next-line perennial/no-dropped-result -- the test drops the outcome on purpose
       await attempt.app.send(Work, { mode: "clean" });
 
       return ok(8);

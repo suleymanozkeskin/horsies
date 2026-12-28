@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
@@ -227,9 +227,9 @@ def check_echo_types(echo: EchoOut) -> None:
 
 def is_over_registered_limit(refused: object) -> bool:  # SAFETY: `refused` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return (
-        isinstance(refused, (horsies.NotSent, horsies.NotStarted))
-        and isinstance(refused.reason, horsies.DeployError)
-        and refused.reason.code is horsies.DeployCode.VALUE_OVER_REGISTERED_LIMIT
+        isinstance(refused, (perennial.NotSent, perennial.NotStarted))
+        and isinstance(refused.reason, perennial.DeployError)
+        and refused.reason.code is perennial.DeployCode.VALUE_OVER_REGISTERED_LIMIT
     )
 
 
@@ -244,69 +244,69 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
         # Records through the caller, a graph, two child durable functions, eleven steps and a report task.
         started = await when_range_open(lambda: app.start(prog.customer_import, IMPORT_IN))
         # guarantee: W2
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         end = await app.wait(started.run, max_wait=RUN_BOUND)
         # guarantee: E5
-        assert end == horsies.Completed(EXPECTED_REPORT), end
+        assert end == perennial.Completed(EXPECTED_REPORT), end
         # guarantee: G23
-        assert isinstance(end, horsies.Completed)
+        assert isinstance(end, perennial.Completed)
         check_echo_types(end.value.echoed)
-        await inv.check_workflow_end(app, started.run, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, started.run, perennial.RunEndKind.COMPLETED, end)
         read_input = await app.input(started.run)
         # guarantee: SC15
-        assert isinstance(read_input, horsies.Found) and types_equal(read_input.value, IMPORT_IN), read_input
+        assert isinstance(read_input, perennial.Found) and types_equal(read_input.value, IMPORT_IN), read_input
 
         # The same records at each level that carries them: the graph node, the child run, the step's task run.
         echo_node = await app.step(started.run, 'echo', prog.echo_all)
-        assert isinstance(echo_node, horsies.Found) and echo_node.value.outcome == horsies.Completed(EXPECTED_ECHO), echo_node
-        assert isinstance(echo_node.value.facts, (horsies.StepEnded, horsies.StepOpen)), echo_node.value.facts
-        assert isinstance(echo_node.value.facts.run, horsies.StepHasRun), echo_node.value.facts
+        assert isinstance(echo_node, perennial.Found) and echo_node.value.outcome == perennial.Completed(EXPECTED_ECHO), echo_node
+        assert isinstance(echo_node.value.facts, (perennial.StepEnded, perennial.StepOpen)), echo_node.value.facts
+        assert isinstance(echo_node.value.facts.run, perennial.StepHasRun), echo_node.value.facts
         echo_run = echo_node.value.facts.run.run_id
-        assert isinstance(echo_run, horsies.WorkflowRunId), echo_run
+        assert isinstance(echo_run, perennial.WorkflowRunId), echo_run
         echo_child = prog.echo_all.ref(echo_run)
-        assert await app.wait(echo_child, max_wait=RUN_BOUND) == horsies.Completed(EXPECTED_ECHO)
-        await inv.check_workflow_end(app, echo_child, horsies.RunEndKind.COMPLETED, horsies.Completed(EXPECTED_ECHO))
+        assert await app.wait(echo_child, max_wait=RUN_BOUND) == perennial.Completed(EXPECTED_ECHO)
+        await inv.check_workflow_end(app, echo_child, perennial.RunEndKind.COMPLETED, perennial.Completed(EXPECTED_ECHO))
         reject_node = await app.step(started.run, 'reject', prog.reject_flow)
-        assert isinstance(reject_node, horsies.Found), reject_node
+        assert isinstance(reject_node, perennial.Found), reject_node
         assert reject_node.value.outcome == EXPECTED_REJECTION, reject_node.value.outcome
         report_node = await app.step(started.run, 'report', prog.report_task)
-        assert isinstance(report_node, horsies.Found) and report_node.value.outcome == horsies.Completed(EXPECTED_REPORT), report_node
+        assert isinstance(report_node, perennial.Found) and report_node.value.outcome == perennial.Completed(EXPECTED_REPORT), report_node
         reject_run_id = await inv.step_run_id(app, started.run, 'reject', prog.reject_flow)
-        assert isinstance(reject_run_id, horsies.WorkflowRunId), reject_run_id
+        assert isinstance(reject_run_id, perennial.WorkflowRunId), reject_run_id
         reject_run = prog.reject_flow.ref(reject_run_id)
         assert await app.wait(reject_run, max_wait=RUN_BOUND) == EXPECTED_REJECTION
         step_task_id = await inv.step_run_id(app, reject_run, 1, prog.reject_customer)
-        assert isinstance(step_task_id, horsies.TaskRunId), step_task_id
+        assert isinstance(step_task_id, perennial.TaskRunId), step_task_id
         reject_task = prog.reject_customer.ref(step_task_id)
         assert await app.wait(reject_task, max_wait=RUN_BOUND) == EXPECTED_REJECTION
-        await inv.check_workflow_end(app, reject_run, horsies.RunEndKind.FAILED, EXPECTED_REJECTION)
+        await inv.check_workflow_end(app, reject_run, perennial.RunEndKind.FAILED, EXPECTED_REJECTION)
         fresh_reads: list[tuple[Any, object]] = [
-            (started.run, end), (echo_child, horsies.Completed(EXPECTED_ECHO)),
+            (started.run, end), (echo_child, perennial.Completed(EXPECTED_ECHO)),
             (reject_run, EXPECTED_REJECTION), (reject_task, EXPECTED_REJECTION),
         ]
-        assert isinstance(report_node.value.facts, (horsies.StepEnded, horsies.StepOpen)), report_node.value.facts
-        assert isinstance(report_node.value.facts.run, horsies.StepHasRun), report_node.value.facts
+        assert isinstance(report_node.value.facts, (perennial.StepEnded, perennial.StepOpen)), report_node.value.facts
+        assert isinstance(report_node.value.facts.run, perennial.StepHasRun), report_node.value.facts
         report_run = report_node.value.facts.run.run_id
-        assert isinstance(report_run, horsies.TaskRunId), report_run
+        assert isinstance(report_run, perennial.TaskRunId), report_run
         report_task = prog.report_task.ref(report_run)
-        assert await app.wait(report_task, max_wait=RUN_BOUND) == horsies.Completed(EXPECTED_REPORT)
-        fresh_reads.append((report_task, horsies.Completed(EXPECTED_REPORT)))
+        assert await app.wait(report_task, max_wait=RUN_BOUND) == perennial.Completed(EXPECTED_REPORT)
+        fresh_reads.append((report_task, perennial.Completed(EXPECTED_REPORT)))
 
         # A value near the limit goes from the caller to the step and back, through a graph and a child durable.
         blob_started = await app.start(prog.blob_relay, BlobIn(blob=NEAR_LIMIT_BLOB))
-        assert isinstance(blob_started, horsies.Started), blob_started
+        assert isinstance(blob_started, perennial.Started), blob_started
         blob_end = await app.wait(blob_started.run, max_wait=RUN_BOUND)
         # guarantee: W9
-        assert isinstance(blob_end, horsies.Completed), f'a value {NEAR_LIMIT_MARGIN_BYTES} bytes under the limit: {type(blob_end)}'
+        assert isinstance(blob_end, perennial.Completed), f'a value {NEAR_LIMIT_MARGIN_BYTES} bytes under the limit: {type(blob_end)}'
         assert blob_end.value.blob == NEAR_LIMIT_BLOB, (len(blob_end.value.blob), len(NEAR_LIMIT_BLOB))
         assert isinstance(blob_end.value, BlobOut)
-        await inv.check_workflow_end(app, blob_started.run, horsies.RunEndKind.COMPLETED, blob_end)
+        await inv.check_workflow_end(app, blob_started.run, perennial.RunEndKind.COMPLETED, blob_end)
 
         # A text that stores as exactly the limit is accepted; one byte more is refused and writes nothing.
         at_limit = await app.send(prog.text_length, 'a' * (LIMIT - STORED_TEXT_OVERHEAD))
-        assert isinstance(at_limit, horsies.Sent), at_limit
+        assert isinstance(at_limit, perennial.Sent), at_limit
         at_limit_end = await app.wait(at_limit.run, max_wait=RUN_BOUND)
-        assert at_limit_end == horsies.Completed(LIMIT - STORED_TEXT_OVERHEAD)
+        assert at_limit_end == perennial.Completed(LIMIT - STORED_TEXT_OVERHEAD)
         over_send = await app.send(prog.text_length, 'a' * (LIMIT - STORED_TEXT_OVERHEAD + 1))
         assert is_over_registered_limit(over_send), over_send
         over_start = await app.start(prog.blob_relay, BlobIn(blob='a' * LIMIT))
@@ -314,9 +314,9 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
 
         # A result that stores as exactly the limit is kept (the byte over the limit is the last test below).
         fits = await app.send(prog.inflate_text, LIMIT - STORED_TEXT_OVERHEAD)
-        assert isinstance(fits, horsies.Sent), fits
+        assert isinstance(fits, perennial.Sent), fits
         fits_end = await app.wait(fits.run, max_wait=RUN_BOUND)
-        assert isinstance(fits_end, horsies.Completed) and len(fits_end.value) == LIMIT - STORED_TEXT_OVERHEAD, type(fits_end)
+        assert isinstance(fits_end, perennial.Completed) and len(fits_end.value) == LIMIT - STORED_TEXT_OVERHEAD, type(fits_end)
         fresh_reads.extend([(at_limit.run, at_limit_end), (fits.run, fits_end), (blob_started.run, blob_end)])
         await check_fresh_app_reads(prog.definitions, scenario.url, fresh_reads)
 
@@ -341,8 +341,8 @@ async def test_dat_01_a_task_result_over_the_registered_limit_fails_as_result_to
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         sent = await when_range_open(lambda: app.send(prog.inflate_text, LIMIT - STORED_TEXT_OVERHEAD + 1))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         ended = await app.wait(sent.run, max_wait=RUN_BOUND)
-        assert isinstance(ended, horsies.NotCompleted), f'a result of {LIMIT + 1} stored bytes completed: {type(ended)}'
-        assert isinstance(ended.reason, horsies.BuiltInFailure), ended.reason
-        assert ended.reason.code is horsies.BuiltInCode.RESULT_TOO_LARGE, ended.reason
+        assert isinstance(ended, perennial.NotCompleted), f'a result of {LIMIT + 1} stored bytes completed: {type(ended)}'
+        assert isinstance(ended.reason, perennial.BuiltInFailure), ended.reason
+        assert ended.reason.code is perennial.BuiltInCode.RESULT_TOO_LARGE, ended.reason

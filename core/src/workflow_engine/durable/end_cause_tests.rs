@@ -409,7 +409,7 @@ async fn ending_facts_of(
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT ending_cause, ending_started_at FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT ending_cause, ending_started_at FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -520,7 +520,7 @@ async fn graph_harness() -> GraphTestHarness {
     h
 }
 
-/// Ends `run` through `horsies_end_workflow_run` with the given end state,
+/// Ends `run` through `perennial_end_workflow_run` with the given end state,
 /// task policy and ending cause (`None`: the function's default).
 async fn end_by_sql(
     h: &GraphTestHarness,
@@ -532,7 +532,7 @@ async fn end_by_sql(
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT write_status FROM horsies.horsies_end_workflow_run( \
+            "SELECT write_status FROM perennial.perennial_end_workflow_run( \
                  p_workflow_run_id => $1, p_retention_class_id => $2, p_end_state => $3, \
                  p_ending_task_policy => $4, p_ending_cause => coalesce($5, 18::smallint))",
             &[&run, &h.workflow_class_id, &end_state, &policy, &cause],
@@ -587,8 +587,8 @@ async fn enter_with_cause(
     client
         .execute(
             &format!(
-                "UPDATE horsies.horsies_workflow_runs SET state = 4, intended_end = 9, \
-                 ending_started_at = horsies.horsies_now(), ending_task_policy = 2, \
+                "UPDATE perennial.perennial_workflow_runs SET state = 4, intended_end = 9, \
+                 ending_started_at = perennial.perennial_now(), ending_task_policy = 2, \
                  ending_cause = {cause} WHERE id = $1"
             ),
             &[&run],
@@ -598,13 +598,13 @@ async fn enter_with_cause(
 
 #[tokio::test]
 async fn the_database_refuses_an_ending_cause_that_does_not_belong_with_the_ending_facts() {
-    const CHECK: &str = "horsies_workflow_runs_ending_cause_shape";
+    const CHECK: &str = "perennial_workflow_runs_ending_cause_shape";
     let h = graph_harness().await;
     let run = h.start_graph("wf.main", 1, br#"{}"#).await;
     let client = crate::test_support::connect(h.db.url()).await;
     let set_cause_only = client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET ending_cause = 8 WHERE id = $1",
+            "UPDATE perennial.perennial_workflow_runs SET ending_cause = 8 WHERE id = $1",
             &[&run],
         )
         .await;
@@ -720,7 +720,7 @@ async fn the_end_function_refuses_that_end_with_its_own_sqlstate_and_writes_noth
     let client = crate::test_support::connect(h.db.url()).await;
     let refused = client
         .query_one(
-            "SELECT write_status FROM horsies.horsies_end_workflow_run( \
+            "SELECT write_status FROM perennial.perennial_end_workflow_run( \
                  p_workflow_run_id => $1, p_retention_class_id => $2, p_end_state => 9::smallint, \
                  p_ending_task_policy => 2::smallint)",
             &[&run, &h.workflow_class_id],
@@ -756,7 +756,7 @@ async fn an_end_to_cancelled_with_the_default_cause_on_a_run_that_is_ending_keep
 }
 
 /// Ends the body of a run with `first_turn`, turns the run once, and returns
-/// the outcome and the codes of `horsies_error_codes` that no engine catalog
+/// the outcome and the codes of `perennial_error_codes` that no engine catalog
 /// names.
 async fn turn_that_ends_with(first_turn: BodyEnd) -> (DurableTurnOutcome, WorkflowRunState, i64) {
     let h = harness().await;
@@ -767,7 +767,7 @@ async fn turn_that_ends_with(first_turn: BodyEnd) -> (DurableTurnOutcome, Workfl
     let client = crate::test_support::connect(h.db.url()).await;
     let unknown_codes: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_error_codes \
+            "SELECT count(*) FROM perennial.perennial_error_codes \
              WHERE code = ANY($1::text[])",
             &[&vec![
                 "L".repeat(OVER_BOUND_DECLARED_CODE_BYTES),

@@ -11,10 +11,11 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, MatchKeyRequired, NoError, Patch,
-    RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError, Patch,
+    PerennialError, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -69,7 +70,7 @@ macro_rules! async_program {
 
             pub struct Check;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Check {
                 const NAME: &'static str = "ver01_check";
                 type Input = CheckIn;
@@ -110,7 +111,7 @@ macro_rules! async_program {
 
             pub struct LoanApplicationUnpatched;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for LoanApplicationUnpatched {
                 const NAME: &'static str = WORKFLOW_NAME;
                 const VERSION: u16 = 1;
@@ -151,7 +152,7 @@ macro_rules! async_program {
 
             pub struct LoanApplicationPatched;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for LoanApplicationPatched {
                 const NAME: &'static str = WORKFLOW_NAME;
                 const VERSION: u16 = 1;
@@ -265,29 +266,29 @@ pub type LoanRunRef = DurableRunRef<Loan, Disbursed, NoError>;
 pub type CheckTaskRef = TaskRunRef<CheckIn, Checked, NoError>;
 pub type DisburseTaskRef = TaskRunRef<Loan, Disbursed, NoError>;
 
-pub fn loan_application_ref(id: horsies::WorkflowRunId) -> LoanRunRef {
+pub fn loan_application_ref(id: perennial::WorkflowRunId) -> LoanRunRef {
     isolated::LoanApplicationUnpatched::ref_of(id)
 }
 
-pub fn loan_application_definition() -> horsies::DefinitionRef<LoanRunRef> {
+pub fn loan_application_definition() -> perennial::DefinitionRef<LoanRunRef> {
     isolated::LoanApplicationUnpatched::definition()
 }
 
-pub fn check_ref(id: horsies::TaskRunId) -> CheckTaskRef {
+pub fn check_ref(id: perennial::TaskRunId) -> CheckTaskRef {
     isolated::Check::ref_of(id)
 }
 
-pub fn check_definition() -> horsies::DefinitionRef<CheckTaskRef> {
+pub fn check_definition() -> perennial::DefinitionRef<CheckTaskRef> {
     isolated::Check::definition()
 }
 
-pub fn disburse_ref(id: horsies::TaskRunId) -> DisburseTaskRef {
+pub fn disburse_ref(id: perennial::TaskRunId) -> DisburseTaskRef {
     isolated::Disburse::ref_of(id)
 }
 
-pub fn disburse_definition() -> horsies::DefinitionRef<DisburseTaskRef> {
+pub fn disburse_definition() -> perennial::DefinitionRef<DisburseTaskRef> {
     isolated::Disburse::definition()
 }
 
 #[allow(dead_code)]
-fn contract_check<E: HorsiesError>(_: Option<StepError<E>>) {}
+fn contract_check<E: PerennialError>(_: Option<StepError<E>>) {}

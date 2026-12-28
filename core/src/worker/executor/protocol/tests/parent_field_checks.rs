@@ -80,7 +80,7 @@ fn init_meta(child_kind: &Value) -> Value {
         "program": {"kind": "host"},
         "log_level": "info",
         "database": database_json(),
-        "process_name": "horsies-child",
+        "process_name": "perennial-child",
         "child_kind": child_kind,
         "start_hook": {"kind": "no_start_hook"},
         "stored_value_limit_bytes": 1_048_576,
@@ -173,7 +173,7 @@ fn a_python_init_names_its_program_and_the_pool_and_seats_of_a_shared_async_kind
             "imports": ["app.tasks"],
             "sys_path_roots": ["/srv"],
             "parent_sys_path": ["/srv", "/usr/lib"],
-            "parent_argv": ["horsies", "worker"],
+            "parent_argv": ["perennial", "worker"],
         })),
     );
     let init = decoded_init(&meta);
@@ -184,7 +184,7 @@ fn a_python_init_names_its_program_and_the_pool_and_seats_of_a_shared_async_kind
             imports: vec!["app.tasks".to_owned()],
             sys_path_roots: vec!["/srv".to_owned()],
             parent_sys_path: vec!["/srv".to_owned(), "/usr/lib".to_owned()],
-            parent_argv: vec!["horsies".to_owned(), "worker".to_owned()],
+            parent_argv: vec!["perennial".to_owned(), "worker".to_owned()],
         }),
     );
     let ChildKind::SharedAsync(shared) = init.child_kind else {
@@ -393,7 +393,7 @@ fn every_program_field_is_checked() {
         "imports": ["app.tasks"],
         "sys_path_roots": ["/srv"],
         "parent_sys_path": ["/srv"],
-        "parent_argv": ["horsies"],
+        "parent_argv": ["perennial"],
     });
     for (key, value, expected) in [
         (

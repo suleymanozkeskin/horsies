@@ -13,14 +13,14 @@ An HTTP server is a producer. It sends runs and reads their state. It runs no ta
 
 Build the app once, at the start of the process. Do not build it in a request. The app holds a small connection pool and opens it on the first call. Close it when the process stops.
 
-An app without a `worker` setting can send and read but cannot serve. The worker is another process, started with `horsies worker app.ts`.
+An app without a `worker` setting can send and read but cannot serve. The worker is another process, started with `perennial worker app.ts`.
 
 ## A Route That Sends
 
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { defineTask, Definitions, Duration, h, implement, ok, Retention, type TaskResult } from "horsies";
+import { defineTask, Definitions, Duration, h, implement, ok, Retention, type TaskResult } from "perennial-engine";
 
 export const makeInvoice = defineTask({
   name: "make_invoice",
@@ -43,10 +43,10 @@ export const definitions = Definitions({
 `app.ts` is the module of the worker:
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 import { definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "web-worker",
@@ -64,12 +64,12 @@ export const app = created.value;
 `server.ts` has two routes. `POST /orders/:id` sends the task with a key and answers 202. `GET /runs/:id` reads the run once.
 
 ```ts title="server.ts"
-import { Duration, Horsies, Once, TaskRunId } from "horsies";
+import { Duration, Perennial, Once, TaskRunId } from "perennial-engine";
 
 import { definitions, makeInvoice } from "./tasks.ts";
 
 // One app for the whole process. It holds a small pool and opens it on the first call.
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") {
   throw new Error(JSON.stringify(created.error.problems));
 }
@@ -168,8 +168,8 @@ process.once("SIGTERM", () => {
 Start the worker and the server:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
-horsies worker app.ts
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial worker app.ts
 bun server.ts
 ```
 
@@ -178,14 +178,14 @@ With the port that the server prints:
 ```bash
 curl -i -X POST localhost:60970/orders/42
 curl -X POST localhost:60970/orders/42
-curl localhost:60970/runs/tr_AQEBoomAXQNwAJkI7cqIGtVE3yHHIw
+curl localhost:60970/runs/tr_AQEBoomAXQNwAJkI7cqIGtVExssxZA
 curl -i localhost:60970/runs/nonsense
 ```
 
 ```text
 HTTP/1.1 202 Accepted
-{"runId":"tr_AQEBoomAXQNwAJkI7cqIGtVE3yHHIw","alreadySent":false}
-{"runId":"tr_AQEBoomAXQNwAJkI7cqIGtVE3yHHIw","alreadySent":true}
+{"runId":"tr_AQEBoomAXQNwAJkI7cqIGtVExssxZA","alreadySent":false}
+{"runId":"tr_AQEBoomAXQNwAJkI7cqIGtVExssxZA","alreadySent":true}
 {"invoiceNumber":"INV-42"}
 HTTP/1.1 400 Bad Request
 {"error":"TEXT_FORM_MALFORMED"}

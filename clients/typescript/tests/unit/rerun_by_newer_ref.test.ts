@@ -5,12 +5,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { Definitions, Duration, DurableRunRef, NOT_KNOWN, Once, Retention, defineDurableFunction, h, ignore, implement, ok } from "../../horsies/src/index.ts";
-import type { CallerConnection } from "../../horsies/src/index.ts";
-import type { TxKeyedRerunOutcome, TxWorkflowRerunOutcome } from "../../horsies/src/sets.ts";
-import { createHorsiesApp } from "../../horsies/src/engine/app.ts";
-import type { NativeCoreClient } from "../../horsies/src/engine/bridge.ts";
-import { makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
+import { Definitions, Duration, DurableRunRef, NOT_KNOWN, Once, Retention, defineDurableFunction, h, ignore, implement, ok } from "../../perennial/src/index.ts";
+import type { CallerConnection } from "../../perennial/src/index.ts";
+import type { TxKeyedRerunOutcome, TxWorkflowRerunOutcome } from "../../perennial/src/sets.ts";
+import { createPerennialApp } from "../../perennial/src/engine/app.ts";
+import type { NativeCoreClient } from "../../perennial/src/engine/bridge.ts";
+import { makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
 
 const SOURCE = makeWorkflowRunIdFromUuid("0192f6b0-0000-7000-8000-0000000000b1");
 const RERUN_UUID = "0192f6b0-0000-7000-8000-0000000000c1";
@@ -79,7 +79,7 @@ function appOf(inTransaction: object, answer: object = {}) {
     withGiveUpAfter: () => ({ kind: "value", value: core }),
   };
 
-  return createHorsiesApp(core, DEFINITIONS, {});
+  return createPerennialApp(core, DEFINITIONS, {});
 }
 
 /** The outcome of the rerun of `source` in a caller transaction of `app`. */
@@ -152,7 +152,7 @@ describe("a held rerun by a ref of a newer version", () => {
 
   it("is a defect when the core held a run of another workflow or of another form", async () => {
     for (const recorded of [{ ...VERSION_1, name: "another" }, { ...VERSION_1, form: "graph" } as const]) {
-      await assert.rejects(async () => rerunIn(appOf(rerunAnswer(true, recorded)), REPORT_V2.ref(SOURCE), true), { name: "HorsiesDefect" });
+      await assert.rejects(async () => rerunIn(appOf(rerunAnswer(true, recorded)), REPORT_V2.ref(SOURCE), true), { name: "PerennialDefect" });
     }
   });
 });

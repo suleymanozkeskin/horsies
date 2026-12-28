@@ -9,11 +9,11 @@ from typing import Any, cast
 
 import pytest
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AppDatabase,
     AsyncAttempt,
-    AsyncHorsies,
+    AsyncPerennial,
     Cap,
     CheckProblemCode,
     ChildProcessStart,
@@ -22,7 +22,7 @@ from horsies import (
     Definitions,
     Execution,
     Err,
-    HorsiesDefect,
+    PerennialDefect,
     InvalidConfig,
     IsolatedProcesses,
     LogFormat,
@@ -40,23 +40,23 @@ from horsies import (
     Worker,
     WorkflowPolicy,
 )
-from horsies.core import compile as compile_mod
-from horsies.core.bridge_dict import BridgeDict
-from horsies.core.client_checks.bounds import MetricsEndpointWire
+from perennial.core import compile as compile_mod
+from perennial.core.bridge_dict import BridgeDict
+from perennial.core.client_checks.bounds import MetricsEndpointWire
 
 _VALID_URL = 'postgresql://postgres:secret@127.0.0.1:55433/app_db'
 _SESSION_URL = 'postgresql://postgres:secret@127.0.0.1:55433/session_db'
 _LEDGER_URL = 'postgresql://postgres:secret@127.0.0.1:55433/ledger_db'
 
 
-class _TempFail(horsies.Error, code='TEMP_FAIL'):
+class _TempFail(perennial.Error, code='TEMP_FAIL'):
     msg: str
 
 
 def _sample_defs() -> Definitions:
     q = Queue('payments', priority=3, cap=Cap.at_most(8))
 
-    @horsies.task(
+    @perennial.task(
         'charge',
         execution=Execution.SHARED,
         queue=q,
@@ -273,7 +273,7 @@ def test_compile_cluster_settings_and_cap(cap: Cap, expected_cap: int | None) ->
         pytest.param(LogFormat.TEXT, None, None, None, False, id='telemetry_text_defaults'),
         pytest.param(
             LogFormat.JSON,
-            horsies.MetricsEndpoint(port=9100),
+            perennial.MetricsEndpoint(port=9100),
             {'port': 9100, 'host': 'localhost'},
             'http://127.0.0.1:4318/v1/traces',
             True,
@@ -281,7 +281,7 @@ def test_compile_cluster_settings_and_cap(cap: Cap, expected_cap: int | None) ->
         ),
         pytest.param(
             LogFormat.TEXT,
-            horsies.MetricsEndpoint(port=9100, host='0.0.0.0'),
+            perennial.MetricsEndpoint(port=9100, host='0.0.0.0'),
             {'port': 9100, 'host': '0.0.0.0'},
             None,
             False,
@@ -291,7 +291,7 @@ def test_compile_cluster_settings_and_cap(cap: Cap, expected_cap: int | None) ->
 )
 def test_compile_telemetry_scheduler_and_refuse_sends(
     logs: LogFormat,
-    metrics: horsies.MetricsEndpoint | None,
+    metrics: perennial.MetricsEndpoint | None,
     compiled_metrics: MetricsEndpointWire | None,
     otlp: str | None,
     refuse_sends: bool,
@@ -314,7 +314,7 @@ def test_compile_app_definitions_microsecond_retry() -> None:
     """Retry policies compile with exact microsecond delays and symmetric `jitter_pct`."""
     q = Queue('q', priority=1)
 
-    @horsies.task(
+    @perennial.task(
         'fixed_retry',
         execution=Execution.SHARED,
         queue=q,
@@ -332,7 +332,7 @@ def test_compile_app_definitions_microsecond_retry() -> None:
         _ = attempt
         return Ok(x)
 
-    @horsies.task(
+    @perennial.task(
         'exp_retry',
         execution=Execution.SHARED,
         queue=q,
@@ -415,8 +415,8 @@ def test_compile_app_definitions_microsecond_retry() -> None:
 )
 # SAFETY: the keywords go to `create` unchanged: the cases pass invalid values of any type
 def test_client_create_refuses_invalid_config(kwargs: dict[str, Any], expected_code: CheckProblemCode) -> None:
-    """`AsyncHorsies.create` validates config through core and reports the exact `CheckProblemCode`."""
-    res = AsyncHorsies.create(_sample_defs(), **kwargs)
+    """`AsyncPerennial.create` validates config through core and reports the exact `CheckProblemCode`."""
+    res = AsyncPerennial.create(_sample_defs(), **kwargs)
     assert isinstance(res, Err), f'expected Err(InvalidConfig({expected_code})), got {res!r}'
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}
@@ -427,7 +427,7 @@ def test_create_reports_worker_has_no_seat_for_an_isolated_task() -> None:
     """The seat check runs when `create` checks the worker. `check` takes definitions only."""
     q = Queue('payments', priority=3, cap=Cap.at_most(8))
 
-    @horsies.task(
+    @perennial.task(
         'alone',
         execution=Execution.ISOLATED,
         queue=q,
@@ -439,7 +439,7 @@ def test_create_reports_worker_has_no_seat_for_an_isolated_task() -> None:
         _ = attempt
         return Ok(amount)
 
-    res = AsyncHorsies.create(
+    res = AsyncPerennial.create(
         Definitions(tasks=(alone,)),
         database=Database(url=_VALID_URL),
         worker=Worker(
@@ -517,6 +517,6 @@ def test_a_start_hook_that_returns_an_awaitable_in_a_process_with_no_child_loop_
         raise AssertionError('the awaitable ran')
 
     pending = opens()
-    with pytest.raises(HorsiesDefect, match='no event loop'):
+    with pytest.raises(PerennialDefect, match='no event loop'):
         _start_hook_of_a_child(lambda: pending, None)('SHARED_ASYNC')
     pending.close()

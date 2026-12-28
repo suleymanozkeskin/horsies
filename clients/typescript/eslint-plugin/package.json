@@ -1,17 +1,17 @@
 {
-  "name": "@horsies/eslint-plugin",
+  "name": "eslint-plugin-perennial",
   "private": true,
   "version": "0.9.0",
-  "description": "ESLint rule for the horsies TypeScript client: an expression statement that drops a horsies Result is an error",
+  "description": "ESLint rule for the Perennial TypeScript client: an expression statement that drops a Perennial Result is an error",
   "license": "MIT",
-  "homepage": "https://suleymanozkeskin.github.io/horsies/",
+  "homepage": "https://suleymanozkeskin.github.io/perennial/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/suleymanozkeskin/horsies.git",
+    "url": "git+https://github.com/suleymanozkeskin/perennial.git",
     "directory": "clients/typescript/eslint-plugin"
   },
   "bugs": {
-    "url": "https://github.com/suleymanozkeskin/horsies/issues"
+    "url": "https://github.com/suleymanozkeskin/perennial/issues"
   },
   "type": "module",
   "exports": {

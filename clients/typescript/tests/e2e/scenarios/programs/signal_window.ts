@@ -19,7 +19,7 @@ import {
   type DurableFunctionDefinition,
   type TaskDefinition,
   type WorkflowContext,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import {
   RETENTION,

@@ -1,14 +1,14 @@
 // The end of a failed step, node or child run from the code that the core wrote (`reviveFailedStep`): classified by the
 // cause lists of the core, as the Python client's `decode_error_outcome` classifies them. A cancel cause is
 // `Cancelled`, a deadline cause is `DeadlinePassed`, an unmet end join is `EndJoinNotMet` (from its stored detail), and
-// any other code of horsies is a `BuiltInFailure`.
+// any other code of Perennial is a `BuiltInFailure`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defineError } from "../../horsies/src/engine/definitions.ts";
-import { h, reviveFailedStep } from "../../horsies/src/engine/schema.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { defineError } from "../../perennial/src/engine/definitions.ts";
+import { h, reviveFailedStep } from "../../perennial/src/engine/schema.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 const ENDED_AT = Instant.fromDate(new Date("2026-12-19T08:00:00.000Z"));
 const FACTS = { endedAt: ENDED_AT, cancelCause: undefined, deadlineCause: undefined };

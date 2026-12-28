@@ -24,12 +24,12 @@ use DefectCauseCode
 use DefectSubject
 use Failure
 use HOST_TEXT_MAXIMUM_BYTES
-use HorsiesDefect
 use KeyText
 use KeyTextRefused
 use NameKind
 use NamedTarget
 use NonEmptyRunIds
+use PerennialDefect
 use REFUSAL_DETAIL_MAXIMUM_BYTES
 use RefusalCode
 use RefusalDetail

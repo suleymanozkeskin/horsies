@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -31,7 +31,7 @@ const ANNOUNCE_STEP = 6;
 
 /** The step `number` of `run` is open at the return: it ends CANCELLED and its one attempt saw the stop. */
 async function checkStoppedStep(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   number: number,
   task: H.TaskDefinition<Label, Done, never>,
@@ -74,7 +74,7 @@ function childOf(
 }
 
 async function readStep(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   node: string | number,
   definition: unknown,

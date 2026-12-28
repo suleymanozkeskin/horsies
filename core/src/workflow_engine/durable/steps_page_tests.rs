@@ -35,8 +35,8 @@ const PLAN_ROWS_FOR_ONE_STEP: f64 = 10.0;
 /// cheaper once the planner knows how few pages the leaf has.
 const KEEP_THE_LEAVES_UNANALYZED: &str = "DO $$ DECLARE leaf regclass; BEGIN \
      FOR leaf IN SELECT t.relid \
-         FROM unnest(ARRAY['horsies.horsies_workflow_run_steps', \
-                           'horsies.horsies_workflow_run_step_outcomes']) AS root(name), \
+         FROM unnest(ARRAY['perennial.perennial_workflow_run_steps', \
+                           'perennial.perennial_workflow_run_step_outcomes']) AS root(name), \
               pg_partition_tree(root.name::regclass) t \
          WHERE t.isleaf \
      LOOP EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', leaf); \
@@ -84,7 +84,7 @@ async fn leaf_of(fx: &DurableFixture, table: &str, run: Uuid) -> String {
         .client()
         .query_one(
             &format!(
-                "SELECT c.relname::text FROM horsies.{table} t \
+                "SELECT c.relname::text FROM perennial.{table} t \
                  JOIN pg_class c ON c.oid = t.tableoid WHERE t.workflow_run_id = $1 LIMIT 1"
             ),
             &[&run],
@@ -131,8 +131,8 @@ async fn the_pages_of_the_steps_are_the_whole_list_in_order() {
 async fn a_page_of_the_steps_reads_the_rows_of_its_own_steps() {
     let fx = DurableFixture::new().await;
     let run = long_run(&fx).await;
-    let steps_leaf = leaf_of(&fx, "horsies_workflow_run_steps", run).await;
-    let outcomes_leaf = leaf_of(&fx, "horsies_workflow_run_step_outcomes", run).await;
+    let steps_leaf = leaf_of(&fx, "perennial_workflow_run_steps", run).await;
+    let outcomes_leaf = leaf_of(&fx, "perennial_workflow_run_step_outcomes", run).await;
     let page = build_workflow_steps_by_run_sql(&steps_leaf, &outcomes_leaf)
         .replace("$1", &format!("'{run}'"))
         .replace("$2", &format!("{}::smallint", fx.wf_rc_id))

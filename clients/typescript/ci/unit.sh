@@ -146,9 +146,9 @@ node --import ./tests/support/dev_addon_preload.ts --test tests/unit/*.test.ts t
 print_step_title "Run the lint rule package tests on Node"
 bun run --cwd eslint-plugin test
 
-# The ESLint config of the lint rule package (horsies/no-dropped-result and
+# The ESLint config of the lint rule package (perennial/no-dropped-result and
 # @typescript-eslint/switch-exhaustiveness-check) on the client's own code:
-# the files of horsies/tsconfig.json, tests/tsconfig.json, examples/tsconfig.json
+# the files of perennial/tsconfig.json, tests/tsconfig.json, examples/tsconfig.json
 # and examples/showcase/tsconfig.json. A dropped Result
 # or a switch that misses a member of a union fails the step.
 print_step_title "Lint the client's own code with ESLint: dropped results and switch cases"

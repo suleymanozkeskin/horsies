@@ -117,7 +117,7 @@ pub struct AttemptFacts {
 }
 
 impl AttemptFacts {
-    pub fn of_attempt(attempt: &horsies::Attempt) -> AttemptFacts {
+    pub fn of_attempt(attempt: &perennial::Attempt) -> AttemptFacts {
         AttemptFacts {
             operation_key: attempt.operation_key().to_owned(),
             attempt: i32::try_from(attempt.number()).unwrap_or(i32::MAX),
@@ -125,7 +125,7 @@ impl AttemptFacts {
         }
     }
 
-    pub fn of_blocking_attempt(attempt: &horsies::blocking::Attempt) -> AttemptFacts {
+    pub fn of_blocking_attempt(attempt: &perennial::blocking::Attempt) -> AttemptFacts {
         AttemptFacts {
             operation_key: attempt.operation_key().to_owned(),
             attempt: i32::try_from(attempt.number()).unwrap_or(i32::MAX),

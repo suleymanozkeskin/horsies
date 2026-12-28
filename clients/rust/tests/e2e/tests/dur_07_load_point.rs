@@ -9,24 +9,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts as AttemptRead, BuiltInCode, Client, EndedBy, RunEndKind, RunId,
     StartOutcome, StepFacts, StepKind, StepRun, StepStateCode, WakeUpEndCode, WorkerEntry,
     WorkerId, WorkerStateCode, WorkflowRunEvent,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{suspended_in_step_of_kind, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{suspended_in_step_of_kind, wait_for_end};
+use perennial_e2e::invariants::{
     self, BodyKey, EffectSet, LostWakeUpExpectation, body_key, completed_text,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::programs::load_point::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::programs::load_point::{
     self as program, END_BOUND, FINISH_GATE, HOLD_GATE, LoadDone, LoadIn, LoadRef, MEMBER_COUNT,
     MemberRef, START_BOUND, WAKE_UP_LINGER,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -59,7 +59,7 @@ async fn wait_suspended_in_wait(app: &Client, run: &LoadRef) {
     .await;
 }
 
-fn pids_of(scenario: &mut Scenario, worker: horsies_e2e::harness::WorkerRef) -> BTreeSet<u32> {
+fn pids_of(scenario: &mut Scenario, worker: perennial_e2e::harness::WorkerRef) -> BTreeSet<u32> {
     let pid = scenario.workers.pid(worker);
     let mut pids = scenario
         .workers
@@ -87,8 +87,8 @@ async fn open_wake_up_count(app: &Client) -> u32 {
 /// One ended wake-up of the run, as its history shows it.
 #[derive(Debug)]
 struct WakeUpRead {
-    began_at: horsies::Timestamp,
-    ended_at: horsies::Timestamp,
+    began_at: perennial::Timestamp,
+    ended_at: perennial::Timestamp,
     generation: u64,
     ended_how: WakeUpEndCode,
 }
@@ -272,7 +272,7 @@ async fn check_load_end(
             .await
             .unwrap_or_else(|reason| panic!("state of member run: {reason}"));
         assert!(
-            matches!(read.state, horsies::TaskRunState::Ended(ref ended) if ended.end == RunEndKind::Completed),
+            matches!(read.state, perennial::TaskRunState::Ended(ref ended) if ended.end == RunEndKind::Completed),
             "member run state: {:?}",
             read.state
         );
@@ -406,7 +406,7 @@ async fn scenario_one_worker(mode: Mode) {
         Ok(end) => end,
         Err(failure) => panic!(
             "load_point end: {failure}; {}",
-            horsies_e2e::helpers::describe_run(&app, &run).await
+            perennial_e2e::helpers::describe_run(&app, &run).await
         ),
     };
     let mut expected_starts = BTreeMap::new();
@@ -522,7 +522,7 @@ async fn scenario_kill(mode: Mode) {
         Ok(end) => end,
         Err(failure) => panic!(
             "load_point end: {failure}; {}",
-            horsies_e2e::helpers::describe_run(&app, &run).await
+            perennial_e2e::helpers::describe_run(&app, &run).await
         ),
     };
     let mut expected_starts = BTreeMap::new();
@@ -560,8 +560,8 @@ async fn scenario_kill(mode: Mode) {
                 assert!(
                     matches!(
                         &ended.end,
-                        AttemptEnd::EndedByHorsies {
-                            code: horsies::AttemptEndCode::BuiltIn(
+                        AttemptEnd::EndedByEngine {
+                            code: perennial::AttemptEndCode::BuiltIn(
                                 BuiltInCode::AttemptLostWithWorker
                             ),
                             ended_by: EndedBy::Recovery,

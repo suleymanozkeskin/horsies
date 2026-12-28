@@ -19,16 +19,16 @@ use crate::core::history::errors::HistoryError;
 use crate::core::history::names::WORKFLOW_RUNS_TABLE;
 use crate::core::history::purge::range::RangeLeaves;
 
-pub(super) const TASK_RUNS: &str = "horsies_task_runs";
-pub(super) const TASK_RUN_ENDS: &str = "horsies_task_run_ends";
+pub(super) const TASK_RUNS: &str = "perennial_task_runs";
+pub(super) const TASK_RUN_ENDS: &str = "perennial_task_run_ends";
 
 /// The task fact tables with their id columns, children first: the order of
 /// a delete.
 pub(super) const TASK_TABLES_CHILDREN_FIRST: [(&str, &str); 6] = [
-    ("horsies_task_run_output", "task_run_id"),
-    ("horsies_task_run_published_values", "task_run_id"),
-    ("horsies_task_run_superseded_attempts", "task_run_id"),
-    ("horsies_attempt_drain_releases", "task_run_id"),
+    ("perennial_task_run_output", "task_run_id"),
+    ("perennial_task_run_published_values", "task_run_id"),
+    ("perennial_task_run_superseded_attempts", "task_run_id"),
+    ("perennial_attempt_drain_releases", "task_run_id"),
     (TASK_RUN_ENDS, "task_run_id"),
     (TASK_RUNS, "id"),
 ];
@@ -36,13 +36,13 @@ pub(super) const TASK_TABLES_CHILDREN_FIRST: [(&str, &str); 6] = [
 /// The workflow fact tables with their id columns, children first, the
 /// workflow runs last.
 pub(super) const WORKFLOW_TABLES_CHILDREN_FIRST: [(&str, &str); 8] = [
-    ("horsies_workflow_run_signal_replies", "workflow_run_id"),
-    ("horsies_workflow_run_signals", "workflow_run_id"),
-    ("horsies_workflow_run_published_values", "workflow_run_id"),
-    ("horsies_workflow_run_step_outcomes", "workflow_run_id"),
-    ("horsies_workflow_run_steps", "workflow_run_id"),
-    ("horsies_workflow_run_wake_ups", "workflow_run_id"),
-    ("horsies_workflow_run_events", "workflow_run_id"),
+    ("perennial_workflow_run_signal_replies", "workflow_run_id"),
+    ("perennial_workflow_run_signals", "workflow_run_id"),
+    ("perennial_workflow_run_published_values", "workflow_run_id"),
+    ("perennial_workflow_run_step_outcomes", "workflow_run_id"),
+    ("perennial_workflow_run_steps", "workflow_run_id"),
+    ("perennial_workflow_run_wake_ups", "workflow_run_id"),
+    ("perennial_workflow_run_events", "workflow_run_id"),
     (WORKFLOW_RUNS_TABLE, "id"),
 ];
 
@@ -89,7 +89,7 @@ pub(super) fn workflow_family_indexes(
     Ok(vec![
         LeafIndex {
             create_sql: format!(
-                "CREATE INDEX CONCURRENTLY {roots} ON horsies.{workflow_runs} (ended_at, id) \
+                "CREATE INDEX CONCURRENTLY {roots} ON perennial.{workflow_runs} (ended_at, id) \
                  WHERE depth = 0 AND ended_at IS NOT NULL"
             ),
             leaf: workflow_runs.to_owned(),
@@ -97,7 +97,7 @@ pub(super) fn workflow_family_indexes(
         },
         LeafIndex {
             create_sql: format!(
-                "CREATE INDEX CONCURRENTLY {tree} ON horsies.{workflow_runs} \
+                "CREATE INDEX CONCURRENTLY {tree} ON perennial.{workflow_runs} \
                  (root_workflow_run_id, id) WHERE depth > 0"
             ),
             leaf: workflow_runs.to_owned(),
@@ -105,7 +105,7 @@ pub(super) fn workflow_family_indexes(
         },
         LeafIndex {
             create_sql: format!(
-                "CREATE INDEX CONCURRENTLY {owner} ON horsies.{task_runs} (workflow_run_id, id) \
+                "CREATE INDEX CONCURRENTLY {owner} ON perennial.{task_runs} (workflow_run_id, id) \
                  WHERE workflow_run_id IS NOT NULL"
             ),
             leaf: task_runs.to_owned(),
@@ -123,7 +123,7 @@ pub(super) fn task_family_indexes(leaves: &RangeLeaves) -> Result<Vec<LeafIndex>
     let ended = format!("{ends}{INDEX_ENDED_SUFFIX}");
     Ok(vec![LeafIndex {
         create_sql: format!(
-            "CREATE INDEX CONCURRENTLY {ended} ON horsies.{ends} (ended_at, task_run_id)"
+            "CREATE INDEX CONCURRENTLY {ended} ON perennial.{ends} (ended_at, task_run_id)"
         ),
         leaf: ends.to_owned(),
         name: ended,
@@ -142,7 +142,7 @@ pub(super) fn delete_statement(
     let leaf = leaves.leaf(table)?;
     Ok(format!(
         "WITH removed AS ( \
-             DELETE FROM horsies.{leaf} \
+             DELETE FROM perennial.{leaf} \
              WHERE {id_column} = ANY($1::uuid[]) AND retention_class_id = $2::smallint \
              RETURNING 1 \
          ) SELECT count(*)::bigint AS removed FROM removed"
@@ -162,9 +162,9 @@ pub(super) fn delete_some_statement(
     let leaf = leaves.leaf(table)?;
     Ok(format!(
         "WITH removed AS ( \
-             DELETE FROM horsies.{leaf} \
+             DELETE FROM perennial.{leaf} \
              WHERE ctid = ANY (ARRAY( \
-                 SELECT d.ctid FROM horsies.{leaf} d \
+                 SELECT d.ctid FROM perennial.{leaf} d \
                  WHERE d.{id_column} = ANY($1::uuid[]) \
                    AND d.retention_class_id = $2::smallint \
                  LIMIT $3::bigint)) \

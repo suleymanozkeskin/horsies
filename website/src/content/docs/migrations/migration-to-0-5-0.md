@@ -31,7 +31,7 @@ If you set `RecoveryConfig.queue_terminal_record_retention_hours` in
 the same per-queue idea, taking a `timedelta` (or `None` for forever)
 instead of an hour count, and dropping partitions instead of deleting
 rows. In those releases, setting the old field fails validation and names that
-successor. 0.9.0 has no `AppConfig`; see [Retention Config](/horsies/configuration/retention-config/).
+successor. 0.9.0 has no `AppConfig`; see [Retention Config](/perennial/configuration/retention-config/).
 
 horsies is pre-1.0: there is no migration contract between pre-1.0
 versions and no compatibility shim. A 0.5.0 fleet cannot share a

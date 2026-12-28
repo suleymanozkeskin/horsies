@@ -89,14 +89,14 @@ async fn hook_text(h: &GraphTestHarness, owner: Uuid) -> Value {
     let client = crate::test_support::connect(h.db.url()).await;
     let task_inputs = client
         .query(
-            "SELECT input FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND origin IN (5, 6)",
+            "SELECT input FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 AND origin IN (5, 6)",
             &[&owner],
         )
         .await
         .expect("hook task runs");
     let workflow_inputs = client
         .query(
-            "SELECT input FROM horsies.horsies_workflow_runs \
+            "SELECT input FROM perennial.perennial_workflow_runs \
              WHERE hook_of_workflow_run_id = $1 AND origin = 6",
             &[&owner],
         )
@@ -125,7 +125,7 @@ async fn step_ended_at(h: &GraphTestHarness, run: Uuid, step_seq: i32) -> String
     let client = crate::test_support::connect(h.db.url()).await;
     let at: DateTime<Utc> = client
         .query_one(
-            "SELECT ended_at FROM horsies.horsies_workflow_run_steps \
+            "SELECT ended_at FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND step_seq = $2",
             &[&run, &step_seq],
         )
@@ -208,7 +208,7 @@ async fn a_run_that_an_operator_cancels_gives_both_hook_targets_the_operators_ca
 async fn quarantine_at_the_crash_limit(h: &GraphTestHarness, run: Uuid) {
     execute(
         h,
-        "UPDATE horsies.horsies_workflow_runs SET wake_up_crash_count = 3, wake_up_placement = 2 \
+        "UPDATE perennial.perennial_workflow_runs SET wake_up_crash_count = 3, wake_up_placement = 2 \
          WHERE id = $1",
         run,
     )
@@ -288,7 +288,7 @@ async fn a_run_whose_deadline_passes_while_quarantined_gives_both_hook_targets_t
     let run = h.start_graph("dur.both_hooks", 1, b"{}").await;
     execute(
         &h,
-        "UPDATE horsies.horsies_workflow_runs SET deadline = due_at + interval '1 millisecond' \
+        "UPDATE perennial.perennial_workflow_runs SET deadline = due_at + interval '1 millisecond' \
          WHERE id = $1",
         run,
     )
@@ -319,7 +319,7 @@ async fn state_change_codes(h: &GraphTestHarness, run: Uuid) -> Vec<i16> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query(
-            "SELECT code FROM horsies.horsies_workflow_run_events \
+            "SELECT code FROM perennial.perennial_workflow_run_events \
              WHERE workflow_run_id = $1 AND kind = 1 ORDER BY seq",
             &[&run],
         )
@@ -402,7 +402,7 @@ async fn a_task_step_whose_deadline_passes_before_its_attempt_gives_both_hook_ta
     let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
     execute(
         &h,
-        "UPDATE horsies.horsies_attempt_queue SET deadline = horsies.horsies_now() - interval '1 second' \
+        "UPDATE perennial.perennial_attempt_queue SET deadline = perennial.perennial_now() - interval '1 second' \
          WHERE workflow_run_id = $1",
         run,
     )
@@ -500,7 +500,7 @@ async fn a_child_step_whose_child_run_an_operator_cancels_gives_both_hook_target
     let client = crate::test_support::connect(h.db.url()).await;
     let child: Uuid = client
         .query_one(
-            "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1",
             &[&parent],
         )
         .await

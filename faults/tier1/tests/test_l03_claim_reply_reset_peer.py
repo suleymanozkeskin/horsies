@@ -395,12 +395,12 @@ async def _count_orphaned_claimed(task_ids: list[UUID]) -> int:
 @pytest.mark.fault_row('L3-start')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
-    """Fault Row L3-start: downstream ``reset_peer`` hitting ``horsies_start_attempt`` reply.
+    """Fault Row L3-start: downstream ``reset_peer`` hitting ``perennial_start_attempt`` reply.
 
     Before each burst, waits until one claim pass returned a result under the toxic, so the
     claim reply of the burst does not orphan the claim budget (``claim_link_unproven`` attempts
     send no burst). Proves the lost start reply was exercised strictly from public data:
-    - ``horsies_finalize_unstarted_released_total{from="running"}`` delta >= 1
+    - ``perennial_finalize_unstarted_released_total{from="running"}`` delta >= 1
       (scraped from ``worker --metrics-listen`` over the row);
     - completed tasks show public ``AttemptClaimsCountedInfo(count >= 2)``
       covering at least ``unstarted_released_from_running_delta`` extra claims;
@@ -683,7 +683,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
         row='L3-start',
         fault=(
             f'Downstream reset_peer (toxicity={L3_START_RESET_TOXICITY}) hitting '
-            'horsies_start_attempt reply after commit'
+            'perennial_start_attempt reply after commit'
         ),
         invariant=(
             'No task ends FAILED (WORKER_CRASHED) with zero body runs; lost start replies '
@@ -691,7 +691,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
             'runs its body once and completes'
         ),
         clients='Python',
-        precondition='worker --metrics-listen enabled; horsies_release_unstarted_attempt active',
+        precondition='worker --metrics-listen enabled; perennial_release_unstarted_attempt active',
         verdict=decision.verdict,
         calibrated=False,
         summary=(

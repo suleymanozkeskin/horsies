@@ -1,6 +1,6 @@
 // `app.fail(graphRun, { runningSteps: "STOP_RUNNING_STEPS", reason: "test" })` on a live worker: a running step whose body ignores the
 // stop request is stopped after its cancel grace, so no step stays running or cancelling until its body would end.
-// Real worker process (`horsies worker`), real Postgres. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// Real worker process (`perennial worker`), real Postgres. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -10,8 +10,8 @@ import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
-import { AllOf, Definitions, defineGraph, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from "../../horsies/src/index.ts";
-import { BIN_PATH, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { AllOf, Definitions, defineGraph, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from "../../perennial/src/index.ts";
+import { BIN_PATH, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -30,13 +30,13 @@ const GRAPH_SOURCE = [
 
 function moduleSource(): string {
   return [
-    `import { Definitions, defineGraph, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry, AllOf } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, defineGraph, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, AllOf } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     GRAPH_SOURCE,
     `export const definitions = Definitions({`,
     `  tasks: [implement(slow, async () => { await new Promise((resolve) => setTimeout(resolve, ${String(BODY_SLEEP_MS)})); return ok(null); })],`,
     `  workflows: [implement(graph, { checkInputs: [null], build(g) { const step = g.task("slow_step", slow, null); return g.end({ output: step, completesWhen: AllOf([step]) }); } })],`,
     `});`,
-    `const created = Horsies.create(definitions, { database: { url: process.env.HORSIES_CLI_DB_URL ?? "" }, worker: { name: "stop-steps-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, workflows: { wakeUpCrashLimit: 3 }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(100) } });`,
+    `const created = Perennial.create(definitions, { database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" }, worker: { name: "stop-steps-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, workflows: { wakeUpCrashLimit: 3 }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(100) } });`,
     `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
     `export const app = created.value;`,
     "",
@@ -47,14 +47,14 @@ const SLOW = defineTask({ name: "stop_steps_slow", input: h.none(), output: h.no
 const GRAPH = defineGraph({ name: "stop_steps_graph", version: 1, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });
 
 async function openBodies(pg: Client): Promise<number> {
-  const rows = await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_attempt_queue WHERE state = ANY($1::int[])", [[...OPEN_BODY_STATES]]);
+  const rows = await pg.query("SELECT count(*)::int AS n FROM perennial.perennial_attempt_queue WHERE state = ANY($1::int[])", [[...OPEN_BODY_STATES]]);
 
   return Number(rows.rows[0]?.n);
 }
 
 describe("a graph run failed with STOP_RUNNING_STEPS", () => {
   test("its running step is stopped after the cancel grace, not when its body ends", { timeout: TIMEOUT_MS }, async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-stop-steps-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-stop-steps-"));
 
     try {
       await withTempDatabase("stop_steps", async (databaseUrl) => {
@@ -72,7 +72,7 @@ describe("a graph run failed with STOP_RUNNING_STEPS", () => {
   })],
         });
 
-        const created = Horsies.create(sender, { database: { url: databaseUrl } });
+        const created = Perennial.create(sender, { database: { url: databaseUrl } });
 
         const pg = new Client({ connectionString: databaseUrl });
 
@@ -88,7 +88,7 @@ describe("a graph run failed with STOP_RUNNING_STEPS", () => {
 
           const runningDeadline = Date.now() + WAIT_BOUND_MS;
 
-          while ((await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_attempt_queue WHERE state = 3")).rows[0]?.n === 0) {
+          while ((await pg.query("SELECT count(*)::int AS n FROM perennial.perennial_attempt_queue WHERE state = 3")).rows[0]?.n === 0) {
             assert.ok(Date.now() < runningDeadline, `the step did not start; stderr=${worker.stderr()}`);
             await new Promise((resolve) => setTimeout(resolve, POLL_MS));
           }

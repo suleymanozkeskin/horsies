@@ -27,7 +27,7 @@ pub struct ContractBreach {
 }
 
 /// What is wrong with the subject of a breach. Each text goes on from the
-/// subject: "task run 7" "has no row in horsies_task_runs_c1".
+/// subject: "task run 7" "has no row in perennial_task_runs_c1".
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BreachKind {
     /// A row that must be there is not.
@@ -48,7 +48,7 @@ pub enum BreachKind {
     /// Stored bytes or a stored text do not decode into the type of the reader.
     #[error("does not decode: {cause}")]
     DoesNotDecode { cause: String },
-    /// A value that horsies made does not encode.
+    /// A value that Perennial made does not encode.
     #[error("does not encode: {cause}")]
     DoesNotEncode { cause: String },
     /// Two facts exclude each other, or a statement gave an answer that it never
@@ -172,12 +172,12 @@ mod tests {
         let run = "task run 7";
         for (breach, text) in [
             (
-                ContractBreach::row_missing(run, "horsies_task_runs_c1"),
-                "task run 7 has no row in horsies_task_runs_c1",
+                ContractBreach::row_missing(run, "perennial_task_runs_c1"),
+                "task run 7 has no row in perennial_task_runs_c1",
             ),
             (
-                ContractBreach::partition_missing(run, "horsies_task_runs_c1"),
-                "task run 7 belongs to the partition horsies_task_runs_c1, which does not exist",
+                ContractBreach::partition_missing(run, "perennial_task_runs_c1"),
+                "task run 7 belongs to the partition perennial_task_runs_c1, which does not exist",
             ),
             (
                 ContractBreach::fact_missing(run, "end time"),

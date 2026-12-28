@@ -5,7 +5,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
     GraphSpec, MatchKeyRequired, NoError, NodeValue, SharedAsyncProcesses, Signal,
     StopRequestAnswer, Task, TaskCall, TaskSpec, Worker, WorkflowPolicy,
@@ -112,7 +112,7 @@ macro_rules! async_program {
 
             pub struct Submit;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Submit {
                 const NAME: &'static str = "sig03_submit";
                 type Input = Label;
@@ -206,7 +206,7 @@ macro_rules! async_program {
 
             pub struct SignalRace;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for SignalRace {
                 const NAME: &'static str = "sig03_signal_race";
                 const VERSION: u16 = 1;
@@ -244,7 +244,7 @@ macro_rules! async_program {
 
             pub struct SleepThenObserve;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for SleepThenObserve {
                 const NAME: &'static str = "sig03_sleep_then_observe";
                 const VERSION: u16 = 1;
@@ -274,7 +274,7 @@ macro_rules! async_program {
 
             pub struct ExpenseApproval;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for ExpenseApproval {
                 const NAME: &'static str = "sig03_expense_approval";
                 const VERSION: u16 = 1;
@@ -414,10 +414,10 @@ pub fn expense_call(mode: Mode, input: Expense) -> GraphCall<Expense, Payment> {
     }
 }
 
-pub type ExpenseRef = horsies::GraphRunRef<Expense, Payment>;
-pub type RaceRef = horsies::GraphRunRef<RaceIn, RaceDone>;
+pub type ExpenseRef = perennial::GraphRunRef<Expense, Payment>;
+pub type RaceRef = perennial::GraphRunRef<RaceIn, RaceDone>;
 
-pub fn signal_race_definition() -> horsies::DefinitionRef<RaceRef> {
+pub fn signal_race_definition() -> perennial::DefinitionRef<RaceRef> {
     isolated::SignalRace::definition()
 }
 
@@ -429,6 +429,6 @@ pub fn race_call(mode: Mode, input: RaceIn) -> GraphCall<RaceIn, RaceDone> {
     }
 }
 
-pub fn expense_ref(id: horsies::WorkflowRunId) -> ExpenseRef {
+pub fn expense_ref(id: perennial::WorkflowRunId) -> ExpenseRef {
     isolated::ExpenseApproval::ref_of(id)
 }

@@ -1,6 +1,6 @@
 // The caller transaction used when it is not open, and a statement of the driver that fails inside it. A promise of the stub
 // that 0.9.0 does not keep would be a `test.failing`; none is left. Needs the addon
-// (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -17,7 +17,7 @@ import {
   ok,
   type CallerConnection,
   type CallerTransaction,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK = defineTask({
@@ -54,7 +54,7 @@ async function withRuntime(label: string, body: (rt: TestRuntime, pg: Client) =>
 }
 
 async function taskRunCount(pg: Client): Promise<number> {
-  const counted = await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs");
+  const counted = await pg.query("SELECT count(*)::int AS n FROM perennial.perennial_task_runs");
 
   return Number(counted.rows[0]?.n);
 }
@@ -109,7 +109,7 @@ describe("a statement of the driver that fails inside the transaction", () => {
     await withRuntime("oldtx3", async (rt, pg) => {
       const failing: CallerConnection = {
         async query(text: string, params?: readonly unknown[]): Promise<unknown> {
-          if (/INSERT INTO horsies\.horsies_task_runs/u.test(text)) {
+          if (/INSERT INTO perennial\.perennial_task_runs/u.test(text)) {
             throw Object.assign(new Error("internal error"), { code: "XX000" });
           }
 

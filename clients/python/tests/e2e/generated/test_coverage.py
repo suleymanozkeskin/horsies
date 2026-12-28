@@ -233,9 +233,9 @@ def test_retry_values_read_the_attempts() -> None:
     all_failed = [{'n': n, 'end': 'failed'} for n in (1, 2, 3)]
     assert retry_values('gen_task_declared', all_failed) == {'exhausted'}
     assert retry_values('gen_task_exponential', [*all_failed[:2], {'n': 3, 'end': 'completed'}]) == {'on_declared', 'exponential'}
-    lost = [{'n': 1, 'end': 'ended_by_horsies', 'code': 'ATTEMPT_LOST_WITH_WORKER'}, {'n': 2, 'end': 'completed'}]
+    lost = [{'n': 1, 'end': 'ended_by_engine', 'code': 'ATTEMPT_LOST_WITH_WORKER'}, {'n': 2, 'end': 'completed'}]
     assert retry_values('gen_task_loss', lost) == {'on_loss'}
-    unhandled = [{'n': 1, 'end': 'ended_by_horsies', 'code': 'UNHANDLED_EXCEPTION'}, {'n': 2, 'end': 'completed'}]
+    unhandled = [{'n': 1, 'end': 'ended_by_engine', 'code': 'UNHANDLED_EXCEPTION'}, {'n': 2, 'end': 'completed'}]
     assert retry_values('gen_task_loss', unhandled) == frozenset()
 
 
@@ -249,14 +249,14 @@ def test_child_end_of_names_each_end() -> None:
 
 
 def _real_catalog_path() -> Path | None:
-    named = environment.optional_variable('HORSIES_E2E_CATALOG')
+    named = environment.optional_variable('PERENNIAL_E2E_CATALOG')
     return Path(named) if named else None
 
 
 def test_every_producible_value_is_a_value_of_the_real_catalog() -> None:
     path = _real_catalog_path()
     if path is None:
-        pytest.skip('no catalog file: set HORSIES_E2E_CATALOG')
+        pytest.skip('no catalog file: set PERENNIAL_E2E_CATALOG')
     catalog = load_catalog(path)
     for dimension, values in PRODUCIBLE.items():
         assert values <= catalog.dimensions[dimension], (dimension, values - catalog.dimensions[dimension])

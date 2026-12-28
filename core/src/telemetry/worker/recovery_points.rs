@@ -3,7 +3,7 @@
 //!
 //! | Point | Metrics |
 //! |---|---|
-//! | [`WorkerTelemetry::reaper_pass`] | `horsies.recovery.rows{action}`, `horsies.recovery.pass.failures{step}` |
+//! | [`WorkerTelemetry::reaper_pass`] | `perennial.recovery.rows{action}`, `perennial.recovery.pass.failures{step}` |
 
 #![deny(
     clippy::too_many_lines,
@@ -208,7 +208,7 @@ impl TelemetryOn {
             let _recorded = self.metrics.recovery_rows.add((action,), changed);
         }
         if let Some(relay) = report.relay.done() {
-            self.relay_pass(RelaySource::HorsiesDatabase, relay);
+            self.relay_pass(RelaySource::PerennialDatabase, relay);
         }
     }
 }

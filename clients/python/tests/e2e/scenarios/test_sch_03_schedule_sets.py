@@ -13,7 +13,7 @@ from typing import Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import PYTHON_ROOT, exit_code_of_start, open_app, serving_worker_id, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND
@@ -49,8 +49,8 @@ def _stored_schedules(url: str) -> list[tuple[str, str]]:
     """The set and the name of each stored code schedule."""
     with psycopg.connect(url, autocommit=True) as connection:
         rows = connection.execute(
-            'SELECT d.schedule_set, n.name FROM horsies.horsies_schedule_definitions d '
-            'JOIN horsies.horsies_schedule_names n USING (schedule_name_id) ORDER BY 1, 2'
+            'SELECT d.schedule_set, n.name FROM perennial.perennial_schedule_definitions d '
+            'JOIN perennial.perennial_schedule_names n USING (schedule_name_id) ORDER BY 1, 2'
         ).fetchall()
     return [(str(schedule_set), str(name)) for schedule_set, name in rows]
 
@@ -63,10 +63,10 @@ async def _wait_stored(url: str, expected: list[tuple[str, str]]) -> None:
 
 
 async def _run_check(url: str, locator: str) -> subprocess.CompletedProcess[str]:
-    """`horsies check <locator>` as a process."""
+    """`perennial check <locator>` as a process."""
     return await asyncio.to_thread(
         subprocess.run,
-        [sys.executable, '-m', 'horsies.core.cli', 'check', locator],
+        [sys.executable, '-m', 'perennial.core.cli', 'check', locator],
         env=os.environ | {'DATABASE_URL': url, 'PYTHONPATH': str(PYTHON_ROOT), 'PYTHONDONTWRITEBYTECODE': '1'},
         cwd=str(PYTHON_ROOT),
         capture_output=True,
@@ -122,8 +122,8 @@ async def test_sch_03_a_service_changes_only_the_schedules_of_its_own_set(scenar
         await serving_worker_id(app, emptied.pid)
         assert _stored_schedules(url) == [REPORTS_ROW]
         removed = await app.schedules.state(INVOICES)
-        assert isinstance(removed, horsies.NotRead), removed
-        assert isinstance(removed.reason, horsies.ScheduleWasRemoved), removed
+        assert isinstance(removed, perennial.NotRead), removed
+        assert isinstance(removed.reason, perennial.ScheduleWasRemoved), removed
         fired = len(await fires_of(app, WEEKLY))
         await wait_fires(app, WEEKLY, fired + 1)
 
@@ -146,8 +146,8 @@ async def test_sch_03_a_worker_that_lists_schedules_and_has_no_scheduler_is_a_fi
         await serving_worker_id(app, no_scheduler.pid)
         assert _stored_schedules(url) == [BILLING_ROW]
         sent = await when_range_open(lambda: app.send(tick, Tick(label='sent')))
-        assert isinstance(sent, horsies.Sent), sent
-        assert await app.wait(sent.run, max_wait=STEP_BOUND) == horsies.Completed('sent')
+        assert isinstance(sent, perennial.Sent), sent
+        assert await app.wait(sent.run, max_wait=STEP_BOUND) == perennial.Completed('sent')
         assert no_scheduler.log_tail().count(FINDING_LINE) == 1, no_scheduler.log_tail()
 
         # The schedule is due each second, and nothing fires it.

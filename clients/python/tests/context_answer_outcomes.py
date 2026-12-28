@@ -14,7 +14,7 @@ from collections.abc import Iterator, Mapping
 from functools import cache
 from typing import Any, Final, cast
 
-import horsies
+import perennial
 from tests.answer_record import OutcomeKinds, RecordWriter, kinds_of, print_never_read, write_record
 from tests.context_answer_calls import CONTEXT_CALLS, ENCODED, ERASED, ContextCall, MemberKind, context_over
 from tests.json_values import Json, JsonObject, object_of, objects_in, objects_of, text_of, whole_number_of
@@ -39,7 +39,7 @@ SUSPENDED: Final = OutcomeKinds('SUSPENDED', None)
 """The body stops at the call: the run waits, or the wake-up ends."""
 
 DEFECT: Final = OutcomeKinds('DEFECT', None)
-"""The call raises `HorsiesDefect`."""
+"""The call raises `PerennialDefect`."""
 
 UNREADABLE_RECORD: Final = OutcomeKinds('UNREADABLE_RECORD', None)
 """A recorded value does not read as the body declares it. The wake-up ends, and the core quarantines the run."""
@@ -486,7 +486,7 @@ def outcome_of_body(runner: asyncio.Runner, call: ContextCall, *, answered: bool
     body = cast('Any', call.body(context))
     try:
         return neutral(runner.get_loop().run_until_complete(body))
-    except horsies.HorsiesDefect:
+    except perennial.PerennialDefect:
         return {'kind': DEFECT.outcome}
     except BaseException as ended:
         # The two ends of a wake-up inside a call are private classes: their names say which one it is.
@@ -494,7 +494,7 @@ def outcome_of_body(runner: asyncio.Runner, call: ContextCall, *, answered: bool
             case '_UnreadableRecord':
                 # SAFETY: the class has the member `record`, the name that the core gives to the record
                 return {'kind': UNREADABLE_RECORD.outcome, 'record': str(cast('Any', ended).record)}
-            case '_HorsiesSuspend':
+            case '_PerennialSuspend':
                 return {'kind': SUSPENDED.outcome}
             case _:
                 raise

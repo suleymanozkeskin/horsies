@@ -9,7 +9,7 @@
 //! The worker has a seat for every member, so only the limit holds a member back. The members run on isolated seats and
 //! the wake-ups on shared async seats.
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     Execution, IsolatedProcesses, NoError, RunLimit, RunStop, SharedAsyncProcesses, Task, TaskSpec,
     WhenFull, Worker, WorkflowContext, WorkflowPolicy,
@@ -52,7 +52,7 @@ pub struct AllEnded {
 
 pub struct Member;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Member {
     const NAME: &'static str = "dur03_member";
     type Input = MemberIn;
@@ -74,7 +74,7 @@ impl Task for Member {
 
 pub struct StartMembers;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for StartMembers {
     const NAME: &'static str = "dur03_start_members";
     const VERSION: u16 = 1;

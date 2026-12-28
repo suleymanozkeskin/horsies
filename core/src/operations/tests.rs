@@ -36,14 +36,14 @@ use crate::core::value_codec::NoValueCodec;
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
-    Failure, HorsiesDefect, RefusalCode, RefusalDetail, RefusalKind, RunId, SubjectTarget,
+    Failure, PerennialDefect, RefusalCode, RefusalDetail, RefusalKind, RunId, SubjectTarget,
     TaskRunId,
 };
 use crate::test_runtime::CrashPoint;
 
 /// A URL that no server answers: the pools connect on the first checkout,
 /// and these tests never check one out.
-const UNUSED_URL: &str = "postgresql://postgres@127.0.0.1:1/horsies_p4_c0_unused";
+const UNUSED_URL: &str = "postgresql://postgres@127.0.0.1:1/perennial_p4_c0_unused";
 
 fn connected() -> Connected {
     Connected::new(
@@ -146,7 +146,7 @@ impl CoreOperation for ScriptedOp {
                     detail: RefusalDetail::new("scripted"),
                     target: None,
                 }),
-                Script::MeetsDefect(cause) => Err(Failure::Defect(HorsiesDefect {
+                Script::MeetsDefect(cause) => Err(Failure::Defect(PerennialDefect {
                     subject: DefectSubject::Component(CoreComponent::Dispatch),
                     cause,
                 })),
@@ -248,7 +248,7 @@ async fn dispatch_once(op: ScriptedOp, faults: &FaultSeam) -> Result<u32, crate:
     dispatch(&connected(), op, CallMode::FIRST_FROM_APP, faults).await
 }
 
-fn raised_defect<T>(outcome: Result<T, Box<dyn std::any::Any + Send>>) -> HorsiesDefect {
+fn raised_defect<T>(outcome: Result<T, Box<dyn std::any::Any + Send>>) -> PerennialDefect {
     let Err(payload) = outcome else {
         panic!("the call should have raised a defect");
     };
@@ -445,7 +445,7 @@ impl CallerOperation for ScriptedCallerOp {
                     detail: RefusalDetail::new("scripted"),
                     target: None,
                 }),
-                Script::MeetsDefect(cause) => Err(Failure::Defect(HorsiesDefect {
+                Script::MeetsDefect(cause) => Err(Failure::Defect(PerennialDefect {
                     subject: DefectSubject::Component(CoreComponent::Dispatch),
                     cause,
                 })),

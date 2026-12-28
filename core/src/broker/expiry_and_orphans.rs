@@ -1,7 +1,7 @@
 //! Background maintenance passes for task attempts: claim-lease expiry,
 //! pre-attempt deadline expiration, and run-limit pass re-exports.
 //!
-//! Every terminal task expiration delegates to `horsies_end_task_run` so
+//! Every terminal task expiration delegates to `perennial_end_task_run` so
 //! feed events, idempotency key transitions, run-limit place moves/waiter
 //! removals, and change notices stay strictly atomic.
 
@@ -41,13 +41,13 @@ pub use crate::broker::run_limits::{
 
 static EXPIRE_ATTEMPT_CLAIMS: TypedStatement = TypedStatement::new(
     "expiry_expire_attempt_claims",
-    "SELECT horsies.horsies_lease_expiry_pass($1) AS returned",
+    "SELECT perennial.perennial_lease_expiry_pass($1) AS returned",
     &[ParameterType::Int4],
 );
 
 static EXPIRE_WAKE_UP_CLAIMS: TypedStatement = TypedStatement::new(
     "expiry_expire_wake_up_claims",
-    "SELECT horsies.horsies_wake_up_claim_expiry_pass($1) AS returned",
+    "SELECT perennial.perennial_wake_up_claim_expiry_pass($1) AS returned",
     &[ParameterType::Int4],
 );
 
@@ -56,17 +56,17 @@ static SCAN_EXPIRED_DEADLINES: TypedStatement = TypedStatement::new(
     "SELECT \
          task_run_id, \
          CASE WHEN origin = 4 AND workflow_run_id IS NOT NULL \
-              THEN horsies.horsies_workflow_run_lock_key(workflow_run_id) \
+              THEN perennial.perennial_workflow_run_lock_key(workflow_run_id) \
               ELSE NULL \
          END AS wf_lock_key, \
          CASE WHEN run_limit_id IS NOT NULL AND limit_key_digest IS NOT NULL \
-              THEN horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest) \
+              THEN perennial.perennial_run_limit_lock_key(run_limit_id, limit_key_digest) \
               ELSE NULL \
          END AS limit_lock_key \
-     FROM horsies.horsies_attempt_queue \
+     FROM perennial.perennial_attempt_queue \
      WHERE deadline IS NOT NULL \
        AND claimed_at IS NULL \
-       AND deadline <= horsies.horsies_now() \
+       AND deadline <= perennial.perennial_now() \
      ORDER BY deadline, task_run_id \
      LIMIT $1",
     &[ParameterType::Int4],
@@ -91,15 +91,15 @@ static LOCK_DEADLINE_CANDIDATES: TypedStatement = TypedStatement::new(
          q.state, \
          EXISTS ( \
              SELECT 1 \
-             FROM horsies.horsies_queue_pauses qp \
-             JOIN horsies.horsies_claim_routes r ON r.queue_id = qp.queue_id \
+             FROM perennial.perennial_queue_pauses qp \
+             JOIN perennial.perennial_claim_routes r ON r.queue_id = qp.queue_id \
              WHERE r.route_id = q.route_id \
          ) AS queue_paused \
-     FROM horsies.horsies_attempt_queue q \
+     FROM perennial.perennial_attempt_queue q \
      WHERE q.task_run_id = ANY($1::uuid[]) \
        AND q.state IN (1, 4, 6, 7) \
        AND q.deadline IS NOT NULL \
-       AND q.deadline <= horsies.horsies_now() \
+       AND q.deadline <= perennial.perennial_now() \
      ORDER BY q.task_run_id \
      FOR UPDATE OF q",
     &[ParameterType::UuidArray],
@@ -108,7 +108,7 @@ static LOCK_DEADLINE_CANDIDATES: TypedStatement = TypedStatement::new(
 static END_EXPIRED_TASK_RUN: TypedStatement = TypedStatement::new(
     "expiry_end_expired_task_run",
     "SELECT write_status \
-     FROM horsies.horsies_end_task_run( \
+     FROM perennial.perennial_end_task_run( \
          p_task_run_id => $1, \
          p_retention_class_id => $2, \
          p_ended_by => 5::smallint, \
@@ -125,9 +125,9 @@ static END_EXPIRED_TASK_RUN: TypedStatement = TypedStatement::new(
 static SCAN_EXPIRED_WAKE_UP_DEADLINES: TypedStatement = TypedStatement::new(
     "expiry_scan_expired_wake_up_deadlines",
     "SELECT workflow_run_id, retention_class_id \
-     FROM horsies.horsies_wake_up_queue \
+     FROM perennial.perennial_wake_up_queue \
      WHERE deadline IS NOT NULL \
-       AND deadline <= horsies.horsies_now() \
+       AND deadline <= perennial.perennial_now() \
      ORDER BY deadline, workflow_run_id \
      LIMIT $1",
     &[ParameterType::Int4],
@@ -136,11 +136,11 @@ static SCAN_EXPIRED_WAKE_UP_DEADLINES: TypedStatement = TypedStatement::new(
 static LOCK_STATE6_WAKE_UP_DEADLINE: TypedStatement = TypedStatement::new(
     "expiry_lock_state6_wake_up_deadline",
     "SELECT state \
-     FROM horsies.horsies_wake_up_queue \
+     FROM perennial.perennial_wake_up_queue \
      WHERE workflow_run_id = $1 \
        AND state = 6 \
        AND deadline IS NOT NULL \
-       AND deadline <= horsies.horsies_now() \
+       AND deadline <= perennial.perennial_now() \
      FOR UPDATE",
     &[ParameterType::Uuid],
 );
@@ -188,8 +188,8 @@ impl DeadlinePassReport {
 }
 
 /// Runs one bounded claim-lease expiry pass: first the claims of attempts
-/// (`horsies_lease_expiry_pass`), then the claims of wake-ups
-/// (`horsies_wake_up_claim_expiry_pass`).
+/// (`perennial_lease_expiry_pass`), then the claims of wake-ups
+/// (`perennial_wake_up_claim_expiry_pass`).
 ///
 /// Returns expired claimed-not-begun (`state = 2`) attempts and wake-ups back
 /// to waiting (`state = 1`), at most `batch_size` of each, without ending a
@@ -263,14 +263,14 @@ impl TaskDeadlinePlace {
 /// transaction.
 ///
 /// Lock order:
-/// 1. Plain scan of `horsies_attempt_queue` via the deadline partial index.
+/// 1. Plain scan of `perennial_attempt_queue` via the deadline partial index.
 /// 2. Shared workflow run advisory locks (`LOCK_NS_WORKFLOW_RUN = 1213354823`)
 ///    ascending for origin-4 candidates.
 /// 3. Exclusive run-limit key advisory locks (`LOCK_NS_LIMIT_KEY = 1213354828`)
 ///    ascending for limited candidates.
 /// 4. Re-lock eligible entries `FOR UPDATE` in `task_run_id` order with a
-///    snapshot check against `horsies_queue_pauses`, then end each via
-///    `horsies_end_task_run(ended_by = 5, outcome = 4)`.
+///    snapshot check against `perennial_queue_pauses`, then end each via
+///    `perennial_end_task_run(ended_by = 5, outcome = 4)`.
 pub async fn run_deadline_pass(
     pool: &CorePool,
     log: StatementLog,
@@ -395,14 +395,14 @@ pub async fn run_deadline_pass(
     Ok(report)
 }
 
-/// Runs one bounded deadline pass over `horsies_wake_up_queue` state-6 waiters
-/// (`horsies_wake_up_queue_deadline` partial index).
+/// Runs one bounded deadline pass over `perennial_wake_up_queue` state-6 waiters
+/// (`perennial_wake_up_queue_deadline` partial index).
 ///
 /// Only state-6 wake-up entries (waiting in a run-limit wait line) carry a
 /// non-null `deadline`. Each expired waiter is settled in its own synchronous
-/// transaction following strict global lock order (`horsies_workflow_runs` leaf
-/// row `FOR UPDATE` -> `1213354823` -> `1213354828` -> `horsies_wake_up_queue`)
-/// and ended via `horsies_end_workflow_run` so the waiter row, idempotency key,
+/// transaction following strict global lock order (`perennial_workflow_runs` leaf
+/// row `FOR UPDATE` -> `1213354823` -> `1213354828` -> `perennial_wake_up_queue`)
+/// and ended via `perennial_end_workflow_run` so the waiter row, idempotency key,
 /// packed feed event, and run change notices stay atomic.
 ///
 /// The same pass enters the ending of the runs whose timer passed while their
@@ -534,11 +534,11 @@ async fn lock_waiting_run_in(
     let Some(&meta) = classes.get(&class) else {
         return Ok(None);
     };
-    let leaf = retention_leaf_name("horsies_workflow_runs", run, class, meta)?;
+    let leaf = retention_leaf_name("perennial_workflow_runs", run, class, meta)?;
     let leaf_sql = format!(
         "SELECT state, deadline, end_window_ends_at, run_limit_id, limit_key_digest, \
                 parent_workflow_run_id \
-         FROM horsies.{leaf} \
+         FROM perennial.{leaf} \
          WHERE id = $1 AND retention_class_id = $2 \
          FOR UPDATE"
     );
@@ -695,8 +695,8 @@ mod tests {
         // B: capped_task on "capped" queue, pause "capped", deadline +10s.
         let capped_qid = fx.ids.queues["capped"];
         sql::query(
-            "INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
-             VALUES ($1, horsies.horsies_now(), $2)",
+            "INSERT INTO perennial.perennial_queue_pauses (command_id, paused_at, queue_id) \
+             VALUES ($1, perennial.perennial_now(), $2)",
         )
         .bind(mint_task_id().unwrap())
         .bind(capped_qid)
@@ -792,8 +792,8 @@ mod tests {
         ] {
             let row = sql::query(
                 "SELECT e.outcome, e.ended_by, ec.code \
-                 FROM horsies.horsies_task_run_ends e \
-                 JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+                 FROM perennial.perennial_task_run_ends e \
+                 JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
                  WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
             )
             .bind(id)
@@ -808,13 +808,13 @@ mod tests {
 
         // Waiter row removed from wait_whole, while its 2 holders remain intact.
         let waiters_left: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies.horsies_run_limit_waiters")
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_run_limit_waiters")
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
         assert_eq!(waiters_left, 0);
         let key_row = sql::query(
-            "SELECT holders, waiters FROM horsies.horsies_run_limit_keys WHERE run_limit_id = $1",
+            "SELECT holders, waiters FROM perennial.perennial_run_limit_keys WHERE run_limit_id = $1",
         )
         .bind(fx.ids.run_limits["wait_whole"])
         .fetch_one(&fx.pool)
@@ -852,7 +852,7 @@ mod tests {
 
         let pool_id = fx.ids.queue_permit_pools["capped"];
         let free_before: i32 = sql::query_scalar(
-            "SELECT free FROM horsies.horsies_queue_permit_stripes WHERE pool_id = $1 AND stripe = 1",
+            "SELECT free FROM perennial.perennial_queue_permit_stripes WHERE pool_id = $1 AND stripe = 1",
         )
         .bind(pool_id)
         .fetch_one(&fx.pool)
@@ -861,7 +861,7 @@ mod tests {
 
         // Simulate a worker claiming the attempt (state 2, holding stripe 1, 30s lease).
         sql::query(
-            "UPDATE horsies.horsies_queue_permit_stripes SET free = free - 1 \
+            "UPDATE perennial.perennial_queue_permit_stripes SET free = free - 1 \
              WHERE pool_id = $1 AND stripe = 1",
         )
         .bind(pool_id)
@@ -869,12 +869,12 @@ mod tests {
         .await
         .unwrap();
         sql::query(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 2, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '30 seconds', \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '30 seconds', \
                  claims = 1, \
                  queue_stripe = 1 \
              WHERE task_run_id = $1",
@@ -913,7 +913,7 @@ mod tests {
         let q = sql::query(
             "SELECT state, worker_id, claim_generation, claimed_at, lease_until, \
                     claims, queue_stripe \
-             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+             FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(task_run_id)
         .fetch_one(&fx.pool)
@@ -935,7 +935,7 @@ mod tests {
 
         // Queue permit returned.
         let free_after: i32 = sql::query_scalar(
-            "SELECT free FROM horsies.horsies_queue_permit_stripes WHERE pool_id = $1 AND stripe = 1",
+            "SELECT free FROM perennial.perennial_queue_permit_stripes WHERE pool_id = $1 AND stripe = 1",
         )
         .bind(pool_id)
         .fetch_one(&fx.pool)
@@ -945,14 +945,14 @@ mod tests {
 
         // Task run was NOT ended, and still holds its run-limit place!
         let end_count: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_run_ends")
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_run_ends")
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
         assert_eq!(end_count, 0);
 
         let still_holds_place: bool = sql::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM horsies.horsies_run_limit_places WHERE holder_id = $1)",
+            "SELECT EXISTS (SELECT 1 FROM perennial.perennial_run_limit_places WHERE holder_id = $1)",
         )
         .bind(task_run_id)
         .fetch_one(&fx.pool)
@@ -1009,7 +1009,7 @@ mod tests {
 
         assert_eq!(report.total_expired(), 3);
         let mut owed: Vec<String> = sql::query_scalar(
-            "SELECT payload FROM horsies.horsies_notice_outbox WHERE channel = 'task_done'",
+            "SELECT payload FROM perennial.perennial_notice_outbox WHERE channel = 'task_done'",
         )
         .fetch_all(&fx.pool)
         .await
@@ -1039,7 +1039,7 @@ mod tests {
 
         assert_eq!(report.total_expired(), 1);
         let ended_at: chrono::DateTime<chrono::Utc> = sql::query_scalar(
-            "SELECT ended_at FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT ended_at FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
         )
         .bind(task)
         .fetch_one(&fx.pool)
@@ -1068,7 +1068,7 @@ mod tests {
         fx.advance_clock(Duration::from_secs(120)).await;
         let ended_ids = || async {
             let mut ids: Vec<Uuid> =
-                sql::query_scalar("SELECT task_run_id FROM horsies.horsies_task_run_ends")
+                sql::query_scalar("SELECT task_run_id FROM perennial.perennial_task_run_ends")
                     .fetch_all(&fx.pool)
                     .await
                     .unwrap();
@@ -1134,7 +1134,7 @@ mod tests {
         assert_eq!(second.total_expired(), 2);
 
         let mut ended: Vec<Uuid> =
-            sql::query_scalar("SELECT task_run_id FROM horsies.horsies_task_run_ends")
+            sql::query_scalar("SELECT task_run_id FROM perennial.perennial_task_run_ends")
                 .fetch_all(&fx.pool)
                 .await
                 .unwrap();
@@ -1150,7 +1150,7 @@ mod tests {
         use crate::broker::registries::ExecutionMode;
         let queue_id = fx.ids.queues["default"];
         let route_id: i32 = sql::query_scalar(
-            "SELECT route_id FROM horsies.horsies_claim_routes \
+            "SELECT route_id FROM perennial.perennial_claim_routes \
              WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
         )
         .bind(queue_id)
@@ -1197,7 +1197,7 @@ mod tests {
             capture
                 .events()
                 .iter()
-                .filter(|event| event.target == "horsies.sql")
+                .filter(|event| event.target == "perennial.sql")
                 .count()
         };
 
@@ -1224,7 +1224,7 @@ mod tests {
     /// Makes the function `part` of the lease expiry pass raise on each call.
     async fn break_expiry_part(fx: &TaskSendFixture, part: &str) {
         sql::raw_sql(&format!(
-            "CREATE OR REPLACE FUNCTION horsies.{part}(p_batch integer) RETURNS integer \
+            "CREATE OR REPLACE FUNCTION perennial.{part}(p_batch integer) RETURNS integer \
              LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the part is broken'; END $$"
         ))
         .execute(&fx.pool)
@@ -1255,10 +1255,10 @@ mod tests {
         let sent = capture
             .events()
             .iter()
-            .filter(|event| event.target == "horsies.sql")
+            .filter(|event| event.target == "perennial.sql")
             .filter_map(|event| event.field("statement").map(str::to_owned))
             .collect();
-        let state = sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue")
+        let state = sql::query_scalar("SELECT state FROM perennial.perennial_attempt_queue")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -1267,7 +1267,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_lease_expiry_pass_that_fails_on_the_attempts_does_not_send_the_wake_ups() {
-        let (sent, state) = after_a_pass_with_a_broken_part("horsies_lease_expiry_pass").await;
+        let (sent, state) = after_a_pass_with_a_broken_part("perennial_lease_expiry_pass").await;
 
         assert_eq!(sent, [EXPIRE_ATTEMPT_CLAIMS.name()]);
         assert_eq!(state, 2, "the attempt is claimed as before");
@@ -1276,7 +1276,7 @@ mod tests {
     #[tokio::test]
     async fn a_lease_expiry_pass_that_fails_on_the_wake_ups_keeps_the_attempts_that_went_back() {
         let (sent, state) =
-            after_a_pass_with_a_broken_part("horsies_wake_up_claim_expiry_pass").await;
+            after_a_pass_with_a_broken_part("perennial_wake_up_claim_expiry_pass").await;
 
         assert_eq!(
             sent,

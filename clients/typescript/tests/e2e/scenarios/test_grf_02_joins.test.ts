@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -103,7 +103,7 @@ function isUnhandledException(outcome: unknown): boolean {
   );
 }
 
-async function node(app: H.Horsies, run: H.GraphRunRef<GraphIn, NodeOut>, nodeId: string, definition: any): Promise<any> {
+async function node(app: H.Perennial, run: H.GraphRunRef<GraphIn, NodeOut>, nodeId: string, definition: any): Promise<any> {
   const found = await (app.step as any)(run, nodeId, definition) as { readonly kind: string; readonly value?: any };
 
   // guarantee: G13p
@@ -117,7 +117,7 @@ async function node(app: H.Horsies, run: H.GraphRunRef<GraphIn, NodeOut>, nodeId
 }
 
 async function startGraph(
-  app: H.Horsies,
+  app: H.Perennial,
   graph: H.GraphDefinition<GraphIn, NodeOut>,
   label: string,
 ): Promise<H.GraphRunRef<GraphIn, NodeOut>> {
@@ -133,7 +133,7 @@ async function startGraph(
 }
 
 async function checkNodeSkipped(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.GraphRunRef<GraphIn, NodeOut>,
   nodeId: string,
   definition: any,
@@ -402,7 +402,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
 });
 
 /** The runs of the run limit of `siblings`: the holder of its one place, then the runs that wait, in their order. */
-async function lineOfTurns(app: H.Horsies): Promise<string[]> {
+async function lineOfTurns(app: H.Perennial): Promise<string[]> {
   const line: string[] = [];
 
   for (const role of ["HOLDS_PLACE", "WAITS_FOR_PLACE"] as const) {
@@ -416,7 +416,7 @@ async function lineOfTurns(app: H.Horsies): Promise<string[]> {
 
 /** The text of the id of the run that the sibling `node` made. */
 async function siblingRun(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: siblings.Program,
   run: invariants.AnyWorkflowRunRef,
   node: (typeof siblings.LIMITED)[number],

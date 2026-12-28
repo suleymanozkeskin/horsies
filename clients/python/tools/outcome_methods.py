@@ -31,12 +31,12 @@ def to_text_of(name: str) -> str:
     return f"""\
     def to_text(self: {name}[{TYPE_PARAMETER_OF_A_LOST_WRITE[name]}, LostReply]) -> str:
         if self._text is None:
-            raise HorsiesDefect('outcome.to_text', 'the core gave no text form for this lost call')
+            raise PerennialDefect('outcome.to_text', 'the core gave no text form for this lost call')
         return self._text"""
 
 SENT_TYPE_MARKER = """\
     def _sent_type(self) -> S:
-        raise HorsiesDefect('_sent_type', 'a marker for the type checker; it has no value to give')"""
+        raise PerennialDefect('_sent_type', 'a marker for the type checker; it has no value to give')"""
 
 EXTRA_FIELDS: dict[str, tuple[str, ...]] = {
     name: EXTRA_FIELDS_OF_A_LOST_WRITE
@@ -115,7 +115,7 @@ class Err[E]:
 HELD_CALL = '''\
 class HeldCall:
     """A call held in a caller transaction, of one verb (the base of the per-verb held calls; subclassed only by
-    horsies). After the commit horsies applies it; `app.held_answer(call)` on a per-verb held call reads the
+    Perennial). After the commit Perennial applies it; `app.held_answer(call)` on a per-verb held call reads the
     answer of that verb. `to_text()` stores it; `HeldCall.parse(text)` reads it back as `AnyHeldCall`, whose
     variant a `match` narrows before `held_answer`."""
 
@@ -130,7 +130,7 @@ class HeldCall:
     @property
     def id(self) -> UUID:
         """The id of the held call. A `HeldCallRefusedEvent` of the call has the same id."""
-        from horsies.core.held_calls import id_of_held_call_text
+        from perennial.core.held_calls import id_of_held_call_text
 
         return id_of_held_call_text(self._text)
 
@@ -139,7 +139,7 @@ class HeldCall:
 
     @staticmethod
     def parse(text: str) -> Ok[AnyHeldCall] | Err[InvalidCall[ParseHeldCallInvalid]]:
-        from horsies.core.held_calls import parse_held_call_text
+        from perennial.core.held_calls import parse_held_call_text
 
         return parse_held_call_text(text)
 
@@ -162,13 +162,13 @@ def parse_lost_call(text: str) -> Ok[LostCall] | Err[InvalidCall[ParseInvalid]]:
     """Reads back the stored `to_text()` of any `Maybe...` outcome that `app.repeat` takes: the outcome of a call with a
     key is a `MaybeKeyed...`. Typed forms for one definition: `task.parse_lost_send`, `task.parse_lost_keyed_send`,
     `workflow.parse_lost_start`, `workflow.parse_lost_keyed_start`."""
-    from horsies.core.lost_calls import parse_lost_call_text
+    from perennial.core.lost_calls import parse_lost_call_text
 
     return parse_lost_call_text(text)''',
     'ignore': '''\
 def ignore(outcome: AnyOutcome | Error) -> None:
     """The one deliberate discard of an outcome: it counts as looked at, so a failure there does not end the body.
-    `_ = <horsies call>` is not a discard: horsies cannot see it, and `horsies check` names the line
+    `_ = <perennial call>` is not a discard: Perennial cannot see it, and `perennial check` names the line
     (`OUTCOME_DISCARDED_WITHOUT_IGNORE`)."""
     discard_outcome(outcome)''',
 }
@@ -176,7 +176,7 @@ def ignore(outcome: AnyOutcome | Error) -> None:
 
 REASON_BASE = '''\
 class Reason:
-    """Base of every reason (subclassed only by horsies). `match reason.retry` answers "what must change before a
+    """Base of every reason (subclassed only by Perennial). `match reason.retry` answers "what must change before a
     second try can work" for every reason of every call."""
 
     __slots__ = ('_code', '_retry', '_subject', '_detail')
@@ -233,7 +233,7 @@ class _ReasonWithDetail(Reason):
     def detail(self) -> str:
         detail = self._detail
         if detail is None:
-            raise HorsiesDefect('reason.detail', f'the reason {type(self).__name__} was built with no detail text')
+            raise PerennialDefect('reason.detail', f'the reason {type(self).__name__} was built with no detail text')
         return detail
 '''
 
@@ -250,7 +250,7 @@ class _RetryNeverNoMessage(Reason):
 '''
 
 DEFECT = '''\
-class HorsiesDefect(Exception):
+class PerennialDefect(Exception):
     """A defect of the code or an unrecoverable failure: it raises at once and is never a reason. Examples: a second
     `ctx.reply` to one signal, a value over its size limit in a progress write, the app called inside a worker child
     process, a blocking client on an event loop thread, corrupt stored bytes."""
@@ -290,6 +290,6 @@ def _retry_base(name: str, member: str) -> str:
 WHOLE_CLASSES['Reason'] = REASON_BASE
 WHOLE_CLASSES['_ReasonWithDetail'] = REASON_WITH_DETAIL.rstrip('\n')
 WHOLE_CLASSES['_RetryNeverNoMessage'] = RETRY_NEVER_NO_MESSAGE.rstrip('\n')
-WHOLE_CLASSES['HorsiesDefect'] = DEFECT
+WHOLE_CLASSES['PerennialDefect'] = DEFECT
 for _name, _member in RETRY_BASE_NAMES.items():
     WHOLE_CLASSES[_name] = _retry_base(_name, _member)

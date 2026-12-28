@@ -17,11 +17,11 @@ _PUBLISHED_CRATE_MANIFESTS = (
     'core/Cargo.toml',
     'core/derive/Cargo.toml',
     'core/check-rules/Cargo.toml',
-    'clients/rust/horsies/Cargo.toml',
+    'clients/rust/perennial/Cargo.toml',
     'clients/rust/macros/Cargo.toml',
 )
-_ENDORSED_CRATES = ('horsies', 'horsies-core', 'horsies-core-derive', 'horsies-derive', 'horsies-check-rules')
-_NPM_MANIFESTS = ('clients/typescript/horsies/package.json', 'clients/typescript/eslint-plugin/package.json')
+_ENDORSED_CRATES = ('perennial-engine', 'perennial-core', 'perennial-core-derive', 'perennial-derive', 'perennial-check-rules')
+_NPM_MANIFESTS = ('clients/typescript/perennial/package.json', 'clients/typescript/eslint-plugin/package.json')
 _CARGO_VERSION_FIELD = re.compile(r'^version = "([^"]+)"$', re.MULTILINE)
 _LOCK_ENTRY = re.compile(r'^name = "([^"]+)"\nversion = "([^"]+)"$', re.MULTILINE)
 
@@ -59,9 +59,9 @@ def _disagreements() -> list[str]:
         if package['version'] != {'workspace': True}:
             found[manifest] = str(package['version'])
     for manifest, dependency in (
-        ('core/Cargo.toml', 'horsies-core-derive'),
-        ('clients/rust/horsies/Cargo.toml', 'horsies-core'),
-        ('clients/rust/horsies/Cargo.toml', 'horsies-derive'),
+        ('core/Cargo.toml', 'perennial-core-derive'),
+        ('clients/rust/perennial/Cargo.toml', 'perennial-core'),
+        ('clients/rust/perennial/Cargo.toml', 'perennial-derive'),
     ):
         dependencies = _table(_toml(manifest)['dependencies'])
         found[f'{manifest} dependency {dependency}'] = str(_table(dependencies[dependency])['version'])
@@ -76,19 +76,19 @@ def _disagreements() -> list[str]:
             if name in _ENDORSED_CRATES:
                 found[f'{lock} entry {name}'] = version
 
-    found['clients/python/horsies/__init__.py __version__'] = re.search(
-        r"^__version__ = '([^']+)'$", _text('clients/python/horsies/__init__.py'), re.MULTILINE
+    found['clients/python/perennial/__init__.py __version__'] = re.search(
+        r"^__version__ = '([^']+)'$", _text('clients/python/perennial/__init__.py'), re.MULTILINE
     )[1]  # pyright: ignore[reportOptionalSubscript]  # SAFETY: the regular expression matches the version line of the file; the assertion of the test reads the match
     uv_entries = dict(_LOCK_ENTRY.findall(_text('clients/python/uv.lock')))
-    found['clients/python/uv.lock entry horsies'] = uv_entries['horsies']
+    found['clients/python/uv.lock entry perennial-engine'] = uv_entries['perennial-engine']
 
     for manifest in _NPM_MANIFESTS:
         found[manifest] = json.loads(_text(manifest))['version']
-    found['clients/typescript/horsies/src/_catalog/package_version.ts'] = re.search(
-        r'PACKAGE_VERSION = "([^"]+)";', _text('clients/typescript/horsies/src/_catalog/package_version.ts')
+    found['clients/typescript/perennial/src/_catalog/package_version.ts'] = re.search(
+        r'PACKAGE_VERSION = "([^"]+)";', _text('clients/typescript/perennial/src/_catalog/package_version.ts')
     )[1]  # pyright: ignore[reportOptionalSubscript]  # SAFETY: the regular expression matches the version line of the file; the assertion of the test reads the match
     bun_lock = _text('clients/typescript/bun.lock')
-    for workspace_name in ('@horsies/eslint-plugin', 'horsies'):
+    for workspace_name in ('eslint-plugin-perennial', 'perennial-engine'):
         match = re.search(r'"name": "' + re.escape(workspace_name) + r'",\n\s+"version": "([^"]+)"', bun_lock)
         assert match is not None, f'bun.lock has no version of the workspace {workspace_name}'
         found[f'clients/typescript/bun.lock workspace {workspace_name}'] = match[1]

@@ -7,11 +7,11 @@ const PAGE = "website/src/content/docs/typescript/page.md";
 const FOLDER = pageFolderOf(7, PAGE);
 
 const BLOCKS: readonly Block[] = [
-  { fenceLine: 3, mode: { kind: "chained" }, title: { kind: "untitled" }, code: ['import { Horsies } from "horsies";', "const a = 1;"] },
+  { fenceLine: 3, mode: { kind: "chained" }, title: { kind: "untitled" }, code: ['import { Perennial } from "perennial-engine";', "const a = 1;"] },
   { fenceLine: 9, mode: { kind: "alone" }, title: { kind: "untitled" }, code: ["const b = 2;"] },
   { fenceLine: 14, mode: { kind: "skipped", skip: "partial", reason: "a fragment" }, title: { kind: "untitled" }, code: ["app.send();"] },
   { fenceLine: 19, mode: { kind: "chained" }, title: { kind: "titled", name: "tasks.ts" }, code: ["export const t = 1;"] },
-  { fenceLine: 24, mode: { kind: "chained" }, title: { kind: "untitled" }, code: ['import { Horsies } from "horsies";', "const d = 4;"] },
+  { fenceLine: 24, mode: { kind: "chained" }, title: { kind: "untitled" }, code: ['import { Perennial } from "perennial-engine";', "const d = 4;"] },
   { fenceLine: 30, mode: { kind: "chained" }, title: { kind: "titled", name: "tasks.ts" }, code: ["export const u = 2;"] },
 ];
 
@@ -29,7 +29,7 @@ describe("programFiles", () => {
 
     expect(chain?.text.split("\n")).toEqual([
       `// ${PAGE}, the TypeScript block at line 3: line L of this file is line L + 2 of the page.`,
-      'import { Horsies } from "horsies";',
+      'import { Perennial } from "perennial-engine";',
       "const a = 1;",
       `// ${PAGE}, the TypeScript block at line 24: line L of this file is line L + 20 of the page.`,
       "",

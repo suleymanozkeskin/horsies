@@ -58,8 +58,8 @@ fn end_page_statement(leaf: &str, cursor: PageCursor) -> String {
     };
     let period = sql_days!("$1");
     format!(
-        "SELECT task_run_id AS id, ended_at FROM horsies.{leaf} \
-         WHERE ended_at <= horsies.horsies_now() - {period}{after} \
+        "SELECT task_run_id AS id, ended_at FROM perennial.{leaf} \
+         WHERE ended_at <= perennial.perennial_now() - {period}{after} \
          ORDER BY ended_at, task_run_id LIMIT $2::bigint"
     )
 }
@@ -70,15 +70,15 @@ fn eligible_tasks_statement(ends: &str, task_runs: &str) -> String {
     let period = sql_days!("$3");
     format!(
         "SELECT u.id FROM unnest($1::uuid[]) AS u(id) \
-         JOIN horsies.{ends} e ON e.task_run_id = u.id AND e.retention_class_id = $2::smallint \
-          AND e.ended_at <= horsies.horsies_now() - {period} \
-         LEFT JOIN horsies.{task_runs} t ON t.id = u.id AND t.retention_class_id = $2::smallint \
-         WHERE NOT EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue q WHERE q.task_run_id = u.id) \
-           AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_limit_places q WHERE q.holder_id = u.id) \
-           AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_limit_waiters q WHERE q.subject_id = u.id) \
-           AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters q WHERE q.target_id = u.id) \
-           AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_notices q WHERE q.target_id = u.id) \
-           AND NOT EXISTS (SELECT 1 FROM horsies.horsies_idempotency_keys k \
+         JOIN perennial.{ends} e ON e.task_run_id = u.id AND e.retention_class_id = $2::smallint \
+          AND e.ended_at <= perennial.perennial_now() - {period} \
+         LEFT JOIN perennial.{task_runs} t ON t.id = u.id AND t.retention_class_id = $2::smallint \
+         WHERE NOT EXISTS (SELECT 1 FROM perennial.perennial_attempt_queue q WHERE q.task_run_id = u.id) \
+           AND NOT EXISTS (SELECT 1 FROM perennial.perennial_run_limit_places q WHERE q.holder_id = u.id) \
+           AND NOT EXISTS (SELECT 1 FROM perennial.perennial_run_limit_waiters q WHERE q.subject_id = u.id) \
+           AND NOT EXISTS (SELECT 1 FROM perennial.perennial_run_change_waiters q WHERE q.target_id = u.id) \
+           AND NOT EXISTS (SELECT 1 FROM perennial.perennial_run_change_notices q WHERE q.target_id = u.id) \
+           AND NOT EXISTS (SELECT 1 FROM perennial.perennial_idempotency_keys k \
                            WHERE t.key_digest IS NOT NULL AND k.key_digest = t.key_digest \
                              AND k.subject_id = u.id AND k.state = 1)"
     )

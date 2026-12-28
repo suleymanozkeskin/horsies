@@ -108,7 +108,7 @@ async fn entry_of(client: &Client, run: Uuid) -> (i16, Option<i32>, Option<i64>)
     let row = client
         .query_one(
             "SELECT state, worker_id, claim_generation \
-             FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+             FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -225,12 +225,12 @@ async fn hold_the_outcome_row_of(h: &GraphTestHarness, blocker: &Client, run: Uu
     blocker.batch_execute("BEGIN").await.expect("begin");
     let held = blocker
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_step_outcomes ( \
+            "INSERT INTO perennial.perennial_workflow_run_step_outcomes ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, \
                  outcome_kind, retention_class_id, envelope) \
-             SELECT s.workflow_run_id, horsies.horsies_now(), NULL, s.step_seq, NULL, \
+             SELECT s.workflow_run_id, perennial.perennial_now(), NULL, s.step_seq, NULL, \
                     1::smallint, s.retention_class_id, '\\x006e756c6c'::bytea \
-             FROM horsies.horsies_workflow_run_steps s \
+             FROM perennial.perennial_workflow_run_steps s \
              WHERE s.workflow_run_id = $1 AND s.task_run_id = $2 AND s.retention_class_id = $3",
             &[&run, &task, &h.workflow_class_id],
         )
@@ -261,7 +261,7 @@ async fn the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for
     hold_the_outcome_row_of(&h, &blocker, run, second.claimed.task_run_id).await;
     let step_end = h.finish_running_attempt(&second, done, None);
     let give_back = async {
-        wait_for_a_lock_wait_in(&watcher, "horsies_end_task_run_batch").await;
+        wait_for_a_lock_wait_in(&watcher, "perennial_end_task_run_batch").await;
         let give = give_back_unbegun_wake_up(
             &h.pool,
             StatementLog::Off,
@@ -270,7 +270,7 @@ async fn the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for
             claimed.claim_generation,
             GIVEN_BACK_FOR,
         );
-        let needle = "horsies_give_back_unbegun_wake_up";
+        let needle = "perennial_give_back_unbegun_wake_up";
         ends_or_waits_before_the_rollback(&watcher, &blocker, needle, give).await
     };
     let ((), given_back) = both_end(async { tokio::join!(step_end, give_back) }).await;
@@ -288,7 +288,7 @@ async fn the_end_of_a_step_and_the_give_back_of_its_runs_wake_up_do_not_wait_for
 async fn cluster_stripe_of(client: &Client, run: Uuid) -> Option<i16> {
     client
         .query_one(
-            "SELECT cluster_stripe FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT cluster_stripe FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -333,7 +333,7 @@ impl StripeHolder {
         let client = h.db.connect().await;
         let pool_id = client
             .query_one(
-                "SELECT pool_id FROM horsies.horsies_queue_permit_pools WHERE kind = 2",
+                "SELECT pool_id FROM perennial.perennial_queue_permit_pools WHERE kind = 2",
                 &[],
             )
             .await
@@ -353,7 +353,7 @@ impl StripeHolder {
         let _row = self
             .client
             .query_one(
-                "SELECT horsies.horsies_return_permits( \
+                "SELECT perennial.perennial_return_permits( \
                      ARRAY[$1::smallint], ARRAY[$2::smallint], ARRAY[0])",
                 &[&self.pool_id, &stripe],
             )
@@ -403,9 +403,12 @@ async fn the_expiry_pass_of_wake_up_claims_locks_its_permit_stripes_in_ascending
     let other = StripeHolder::begin(&h).await;
     other.hold(1).await.expect("the return to stripe 1");
     let passer = h.db.connect().await;
-    let pass = passer.query_one("SELECT horsies.horsies_wake_up_claim_expiry_pass(10)", &[]);
+    let pass = passer.query_one(
+        "SELECT perennial.perennial_wake_up_claim_expiry_pass(10)",
+        &[],
+    );
     let return_to_stripe_2 =
-        other.hold_beside_a_wait_and_end(&watcher, "horsies_wake_up_claim_expiry_pass", 2);
+        other.hold_beside_a_wait_and_end(&watcher, "perennial_wake_up_claim_expiry_pass", 2);
     let (passed, returned) = both_end(async { tokio::join!(pass, return_to_stripe_2) }).await;
 
     let given_back = passed.map(|row| row.get::<_, i32>(0));
@@ -443,9 +446,9 @@ async fn the_end_of_a_step_and_the_expiry_of_its_runs_wake_up_claim_do_not_wait_
     hold_the_outcome_row_of(&h, &blocker, run, second.claimed.task_run_id).await;
     let step_end = h.finish_running_attempt(&second, done, None);
     let expiry = async {
-        wait_for_a_lock_wait_in(&watcher, "horsies_end_task_run_batch").await;
+        wait_for_a_lock_wait_in(&watcher, "perennial_end_task_run_batch").await;
         let pass = run_lease_expiry_pass(&h.pool, StatementLog::Off, PASS_BATCH);
-        let needle = "horsies_wake_up_claim_expiry_pass";
+        let needle = "perennial_wake_up_claim_expiry_pass";
         ends_or_waits_before_the_rollback(&watcher, &blocker, needle, pass).await
     };
     let ((), expired) = both_end(async { tokio::join!(step_end, expiry) }).await;
@@ -486,7 +489,7 @@ async fn release_on(
 ) -> Result<String, tokio_postgres::Error> {
     let row = session
         .query_one(
-            "SELECT horsies.horsies_release_attempt($1, $2, $3)",
+            "SELECT perennial.perennial_release_attempt($1, $2, $3)",
             &[
                 &claimed.task_run_id,
                 &h.ids.worker_id,
@@ -517,7 +520,7 @@ async fn beside_or_after<A, B>(
 }
 
 /// A stalled worker begins two claims after their lease ended. Its begin gives
-/// each claim back in turn, in one transaction: one `horsies_release_attempt`
+/// each claim back in turn, in one transaction: one `perennial_release_attempt`
 /// for each item (`classify_unbegun` in `broker/claims.rs`). The lease expiry
 /// pass of a second worker runs between the two. A release that returned its
 /// permit at once would hold the stripe that the pass waits for, while the pass
@@ -543,7 +546,7 @@ async fn a_late_begin_and_the_lease_expiry_statement_do_not_wait_for_each_other(
         let released = release_on(&late, &h, second).await;
         (released, commit_owing(&late).await)
     };
-    let needle = "horsies_lease_expiry_pass";
+    let needle = "perennial_lease_expiry_pass";
     let sessions = beside_or_after(&watcher, needle, pass, rest_of_the_begin);
     let (expired, (released, committed)) = both_end(sessions).await;
 
@@ -571,7 +574,7 @@ async fn begin_the_stop_of_steps(
 ) -> String {
     session
         .batch_execute(
-            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+            "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
              VALUES (8900, 'CANCELLED_BY_WORKFLOW_ENDING') ON CONFLICT (code) DO NOTHING",
         )
         .await
@@ -579,14 +582,14 @@ async fn begin_the_stop_of_steps(
     begin_owing(session).await;
     let _run_lock = session
         .execute(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
             &[&LOCK_NS_WORKFLOW_RUN, &run],
         )
         .await
         .expect("the turn holds the run");
     session
         .query_one(
-            "SELECT write_status FROM horsies.horsies_end_task_run( \
+            "SELECT write_status FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => 4::smallint, \
                  p_outcome => 3::smallint, p_error_code => 'CANCELLED_BY_WORKFLOW_ENDING')",
             &[&not_begun.task_run_id, &not_begun.retention_class_id],
@@ -600,7 +603,7 @@ async fn begin_the_stop_of_steps(
 /// `workflow_engine/durable/frontier/task_stops.rs`): it ends the step that has
 /// not begun, whose claim holds a permit, and then asks the begun step to stop.
 /// A worker releases the begun attempt at its drain between the two
-/// (`horsies_release_begun_attempt`): it locks the entry of the begun step and
+/// (`perennial_release_begun_attempt`): it locks the entry of the begun step and
 /// then the stripe. Each must end with no help.
 #[tokio::test]
 async fn the_stop_of_the_steps_of_a_run_and_the_release_of_a_begun_step_do_not_wait_for_each_other()
@@ -622,7 +625,7 @@ async fn the_stop_of_the_steps_of_a_run_and_the_release_of_a_begun_step_do_not_w
     let release = async {
         releaser
             .query_one(
-                "SELECT horsies.horsies_release_begun_attempt($1, $2, $3)",
+                "SELECT perennial.perennial_release_begun_attempt($1, $2, $3)",
                 &[
                     &begun.claimed.task_run_id,
                     &h.ids.worker_id,
@@ -634,16 +637,16 @@ async fn the_stop_of_the_steps_of_a_run_and_the_release_of_a_begun_step_do_not_w
     let rest_of_the_turn = async {
         let asked = stopper
             .execute(
-                "UPDATE horsies.horsies_attempt_queue \
+                "UPDATE perennial.perennial_attempt_queue \
                  SET state = 5::smallint, stop_cause = 4::smallint, \
-                     stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
+                     stop_requested_at = greatest(perennial.perennial_clock_timestamp(), begun_at) \
                  WHERE task_run_id = $1 AND state = 3",
                 &[&begun.claimed.task_run_id],
             )
             .await;
         (asked, commit_owing(&stopper).await)
     };
-    let needle = "horsies_release_begun_attempt";
+    let needle = "perennial_release_begun_attempt";
     let sessions = beside_or_after(&watcher, needle, release, rest_of_the_turn);
     let (released, (asked, committed)) = both_end(sessions).await;
 

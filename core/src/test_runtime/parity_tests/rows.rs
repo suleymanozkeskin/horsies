@@ -48,13 +48,13 @@ pub(super) type Rows = BTreeMap<Fact, Vec<String>>;
 /// run.
 const TREE: &str = "\
     WITH runs AS ( \
-        SELECT r.*, w.name FROM horsies.horsies_workflow_runs r \
-        JOIN horsies.horsies_workflow_versions v USING (workflow_version_id) \
-        JOIN horsies.horsies_workflows w USING (workflow_id) \
+        SELECT r.*, w.name FROM perennial.perennial_workflow_runs r \
+        JOIN perennial.perennial_workflow_versions v USING (workflow_version_id) \
+        JOIN perennial.perennial_workflows w USING (workflow_id) \
         WHERE r.root_workflow_run_id = $1 \
     ), tasks AS ( \
-        SELECT t.*, n.name FROM horsies.horsies_task_runs t \
-        JOIN horsies.horsies_task_names n USING (task_name_id) \
+        SELECT t.*, n.name FROM perennial.perennial_task_runs t \
+        JOIN perennial.perennial_task_names n USING (task_name_id) \
         WHERE t.id = $1 OR t.workflow_run_id IN (SELECT id FROM runs) \
     ) ";
 
@@ -86,9 +86,9 @@ pub(super) async fn has_ended(client: &Client, run: Uuid) -> bool {
     client
         .query_one(
             "SELECT EXISTS ( \
-                 SELECT FROM horsies.horsies_task_run_ends WHERE task_run_id = $1 \
+                 SELECT FROM perennial.perennial_task_run_ends WHERE task_run_id = $1 \
              ) OR EXISTS ( \
-                 SELECT FROM horsies.horsies_workflow_runs WHERE id = $1 \
+                 SELECT FROM perennial.perennial_workflow_runs WHERE id = $1 \
                      AND (ended_at IS NOT NULL OR quarantine_reason IS NOT NULL) \
              )",
             &[&run],
@@ -130,8 +130,8 @@ async fn end_of(client: &Client, run: Uuid) -> String {
     let of_task = lines(
         client,
         run,
-        "SELECT e.outcome, c.code FROM horsies.horsies_task_run_ends e \
-         LEFT JOIN horsies.horsies_error_codes c USING (error_code_id) WHERE e.task_run_id = $1",
+        "SELECT e.outcome, c.code FROM perennial.perennial_task_run_ends e \
+         LEFT JOIN perennial.perennial_error_codes c USING (error_code_id) WHERE e.task_run_id = $1",
         |row| with_code(outcome_of(row.get(0)), row.get(1)),
     )
     .await;
@@ -195,14 +195,14 @@ async fn attempts(client: &Client, run: Uuid) -> Vec<String> {
                    SELECT task_run_id, attempt, ended_how, ended_by, exit_kind, exit_value, \
                           error_code_id, NULL::smallint AS outcome, error_message, \
                           NULL::bytea AS result \
-                   FROM horsies.horsies_task_run_superseded_attempts \
+                   FROM perennial.perennial_task_run_superseded_attempts \
                    UNION ALL \
                    SELECT task_run_id, final_attempt, ended_how, ended_by, exit_kind, exit_value, \
                           error_code_id, outcome, error_message, result \
-                   FROM horsies.horsies_task_run_ends \
+                   FROM perennial.perennial_task_run_ends \
                ) a \
                JOIN tasks t ON t.id = a.task_run_id \
-               LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = a.error_code_id \
+               LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = a.error_code_id \
                ORDER BY t.name, t.step_seq, a.attempt";
     lines(client, run, sql, |row| {
         let outcome: Option<i16> = row.get("outcome");
@@ -253,10 +253,10 @@ async fn workflow_runs(client: &Client, run: Uuid) -> Vec<String> {
 async fn steps(client: &Client, run: Uuid) -> Vec<String> {
     let sql = "SELECT r.name, s.step_seq, s.kind, s.state, o.outcome_kind, c.code \
                FROM runs r \
-               JOIN horsies.horsies_workflow_run_steps s ON s.workflow_run_id = r.id \
-               LEFT JOIN horsies.horsies_workflow_run_step_outcomes o \
+               JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id \
+               LEFT JOIN perennial.perennial_workflow_run_step_outcomes o \
                    ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
-               LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = o.error_code_id \
+               LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
                ORDER BY r.depth, r.name, s.step_seq";
     lines(client, run, sql, |row| {
         format!(
@@ -289,7 +289,7 @@ fn goes_on(end: SeatEndCode) -> bool {
 async fn wake_ups(client: &Client, run: Uuid) -> Vec<String> {
     let sql = "SELECT r.name, w.ended_how, w.exit_kind, w.exit_value \
                FROM runs r \
-               JOIN horsies.horsies_workflow_run_wake_ups w ON w.workflow_run_id = r.id \
+               JOIN perennial.perennial_workflow_run_wake_ups w ON w.workflow_run_id = r.id \
                ORDER BY r.depth, r.name, w.wake_up_generation";
     let mut ends = lines(client, run, sql, |row| {
         let name: String = row.get("name");
@@ -315,9 +315,9 @@ async fn events(client: &Client, run: Uuid) -> Vec<String> {
     let names = names_of_the_runs(client, run).await;
     let groups = client
         .query(
-            "SELECT event_count, events FROM horsies.horsies_feed_events \
+            "SELECT event_count, events FROM perennial.perennial_feed_events \
              UNION ALL \
-             SELECT event_count, events FROM horsies.horsies_feed_pending",
+             SELECT event_count, events FROM perennial.perennial_feed_pending",
             &[],
         )
         .await

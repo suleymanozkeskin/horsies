@@ -48,13 +48,13 @@ Any process that uses a `PostgresBroker` applies the migration the first time it
 
 `horsies web` does not apply the migration. Until another process applies it, `/api/meta` reports `schema_state: MISMATCH` and the web actions are off. A broker built with `run_schema_migrations=False` or `assume_initialized=True` does not apply it either.
 
-The migration is safe to run from many processes at once. A PostgreSQL advisory lock guards the DDL. See [Database Schema](/horsies/internals/database-schema/).
+The migration is safe to run from many processes at once. A PostgreSQL advisory lock guards the DDL. See [Database Schema](/perennial/internals/database-schema/).
 
 After v52 is applied, a 0.5.5 `horsies worker` or `horsies scheduler` refuses to start on that database, with `database schema v52 is newer than this build supports (v51)`. Decide your rollback before you upgrade.
 
 ## New settings and flags
 
-In 0.7.0 the worker flags below move into worker profiles. See [Migrating to 0.7.0](/horsies/migrations/migration-to-0-7-0/).
+In 0.7.0 the worker flags below move into worker profiles. See [Migrating to 0.7.0](/perennial/migrations/migration-to-0-7-0/).
 
 | Name | Default | Where | Page |
 |------|---------|-------|------|
@@ -64,7 +64,7 @@ In 0.7.0 the worker flags below move into worker profiles. See [Migrating to 0.7
 
 At the default `check_interval_ms` and the default limit, the recovery limit is reached 24 intervals after the first pass, which is about 720 seconds. A workflow that is in a failing state when you upgrade reaches the limit and fails. Set a higher `workflow_recovery_failure_limit` to get more time for a fix.
 
-Set `--drain-timeout` below the stop window of your supervisor. See [CLI Reference](/horsies/cli/).
+Set `--drain-timeout` below the stop window of your supervisor. See [CLI Reference](/perennial/cli/).
 
 ## What an operator sees
 
@@ -80,11 +80,11 @@ Set `--drain-timeout` below the stop window of your supervisor. See [CLI Referen
 - **Process names.** On Linux, a forked child shows the command line of the preload parent in `ps`. A monitor that counts `multiprocessing-fork` processes needs a change.
 - **Memory.** `children_memory_mb` counts shared pages once for each child. It reads above real use. Read the container or cgroup total.
 
-See [Worker Architecture](/horsies/workers/worker-architecture/) for the process model.
+See [Worker Architecture](/perennial/workers/worker-architecture/) for the process model.
 
 ## Required code changes
 
-Each topic below lists what to change and how to find it. The [changelog](/horsies/changelog/) has the full text of each change.
+Each topic below lists what to change and how to find it. The [changelog](/perennial/changelog/) has the full text of each change.
 
 Run `horsies check` first. The type contract refuses more shapes at definition, so a task or a model can stop registering. See topic 13.
 

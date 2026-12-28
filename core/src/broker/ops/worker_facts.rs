@@ -1,5 +1,5 @@
-//! The typed facts of each unreaped worker: its row of `horsies_workers`
-//! and its latest snapshot of `horsies_worker_states`, with the queue and
+//! The typed facts of each unreaped worker: its row of `perennial_workers`
+//! and its latest snapshot of `perennial_worker_states`, with the queue and
 //! task names resolved.
 //!
 //! A worker that never wrote a snapshot has no snapshot facts: it is its own
@@ -228,21 +228,21 @@ static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
          s.child_pids, s.child_modes, s.child_states, s.child_occupants, s.child_stuck, \
          s.child_drain_started_at, s.child_drain_deadline, s.hostname, s.profile_name, \
          s.app_databases_without_listen, s.app_databases_without_listen_since, \
-         coalesce((SELECT array_agg(q.name ORDER BY q.name) FROM horsies.horsies_queues q \
+         coalesce((SELECT array_agg(q.name ORDER BY q.name) FROM perennial.perennial_queues q \
                    WHERE q.queue_id = ANY (s.queue_ids)), ARRAY[]::text[]) AS queue_names, \
-         coalesce((SELECT array_agg(t.name ORDER BY t.name) FROM horsies.horsies_task_names t \
+         coalesce((SELECT array_agg(t.name ORDER BY t.name) FROM perennial.perennial_task_names t \
                    WHERE t.task_name_id = ANY (s.tasks_without_body)), ARRAY[]::text[]) \
              AS task_names_without_body \
-     FROM horsies.horsies_workers w \
+     FROM perennial.perennial_workers w \
      LEFT JOIN LATERAL ( \
-         SELECT * FROM horsies.horsies_worker_states ws \
+         SELECT * FROM perennial.perennial_worker_states ws \
          WHERE ws.worker_id = w.worker_id \
          ORDER BY ws.snapshot_at DESC LIMIT 1 \
      ) s ON true \
      WHERE (w.reaped_at IS NULL \
-            OR w.dead_at >= horsies.horsies_now() - make_interval(secs => $2::double precision)) \
+            OR w.dead_at >= perennial.perennial_now() - make_interval(secs => $2::double precision)) \
        AND (w.stopped_at IS NULL \
-            OR w.stopped_at >= horsies.horsies_now() - make_interval(secs => $2::double precision)) \
+            OR w.stopped_at >= perennial.perennial_now() - make_interval(secs => $2::double precision)) \
      ORDER BY w.worker_id \
      LIMIT $1"
     ),

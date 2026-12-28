@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { defineDurableFunction, Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry, type DurableRunRef, type TaskRunRef } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, type DurableRunRef, type TaskRunRef } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -26,7 +26,7 @@ const FLOW = defineDurableFunction({ name: "short_flow", version: 1, input: h.in
 
 const SCRIPT = [
   `import { writeFileSync } from "node:fs";`,
-  `import { defineDurableFunction, Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+  `import { defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
   `const spin = defineTask({ name: "spin", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
   `const hold = defineTask({ name: "hold_the_loop", input: h.string(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
   `const flow = defineDurableFunction({ name: "short_flow", version: 1, input: h.int(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5), retention: Retention.days(1) });`,
@@ -36,8 +36,8 @@ const SCRIPT = [
   `  tasks: [implement(spin, async (_attempt, input) => { spinFor(3); return ok(input); }), implement(hold, async (_attempt, marker) => { writeFileSync(marker, "held"); spinFor(3_500); return ok(null); })],`,
   `  workflows: [implement(flow, async (_ctx, input) => ok(input))],`,
   `});`,
-  `const created = Horsies.create(definitions, {`,
-  `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+  `const created = Perennial.create(definitions, {`,
+  `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
   `  worker: { name: "many-seats-worker", sharedAsync: { count: 1, seatsPerProcess: 1000, maxDrainTime: Duration.seconds(30) }, workflows: { wakeUpCrashLimit: 3 } },`,
   `});`,
   `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
@@ -47,7 +47,7 @@ const SCRIPT = [
 ].join("\n");
 
 /** What became of a task run: `COMPLETED`, or the code and the detail of its failure. */
-async function endOfTask(app: Horsies, run: TaskRunRef<number, number, never>): Promise<string> {
+async function endOfTask(app: Perennial, run: TaskRunRef<number, number, never>): Promise<string> {
   const end = await app.wait(run, { maxWait: Duration.seconds(60) });
 
   return end.kind === "NOT_COMPLETED" ? `${end.reason.code}: ${end.reason.detail}` : end.kind;
@@ -55,7 +55,7 @@ async function endOfTask(app: Horsies, run: TaskRunRef<number, number, never>): 
 
 /** What became of a durable run: `COMPLETED`, the code and the detail of its failure, or the reason of its quarantine. A
  * quarantined run has no end, so the state of a run that is still open is read after each short wait. */
-async function endOfDurable(app: Horsies, run: DurableRunRef<number, number, never>): Promise<string> {
+async function endOfDurable(app: Perennial, run: DurableRunRef<number, number, never>): Promise<string> {
   const deadline = Date.now() + WAIT_BOUND_MS;
 
   while (Date.now() < deadline) {
@@ -88,8 +88,8 @@ async function countByEnd<Run>(runs: readonly Run[], endOf: (run: Run) => Promis
   return counts;
 }
 
-async function withManySeats(runtime: string, runtimePath: string, body: (app: Horsies, directory: string, stderr: () => string) => Promise<void>): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-many-seats-"));
+async function withManySeats(runtime: string, runtimePath: string, body: (app: Perennial, directory: string, stderr: () => string) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-many-seats-"));
 
   try {
     await withTempDatabase(`many_seats_${runtime}`, async (databaseUrl) => {
@@ -99,7 +99,7 @@ async function withManySeats(runtime: string, runtimePath: string, body: (app: H
 
       const worker = spawnWorker([scriptPath], databaseUrl, {}, runtimePath);
 
-      const created = Horsies.create(
+      const created = Perennial.create(
         Definitions({ tasks: [implement(SPIN, async () => ok(0)), implement(HOLD, async () => ok(null))], workflows: [implement(FLOW, async () => ok(0))] }),
         { database: { url: databaseUrl } },
       );

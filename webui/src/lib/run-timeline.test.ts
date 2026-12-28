@@ -222,7 +222,7 @@ describe('the name of a step', () => {
     const signal = { ...detail.signals[0]!, consumed_by_step_seq: 1 };
     expect(stepSubject(step({ name: null, kind: 'SIGNAL_WAIT' }), new Map([[1, signal]]), none)).toBe('note');
     expect(stepSubject(step({ name: null, kind: 'WAIT_FOR_ALL', wait_members: [2, 3] }), none, none)).toBe('all of steps 2, 3');
-    const names = new Map([[1, ['approval', 'horsies.end_request']]]);
+    const names = new Map([[1, ['approval', 'perennial.end_request']]]);
     expect(stepSubject(step({ name: null, kind: 'WAIT_FOR_FIRST' }), none, names)).toBe('approval or end request');
   });
 });

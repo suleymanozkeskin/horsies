@@ -1,5 +1,5 @@
 //! Parse the Python definition dicts into the declared definitions that the
-//! check of `horsies_core` reads ([`DeclaredDefinitions`]), and the other
+//! check of `perennial_core` reads ([`DeclaredDefinitions`]), and the other
 //! inputs of the check (blueprints, body scans, host problems).
 //!
 //! This parse checks no bound. Every declaration number is read wide
@@ -22,10 +22,10 @@
     clippy::unused_result_ok
 )]
 
-use horsies_core::catalog::{BuiltInCode, CodeEnum};
+use perennial_core::catalog::{BuiltInCode, CodeEnum};
 use std::collections::BTreeMap;
 
-use horsies_core::check::{
+use perennial_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity,
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff,
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
@@ -39,12 +39,14 @@ use horsies_core::check::{
     DefinitionDefaults, DurableBodyScan, NoSourceCause, ProblemLocation, RecordLiteralField,
     RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
 };
-use horsies_core::definitions::{
+use perennial_core::definitions::{
     ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
     RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
-use horsies_core::host::MatchKeyRule;
-use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath};
+use perennial_core::host::MatchKeyRule;
+use perennial_core::refusal::{
+    CoreComponent, DefectCause, DefectSubject, PerennialDefect, WirePath,
+};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyFloat, PyInt, PyList};
@@ -395,7 +397,7 @@ pub fn parse_blueprints(list: &Bound<'_, PyList>) -> PyResult<Vec<BuiltBlueprint
     })
 }
 
-/// The `HorsiesDefect` of a host problem whose code is not a client check
+/// The `PerennialDefect` of a host problem whose code is not a client check
 /// code: the package built a problem that only the core finds, which is a
 /// defect of the package and never an error of the app. The cause names the
 /// entry and the refusal.
@@ -406,7 +408,7 @@ fn host_problem_code_defect(
 ) -> PyErr {
     defect_py_err(
         py,
-        &HorsiesDefect {
+        &PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::ClientHandle),
             cause: DefectCause::CallShapeRefused {
                 path: WirePath::new(&format!("host_problems[{index}].code: {refused}")),
@@ -417,7 +419,7 @@ fn host_problem_code_defect(
 
 /// Parse the host-produced `ClientCheckProblem` list.
 ///
-/// Errors: a `HorsiesDefect` for a code that is not a client check code; a
+/// Errors: a `PerennialDefect` for a code that is not a client check code; a
 /// `ValueError` for an entry that is not shaped as the wire form.
 pub fn parse_host_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<ClientCheckProblem>> {
     let mut out = Vec::with_capacity(list.len());
@@ -514,10 +516,11 @@ pub fn parse_check_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<CheckProbl
                         let file = req_str(loc, "file")?;
                         let line = req_u32(loc, "line")?;
                         let column = req_u32(loc, "column")?;
-                        let source = horsies_core::check::SourceLocation::new(&file, line, column)
-                            .map_err(|err| {
-                                PyValueError::new_err(format!("invalid source location: {err}"))
-                            })?;
+                        let source =
+                            perennial_core::check::SourceLocation::new(&file, line, column)
+                                .map_err(|err| {
+                                    PyValueError::new_err(format!("invalid source location: {err}"))
+                                })?;
                         ProblemLocation::AtSource(source)
                     }
                 }
@@ -622,7 +625,7 @@ pub(crate) fn stored_step_options(
 ) -> PyResult<Option<String>> {
     let declared = parse_retry(retry)?;
     let timeout = timeout_micros.map(DeclaredNumber::Whole);
-    Ok(horsies_core::check::stored_step_options_text(
+    Ok(perennial_core::check::stored_step_options_text(
         &declared,
         timeout.as_ref(),
     ))

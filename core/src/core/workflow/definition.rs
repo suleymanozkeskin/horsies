@@ -498,7 +498,7 @@ pub enum WorkflowDefinitionError {
     MaxStepsPerSegmentOutOfRange { limit: u32 },
     #[error("end_hooks count {count} exceeds maximum of {HOOKS_PER_SUBJECT_MAXIMUM}")]
     TooManyEndHooks { count: usize },
-    #[error("signal name `{RESERVED_END_REQUEST_SIGNAL}` is reserved by horsies")]
+    #[error("signal name `{RESERVED_END_REQUEST_SIGNAL}` is reserved by Perennial")]
     ReservedSignalName,
     #[error("signal buffer_limit {buffer_limit} is outside 1..={SIGNAL_BUFFER_LIMIT_MAXIMUM}")]
     SignalBufferLimitOutOfRange { buffer_limit: i32 },

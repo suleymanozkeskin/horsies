@@ -1,6 +1,6 @@
 //! The end of a workflow run with its run hooks, in one transaction.
 //!
-//! `horsies_end_workflow_run` writes the end. The run hooks of the run's
+//! `perennial_end_workflow_run` writes the end. The run hooks of the run's
 //! version start in the same transaction, right after it, so the end and its
 //! hook runs commit together. The plan (the version's hook list and the facts
 //! of its targets) is read before the end function, so the end function can
@@ -30,7 +30,7 @@ use crate::workflow_engine::signals::workflow_run_leaves_in;
 
 static READ_VERSION_HOOKS: TypedStatement = TypedStatement::new(
     "end_hooks_read_version_hooks",
-    "SELECT hook_target_ids, wake_up_priority FROM horsies.horsies_workflow_versions \
+    "SELECT hook_target_ids, wake_up_priority FROM perennial.perennial_workflow_versions \
      WHERE workflow_version_id = $1",
     &[ParameterType::Int4],
 );
@@ -38,7 +38,7 @@ static READ_VERSION_HOOKS: TypedStatement = TypedStatement::new(
 static END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "end_hooks_end_workflow_run",
     "SELECT write_status, ended_at \
-     FROM horsies.horsies_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+     FROM perennial.perennial_end_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
                                    $16)",
     &[
         ParameterType::Uuid,
@@ -127,7 +127,7 @@ async fn read_run_facts_in(
     let sql = format!(
         "SELECT root_workflow_run_id, depth, workflow_version_id, ended_at, run_trace_id, \
                 run_span_id \
-         FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
+         FROM perennial.{} WHERE id = $1 AND retention_class_id = $2",
         leaves.run
     );
     let rows = query_leaf_in(
@@ -229,7 +229,7 @@ pub(crate) enum EndLimitLocks {
     HeldByTheCaller,
 }
 
-/// One end of a workflow run: the arguments of `horsies_end_workflow_run`.
+/// One end of a workflow run: the arguments of `perennial_end_workflow_run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorkflowRunEnd {
     pub run: WorkflowRunLocation,
@@ -306,7 +306,7 @@ pub(crate) async fn end_workflow_run_with_plan_in(
         ("RUN_ABSENT", _) => Ok(WorkflowRunEndWrite::RunAbsent),
         (other, found_at) => Err(ContractBreach::impossible(
             format!("the end of workflow run {}", end.run.workflow_run_id),
-            format!("horsies_end_workflow_run answered {other:?} with the end time {found_at:?}"),
+            format!("perennial_end_workflow_run answered {other:?} with the end time {found_at:?}"),
         )
         .into()),
     }
@@ -316,7 +316,7 @@ pub(crate) async fn end_workflow_run_with_plan_in(
 /// for a failed run whose stored error is an envelope with an error code of
 /// its code, the id of that code (4 bytes), so that the feed event of the end
 /// carries the code; otherwise none. The code is registered in
-/// `horsies_error_codes` in `tx` when it is new.
+/// `perennial_error_codes` in `tx` when it is new.
 ///
 /// Errors: [`BrokerError`] for a statement that failed, and
 /// [`BrokerError::ReadContract`] for a stored error that has the envelope
@@ -343,7 +343,7 @@ async fn end_event_data_in(
     Ok(Some(id.to_be_bytes().to_vec()))
 }
 
-/// The SQLSTATE that `horsies_end_workflow_run` raises for an end to cancelled
+/// The SQLSTATE that `perennial_end_workflow_run` raises for an end to cancelled
 /// or expired that names no ending cause on a run that is not ending. Nothing of
 /// the call is written.
 pub(crate) const ENDING_CAUSE_MISSING_SQLSTATE: &str = "22H01";
@@ -458,7 +458,7 @@ async fn read_ended_run_facts_in(
     deadline: WorkDeadline,
 ) -> Result<RunFacts, BrokerError> {
     let facts = read_run_facts_in(tx, log, plan.owner.run, deadline).await?;
-    let place = "horsies_workflow_runs, right after this transaction wrote its end";
+    let place = "perennial_workflow_runs, right after this transaction wrote its end";
     Ok(facts.ok_or_else(|| ContractBreach::row_missing(ended_run(plan), place))?)
 }
 

@@ -1,6 +1,6 @@
 """The `python` code blocks of the agent skill files, built into one module per page so that a block cannot drift from the client.
 
-Skill files: `horsies/.agents/skills/horsies/*.md`. A page is checked in two steps: pyright (strict) over its module,
+Skill files: `perennial/.agents/skills/perennial/*.md`. A page is checked in two steps: pyright (strict) over its module,
 and an import of it. A block marked `run NAME` also names an `async def NAME(url: str) -> None` that the test calls
 on a fresh test database.
 
@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-SKILL_DIR = Path(__file__).resolve().parents[1] / 'horsies' / '.agents' / 'skills' / 'horsies'
+SKILL_DIR = Path(__file__).resolve().parents[1] / 'perennial' / '.agents' / 'skills' / 'perennial'
 CLIENT_ROOT = Path(__file__).resolve().parents[1]
 PYRIGHT = CLIENT_ROOT / '.venv' / 'bin' / 'pyright'
 

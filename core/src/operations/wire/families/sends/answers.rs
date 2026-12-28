@@ -29,7 +29,7 @@ use crate::operations::wire::scalars::{Decimal, Int, Items};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, TaskRunId,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, TaskRunId,
     WorkflowRunId,
 };
 use crate::workflow_engine::signals::{
@@ -107,7 +107,7 @@ pub(crate) use unit_union;
 /// Raises the defect of an answer that holds a value that its type cannot
 /// write: a refusal inside an answer, which `apply` turns into an error.
 pub(crate) fn raise_unwritable() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::WireAnswerNotWritable,
@@ -152,7 +152,7 @@ pub(crate) fn u32_of<const MIN: i64, const MAX: i64>(value: Int<MIN, MAX>) -> u3
 
 /// Raises the defect of a bounded wire integer that does not fit its column.
 pub(crate) fn raise_unreadable() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::RelayedReplyUnreadable,

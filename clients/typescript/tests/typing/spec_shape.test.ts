@@ -9,8 +9,8 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
 const TSC_BIN = path.join(TS_ROOT, "tests/node_modules/.bin/tsc");
-const HORSIES_ENTRY = path.join(TS_ROOT, "horsies/src/index.ts");
-const HORSIES_SETS = path.join(TS_ROOT, "horsies/src/sets.ts");
+const PERENNIAL_ENTRY = path.join(TS_ROOT, "perennial/src/index.ts");
+const PERENNIAL_SETS = path.join(TS_ROOT, "perennial/src/sets.ts");
 const NODE_TYPES_ROOT = path.join(TS_ROOT, "node_modules/@types");
 const SPEC_ROOT = path.resolve(TS_ROOT, "../../spec");
 const NEGATIVE_CASE_DIR = path.join(SPEC_ROOT, "tests/typescript/shape");
@@ -24,7 +24,7 @@ interface Diagnostic {
 
 /** Runs tsc on one shape file against the real client. */
 function runNegativeCase(file: string): { readonly status: number | null; readonly diagnostics: Diagnostic[]; readonly output: string } {
-  const tmp = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-shape-"));
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "perennial-v10-shape-"));
 
   try {
     const config = {
@@ -34,7 +34,7 @@ function runNegativeCase(file: string): { readonly status: number | null; readon
         module: "ESNext",
         moduleResolution: "bundler",
         allowImportingTsExtensions: true,
-        paths: { horsies: [HORSIES_ENTRY], "horsies/sets": [HORSIES_SETS], pg: [PG_DECLARATIONS] },
+        paths: { "perennial-engine": [PERENNIAL_ENTRY], "perennial-engine/sets": [PERENNIAL_SETS], pg: [PG_DECLARATIONS] },
         strict: true,
         noEmit: true,
         exactOptionalPropertyTypes: true,

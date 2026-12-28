@@ -14,7 +14,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, assert_never, cast, get_args
 
-import horsies
+import perennial
 from tests.e2e.generated.case import (
     Case,
     Durable,
@@ -213,7 +213,7 @@ def _target_candidates(case: Case, expectation: Expectation, form: KillForm) -> 
                 if not isinstance(work.script[0], ScriptOk):
                     continue
             case 'kill_child_before_effect':
-                if plan.tasks[work.palette_task].execution is not horsies.Execution.ISOLATED:
+                if plan.tasks[work.palette_task].execution is not perennial.Execution.ISOLATED:
                     continue
             case _:
                 assert_never(form)

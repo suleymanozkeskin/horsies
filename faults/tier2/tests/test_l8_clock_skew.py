@@ -22,7 +22,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from faults.tier1.app.config import FAST_TIMING
 from faults.tier1.app.instance import fault_echo
 from faults.tier1.harness.compat_api import Succeeded, is_ok, send_task
@@ -65,7 +65,7 @@ CLIENT_PROXIES: Final[tuple[str, ...]] = (
     'producer-pg',
 )
 DEFAULT_FAKETIME_DIRECT_DB_URL: Final = (
-    'postgresql://horsies:horsies@pg-faketime:5432/horsies_faults'
+    'postgresql://perennial:perennial@pg-faketime:5432/perennial_faults'
     '?application_name=fault_faketime_admin'
 )
 WORKER_SKEW_S: Final = -600
@@ -116,9 +116,9 @@ def _spawn_worker(offset_s: int, locator: str, log_name: str) -> tuple[subproces
             'FAULT_PROFILE': WORKER_TIMING.name,
             # The row waits for an INFO line of the worker (CHILDREN_READY_LINE).
             'FAULT_LOG_LEVEL': 'INFO',
-            'FAULT_DB_URL': 'postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_l8_worker',
-            'FAULT_SESSION_DB_URL': 'postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l8_worker_session',
-            'FAULT_DIRECT_DB_URL': 'postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l8_ext',
+            'FAULT_DB_URL': 'postgresql://perennial:perennial@toxiproxy:15432/perennial_faults?application_name=fault_l8_worker',
+            'FAULT_SESSION_DB_URL': 'postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_l8_worker_session',
+            'FAULT_DIRECT_DB_URL': 'postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_l8_ext',
             'FAULT_SHARED_DIR': '/fault-shared',
             'PYTHONPATH': '/workspace',
         },
@@ -126,7 +126,7 @@ def _spawn_worker(offset_s: int, locator: str, log_name: str) -> tuple[subproces
     log_path = Path('/fault-shared') / log_name
     handle = log_path.open('wb')
     proc = subprocess.Popen(
-        [sys.executable, '-m', 'horsies.core.cli', 'worker', locator],
+        [sys.executable, '-m', 'perennial.core.cli', 'worker', locator],
         env=env,
         stdout=handle,
         stderr=subprocess.STDOUT,
@@ -171,7 +171,7 @@ def _schema_ready(db_url: str) -> bool:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
-                "WHERE table_schema = 'horsies' AND table_name = 'horsies_workers')",
+                "WHERE table_schema = 'perennial' AND table_name = 'perennial_workers')",
             )
             row = cur.fetchone()
             return bool(row is not None and row[0])
@@ -181,8 +181,8 @@ def _task_run_count(db_url: str) -> int:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT COUNT(*)::int FROM horsies.horsies_task_runs t '
-                'JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id '
+                'SELECT COUNT(*)::int FROM perennial.perennial_task_runs t '
+                'JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id '
                 "WHERE n.name = 'fault_echo'",
             )
             row = cur.fetchone()
@@ -194,7 +194,7 @@ def _live_workers(db_url: str, *, hostname: str, booted_after: datetime) -> list
         with conn.cursor() as cur:
             cur.execute(
                 'SELECT worker_id, beat_count, (dead_at IS NULL AND stopped_at IS NULL) '
-                'FROM horsies.horsies_workers WHERE hostname = %s AND booted_at >= %s ORDER BY worker_id',
+                'FROM perennial.perennial_workers WHERE hostname = %s AND booted_at >= %s ORDER BY worker_id',
                 (hostname, booted_after),
             )
             return [(int(r[0]), int(r[1]), bool(r[2])) for r in cur.fetchall()]
@@ -206,7 +206,7 @@ def _lease_span(db_url: str, task_id: str) -> tuple[int, float] | None:
             cur.execute(
                 'SELECT state, EXTRACT(EPOCH FROM lease_until)::double precision, '
                 'EXTRACT(EPOCH FROM claimed_at)::double precision '
-                'FROM horsies.horsies_attempt_queue WHERE task_run_id = %s::uuid',
+                'FROM perennial.perennial_attempt_queue WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
             row = cur.fetchone()
@@ -220,7 +220,7 @@ def _deadline_delta_s(db_url: str, task_id: str) -> float | None:
         with conn.cursor() as cur:
             cur.execute(
                 'SELECT EXTRACT(EPOCH FROM (deadline - due_at))::double precision '
-                'FROM horsies.horsies_task_runs WHERE id = %s::uuid',
+                'FROM perennial.perennial_task_runs WHERE id = %s::uuid',
                 (task_id,),
             )
             row = cur.fetchone()
@@ -234,7 +234,7 @@ def _attempt_times(db_url: str, task_id: str) -> list[tuple[int, float | None, f
                 'SELECT final_attempt, '
                 'EXTRACT(EPOCH FROM claimed_at)::double precision, '
                 'EXTRACT(EPOCH FROM ended_at)::double precision '
-                'FROM horsies.horsies_task_run_ends WHERE task_run_id = %s::uuid',
+                'FROM perennial.perennial_task_run_ends WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
             rows = cur.fetchall()
@@ -248,7 +248,7 @@ def _attempt_bounds(db_url: str, task_id: str) -> tuple[float | None, float | No
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT final_attempt FROM horsies.horsies_task_run_ends WHERE task_run_id = %s::uuid',
+                'SELECT final_attempt FROM perennial.perennial_task_run_ends WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
             row = cur.fetchone()
@@ -256,13 +256,13 @@ def _attempt_bounds(db_url: str, task_id: str) -> tuple[float | None, float | No
                 return None, None
             cur.execute(
                 'SELECT EXTRACT(EPOCH FROM claimed_at), EXTRACT(EPOCH FROM ended_at) '
-                'FROM horsies.horsies_task_run_superseded_attempts '
+                'FROM perennial.perennial_task_run_superseded_attempts '
                 'WHERE task_run_id = %s::uuid AND attempt = 1',
                 (task_id,),
             )
             first = cur.fetchone()
             cur.execute(
-                'SELECT EXTRACT(EPOCH FROM claimed_at) FROM horsies.horsies_attempt_queue '
+                'SELECT EXTRACT(EPOCH FROM claimed_at) FROM perennial.perennial_attempt_queue '
                 'WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
@@ -280,7 +280,7 @@ def _superseded_first_end(db_url: str, task_id: str) -> tuple[float | None, floa
         with conn.cursor() as cur:
             cur.execute(
                 'SELECT EXTRACT(EPOCH FROM ended_at), EXTRACT(EPOCH FROM retry_due_at) '
-                'FROM horsies.horsies_task_run_superseded_attempts '
+                'FROM perennial.perennial_task_run_superseded_attempts '
                 'WHERE task_run_id = %s::uuid AND attempt = 1',
                 (task_id,),
             )
@@ -297,7 +297,7 @@ def _final_claim_epoch(db_url: str, task_id: str) -> float | None:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT EXTRACT(EPOCH FROM claimed_at) FROM horsies.horsies_task_run_ends '
+                'SELECT EXTRACT(EPOCH FROM claimed_at) FROM perennial.perennial_task_run_ends '
                 'WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
@@ -429,7 +429,7 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                 l8_hold_echo,
                 {'label': hold_label, 'seconds': HOLD_SECONDS},
             )
-            if not isinstance(hold_outcome, horsies.Sent):
+            if not isinstance(hold_outcome, perennial.Sent):
                 raise RuntimeError(f'Hold send failed: {hold_outcome!r}')
             hold_ref = hold_outcome.run
             hold_id = db_uuid_of(hold_ref)
@@ -461,7 +461,7 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
                 lease_still_open
                 and hold_detail.task_row.status == 'COMPLETED'
                 and len(hold_detail.attempts) == 1
-                and isinstance(hold_wait, horsies.Completed)
+                and isinstance(hold_wait, perennial.Completed)
                 and hold_wait.value == hold_label
             )
 

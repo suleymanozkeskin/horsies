@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Never
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, mixed_worker, worker_app
 
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
@@ -21,9 +21,9 @@ SIGNAL_WINDOW: Final = timedelta(minutes=10)
 """Far above the scenario: only a missing signal reaches it."""
 
 
-@horsies.signal('obs01_move_go', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('obs01_move_go', buffer_limit=2, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class MoveGo(horsies.Signal):
+class MoveGo(perennial.Signal):
     label: str
 
 
@@ -34,56 +34,56 @@ class MoveIn:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    version_one: horsies.DurableFunction[MoveIn, MoveIn, Never]
+    definitions: perennial.Definitions
+    version_one: perennial.DurableFunction[MoveIn, MoveIn, Never]
 
 
 @functools.cache
 def program() -> Program:
     execution = Mode.SHARED_ASYNC.execution
 
-    @horsies.task('obs01_first', execution=execution, timeout=BODY_TIMEOUT)
-    async def first(attempt: horsies.AsyncAttempt, value: MoveIn) -> horsies.TaskResult[MoveIn]:
+    @perennial.task('obs01_first', execution=execution, timeout=BODY_TIMEOUT)
+    async def first(attempt: perennial.AsyncAttempt, value: MoveIn) -> perennial.TaskResult[MoveIn]:
         _ = attempt
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
-    @horsies.task('obs01_other', execution=execution, timeout=BODY_TIMEOUT)
-    async def other(attempt: horsies.AsyncAttempt, value: MoveIn) -> horsies.TaskResult[MoveIn]:
+    @perennial.task('obs01_other', execution=execution, timeout=BODY_TIMEOUT)
+    async def other(attempt: perennial.AsyncAttempt, value: MoveIn) -> perennial.TaskResult[MoveIn]:
         _ = attempt
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
     async def rest_of(
-        ctx: horsies.AsyncWorkflowContext, ran: horsies.sets.StepOutcome[MoveIn, Never], value: MoveIn
-    ) -> horsies.WorkflowResult[MoveIn]:
-        if isinstance(ran, horsies.NotCompleted):
+        ctx: perennial.AsyncWorkflowContext, ran: perennial.sets.StepOutcome[MoveIn, Never], value: MoveIn
+    ) -> perennial.WorkflowResult[MoveIn]:
+        if isinstance(ran, perennial.NotCompleted):
             return ran
         match await ctx.wait(MoveGo.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.SignalReceived():
-                return horsies.Ok(value)
-            case horsies.TimeReached():
+            case perennial.SignalReceived():
+                return perennial.Ok(value)
+            case perennial.TimeReached():
                 raise RuntimeError(f'obs01_refused_move {value.label}: no signal')
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'obs01_refused_move', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(MoveGo,),
     )
-    async def version_one(ctx: horsies.AsyncWorkflowContext, value: MoveIn) -> horsies.WorkflowResult[MoveIn]:
+    async def version_one(ctx: perennial.AsyncWorkflowContext, value: MoveIn) -> perennial.WorkflowResult[MoveIn]:
         return await rest_of(ctx, await ctx.run_step(first, value), value)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'obs01_refused_move', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(MoveGo,),
     )
-    async def version_two(ctx: horsies.AsyncWorkflowContext, value: MoveIn) -> horsies.WorkflowResult[MoveIn]:
+    async def version_two(ctx: perennial.AsyncWorkflowContext, value: MoveIn) -> perennial.WorkflowResult[MoveIn]:
         return await rest_of(ctx, await ctx.run_step(other, value), value)
 
-    definitions = horsies.Definitions(tasks=(first, other), workflows=(version_one, version_two))
+    definitions = perennial.Definitions(tasks=(first, other), workflows=(version_one, version_two))
     return Program(definitions=definitions, version_one=version_one)
 
 
-def _app() -> horsies.AsyncHorsies:
+def _app() -> perennial.AsyncPerennial:
     return worker_app(program().definitions, mixed_worker('obs01-refused-move', isolated=1, shared_seats=4))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_shared_async':
             return _app()

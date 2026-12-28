@@ -10,7 +10,7 @@ from datetime import timedelta
 import pytest
 from opentelemetry import baggage, context, trace
 
-import horsies
+import perennial
 from tests.task_support import WEEK, shared_task
 
 
@@ -37,43 +37,43 @@ def _span_with_a_long_baggage() -> Generator[None]:
 
 
 @shared_task('long_trace_echo', retention=WEEK)
-async def _echo(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
+async def _echo(attempt: perennial.AsyncAttempt, value: str) -> perennial.TaskResult[str]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'long_trace_sender',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(days=1),
     retention=WEEK,
 )
-async def _sender(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[str]:
+async def _sender(ctx: perennial.AsyncWorkflowContext, value: str) -> perennial.WorkflowResult[str]:
     """Sends a task and starts a run inside the span, and gives the kinds of the two answers."""
     with _span_with_a_long_baggage():
         sent = await ctx.send(_echo, value)
         started = await ctx.start(_leaf, value)
-    return horsies.Ok(f'{type(sent).__name__} {type(started).__name__}')
+    return perennial.Ok(f'{type(sent).__name__} {type(started).__name__}')
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'long_trace_leaf',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(days=1),
     retention=WEEK,
 )
-async def _leaf(ctx: horsies.AsyncWorkflowContext, value: str) -> horsies.WorkflowResult[str]:
+async def _leaf(ctx: perennial.AsyncWorkflowContext, value: str) -> perennial.WorkflowResult[str]:
     _ = ctx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-async def _open(db_url: str) -> horsies.TestRuntime:
-    created = await horsies.TestRuntime.create(
-        horsies.Definitions(tasks=(_echo,), workflows=(_sender, _leaf)), url=db_url
+async def _open(db_url: str) -> perennial.TestRuntime:
+    created = await perennial.TestRuntime.create(
+        perennial.Definitions(tasks=(_echo,), workflows=(_sender, _leaf)), url=db_url
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
@@ -84,13 +84,13 @@ async def test_a_send_and_a_start_in_a_span_with_a_long_baggage_go_on_with_no_tr
         with _span_with_a_long_baggage():
             sent = await rt.app.send(_echo, 'x')
             started = await rt.app.start(_leaf, 'x')
-        assert isinstance(sent, horsies.Sent), sent
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(sent, perennial.Sent), sent
+        assert isinstance(started, perennial.Started), started
         task = await rt.app.state(sent.run)
-        assert isinstance(task, horsies.Found), task
+        assert isinstance(task, perennial.Found), task
         assert task.value.trace_id is None
         workflow = await rt.app.state(started.run)
-        assert isinstance(workflow, horsies.Found), workflow
+        assert isinstance(workflow, perennial.Found), workflow
         assert workflow.value.trace_id is None
 
 
@@ -99,9 +99,9 @@ async def test_a_send_and_a_start_in_a_span_with_a_long_baggage_go_on_with_no_tr
 async def test_a_recorded_send_and_start_in_a_span_with_a_long_baggage_go_on(db_url: str) -> None:
     async with await _open(db_url) as rt:
         started = await rt.app.start(_sender, 'x')
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         idle = await rt.run_until_idle(max_items=500)
-        assert isinstance(idle, horsies.Ok), idle
+        assert isinstance(idle, perennial.Ok), idle
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
-        assert isinstance(ended, horsies.Completed), ended
+        assert isinstance(ended, perennial.Completed), ended
         assert ended.value == 'Sent Started'

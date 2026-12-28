@@ -23,7 +23,7 @@ import {
   ok,
   type Scheduler,
   type Worker,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import { BODY_TIMEOUT, SCHEDULER_CHECK_INTERVAL, mixedWorker } from "./common.ts";
 

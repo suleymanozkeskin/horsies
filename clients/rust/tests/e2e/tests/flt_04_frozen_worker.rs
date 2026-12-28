@@ -4,32 +4,32 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, RunEndKind, StepKind, WakeUpEndCode,
     WorkerEntry, WorkerId, WorkerStateCode,
 };
-use horsies_e2e::claim_writes::{
+use perennial_e2e::claim_writes::{
     AttemptClaim, WriteAnswer, attempt_claim, end_attempt, end_inline_attempt, end_wake_up,
     inline_attempt, wake_up_claim,
 };
-use horsies_e2e::exit_watch::ExitWatch;
-use horsies_e2e::flt_helpers::{
+use perennial_e2e::exit_watch::ExitWatch;
+use perennial_e2e::flt_helpers::{
     DEATH_SPAN_OF_PROFILE, RECOVERY_SPAN_OF_PROFILE, check_fresh_read, start_run,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, Signal, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
+use perennial_e2e::invariants::{
     self, LostWakeUpExpectation, StepAddress, body_key, completed_text, effect_set, task_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::programs::batch_import::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::programs::batch_import::{
     self as program, BATCH_ID, BatchIn, Batched, IMPORT_GATE, ITEMS, item_key,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 use sysinfo::{Pid, ProcessStatus, ProcessesToUpdate, System};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
@@ -41,7 +41,7 @@ fn keys() -> Vec<String> {
     ITEMS.iter().map(|item| item_key(item)).collect()
 }
 
-fn worker_tree_pids(worker: &mut horsies_e2e::harness::WorkerProcess) -> BTreeSet<u32> {
+fn worker_tree_pids(worker: &mut perennial_e2e::harness::WorkerProcess) -> BTreeSet<u32> {
     let mut pids = worker.descendants().expect("the children of the worker");
     let _inserted = pids.insert(worker.pid());
     pids
@@ -52,7 +52,7 @@ fn worker_tree_pids(worker: &mut horsies_e2e::harness::WorkerProcess) -> BTreeSe
 async fn wait_starts(
     url: &str,
     prior: usize,
-    worker: &mut horsies_e2e::harness::WorkerProcess,
+    worker: &mut perennial_e2e::harness::WorkerProcess,
     what: &str,
 ) -> Vec<ledger::BodyStart> {
     let read = async || {
@@ -138,10 +138,10 @@ fn check_step_attempts(
             AttemptFacts::Ended(ended) => {
                 assert_eq!(&ended.worker, w1, "{key}: {ended:?}");
                 match &ended.end {
-                    AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                    AttemptEnd::EndedByEngine { code, ended_by, .. } => {
                         assert_eq!(
                             *code,
-                            horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+                            perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                             "{key}"
                         );
                         assert_eq!(*ended_by, EndedBy::Recovery, "{key}");
@@ -167,7 +167,7 @@ fn check_step_attempts(
 
 async fn wait_process_exit(
     scenario: &mut Scenario,
-    worker: horsies_e2e::harness::WorkerRef,
+    worker: perennial_e2e::harness::WorkerRef,
     bound: Duration,
 ) -> WorkerExit {
     let _wait = wait_until(
@@ -267,7 +267,7 @@ async fn scenario(mode: Mode) {
     assert_eq!(second_keys, expected_keys, "{starts_both:?}");
 
     // The end write of each frozen attempt of W1, while W2 holds the claim of the retry at its gate: the row is there and
-    // it is begun, so only the claim fence of horsies can refuse the write.
+    // it is begun, so only the claim fence of Perennial can refuse the write.
     let attempts_at_gate = attempts_by_key(&app, &step_runs).await;
     let history_at_gate = invariants::history(&app, &root).await;
     let mut answers = BTreeMap::new();
@@ -362,7 +362,7 @@ async fn scenario(mode: Mode) {
         &root,
         &w1_id,
         LostWakeUpExpectation {
-            expected_code: horsies::WakeUpEndCode::WorkerLost,
+            expected_code: perennial::WakeUpEndCode::WorkerLost,
             attempts: &attempt_slices,
             require_loss: true,
         },
@@ -543,7 +543,7 @@ fn frozen_posted() -> program_ledger::Posted {
     }
 }
 
-use horsies_e2e::programs::ledger_posting as program_ledger;
+use perennial_e2e::programs::ledger_posting as program_ledger;
 
 async fn wait_db_step_backend(url: &str, what: &str) -> i32 {
     let client = ledger::connect(url)
@@ -616,7 +616,7 @@ async fn flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_ar
     })
     .await;
     let run = match started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("start post_ledger: {other:?}"),
     };
     let first = wait_until(
@@ -757,10 +757,10 @@ async fn flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_ar
         AttemptFacts::Ended(ended) => {
             assert_eq!(ended.worker, w1_id, "{ended:?}");
             match &ended.end {
-                AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                AttemptEnd::EndedByEngine { code, ended_by, .. } => {
                     assert_eq!(
                         *code,
-                        horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker)
+                        perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker)
                     );
                     assert_eq!(*ended_by, EndedBy::Recovery);
                 }
@@ -923,7 +923,7 @@ async fn flt_04_frozen_worker_holding_database_step_transaction_recovers_after_s
     })
     .await;
     let run = match started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("start post_ledger: {other:?}"),
     };
     let first_open = wait_until(

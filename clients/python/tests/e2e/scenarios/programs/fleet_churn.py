@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -42,15 +42,15 @@ SHARED_SEATS: Final = 4
 MIXED_ISOLATED: Final = 3
 ISOLATED_ONLY_CHILDREN: Final = 3
 
-STEP_LIMIT: Final = horsies.RunLimit(
-    STEP_LIMIT_NAME, initial_max_open=STEP_LIMIT_MAX_OPEN, when_full=horsies.WhenFull.WAIT
+STEP_LIMIT: Final = perennial.RunLimit(
+    STEP_LIMIT_NAME, initial_max_open=STEP_LIMIT_MAX_OPEN, when_full=perennial.WhenFull.WAIT
 )
-STEP_QUEUE: Final = horsies.Queue('flt10_churn_steps', priority=5, cap=horsies.Cap.at_most(STEP_QUEUE_CAP))
+STEP_QUEUE: Final = perennial.Queue('flt10_churn_steps', priority=5, cap=perennial.Cap.at_most(STEP_QUEUE_CAP))
 
 
-@horsies.signal('flt10_churn_signal', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('flt10_churn_signal', buffer_limit=4, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class FleetSignal(horsies.Signal):
+class FleetSignal(perennial.Signal):
     amount: int
 
 
@@ -88,32 +88,32 @@ def expected_steps_sum() -> int:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    churn: horsies.DurableFunction[ChurnIn, ChurnOut, Any]
-    step: horsies.Task[StepIn, StepDone, Any]
+    definitions: perennial.Definitions
+    churn: perennial.DurableFunction[ChurnIn, ChurnOut, Any]
+    step: perennial.Task[StepIn, StepDone, Any]
 
 
 @functools.cache
 def program() -> Program:
-    step_retry = horsies.Retry.fixed(max_attempts=STEP_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
+    step_retry = perennial.Retry.fixed(max_attempts=STEP_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
     per_creating_run = STEP_LIMIT.per_creating_run()
 
-    @horsies.task(
-        'flt10_step', execution=horsies.Execution.SHARED, timeout=BODY_TIMEOUT, retry=step_retry,
+    @perennial.task(
+        'flt10_step', execution=perennial.Execution.SHARED, timeout=BODY_TIMEOUT, retry=step_retry,
         run_limit=per_creating_run, queue=STEP_QUEUE,
     )
-    async def step(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[StepDone]:
+    async def step(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[StepDone]:
         key = step_key(value.label, value.number)
         await ledger.record_start_async('step', key, facts_of(attempt))
         await asyncio.sleep(STEP_WORK.total_seconds())
         await ledger.apply_effect_async('step', key, facts_of(attempt))
-        return horsies.Ok(StepDone(label=value.label, number=value.number))
+        return perennial.Ok(StepDone(label=value.label, number=value.number))
 
-    @horsies.durable_function(
-        'flt10_churn', version=1, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE,
+    @perennial.durable_function(
+        'flt10_churn', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE,
         signals=(FleetSignal,), other_targets=(step,),
     )
-    async def churn(ctx: horsies.AsyncWorkflowContext, value: ChurnIn) -> horsies.WorkflowResult[ChurnOut]:
+    async def churn(ctx: perennial.AsyncWorkflowContext, value: ChurnIn) -> perennial.WorkflowResult[ChurnOut]:
         pending = [
             await ctx.start_step(step, StepIn(label=value.label, number=number))
             for number in range(1, STEPS_PER_RUN + 1)
@@ -121,35 +121,35 @@ def program() -> Program:
         signal_total = 0
         for _ in range(SIGNALS_PER_RUN):
             match await ctx.wait(FleetSignal.arrival(match_key=value.label), until=WAIT_WINDOW):
-                case horsies.SignalReceived(payload=FleetSignal(amount=amount)):
+                case perennial.SignalReceived(payload=FleetSignal(amount=amount)):
                     signal_total += amount
-                case horsies.TimeReached():
+                case perennial.TimeReached():
                     raise AssertionError(f'{value.label}: no fleet signal within the wait window')
         step_total = 0
         outcomes = await ctx.wait_all_list(pending)
         for outcome in outcomes:
             match outcome:
-                case horsies.Completed(StepDone(number=number)):
+                case perennial.Completed(StepDone(number=number)):
                     step_total += number
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-        return horsies.Ok(ChurnOut(label=value.label, steps=step_total, signals=signal_total))
+        return perennial.Ok(ChurnOut(label=value.label, steps=step_total, signals=signal_total))
 
-    definitions = horsies.Definitions(tasks=(step,), workflows=(churn,))
+    definitions = perennial.Definitions(tasks=(step,), workflows=(churn,))
     return Program(definitions=definitions, churn=churn, step=step)
 
 
-def _worker(name: str, *, isolated: int | None, shared: bool) -> horsies.Worker:
-    return horsies.Worker(
+def _worker(name: str, *, isolated: int | None, shared: bool) -> perennial.Worker:
+    return perennial.Worker(
         name,
-        isolated=horsies.IsolatedProcesses(count=isolated) if isolated is not None else None,
-        shared_async=horsies.SharedAsyncProcesses(
+        isolated=perennial.IsolatedProcesses(count=isolated) if isolated is not None else None,
+        shared_async=perennial.SharedAsyncProcesses(
             count=1, seats_per_process=SHARED_SEATS, max_drain_time=MAX_DRAIN_TIME
         ) if shared else None,
-        shared_thread=horsies.SharedThreadProcesses(
+        shared_thread=perennial.SharedThreadProcesses(
             count=1, seats_per_process=SHARED_SEATS, max_drain_time=MAX_DRAIN_TIME
         ) if shared else None,
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -158,7 +158,7 @@ def _worker(name: str, *, isolated: int | None, shared: bool) -> horsies.Worker:
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_mixed':
             return worker_app(program().definitions, _worker('flt10-mixed', isolated=MIXED_ISOLATED, shared=True))

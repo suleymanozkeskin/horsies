@@ -33,9 +33,9 @@ static REGISTERED_TASKS: TypedStatement = TypedStatement::new(
     "outbox_names_registered_tasks",
     "SELECT t.name, q.priority AS queue_priority, o.options AS task_options, \
             t.retention_class_id \
-     FROM horsies.horsies_task_names t \
-     JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
-     JOIN horsies.horsies_queues q ON q.queue_id = t.queue_id \
+     FROM perennial.perennial_task_names t \
+     JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
+     JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id \
      WHERE t.name = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
@@ -43,7 +43,7 @@ static REGISTERED_TASKS: TypedStatement = TypedStatement::new(
 /// The registered queues among the names `$1`.
 static REGISTERED_QUEUES: TypedStatement = TypedStatement::new(
     "outbox_names_registered_queues",
-    "SELECT name, priority FROM horsies.horsies_queues WHERE name = ANY($1::text[])",
+    "SELECT name, priority FROM perennial.perennial_queues WHERE name = ANY($1::text[])",
     &[ParameterType::TextArray],
 );
 
@@ -52,7 +52,7 @@ static REGISTERED_QUEUES: TypedStatement = TypedStatement::new(
 static REGISTERED_CLASSES: TypedStatement = TypedStatement::new(
     "outbox_names_registered_classes",
     "SELECT retention_class_id, period_days \
-     FROM horsies.horsies_retention_classes \
+     FROM perennial.perennial_retention_classes \
      WHERE family = $1 AND (period_days = ANY($2::smallint[]) OR period_days IS NULL)",
     &[ParameterType::Int2, ParameterType::Int2Array],
 );
@@ -63,8 +63,8 @@ static REGISTERED_VERSIONS: TypedStatement = TypedStatement::new(
     "outbox_names_registered_versions",
     "SELECT w.name, v.version, v.retention_class_id \
      FROM unnest($1::text[], $2::smallint[]) AS named(name, version) \
-     JOIN horsies.horsies_workflows w ON w.name = named.name \
-     JOIN horsies.horsies_workflow_versions v \
+     JOIN perennial.perennial_workflows w ON w.name = named.name \
+     JOIN perennial.perennial_workflow_versions v \
        ON v.workflow_id = w.workflow_id AND v.version = named.version",
     &[ParameterType::TextArray, ParameterType::Int2Array],
 );

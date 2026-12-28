@@ -16,7 +16,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use horsies_core::values::MAX_VALUE_JSON_DEPTH;
+use perennial_core::values::MAX_VALUE_JSON_DEPTH;
 
 use super::blocks::{OutputBlocks, OverBound};
 use super::text;

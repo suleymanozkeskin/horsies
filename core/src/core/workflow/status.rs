@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
     Hash,
     Serialize,
     Deserialize,
-    horsies_core_derive::CodeCatalog,
+    perennial_core_derive::CodeCatalog,
 )]
 // The client catalog class keeps its name, WorkflowStatus.
 #[code_catalog(
@@ -108,7 +108,7 @@ impl std::fmt::Display for RunState {
     Hash,
     Serialize,
     Deserialize,
-    horsies_core_derive::CodeCatalog,
+    perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(
     module = "status",

@@ -86,7 +86,7 @@ async fn route_id_for(fx: &TaskSendFixture, queue_name: &str, mode: ExecutionMod
     let queue_id = fx.ids.queues[queue_name];
     let mode_code = mode.to_db_code();
     sql::query_scalar(
-        "SELECT route_id FROM horsies.horsies_claim_routes \
+        "SELECT route_id FROM perennial.perennial_claim_routes \
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
     )
     .bind(queue_id)
@@ -112,7 +112,7 @@ async fn send_item(fx: &TaskSendFixture, item: &TaskSendItem) -> SendItemOutcome
 
 async fn drain_all_owed_notices(fx: &TaskSendFixture) {
     let (_sent, _gaps): (i32, i32) = sql::query_as(
-        "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices(1000)",
+        "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices(1000)",
     )
     .fetch_one(&fx.pool)
     .await
@@ -171,10 +171,11 @@ async fn unkeyed_send_and_batch_write_zero_idempotency_key_rows() {
     .expect("send unkeyed batch");
     assert_eq!(batch_ans.items.len(), 3);
 
-    let key_rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_idempotency_keys")
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count idempotency keys");
+    let key_rows: i64 =
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_idempotency_keys")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count idempotency keys");
     assert_eq!(key_rows, 0, "unkeyed sends must write zero key rows");
 }
 
@@ -224,7 +225,7 @@ async fn refused_and_replayed_keyed_sends_leave_no_extra_key_rows() {
     assert!(matches!(task_err, SendTaskError::TaskNotRegistered { .. }));
 
     let key_count_after_refusals: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_idempotency_keys")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_idempotency_keys")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -270,7 +271,7 @@ async fn refused_and_replayed_keyed_sends_leave_no_extra_key_rows() {
     );
 
     let key_count_after_replay: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_idempotency_keys")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_idempotency_keys")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -358,19 +359,19 @@ async fn unregistered_retention_class_refused_at_send_writes_zero_rows() {
         ))
     );
 
-    let runs: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+    let runs: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
-    let queued: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_attempt_queue")
+    let queued: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_attempt_queue")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
-    let keys: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_idempotency_keys")
+    let keys: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_idempotency_keys")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
-    let feed: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_feed_pending")
+    let feed: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_feed_pending")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
@@ -468,7 +469,7 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
     // Both attempts remain state = 3 and can finish as Completed after deadline.
     for entry in &claimed.claimed {
         let state: i16 = sql::query_scalar(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(entry.task_run_id)
         .fetch_one(&fx.pool)
@@ -662,7 +663,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
 
     // 4. Marking the worker dead and running the reaper changes nothing on the cancelled run.
     sql::query(
-        "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
+        "UPDATE perennial.perennial_workers SET dead_at = perennial.perennial_now() WHERE worker_id = $1",
     )
     .bind(fx.ids.worker_id)
     .execute(&fx.pool)
@@ -700,14 +701,14 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
         other => panic!("expected original Cancelled end, got {other:?}"),
     }
     let queue_rows: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(task_run_id)
     .fetch_one(&fx.pool)
     .await
     .unwrap();
     let sup_rows: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts WHERE task_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts WHERE task_run_id = $1",
     )
     .bind(task_run_id)
     .fetch_one(&fx.pool)
@@ -778,7 +779,7 @@ async fn cancel_of_a_claimed_task_records_no_attempt() {
     let (began_at, final_attempt, outcome): (Option<DateTime<Utc>>, Option<i16>, i16) =
         sql::query_as(
             "SELECT began_at, final_attempt, outcome \
-             FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+             FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
         )
         .bind(task_run_id)
         .fetch_one(&fx.pool)
@@ -789,7 +790,7 @@ async fn cancel_of_a_claimed_task_records_no_attempt() {
         (None, None, RunEndKind::Cancelled.to_db_code())
     );
     let superseded: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts WHERE task_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts WHERE task_run_id = $1",
     )
     .bind(task_run_id)
     .fetch_one(&fx.pool)
@@ -825,7 +826,7 @@ async fn a_claim_of_another_generation_is_lost() {
     );
     let (state, worker_id, generation): (i16, Option<i32>, Option<i64>) = sql::query_as(
         "SELECT state, worker_id, claim_generation \
-         FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+         FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(task_run_id)
     .fetch_one(&fx.pool)
@@ -1001,7 +1002,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
     assert_eq!(rel1, ReleaseAttemptOutcome::Released);
 
     let (state_after_rel, attempt_after_rel): (i16, i16) = sql::query_as(
-        "SELECT state, attempt FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        "SELECT state, attempt FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(task_run_id)
     .fetch_one(&fx.pool)
@@ -1009,14 +1010,14 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
     .unwrap();
     assert_eq!((state_after_rel, attempt_after_rel), (1, 1));
     let sup_count: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts WHERE task_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts WHERE task_run_id = $1",
     )
     .bind(task_run_id)
     .fetch_one(&fx.pool)
     .await
     .unwrap();
     let end_count: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
     )
     .bind(task_run_id)
     .fetch_one(&fx.pool)
@@ -1052,12 +1053,12 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
     assert_eq!(returned, 1);
 
     let worker2_id: i32 = sql::query_scalar(
-        "INSERT INTO horsies.horsies_workers ( \
+        "INSERT INTO perennial.perennial_workers ( \
              worker_id, pid, hostname, process_name, booted_at, alive_at, beat_count, capabilities, \
              schema_version, death_span, settle_span, claim_lease \
          ) VALUES ( \
-             (SELECT coalesce(max(worker_id), 0) + 1 FROM horsies.horsies_workers), \
-             9002, 'peer-host', 'peer-worker', horsies.horsies_now(), horsies.horsies_now(), 1, '\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
+             (SELECT coalesce(max(worker_id), 0) + 1 FROM perennial.perennial_workers), \
+             9002, 'peer-host', 'peer-worker', perennial.perennial_now(), perennial.perennial_now(), 1, '\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
          ) \
          RETURNING worker_id",
     )
@@ -1098,7 +1099,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
 
     let (cur_state, cur_worker, cur_gen): (i16, Option<i32>, Option<i64>) = sql::query_as(
         "SELECT state, worker_id, claim_generation \
-         FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+         FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(task_run_id)
     .fetch_one(&fx.pool)
@@ -1152,7 +1153,7 @@ async fn wait_task_run_end_wakes_with_cancelled_outcome_and_split_cancel_cause()
         .expect("cancel task run");
         assert!(matches!(out, CancelTaskRunOutcome::Cancelled { .. }));
         let (_sent, _gaps): (i32, i32) = sql::query_as(
-            "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices(1000)",
+            "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices(1000)",
         )
         .fetch_one(&notice_pool)
         .await
@@ -1266,10 +1267,11 @@ async fn schedule_create_and_code_sync_refuse_unregistered_target_task() {
         "{code_err:?}"
     );
 
-    let sched_rows: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_schedule_state")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
+    let sched_rows: i64 =
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_schedule_state")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
     assert_eq!(sched_rows, 0);
 }
 
@@ -1332,12 +1334,12 @@ async fn scheduler_tick_with_no_free_db_connection_fails_cleanly_and_writes_noth
     tight_pool.close();
 
     // Verify zero task runs, zero refused fires, and unchanged next_fire_at.
-    let runs: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+    let runs: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
     let refusals: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_schedule_fire_refusals")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_schedule_fire_refusals")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -1353,7 +1355,7 @@ async fn stored_value_limit_refuses_oversized_send_and_schedule_creation_writing
     let fx = TaskSendFixture::new().await;
 
     // Lower cluster stored_value_limit to 1,024 bytes (schema minimum).
-    sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+    sql::query("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024")
         .execute(&fx.pool)
         .await
         .unwrap();
@@ -1414,11 +1416,11 @@ async fn stored_value_limit_refuses_oversized_send_and_schedule_creation_writing
         ScheduleError::ValueOverRegisteredLimit { .. }
     ));
 
-    let runs: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+    let runs: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
-    let scheds: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_schedule_state")
+    let scheds: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_schedule_state")
         .fetch_one(&fx.pool)
         .await
         .unwrap();
@@ -1709,11 +1711,11 @@ async fn read_task_run_for_key_covers_open_ended_forever_post_drop_and_no_key_ro
 /// claim and its begin do, and gives that generation.
 async fn begin_under_a_new_claim(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
     sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(task_run_id)
@@ -1730,8 +1732,8 @@ async fn begin_under_a_new_claim(fx: &TaskSendFixture, task_run_id: Uuid) -> i64
 async fn a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing() {
     let fx = TaskSendFixture::new().await;
     let value_name_id: i32 = sql::query_scalar(
-        "INSERT INTO horsies.horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
-         VALUES ((SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies.horsies_value_names), 1, $1, 'progress') \
+        "INSERT INTO perennial.perennial_value_names (value_name_id, owner_kind, task_name_id, name) \
+         VALUES ((SELECT coalesce(max(value_name_id), 0) + 1 FROM perennial.perennial_value_names), 1, $1, 'progress') \
          RETURNING value_name_id",
     )
     .bind(fx.ids.task_names["plain_task"])
@@ -1768,7 +1770,7 @@ async fn a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing(
             .await
             .query(
                 "SELECT publish_count, claim_generation, value \
-                 FROM horsies.horsies_task_run_published_values WHERE task_run_id = $1",
+                 FROM perennial.perennial_task_run_published_values WHERE task_run_id = $1",
                 &[&task_run_id],
             )
             .await
@@ -1811,8 +1813,8 @@ async fn wait_task_run_published_wakes_on_publish_and_end_holding_zero_pooled_co
     let fx = TaskSendFixture::new().await;
     let task_name_id = fx.ids.task_names["plain_task"];
     let value_name_id: i32 = sql::query_scalar(
-        "INSERT INTO horsies.horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
-         VALUES ((SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies.horsies_value_names), 1, $1, 'progress') \
+        "INSERT INTO perennial.perennial_value_names (value_name_id, owner_kind, task_name_id, name) \
+         VALUES ((SELECT coalesce(max(value_name_id), 0) + 1 FROM perennial.perennial_value_names), 1, $1, 'progress') \
          RETURNING value_name_id",
     )
     .bind(task_name_id)
@@ -1831,11 +1833,11 @@ async fn wait_task_run_published_wakes_on_publish_and_end_holding_zero_pooled_co
     };
 
     let gen: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(task_run_id)
@@ -1971,11 +1973,11 @@ async fn wait_task_run_output_streams_ordered_chunks_and_end_holding_zero_pooled
     };
 
     let gen: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(task_run_id)
@@ -2115,7 +2117,7 @@ async fn two_session_schedule_pause_race_sees_pause_and_fires_zero_runs() {
         .await
         .expect("sync schedule");
     let sched_id: i32 = sql::query_scalar(
-        "SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = 'race.pause_schedule'",
+        "SELECT schedule_name_id FROM perennial.perennial_schedule_names WHERE name = 'race.pause_schedule'",
     )
     .fetch_one(&fx.pool)
     .await
@@ -2124,19 +2126,19 @@ async fn two_session_schedule_pause_race_sees_pause_and_fires_zero_runs() {
     // Advance clock past next_fire_at so the schedule is due.
     fx.advance_clock(Duration::from_secs(120)).await;
 
-    // Session A opens a transaction, locks horsies_schedule_state FOR UPDATE, and pauses it.
+    // Session A opens a transaction, locks perennial_schedule_state FOR UPDATE, and pauses it.
     let pool_a = session_core_pool_for_test_url(fx.pool.url(), 2);
     let pool_b = session_core_pool_for_test_url(fx.pool.url(), 2);
     let lock_stmt = TypedStatement::new(
         "test_lock_sched_state_for_pause",
-        "SELECT schedule_name_id FROM horsies.horsies_schedule_state \
+        "SELECT schedule_name_id FROM perennial.perennial_schedule_state \
          WHERE schedule_name_id = $1 FOR UPDATE",
         &[crate::db::ParameterType::Int4],
     );
     let pause_stmt = TypedStatement::new(
         "test_pause_sched_state_inline",
-        "UPDATE horsies.horsies_schedule_state \
-         SET firing_state = 2, paused_at = horsies.horsies_now(), pause_command_id = $2 \
+        "UPDATE perennial.perennial_schedule_state \
+         SET firing_state = 2, paused_at = perennial.perennial_now(), pause_command_id = $2 \
          WHERE schedule_name_id = $1",
         &[
             crate::db::ParameterType::Int4,
@@ -2183,7 +2185,7 @@ async fn two_session_schedule_pause_race_sees_pause_and_fires_zero_runs() {
 
     assert!(matches!(fire_out, FireScheduleSlotOutcome::Paused { .. }));
     let runs: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_runs WHERE schedule_name_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE schedule_name_id = $1",
     )
     .bind(sched_id)
     .fetch_one(&fx.pool)
@@ -2225,11 +2227,11 @@ async fn two_session_keyed_send_racing_run_end_under_zero_and_positive_keep() {
         other => panic!("expected Sent, got {other:?}"),
     };
     let gen_zero: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(run1_zero)
@@ -2242,7 +2244,7 @@ async fn two_session_keyed_send_racing_run_end_under_zero_and_positive_keep() {
     let pool_b1 = session_core_pool_for_test_url(fx.pool.url(), 2);
     static TWO_SESSION_END_STMT: TypedStatement = TypedStatement::new(
         "test_two_session_end_keyed",
-        "SELECT write_status FROM horsies.horsies_end_task_run( \
+        "SELECT write_status FROM perennial.perennial_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, \
              p_ended_by => 1::smallint, p_outcome => 1::smallint, \
              p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
@@ -2323,11 +2325,11 @@ async fn two_session_keyed_send_racing_run_end_under_zero_and_positive_keep() {
         other => panic!("expected Sent, got {other:?}"),
     };
     let gen_1h: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(run1_1h)

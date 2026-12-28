@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "horsies": "workspace:*",
+    "perennial-engine": "workspace:*",
     "pg": "8.23.1"
   },
   "devDependencies": {

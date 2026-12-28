@@ -52,10 +52,10 @@ pub enum CallerTxError {
         statement: &'static str,
         column: &'static str,
     },
-    /// The transaction is on another horsies database than the client that
+    /// The transaction is on another Perennial database than the client that
     /// makes the call. The call ran the one read that found it.
     #[error(
-        "the caller's connection is on another horsies database than the client: \
+        "the caller's connection is on another Perennial database than the client: \
          its installation id is {found}"
     )]
     OtherInstallation { found: RecordedInstallation },
@@ -112,7 +112,7 @@ impl<'t, T: CallerTransaction> CallerRun<'t, T> {
 
     /// A run of a call of `client` on `transaction`, on a connection that the
     /// caller chose: the first statement of the call checks that it is on the
-    /// horsies database of `client` ([`CallerRun::read_clock`]).
+    /// Perennial database of `client` ([`CallerRun::read_clock`]).
     pub(crate) fn of_client(transaction: &'t mut T, client: &'t Connected) -> Self {
         Self {
             transaction,

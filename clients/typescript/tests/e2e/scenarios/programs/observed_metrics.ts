@@ -1,4 +1,4 @@
-// Scenario OBS-01: programs on a worker with a metrics endpoint on `HORSIES_METRICS_PORT`.
+// Scenario OBS-01: programs on a worker with a metrics endpoint on `PERENNIAL_METRICS_PORT`.
 //
 // The shared_async plan of the CMP-01 programme runs on one worker with a metrics port, and the test scrapes its
 // `/metrics` endpoint and compares the series with the database history.
@@ -17,12 +17,12 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import { program as cmp01Program, uniform, workerProfile, type Program } from "./fulfilment.ts";
 import { BODY_TIMEOUT, RETENTION, scenarioDefinitions, type WorkerProfileOptions } from "./common.ts";
 
-export const METRICS_PORT_VARIABLE = "HORSIES_METRICS_PORT";
+export const METRICS_PORT_VARIABLE = "PERENNIAL_METRICS_PORT";
 export const PLAN = uniform("shared_async");
 
 let cached: Program | undefined;

@@ -7,7 +7,7 @@
 //! would let a large batch pass its deadline at every try.
 //!
 //! Precondition of both parts: the transaction holds the advisory lock
-//! `(LOCK_NS_LIMIT_KEY, horsies_run_limit_lock_key(run_limit_id, key_digest))`
+//! `(LOCK_NS_LIMIT_KEY, perennial_run_limit_lock_key(run_limit_id, key_digest))`
 //! of each touched limit key.
 
 #![deny(
@@ -39,11 +39,11 @@ static ARRIVE_DUE_OF_KEYS: TypedStatement = TypedStatement::new(
          FROM unnest($1::integer[], $2::uuid[]) AS k(run_limit_id, key_digest) \
          CROSS JOIN LATERAL ( \
              SELECT q.task_run_id AS id, q.arrives_at \
-             FROM horsies.horsies_attempt_queue q \
+             FROM perennial.perennial_attempt_queue q \
              WHERE q.run_limit_id = k.run_limit_id \
                AND q.limit_key_digest = k.key_digest \
                AND q.arrives_at >= '-infinity'::timestamptz \
-               AND q.arrives_at <= horsies.horsies_now() \
+               AND q.arrives_at <= perennial.perennial_now() \
              ORDER BY q.arrives_at, q.task_run_id \
              FOR UPDATE \
          ) AS due \
@@ -53,11 +53,11 @@ static ARRIVE_DUE_OF_KEYS: TypedStatement = TypedStatement::new(
          FROM unnest($1::integer[], $2::uuid[]) AS k(run_limit_id, key_digest) \
          CROSS JOIN LATERAL ( \
              SELECT q.workflow_run_id AS id, q.arrives_at \
-             FROM horsies.horsies_wake_up_queue q \
+             FROM perennial.perennial_wake_up_queue q \
              WHERE q.run_limit_id = k.run_limit_id \
                AND q.limit_key_digest = k.key_digest \
                AND q.arrives_at >= '-infinity'::timestamptz \
-               AND q.arrives_at <= horsies.horsies_now() \
+               AND q.arrives_at <= perennial.perennial_now() \
              ORDER BY q.arrives_at, q.workflow_run_id \
              FOR UPDATE \
          ) AS due \
@@ -69,8 +69,8 @@ static ARRIVE_DUE_OF_KEYS: TypedStatement = TypedStatement::new(
          ORDER BY arrives_at, id \
      ) \
      SELECT CASE due.subject_kind \
-                WHEN 1 THEN horsies.horsies_run_limit_arrive_attempt_locked(due.id) \
-                ELSE horsies.horsies_run_limit_arrive_wake_up_locked(due.id, false) \
+                WHEN 1 THEN perennial.perennial_run_limit_arrive_attempt_locked(due.id) \
+                ELSE perennial.perennial_run_limit_arrive_wake_up_locked(due.id, false) \
             END AS status \
      FROM due",
     &[ParameterType::Int4Array, ParameterType::UuidArray],
@@ -85,7 +85,7 @@ static ARRIVE_NEW_RUNS: TypedStatement = TypedStatement::new(
     "SELECT u.run_id, a.status, a.due_at, a.wait_seq \
      FROM unnest($1::integer[], $2::uuid[], $3::uuid[], $4::smallint[]) \
           WITH ORDINALITY AS u(run_limit_id, key_digest, run_id, retention_class_id, place) \
-     CROSS JOIN LATERAL horsies.horsies_run_limit_arrive_locked( \
+     CROSS JOIN LATERAL perennial.perennial_run_limit_arrive_locked( \
          u.run_limit_id, u.key_digest, u.run_id, $5, u.retention_class_id) AS a \
      ORDER BY u.place",
     &[
@@ -141,7 +141,7 @@ pub(crate) enum NewRunKind {
 }
 
 impl NewRunKind {
-    /// The `p_kind` of `horsies_run_limit_arrive_locked`.
+    /// The `p_kind` of `perennial_run_limit_arrive_locked`.
     const fn code(self) -> i16 {
         match self {
             Self::TaskRuns => 1,
@@ -259,7 +259,7 @@ mod linear_batch_tests {
     async fn the_arrivals_of_a_batch_are_linear() {
         assert_linear_in_the_batch(
             "",
-            &["horsies_attempt_queue", "horsies_wake_up_queue"],
+            &["perennial_attempt_queue", "perennial_wake_up_queue"],
             &[
                 BatchStatement {
                     name: ARRIVE_DUE_OF_KEYS.name(),

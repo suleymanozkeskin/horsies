@@ -3,18 +3,18 @@
 //! and run side by side; `summarize` takes both.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example workflows -- worker
-//! cargo run -p horsies-examples --example workflows -- demo
+//! cargo run -p perennial-examples --example workflows -- worker
+//! cargo run -p perennial-examples --example workflows -- demo
 //! ```
 
 use std::process::ExitCode;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Client, Definitions, Execution, Graph, GraphBuilder, GraphEnd,
     GraphSpec, NoError, NodeValue, RunDeadline, StartOutcome, Task, TaskSpec, WaitAnswer,
 };
-use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use perennial_examples::{config_with, isolated_worker, main_of, DemoFuture};
 use serde::{Deserialize, Serialize};
 
 /// The order that the demo prices.
@@ -22,7 +22,7 @@ const ORDER_ID: u32 = 42;
 
 pub struct LoadPrices;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for LoadPrices {
     const NAME: &'static str = "load_prices";
     type Input = u32;
@@ -45,7 +45,7 @@ pub struct PricesInput {
 
 pub struct SumPrices;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SumPrices {
     const NAME: &'static str = "sum_prices";
     type Input = PricesInput;
@@ -63,7 +63,7 @@ impl Task for SumPrices {
 
 pub struct CountItems;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CountItems {
     const NAME: &'static str = "count_items";
     type Input = PricesInput;
@@ -87,7 +87,7 @@ pub struct SummaryInput {
 
 pub struct Summarize;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Summarize {
     const NAME: &'static str = "summarize";
     type Input = SummaryInput;
@@ -107,7 +107,7 @@ impl Task for Summarize {
 
 pub struct OrderSummary;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for OrderSummary {
     const NAME: &'static str = "order_summary";
     const VERSION: u16 = 1;

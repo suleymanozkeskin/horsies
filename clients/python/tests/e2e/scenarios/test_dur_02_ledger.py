@@ -13,7 +13,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -70,7 +70,7 @@ bad_entry rolled back; the killed transaction of post_entry left none."""
 
 
 async def wait_for_body(
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, url: str, body: str, *, count: int, what: str
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, url: str, body: str, *, count: int, what: str
 ) -> list[ledger.BodyStart]:
     async def read() -> list[ledger.BodyStart] | None:
         starts = ledger.body_starts(url, body)
@@ -83,7 +83,7 @@ async def wait_for_body(
 
 
 async def kill_and_replace(
-    scenario: Scenario, app: horsies.AsyncHorsies, victim: WorkerProcess, locator: str, name: str
+    scenario: Scenario, app: perennial.AsyncPerennial, victim: WorkerProcess, locator: str, name: str
 ) -> tuple[WorkerProcess, set[int]]:
     """SIGKILL the worker tree of `victim`, start a fresh worker, and wait until it is live. Gives the new worker and
     the pids of the killed tree."""
@@ -94,49 +94,49 @@ async def kill_and_replace(
     return replacement, pids
 
 
-def check_attempt_end(attempt: horsies.AttemptFacts, expected_code: str | None, subject: str) -> None:
+def check_attempt_end(attempt: perennial.AttemptFacts, expected_code: str | None, subject: str) -> None:
     """One attempt that the body ended with a declared error (`expected_code` is its code) or completed (None)."""
     # guarantee: D06p
-    assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: {attempt}'
+    assert isinstance(attempt, perennial.AttemptEnded), f'{subject}: {attempt}'
     if expected_code is None:
         # guarantee: D07p
-        assert isinstance(attempt.end, horsies.AttemptCompleted), f'{subject}: {attempt}'
+        assert isinstance(attempt.end, perennial.AttemptCompleted), f'{subject}: {attempt}'
         return
     # guarantee: D08p
-    assert isinstance(attempt.end, horsies.AttemptFailed), f'{subject}: {attempt}'
+    assert isinstance(attempt.end, perennial.AttemptFailed), f'{subject}: {attempt}'
     # guarantee: D11p
     assert attempt.end.error.code == expected_code, f'{subject}: {attempt}'
 
 
-type EndFacts = tuple[horsies.BuiltInCode | None, horsies.ChildProcessExitKind | None, int | None]
+type EndFacts = tuple[perennial.BuiltInCode | None, perennial.ChildProcessExitKind | None, int | None]
 
 
-def end_facts(attempt: horsies.AttemptFacts) -> EndFacts:
+def end_facts(attempt: perennial.AttemptFacts) -> EndFacts:
     """How an ended attempt says that it ended: its built-in code, and the exit of its child process."""
-    assert isinstance(attempt, horsies.AttemptEnded), attempt
+    assert isinstance(attempt, perennial.AttemptEnded), attempt
     return attempt.ended_how, attempt.exit_kind, attempt.exit_value
 
 
 BODY_ENDED: Final[EndFacts] = (None, None, None)
 """The end facts of a body that returned a value or a declared error: no built-in code, and its process did not exit."""
-LOST_WITH_WORKER: Final[EndFacts] = (horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, None, None)
+LOST_WITH_WORKER: Final[EndFacts] = (perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, None, None)
 """The end facts of an attempt whose worker died: no process was left to see how the child process ended."""
 
 
-def attempt_generations(url: str, run: horsies.AnyTaskRunRef) -> dict[int, int]:
+def attempt_generations(url: str, run: perennial.AnyTaskRunRef) -> dict[int, int]:
     """The wake-up generation that each ended attempt of a step's task run recorded, by attempt number, from the rows of
     the attempts: no public read gives it."""
     with psycopg.connect(url, autocommit=True) as connection:
         rows = connection.execute(
-            'SELECT attempt, claim_generation FROM horsies.horsies_task_run_superseded_attempts WHERE task_run_id = %(run)s'
+            'SELECT attempt, claim_generation FROM perennial.perennial_task_run_superseded_attempts WHERE task_run_id = %(run)s'
             ' UNION ALL'
-            ' SELECT final_attempt, claim_generation FROM horsies.horsies_task_run_ends WHERE task_run_id = %(run)s',
+            ' SELECT final_attempt, claim_generation FROM perennial.perennial_task_run_ends WHERE task_run_id = %(run)s',
             {'run': uuid_of(run)},
         ).fetchall()
     return {number: generation for number, generation in rows}
 
 
-def wake_ups_around(attempt: horsies.AttemptFacts, wake_ups: list[horsies.WakeUpEndedEvent]) -> list[horsies.WakeUpEndedEvent]:
+def wake_ups_around(attempt: perennial.AttemptFacts, wake_ups: list[perennial.WakeUpEndedEvent]) -> list[perennial.WakeUpEndedEvent]:
     """The wake-ups of the run that were running when the attempt began (they never overlap: one at the most)."""
     began_at = attempt.began_at
     return [w for w in wake_ups if began_at is not None and w.began_at <= began_at <= w.ended_at]
@@ -183,7 +183,7 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         id_w1 = await live_worker_id(app, w1.pid)
         started = await when_range_open(lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=ENTRY)))
         # guarantee: O05p
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
 
         sign_starts = await wait_for_body(app, run, scenario.url, 'sign', count=1, what='sign standing at its gate')
@@ -208,7 +208,7 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
             if len(ledger.body_starts(scenario.url, 'stamp')) >= 2:
                 return 'retried'
             end = await app.wait(run, max_wait=timedelta(0))
-            return None if isinstance(end, horsies.StillOpen) else f'run ended without the stamp retry: {end}'
+            return None if isinstance(end, perennial.StillOpen) else f'run ended without the stamp retry: {end}'
 
         outcome = await wait_until(
             stamp_second_start_or_end, bound=RECOVERY_BOUND, what='the lost attempt of stamp retried'
@@ -216,7 +216,7 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         # guarantee: O11p
         assert outcome == 'retried', outcome
 
-        inline_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.INLINE_TASK)
+        inline_numbers = await step_numbers_of_kind(app, run, perennial.StepKind.INLINE_TASK)
         # guarantee: B49
         assert len(inline_numbers) == len(INLINE_DEFINITIONS), inline_numbers
         definitions = {
@@ -229,23 +229,23 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
             made = await inv.step_run_id(app, run, number, definition)
             # guarantee: RR4
             assert made is not None, f'step {number} ({name}) made no run'
-            ref = horsies.TaskRunRef.of_id(made)
+            ref = perennial.TaskRunRef.of_id(made)
             task_runs[(name, ENTRY)] = ref
             attempts[name] = await inv.attempts(app, ref)
 
         async def stamp_done() -> bool | None:
             facts = await inv.attempts(app, task_runs[('stamp', ENTRY)])
-            if len(facts) < 2 or not isinstance(facts[-1], horsies.AttemptEnded):
+            if len(facts) < 2 or not isinstance(facts[-1], perennial.AttemptEnded):
                 return None
-            return True if isinstance(facts[-1].end, horsies.AttemptCompleted) else None
+            return True if isinstance(facts[-1].end, perennial.AttemptCompleted) else None
 
         await wait_until(stamp_done, bound=RECOVERY_BOUND, what='the retried stamp step completed')
 
         for name, facts in attempts.items():
             for attempt in facts:
                 # guarantee: E16p
-                assert isinstance(attempt, horsies.AttemptEnded), (name, attempt)
-                assert isinstance(attempt.worker, horsies.WorkerId), (name, attempt)
+                assert isinstance(attempt, perennial.AttemptEnded), (name, attempt)
+                assert isinstance(attempt.worker, perennial.WorkerId), (name, attempt)
                 assert attempt.began_at is not None and attempt.claimed_at <= attempt.began_at <= attempt.end.ended_at, (
                     name, attempt
                 )
@@ -255,7 +255,7 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         }
         for number, name in zip(inline_numbers, INLINE_DEFINITIONS, strict=True):
             found_step = await app.step(run, number, definitions[name])
-            assert isinstance(found_step, horsies.Found), (name, found_step)
+            assert isinstance(found_step, perennial.Found), (name, found_step)
             assert lp.describe(found_step.value.outcome) == step_outcomes[name], (name, found_step.value.outcome)
 
         fee = attempts['compute_fee']
@@ -271,9 +271,9 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
             f'the retry of quote_fx is longer than the linger window: the second attempt is a later wake-up: {fx}'
         )
         fx_events = await inv.history(app, run)
-        fx_wake_ups = inv.events_of(fx_events, horsies.WakeUpEndedEvent)
+        fx_wake_ups = inv.events_of(fx_events, perennial.WakeUpEndedEvent)
         assert any(
-            event.ended_how is horsies.WakeUpEndCode.RE_ARMED
+            event.ended_how is perennial.WakeUpEndCode.RE_ARMED
             and fx[0].end.ended_at <= event.ended_at <= fx[1].claimed_at
             for event in fx_wake_ups
         ), f'quote_fx first wake-up did not end RE_ARMED between its two attempts: {fx_wake_ups}'
@@ -282,14 +282,14 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         check_attempt_end(limits[0], 'FEE_SERVICE_BUSY', 'check_limits 1')
         check_attempt_end(limits[1], 'FEE_SERVICE_BUSY', 'check_limits 2')
         limits_step = await app.step(run, inline_numbers[2], prog.check_limits)
-        assert isinstance(limits_step, horsies.Found), limits_step
+        assert isinstance(limits_step, perennial.Found), limits_step
         assert limits_step.value.outcome == lp.FeeServiceBusy(entry_id=ENTRY), limits_step.value.outcome
 
         sign = attempts['sign']
-        assert len(sign) == 1 and isinstance(sign[0], horsies.AttemptEnded), sign
+        assert len(sign) == 1 and isinstance(sign[0], perennial.AttemptEnded), sign
         sign_end = sign[0].end
-        assert isinstance(sign_end, horsies.AttemptEndedByHorsies), sign
-        assert sign_end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER and sign_end.ended_by is horsies.EndedBy.RECOVERY, sign
+        assert isinstance(sign_end, perennial.AttemptEndedByEngine), sign
+        assert sign_end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER and sign_end.ended_by is perennial.EndedBy.RECOVERY, sign
         assert sign[0].worker == id_w1, sign
         lost_stamps = inv.check_lost_then_retried(attempts['stamp'], worker=id_w2, subject='stamp')
         assert lost_stamps == 1, attempts['stamp']
@@ -321,10 +321,10 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         # The two kills each ended one wake-up of the run, with WORKER_LOST on the killed worker and valid times.
         events = await inv.history(app, run)
         loss_events = [
-            e for e in inv.events_of(events, horsies.WakeUpEndedEvent)
+            e for e in inv.events_of(events, perennial.WakeUpEndedEvent)
             if e.ended_how in inv.WAKE_UP_LOSS_CODES
         ]
-        assert all(e.ended_how is horsies.WakeUpEndCode.WORKER_LOST for e in loss_events), loss_events
+        assert all(e.ended_how is perennial.WakeUpEndCode.WORKER_LOST for e in loss_events), loss_events
         assert sum(e.worker == id_w1 for e in loss_events) == 1, loss_events
         assert sum(e.worker == id_w2 for e in loss_events) == 1, loss_events
         assert all(e.began_at <= e.ended_at for e in loss_events), loss_events
@@ -347,14 +347,14 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
     async with open_app(prog.definitions, scenario.url) as app:
         id_w1 = await live_worker_id(app, w1.pid)
         started = await when_range_open(lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=ENTRY)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
 
         async def post_entry_open_or_ended() -> str | None:
             if ledger.body_starts(scenario.url, lp.POST_ENTRY_OPEN):
                 return 'open'
             end = await app.wait(run, max_wait=timedelta(0))
-            if isinstance(end, horsies.StillOpen):
+            if isinstance(end, perennial.StillOpen):
                 return None
             return f'the run ended before post_entry opened its transaction: {end}'
 
@@ -371,14 +371,14 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         ledger.open_gate(scenario.url, lp.GATE_POST_ENTRY)
 
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
-        assert isinstance(end, horsies.Completed), f'{end}: {await describe_run(app, run)}'
+        assert isinstance(end, perennial.Completed), f'{end}: {await describe_run(app, run)}'
         assert end.value.entry == 'COMPLETED EntryPosted', end.value
         assert end.value.reject == 'ENTRY_REJECTED', end.value
         assert end.value.bad == 'UNHANDLED_EXCEPTION', end.value
-        assert end == horsies.Completed(DB_PART_POSTED), end
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(DB_PART_POSTED), end
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
 
-        db_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.DATABASE_STEP)
+        db_numbers = await step_numbers_of_kind(app, run, perennial.StepKind.DATABASE_STEP)
         assert len(db_numbers) == 4, db_numbers
         db_definitions = {
             'post_entry': prog.post_entry, 'reject_entry': prog.reject_entry, 'flaky_entry': prog.flaky_entry,
@@ -389,7 +389,7 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         for number, (name, definition) in zip(db_numbers, db_definitions.items(), strict=True):
             made = await inv.step_run_id(app, run, number, definition)
             assert made is not None, f'step {number} ({name}) made no run'
-            ref = horsies.TaskRunRef.of_id(made)
+            ref = perennial.TaskRunRef.of_id(made)
             db_runs[name] = ref
             attempts[name] = await inv.attempts(app, ref)
         post = attempts['post_entry']
@@ -403,17 +403,17 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         check_attempt_end(flaky[0], 'FLAKY_ENTRY', 'flaky_entry 1')
         check_attempt_end(flaky[1], None, 'flaky_entry 2')
         bad = attempts['bad_entry']
-        assert len(bad) == 1 and isinstance(bad[0], horsies.AttemptEnded), bad
-        assert isinstance(bad[0].end, horsies.AttemptEndedByHorsies), bad
-        assert bad[0].end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, bad
+        assert len(bad) == 1 and isinstance(bad[0], perennial.AttemptEnded), bad
+        assert isinstance(bad[0].end, perennial.AttemptEndedByEngine), bad
+        assert bad[0].end.code is perennial.BuiltInCode.UNHANDLED_EXCEPTION, bad
         numbers = {name: [attempt.number for attempt in facts] for name, facts in attempts.items()}
         # guarantee: D11p
         assert numbers == {'post_entry': [1], 'reject_entry': [1], 'flaky_entry': [1, 2], 'bad_entry': [1]}, numbers
         for name, facts in attempts.items():
             inv.check_attempt_sequence(facts, subject=name)
             for attempt in facts:
-                assert isinstance(attempt, horsies.AttemptEnded), (name, attempt)
-                assert isinstance(attempt.worker, horsies.WorkerId), (name, attempt)
+                assert isinstance(attempt, perennial.AttemptEnded), (name, attempt)
+                assert isinstance(attempt.worker, perennial.WorkerId), (name, attempt)
                 assert attempt.began_at is not None and attempt.claimed_at <= attempt.began_at <= attempt.end.ended_at, (
                     name, attempt
                 )
@@ -423,7 +423,7 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         }
         for number, name in zip(db_numbers, db_definitions, strict=True):
             found_step = await app.step(run, number, db_definitions[name])
-            assert isinstance(found_step, horsies.Found), (name, found_step)
+            assert isinstance(found_step, perennial.Found), (name, found_step)
             assert lp.describe(found_step.value.outcome) == db_outcomes[name], (name, found_step.value.outcome)
 
         rows = lp.ledger_rows(scenario.url)
@@ -434,12 +434,12 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         reconcile_runs = await inv.every_workflow_run(app, prog.reconcile)
         assert len(reconcile_runs) == 1, reconcile_runs
         reconcile_run = reconcile_runs[0].run_id
-        assert isinstance(reconcile_run, horsies.WorkflowRunId), reconcile_runs
+        assert isinstance(reconcile_run, perennial.WorkflowRunId), reconcile_runs
         reconcile = prog.reconcile.ref(reconcile_run)
-        reconciled = horsies.Completed(lp.Reconciled(entry_id=ENTRY))
-        await inv.check_workflow_end(app, reconcile, horsies.RunEndKind.COMPLETED, reconciled)
-        await inv.check_origin(app, reconcile, horsies.SentByRun(run_id=run.id, step=db_numbers[0]))
-        await inv.check_origin(app, run, horsies.SentByCaller())
+        reconciled = perennial.Completed(lp.Reconciled(entry_id=ENTRY))
+        await inv.check_workflow_end(app, reconcile, perennial.RunEndKind.COMPLETED, reconciled)
+        await inv.check_origin(app, reconcile, perennial.SentByRun(run_id=run.id, step=db_numbers[0]))
+        await inv.check_origin(app, run, perennial.SentByCaller())
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end), (reconcile, reconciled)])
         lost_wake_ups = await inv.check_lost_wake_ups(app, run, id_w1, require_loss=True)
         assert lost_wake_ups == 1, f'the kill lost {lost_wake_ups} wake-ups of the run, expected 1'
@@ -460,9 +460,9 @@ async def test_dur_02_repro_inline_and_database_step_retries_follow_the_task_pol
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=ENTRY)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         end = await wait_for_end(app, started.run, bound=RECOVERY_BOUND)
-        assert isinstance(end, horsies.Completed), end
+        assert isinstance(end, perennial.Completed), end
         assert end.value.fee == 'COMPLETED Fee', end.value
         assert end.value.flaky == 'COMPLETED EntryFlaked', end.value
 
@@ -470,7 +470,7 @@ async def test_dur_02_repro_inline_and_database_step_retries_follow_the_task_pol
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_dur_02_repro_database_step_starts_a_workflow_in_its_transaction(scenario: Scenario) -> None:
-    """Regression test of a start in a database step transaction (`tx.after_commit.start` once raised HorsiesDefect "the answer of
+    """Regression test of a start in a database step transaction (`tx.after_commit.start` once raised PerennialDefect "the answer of
     a held call carries no pre-assigned run id"): no kill. post_entry sends a task and starts reconcile in its step
     transaction and must complete; exactly one reconcile run must exist afterwards."""
     prog = lp.program(Mode.SHARED_ASYNC)
@@ -481,9 +481,9 @@ async def test_dur_02_repro_database_step_starts_a_workflow_in_its_transaction(s
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=ENTRY)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         end = await wait_for_end(app, started.run, bound=RECOVERY_BOUND)
-        assert isinstance(end, horsies.Completed), end
+        assert isinstance(end, perennial.Completed), end
         assert end.value.entry == 'COMPLETED EntryPosted', end.value
 
 
@@ -493,7 +493,7 @@ async def test_dur_02_repro_database_step_starts_a_workflow_in_its_transaction(s
 async def test_dur_02_the_state_of_a_step_task_run_names_the_wake_up_it_ran_in(scenario: Scenario, mode: Mode) -> None:
     """`app.state` of the task run of an inline step reads `InlineStepRun`, of a database step `DatabaseStepRun`: a step
     task run runs inside a wake-up of its workflow run and has no queue. The core once answered both with one wire
-    form, `not_queued`, and the state read raised `HorsiesDefect` for each of them. No kill."""
+    form, `not_queued`, and the state read raised `PerennialDefect` for each of them. No kill."""
     prog = lp.program(mode)
     lp.install_rows(scenario.url)
     for gate in (lp.GATE_SIGN, lp.GATE_STAMP, lp.GATE_POST_ENTRY):
@@ -502,18 +502,18 @@ async def test_dur_02_the_state_of_a_step_task_run_names_the_wake_up_it_ran_in(s
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=ENTRY)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
-        assert isinstance(end, horsies.Completed), end
+        assert isinstance(end, perennial.Completed), end
 
         steps_of_kind = (
-            (horsies.StepKind.INLINE_TASK, (prog.compute_fee, prog.quote_fx, prog.check_limits, prog.sign, prog.stamp)),
-            (horsies.StepKind.DATABASE_STEP, (prog.post_entry, prog.reject_entry, prog.flaky_entry, prog.bad_entry)),
+            (perennial.StepKind.INLINE_TASK, (prog.compute_fee, prog.quote_fx, prog.check_limits, prog.sign, prog.stamp)),
+            (perennial.StepKind.DATABASE_STEP, (prog.post_entry, prog.reject_entry, prog.flaky_entry, prog.bad_entry)),
         )
-        expected_queue: dict[horsies.StepKind, horsies.TaskRunQueue] = {
-            horsies.StepKind.INLINE_TASK: horsies.InlineStepRun(),
-            horsies.StepKind.DATABASE_STEP: horsies.DatabaseStepRun(),
+        expected_queue: dict[perennial.StepKind, perennial.TaskRunQueue] = {
+            perennial.StepKind.INLINE_TASK: perennial.InlineStepRun(),
+            perennial.StepKind.DATABASE_STEP: perennial.DatabaseStepRun(),
         }
         for kind, definitions in steps_of_kind:
             numbers = await step_numbers_of_kind(app, run, kind)
@@ -521,11 +521,11 @@ async def test_dur_02_the_state_of_a_step_task_run_names_the_wake_up_it_ran_in(s
             for number, definition in zip(numbers, definitions, strict=True):
                 made = await inv.step_run_id(app, run, number, definition)
                 assert made is not None, f'step {number} ({kind}) made no run'
-                state = await app.state(horsies.TaskRunRef.of_id(made))
-                assert isinstance(state, horsies.Found), f'step {number} ({kind}): {state}'
+                state = await app.state(perennial.TaskRunRef.of_id(made))
+                assert isinstance(state, perennial.Found), f'step {number} ({kind}): {state}'
                 # guarantee: D02p
                 assert state.value.queue == expected_queue[kind], f'step {number} ({kind}): {state.value}'
-                assert isinstance(state.value.state, horsies.RunEnded), f'step {number} ({kind}): {state.value}'
+                assert isinstance(state.value.state, perennial.RunEnded), f'step {number} ({kind}): {state.value}'
 
 
 @pytest.mark.e2e
@@ -545,7 +545,7 @@ async def test_dur_02_an_inline_attempt_runs_on_the_seat_of_its_wake_up_and_reco
 
         # The wake-up keeps its seat for the inline body, for longer than it waits on its seat for a queued step.
         await pass_database_time(app, lp.LINGER + timedelta(seconds=1), 'the inline body standing past the linger time')
-        ended_at_the_gate = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        ended_at_the_gate = inv.events_of(await inv.history(app, run), perennial.WakeUpEndedEvent)
         # guarantee: D06p
         assert ended_at_the_gate == [], f'the wake-up ended while its inline body stands: {ended_at_the_gate}'
 
@@ -553,7 +553,7 @@ async def test_dur_02_an_inline_attempt_runs_on_the_seat_of_its_wake_up_and_reco
         await wait_for_body(app, run, scenario.url, 'seal', count=2, what='the retry of seal')
         ledger.open_gate(scenario.url, lp.GATE_SEAL)
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
-        assert end == horsies.Completed(lp.Sealed(entry_id=ENTRY)), f'{end}: {await describe_run(app, run)}'
+        assert end == perennial.Completed(lp.Sealed(entry_id=ENTRY)), f'{end}: {await describe_run(app, run)}'
         assert worker.alive(), 'the worker died with its child process'
 
         # Each start of the inline body follows the row that its wake-up wrote right before it, from the same process.
@@ -566,7 +566,7 @@ async def test_dur_02_an_inline_attempt_runs_on_the_seat_of_its_wake_up_and_reco
                 f'the inline body did not run in the process of its wake-up: {rows}'
             )
 
-        [step_number] = await step_numbers_of_kind(app, run, horsies.StepKind.INLINE_TASK)
+        [step_number] = await step_numbers_of_kind(app, run, perennial.StepKind.INLINE_TASK)
         made = await inv.step_run_id(app, run, step_number, prog.seal)
         assert made is not None, 'seal made no run'
         attempts = await inv.attempts(app, prog.seal.ref(made))
@@ -579,7 +579,7 @@ async def test_dur_02_an_inline_attempt_runs_on_the_seat_of_its_wake_up_and_reco
         # guarantee: D06p
         assert [[w.worker for w in around[number]] for number in (1, 2)] == [[worker_id], [worker_id]], (around, wake_ups)
         assert lost.worker == completed.worker == worker_id, attempts
-        assert isinstance(completed, horsies.AttemptEnded) and completed.end.ended_at <= around[2][0].ended_at, (completed, around)
+        assert isinstance(completed, perennial.AttemptEnded) and completed.end.ended_at <= around[2][0].ended_at, (completed, around)
         # guarantee: D11p
         assert attempt_generations(scenario.url, prog.seal.ref(made)) == {
             1: around[1][0].generation, 2: around[2][0].generation,
@@ -587,7 +587,7 @@ async def test_dur_02_an_inline_attempt_runs_on_the_seat_of_its_wake_up_and_reco
 
         # The child process died with seal alone in it, and had run nothing before: seal crashed it.
         crashed = (
-            horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, horsies.ChildProcessExitKind.OS_SIGNAL, int(signal.SIGKILL),
+            perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, perennial.ChildProcessExitKind.OS_SIGNAL, int(signal.SIGKILL),
         )
         # guarantee: D11p
         assert (end_facts(lost), end_facts(completed)) == (crashed, BODY_ENDED), attempts
@@ -623,7 +623,7 @@ async def test_dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_
             assert [s.attempt for s in both] == [1, 2], f'{transfer_id}: the next wake-up did not run the step again: {both}'
             end = await wait_for_end(app, run, bound=STEP_BOUND)
             # guarantee: O11p
-            assert end == horsies.Completed(lp.Transferred(transfer_id=transfer_id)), f'{end}: {await describe_run(app, run)}'
+            assert end == perennial.Completed(lp.Transferred(transfer_id=transfer_id)), f'{end}: {await describe_run(app, run)}'
             expected_rows += [(transfer_id, 'credit', 2), (transfer_id, 'debit', 2)]
             # guarantee: O11p
             assert sorted(lp.ledger_rows(scenario.url)) == sorted(expected_rows), lp.ledger_rows(scenario.url)
@@ -638,7 +638,7 @@ async def test_dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_
             # The broken try used no attempt; the one attempt is of the second wake-up.
             made = await inv.step_run_id(app, run, 1, prog.transfer)
             assert made is not None, f'{transfer_id}: the step made no run'
-            step_run = horsies.TaskRunRef.of_id(made)
+            step_run = perennial.TaskRunRef.of_id(made)
             attempts = await inv.attempts(app, step_run)
             assert [(a.number, end_facts(a)) for a in attempts] == [(1, BODY_ENDED)], attempts
             # guarantee: D11p
@@ -666,10 +666,10 @@ async def test_dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs
         run = await start_workflow(app, prog.book_transfer, lp.TransferIn(transfer_id=credit.value, credit=credit))
         first = await transfer_tries(scenario.url, credit.value, 1)
         assert len(first) == 1, f'the step body did not open its transaction: {first}'
-        with held_writes(scenario.url, 'horsies_task_run_ends') as holder_pid:
+        with held_writes(scenario.url, 'perennial_task_run_ends') as holder_pid:
             ledger.open_gate(scenario.url, lp.transfer_gate(credit.value))
             for _ in range(lost):
-                await end_waiting_session(scenario.url, statement='horsies_end_task_run_batch', behind=holder_pid)
+                await end_waiting_session(scenario.url, statement='perennial_end_task_run_batch', behind=holder_pid)
 
         tries = await transfer_tries(scenario.url, credit.value, lost + 1)
         # guarantee: O11p
@@ -677,7 +677,7 @@ async def test_dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs
             f'the next wake-up did not run the step again: {tries}; {await describe_run(app, run)}'
         )
         end = await wait_for_end(app, run, bound=STEP_BOUND)
-        assert end == horsies.Completed(lp.Transferred(transfer_id=credit.value)), f'{end}: {await describe_run(app, run)}'
+        assert end == perennial.Completed(lp.Transferred(transfer_id=credit.value)), f'{end}: {await describe_run(app, run)}'
         wake_ups = inv.check_wake_ups_serial(await inv.history(app, run))
         # guarantee: O11p
         assert [w.exit_kind for w in wake_ups] == [None] * (lost + 1), f'a lost connection ended a child process: {wake_ups}'

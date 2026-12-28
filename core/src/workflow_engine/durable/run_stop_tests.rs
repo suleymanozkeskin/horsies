@@ -57,8 +57,8 @@ impl RunStop {
                 fx.db
                     .client()
                     .execute(
-                        "UPDATE horsies.horsies_workflow_runs \
-                         SET deadline = horsies.horsies_now() + interval '50 milliseconds' \
+                        "UPDATE perennial.perennial_workflow_runs \
+                         SET deadline = perennial.perennial_now() + interval '50 milliseconds' \
                          WHERE id = $1",
                         &[&run],
                     )

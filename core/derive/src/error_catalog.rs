@@ -26,11 +26,11 @@
 //!
 //! - `#[error_slot(slot_type = "Type")]`, with `hidden` for a field that the
 //!   text form of the class leaves out: an instance field. `Type` is a
-//!   variant of `horsies_core::error_catalog::SlotType`. With `slot_type =
+//!   variant of `perennial_core::error_catalog::SlotType`. With `slot_type =
 //!   "Str"`, the key `display` takes the text of a typed field from its
 //!   `Display` (`SlotData::Text`) in place of a `str` field.
 //! - `#[error_slot(cause)]`: the typed cause that the `cause` slot is
-//!   built from (`horsies_core::error_catalog::ExceptionCause`). A variant
+//!   built from (`perennial_core::error_catalog::ExceptionCause`). A variant
 //!   has at most one, and only with `cause = "..."`.
 //! - `#[error_slot(skip)]`: a field that the class does not show.
 //!
@@ -130,13 +130,13 @@ pub fn derive_error_catalog(input: DeriveInput) -> syn::Result<TokenStream> {
     let code_arms = classes.iter().map(|class| &class.code_arm);
     let class_arms = classes.iter().map(|class| &class.class_arm);
     Ok(quote! {
-        impl ::horsies_core::error_catalog::ErrorEnum for #ident {
+        impl ::perennial_core::error_catalog::ErrorEnum for #ident {
             type Code = #code;
 
-            const ERROR_CATALOG: ::horsies_core::error_catalog::ErrorCatalog =
-                ::horsies_core::error_catalog::ErrorCatalog {
+            const ERROR_CATALOG: ::perennial_core::error_catalog::ErrorCatalog =
+                ::perennial_core::error_catalog::ErrorCatalog {
                     module: #module,
-                    code_catalog: <#code as ::horsies_core::catalog::CodeEnum>::CATALOG,
+                    code_catalog: <#code as ::perennial_core::catalog::CodeEnum>::CATALOG,
                     union: #union,
                     union_doc: #union_doc,
                     classes: &[#(#records,)*],
@@ -181,13 +181,13 @@ fn class_parts(variant: &Variant, code: &Path) -> syn::Result<ClassParts> {
         CodeSource::Member(member) => {
             let value = screaming_snake_case(&member.to_string());
             slots.push(
-                quote!(::horsies_core::error_catalog::ErrorSlot::CodeMember { member: #value }),
+                quote!(::perennial_core::error_catalog::ErrorSlot::CodeMember { member: #value }),
             );
             quote!(Self::#variant_ident { .. } => #code::#member)
         }
         CodeSource::Field { field, subset } => {
             slots.push(
-                quote!(::horsies_core::error_catalog::ErrorSlot::CodeSubset { subset: #subset }),
+                quote!(::perennial_core::error_catalog::ErrorSlot::CodeSubset { subset: #subset }),
             );
             quote!(Self::#variant_ident { #field, .. } => ::core::convert::From::from(*#field))
         }
@@ -195,12 +195,12 @@ fn class_parts(variant: &Variant, code: &Path) -> syn::Result<ClassParts> {
     match settings.retry {
         Retry::NeverRetryable => {
             slots.push(quote!(
-                ::horsies_core::error_catalog::ErrorSlot::NeverRetryable
+                ::perennial_core::error_catalog::ErrorSlot::NeverRetryable
             ));
         }
         Retry::AlwaysRetryable => {
             slots.push(quote!(
-                ::horsies_core::error_catalog::ErrorSlot::AlwaysRetryable
+                ::perennial_core::error_catalog::ErrorSlot::AlwaysRetryable
             ));
         }
         Retry::ByField => {}
@@ -211,18 +211,18 @@ fn class_parts(variant: &Variant, code: &Path) -> syn::Result<ClassParts> {
     match settings.cause_slot {
         CauseSlot::Absent => {}
         CauseSlot::Required => slots.push(quote!(
-            ::horsies_core::error_catalog::ErrorSlot::Exception {
-                cause_type: ::horsies_core::error_catalog::ExceptionType::Exception,
+            ::perennial_core::error_catalog::ErrorSlot::Exception {
+                cause_type: ::perennial_core::error_catalog::ExceptionType::Exception,
             }
         )),
         CauseSlot::Optional => slots.push(quote!(
-            ::horsies_core::error_catalog::ErrorSlot::Exception {
-                cause_type: ::horsies_core::error_catalog::ExceptionType::ExceptionOrNoCause,
+            ::perennial_core::error_catalog::ErrorSlot::Exception {
+                cause_type: ::perennial_core::error_catalog::ExceptionType::ExceptionOrNoCause,
             }
         )),
     }
     Ok(ClassParts {
-        record: quote!(::horsies_core::error_catalog::ErrorClass {
+        record: quote!(::perennial_core::error_catalog::ErrorClass {
             type_name: #class,
             doc: #doc,
             slots: &[#(#slots,)*],
@@ -310,12 +310,12 @@ fn field_slots(fields: &[VariantField]) -> Vec<TokenStream> {
                 let name_text = field.ident.to_string();
                 let slot_type = Ident::new(slot_type, Span::call_site());
                 let repr = match repr {
-                    Repr::Shown => quote!(::horsies_core::error_catalog::SlotRepr::Shown),
-                    Repr::Hidden => quote!(::horsies_core::error_catalog::SlotRepr::Hidden),
+                    Repr::Shown => quote!(::perennial_core::error_catalog::SlotRepr::Shown),
+                    Repr::Hidden => quote!(::perennial_core::error_catalog::SlotRepr::Hidden),
                 };
-                Some(quote!(::horsies_core::error_catalog::ErrorSlot::Field {
+                Some(quote!(::perennial_core::error_catalog::ErrorSlot::Field {
                     name: #name_text,
-                    slot_type: ::horsies_core::error_catalog::SlotType::#slot_type,
+                    slot_type: ::perennial_core::error_catalog::SlotType::#slot_type,
                     repr: #repr,
                 }))
             }
@@ -334,10 +334,10 @@ pub fn derive_error_class_values(input: DeriveInput) -> syn::Result<TokenStream>
         .map(values_arm)
         .collect::<syn::Result<Vec<TokenStream>>>()?;
     Ok(quote! {
-        impl ::horsies_core::error_catalog::ErrorClassValues for #ident {
+        impl ::perennial_core::error_catalog::ErrorClassValues for #ident {
             fn slot_values(
                 &self,
-            ) -> ::std::vec::Vec<::horsies_core::error_catalog::SlotValue<'_>> {
+            ) -> ::std::vec::Vec<::perennial_core::error_catalog::SlotValue<'_>> {
                 match self {
                     #(#arms,)*
                 }
@@ -358,8 +358,8 @@ fn values_arm(variant: &Variant) -> syn::Result<TokenStream> {
         CodeSource::Member(_) => {}
         CodeSource::Field { .. } => values.push(slot_value(
             "code",
-            quote!(::horsies_core::error_catalog::SlotData::member(
-                &::horsies_core::error_catalog::ErrorEnum::error_code(self)
+            quote!(::perennial_core::error_catalog::SlotData::member(
+                &::perennial_core::error_catalog::ErrorEnum::error_code(self)
             )),
         )),
     }
@@ -373,7 +373,7 @@ fn values_arm(variant: &Variant) -> syn::Result<TokenStream> {
         let name = &field.ident;
         bound.push(name);
         let data = match (slot_type.as_str(), *form) {
-            ("Str", ValueForm::Display) => quote!(::horsies_core::error_catalog::SlotData::Text(
+            ("Str", ValueForm::Display) => quote!(::perennial_core::error_catalog::SlotData::Text(
                 ::std::string::ToString::to_string(#name)
             )),
             (_, ValueForm::Display) => {
@@ -382,28 +382,28 @@ fn values_arm(variant: &Variant) -> syn::Result<TokenStream> {
                     "error_slot takes display only with slot_type = \"Str\"",
                 ))
             }
-            ("Str", ValueForm::Field) => quote!(::horsies_core::error_catalog::SlotData::Str(
+            ("Str", ValueForm::Field) => quote!(::perennial_core::error_catalog::SlotData::Str(
                 ::core::convert::AsRef::<str>::as_ref(#name)
             )),
             ("Bool", ValueForm::Field) => {
-                quote!(::horsies_core::error_catalog::SlotData::Bool(*#name))
+                quote!(::perennial_core::error_catalog::SlotData::Bool(*#name))
             }
-            ("Int", ValueForm::Field) => quote!(::horsies_core::error_catalog::SlotData::Int(
+            ("Int", ValueForm::Field) => quote!(::perennial_core::error_catalog::SlotData::Int(
                 ::core::convert::Into::<i128>::into(*#name)
             )),
             ("TaskSendPayload", ValueForm::Field) => {
-                quote!(::horsies_core::error_catalog::SlotData::TaskSendPayload(
-                    ::core::borrow::Borrow::<::horsies_core::TaskSendPayload>::borrow(#name)
+                quote!(::perennial_core::error_catalog::SlotData::TaskSendPayload(
+                    ::core::borrow::Borrow::<::perennial_core::TaskSendPayload>::borrow(#name)
                 ))
             }
             ("Uuid", ValueForm::Field) => {
-                quote!(::horsies_core::error_catalog::SlotData::Uuid(*#name))
+                quote!(::perennial_core::error_catalog::SlotData::Uuid(*#name))
             }
             ("UuidText", ValueForm::Field) => {
-                quote!(::horsies_core::error_catalog::SlotData::UuidText(*#name))
+                quote!(::perennial_core::error_catalog::SlotData::UuidText(*#name))
             }
             ("TaskStatus", ValueForm::Field) => {
-                quote!(::horsies_core::error_catalog::SlotData::member(#name))
+                quote!(::perennial_core::error_catalog::SlotData::member(#name))
             }
             (other, ValueForm::Field) => {
                 return Err(syn::Error::new_spanned(
@@ -420,8 +420,8 @@ fn values_arm(variant: &Variant) -> syn::Result<TokenStream> {
             bound.push(cause);
             values.push(slot_value(
                 "cause",
-                quote!(::horsies_core::error_catalog::SlotData::Exception(
-                    ::horsies_core::error_catalog::ExceptionCause::exception_value(#cause)
+                quote!(::perennial_core::error_catalog::SlotData::Exception(
+                    ::perennial_core::error_catalog::ExceptionCause::exception_value(#cause)
                 )),
             ));
         }
@@ -439,7 +439,7 @@ fn values_arm(variant: &Variant) -> syn::Result<TokenStream> {
 
 /// One `SlotValue` of the slot `name`.
 fn slot_value(name: &str, data: TokenStream) -> TokenStream {
-    quote!(::horsies_core::error_catalog::SlotValue {
+    quote!(::perennial_core::error_catalog::SlotValue {
         name: #name,
         value: #data,
     })
@@ -725,13 +725,13 @@ mod tests {
         .expect("the derive accepts the enum");
         assert!(text.contains("module:\"broker_errors\""), "{text}");
         assert!(text.contains(
-            "type_name:\"DatabasePayloadMismatch\",doc:\"Theidholdsanothercommand.\",slots:&[::horsies_core::error_catalog::ErrorSlot::CodeMember{member:\"PAYLOAD_MISMATCH\"},::horsies_core::error_catalog::ErrorSlot::NeverRetryable,::horsies_core::error_catalog::ErrorSlot::Field{name:\"message\",slot_type:::horsies_core::error_catalog::SlotType::Str,repr:::horsies_core::error_catalog::SlotRepr::Hidden,},]"
+            "type_name:\"DatabasePayloadMismatch\",doc:\"Theidholdsanothercommand.\",slots:&[::perennial_core::error_catalog::ErrorSlot::CodeMember{member:\"PAYLOAD_MISMATCH\"},::perennial_core::error_catalog::ErrorSlot::NeverRetryable,::perennial_core::error_catalog::ErrorSlot::Field{name:\"message\",slot_type:::perennial_core::error_catalog::SlotType::Str,repr:::perennial_core::error_catalog::SlotRepr::Hidden,},]"
         ), "{text}");
         assert!(text.contains(
-            "ErrorSlot::CodeSubset{subset:\"DatabaseOperationFailedCode\"},::horsies_core::error_catalog::ErrorSlot::Field{name:\"message\""
+            "ErrorSlot::CodeSubset{subset:\"DatabaseOperationFailedCode\"},::perennial_core::error_catalog::ErrorSlot::Field{name:\"message\""
         ), "{text}");
         assert!(text.contains(
-            "ErrorSlot::Field{name:\"retryable\",slot_type:::horsies_core::error_catalog::SlotType::Bool,repr:::horsies_core::error_catalog::SlotRepr::Shown,},::horsies_core::error_catalog::ErrorSlot::Exception{cause_type:::horsies_core::error_catalog::ExceptionType::Exception,},]"
+            "ErrorSlot::Field{name:\"retryable\",slot_type:::perennial_core::error_catalog::SlotType::Bool,repr:::perennial_core::error_catalog::SlotRepr::Shown,},::perennial_core::error_catalog::ErrorSlot::Exception{cause_type:::perennial_core::error_catalog::ExceptionType::Exception,},]"
         ), "{text}");
         assert!(
             text.contains("Self::PayloadMismatch{..}=>DatabaseErrorCode::PayloadMismatch"),
@@ -762,7 +762,7 @@ mod tests {
         })
         .expect("the derive accepts the enum");
         assert!(text.contains(
-            "slots:&[::horsies_core::error_catalog::ErrorSlot::CodeMember{member:\"IDEMPOTENCY_KEY_CONFLICT\"},::horsies_core::error_catalog::ErrorSlot::AlwaysRetryable,::horsies_core::error_catalog::ErrorSlot::Field{name:\"message\""
+            "slots:&[::perennial_core::error_catalog::ErrorSlot::CodeMember{member:\"IDEMPOTENCY_KEY_CONFLICT\"},::perennial_core::error_catalog::ErrorSlot::AlwaysRetryable,::perennial_core::error_catalog::ErrorSlot::Field{name:\"message\""
         ), "{text}");
     }
 
@@ -880,21 +880,21 @@ mod tests {
         })
         .expect("the derive accepts the enum");
         assert!(
-            text.contains("impl::horsies_core::error_catalog::ErrorClassValuesforBrokerError"),
+            text.contains("impl::perennial_core::error_catalog::ErrorClassValuesforBrokerError"),
             "{text}"
         );
         assert!(text.contains(
             "Self::OperationFailed{message,retryable,cause,..}=>::std::vec![\
-             ::horsies_core::error_catalog::SlotValue{name:\"code\",value:::horsies_core::error_catalog::SlotData::member(&::horsies_core::error_catalog::ErrorEnum::error_code(self)),},\
-             ::horsies_core::error_catalog::SlotValue{name:\"message\",value:::horsies_core::error_catalog::SlotData::Str(::core::convert::AsRef::<str>::as_ref(message)),},\
-             ::horsies_core::error_catalog::SlotValue{name:\"retryable\",value:::horsies_core::error_catalog::SlotData::Bool(*retryable),},\
-             ::horsies_core::error_catalog::SlotValue{name:\"cause\",value:::horsies_core::error_catalog::SlotData::Exception(::horsies_core::error_catalog::ExceptionCause::exception_value(cause)),},]"
+             ::perennial_core::error_catalog::SlotValue{name:\"code\",value:::perennial_core::error_catalog::SlotData::member(&::perennial_core::error_catalog::ErrorEnum::error_code(self)),},\
+             ::perennial_core::error_catalog::SlotValue{name:\"message\",value:::perennial_core::error_catalog::SlotData::Str(::core::convert::AsRef::<str>::as_ref(message)),},\
+             ::perennial_core::error_catalog::SlotValue{name:\"retryable\",value:::perennial_core::error_catalog::SlotData::Bool(*retryable),},\
+             ::perennial_core::error_catalog::SlotValue{name:\"cause\",value:::perennial_core::error_catalog::SlotData::Exception(::perennial_core::error_catalog::ExceptionCause::exception_value(cause)),},]"
         ), "{text}");
         assert!(text.contains(
             "Self::NotCancellable{task_id,workflow_id,current_status,..}=>::std::vec![\
-             ::horsies_core::error_catalog::SlotValue{name:\"task_id\",value:::horsies_core::error_catalog::SlotData::Uuid(*task_id),},\
-             ::horsies_core::error_catalog::SlotValue{name:\"workflow_id\",value:::horsies_core::error_catalog::SlotData::UuidText(*workflow_id),},\
-             ::horsies_core::error_catalog::SlotValue{name:\"current_status\",value:::horsies_core::error_catalog::SlotData::member(current_status),},]"
+             ::perennial_core::error_catalog::SlotValue{name:\"task_id\",value:::perennial_core::error_catalog::SlotData::Uuid(*task_id),},\
+             ::perennial_core::error_catalog::SlotValue{name:\"workflow_id\",value:::perennial_core::error_catalog::SlotData::UuidText(*workflow_id),},\
+             ::perennial_core::error_catalog::SlotValue{name:\"current_status\",value:::perennial_core::error_catalog::SlotData::member(current_status),},]"
         ), "{text}");
     }
 
@@ -923,10 +923,10 @@ mod tests {
         })
         .expect("the derive accepts the enum");
         assert!(text.contains(
-            "::horsies_core::error_catalog::SlotValue{name:\"size_bytes\",value:::horsies_core::error_catalog::SlotData::Int(::core::convert::Into::<i128>::into(*size_bytes)),}"
+            "::perennial_core::error_catalog::SlotValue{name:\"size_bytes\",value:::perennial_core::error_catalog::SlotData::Int(::core::convert::Into::<i128>::into(*size_bytes)),}"
         ), "{text}");
         assert!(text.contains(
-            "::horsies_core::error_catalog::SlotValue{name:\"payload\",value:::horsies_core::error_catalog::SlotData::TaskSendPayload(::core::borrow::Borrow::<::horsies_core::TaskSendPayload>::borrow(payload)),}"
+            "::perennial_core::error_catalog::SlotValue{name:\"payload\",value:::perennial_core::error_catalog::SlotData::TaskSendPayload(::core::borrow::Borrow::<::perennial_core::TaskSendPayload>::borrow(payload)),}"
         ), "{text}");
     }
 

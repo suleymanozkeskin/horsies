@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     CheckSeverity, Client, Config, ConfigProblem, Database, Definitions, IsolatedProcesses,
     SharedAsyncProcesses, SharedProcessSpec, Worker, check,
 };
@@ -9,7 +9,7 @@ use super::domain::{CiCheckReport, CiDiagnostic, DiagnosticSeverity};
 use super::tasks::{GrantMatchReward, RunAntiCheatScan};
 
 /// A placeholder URL for the offline check of a worker profile: `Client::create` does no I/O, so no database runs.
-const CI_OFFLINE_DB_URL: &str = "postgres://ci@localhost:5432/horsies_ci_offline";
+const CI_OFFLINE_DB_URL: &str = "postgres://ci@localhost:5432/perennial_ci_offline";
 
 pub fn definitions() -> Definitions {
     Definitions::new()

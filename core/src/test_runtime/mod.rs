@@ -2,7 +2,7 @@
 //! database, in this process.
 //!
 //! A runtime fakes only the clock (every statement reads time through the
-//! database's `horsies_now()`, which the test moves) and the faults that a
+//! database's `perennial_now()`, which the test moves) and the faults that a
 //! test injects: a crash point, a lost reply, a lost worker. It claims,
 //! begins and ends every attempt and every wake-up through the production
 //! coordinator, claim passes, end path and workflow engines
@@ -21,7 +21,7 @@
 //!   ([`TestRuntimeError::DatabaseIsProduction`]); a leftover test schema
 //!   (the marker comment of the schema) that no runtime holds is dropped.
 //! - The schema is installed with the family of the client.
-//! - [`TestRuntime::close`] drops the schema `horsies`.
+//! - [`TestRuntime::close`] drops the schema `perennial`.
 
 #![deny(
     clippy::too_many_lines,
@@ -100,7 +100,7 @@ use crate::client::{
 use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
 use crate::core::config::recovery::{WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN};
 use crate::core::PostgresConfig;
-use crate::db::{ConnectPlan, LoopWork, HORSIES_SCHEMA};
+use crate::db::{ConnectPlan, LoopWork, PERENNIAL_SCHEMA};
 use crate::host::{
     AppCode, AppCodeParts, DatabaseStepBody, StoredValueOwner, StoredValueTypeCheck, WorkflowCode,
     WorkflowCodeKey,
@@ -381,7 +381,7 @@ fn wrap_tasks(parts: &mut AppCodeParts, stand_ins: &StandIns) {
 }
 
 impl TestRuntime {
-    /// Makes a fresh horsies schema in the test database at `url` and
+    /// Makes a fresh Perennial schema in the test database at `url` and
     /// registers the definitions of `inputs`. Refuses inputs that do not pass
     /// the check, a database that holds a production schema and a database
     /// that another live runtime holds.
@@ -534,7 +534,7 @@ impl TestRuntime {
 
     fn arm_lost_reply(&self, call: CallName, reach: LostReplyReach) {
         if LOST_REPLY_NOT_ARMABLE.contains(&call) {
-            crate::refusal::HorsiesDefect {
+            crate::refusal::PerennialDefect {
                 subject: crate::refusal::DefectSubject::Call(call),
                 cause: crate::refusal::DefectCause::LostReplyNotArmable,
             }
@@ -721,7 +721,7 @@ impl TestRuntime {
     }
 
     /// Closes the client, stops the worker, closes the pools and drops the
-    /// schema `horsies`; the database is left clean.
+    /// schema `perennial`; the database is left clean.
     ///
     /// Errors: [`TestRuntimeError::Server`] names a failed drop; the schema
     /// stays, marked, and the next runtime on the database drops it.
@@ -742,7 +742,7 @@ impl TestRuntime {
             .map_err(TestRuntimeError::Connection)?;
         direct
             .client()
-            .batch_execute(&format!("DROP SCHEMA {HORSIES_SCHEMA} CASCADE"))
+            .batch_execute(&format!("DROP SCHEMA {PERENNIAL_SCHEMA} CASCADE"))
             .await
             .map_err(|error| TestRuntimeError::Server {
                 step: "the drop of the schema at close",
@@ -884,7 +884,7 @@ async fn install_test_schema(
         SchemaState::TestSchema => {
             direct
                 .client()
-                .batch_execute(&format!("DROP SCHEMA {HORSIES_SCHEMA} CASCADE"))
+                .batch_execute(&format!("DROP SCHEMA {PERENNIAL_SCHEMA} CASCADE"))
                 .await
                 .map_err(|error| TestRuntimeError::Server {
                     step: "the drop of a leftover schema",
@@ -920,14 +920,14 @@ async fn install_test_schema(
     Ok(control)
 }
 
-/// Creates the schema `horsies` when it is absent and sets its marker
+/// Creates the schema `perennial` when it is absent and sets its marker
 /// comment, in one statement batch (one transaction): the install that
 /// follows applies the chain into this empty schema, so no crash leaves an
 /// installed schema without the marker.
 async fn mark_test_schema(direct: &DirectConnection) -> Result<(), TestRuntimeError> {
     let batch = format!(
-        "CREATE SCHEMA IF NOT EXISTS {HORSIES_SCHEMA}; \
-         COMMENT ON SCHEMA {HORSIES_SCHEMA} IS '{TEST_SCHEMA_MARKER}'"
+        "CREATE SCHEMA IF NOT EXISTS {PERENNIAL_SCHEMA}; \
+         COMMENT ON SCHEMA {PERENNIAL_SCHEMA} IS '{TEST_SCHEMA_MARKER}'"
     );
     direct
         .client()

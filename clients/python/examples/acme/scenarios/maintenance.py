@@ -10,7 +10,7 @@ function.
 
 from __future__ import annotations
 
-from horsies import DurableFunction, Err, Error, Graph, Ok
+from perennial import DurableFunction, Err, Error, Graph, Ok
 
 from .. import store, tuning
 from ..settings import DATABASE

@@ -9,8 +9,8 @@ import type { Result } from "./json.ts";
 /** `clients/typescript/`. */
 export const WORKSPACE_DIR: string = fileURLToPath(new URL("../../", import.meta.url));
 
-/** The package folder of `horsies`. */
-export const PACKAGE_DIR = `${WORKSPACE_DIR}horsies/`;
+/** The package folder of `perennial-engine`. */
+export const PACKAGE_DIR = `${WORKSPACE_DIR}perennial/`;
 
 /** The tests folder. Its `package.json` pins the TypeScript 7 compiler and API Extractor of the gate. */
 export const TESTS_DIR = `${WORKSPACE_DIR}tests/`;

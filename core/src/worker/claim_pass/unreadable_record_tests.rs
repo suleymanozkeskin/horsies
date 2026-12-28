@@ -133,7 +133,7 @@ pub(super) async fn pass_of(
 pub(super) async fn entry_of(client: &Client, run: Uuid) -> Option<(i16, i16, i16)> {
     client
         .query_opt(
-            "SELECT state, attempt, failed_begins FROM horsies.horsies_attempt_queue \
+            "SELECT state, attempt, failed_begins FROM perennial.perennial_attempt_queue \
              WHERE task_run_id = $1",
             &[&run],
         )
@@ -144,7 +144,7 @@ pub(super) async fn entry_of(client: &Client, run: Uuid) -> Option<(i16, i16, i1
 
 /// Makes the waiting attempt of `run` due now.
 pub(super) async fn due_now(client: &Client, run: Uuid) {
-    let change = "UPDATE horsies.horsies_attempt_queue SET due_at = horsies.horsies_now() \
+    let change = "UPDATE perennial.perennial_attempt_queue SET due_at = perennial.perennial_now() \
                   WHERE task_run_id = $1 AND state = 1";
     change_one_row(client, change, &[&run]).await;
 }
@@ -155,8 +155,8 @@ pub(super) async fn end_of(client: &Client, run: Uuid) -> (i16, i16, String, Str
     let row = client
         .query_one(
             "SELECT e.outcome, e.ended_by, ec.code, e.error_message, e.final_attempt IS NOT NULL \
-             FROM horsies.horsies_task_run_ends e \
-             JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+             FROM perennial.perennial_task_run_ends e \
+             JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1",
             &[&run],
         )
@@ -228,25 +228,25 @@ async fn a_run_with_a_broken_part_of_its_record_ends_after_its_attempts() {
     let client = crate::test_support::connect(fx.pool.url()).await;
     lift_checks(
         &client,
-        "horsies_task_runs",
-        &["horsies_task_runs_rerun_pair"],
+        "perennial_task_runs",
+        &["perennial_task_runs_rerun_pair"],
     )
     .await;
     for (change, part) in [
         (
-            "UPDATE horsies.horsies_task_runs SET input = ''::bytea WHERE id = $1",
+            "UPDATE perennial.perennial_task_runs SET input = ''::bytea WHERE id = $1",
             "a stored value of its input has no bytes",
         ),
         (
-            "UPDATE horsies.horsies_task_runs SET input = '\\x077b7d'::bytea WHERE id = $1",
+            "UPDATE perennial.perennial_task_runs SET input = '\\x077b7d'::bytea WHERE id = $1",
             "a stored value of its input has the header of no known form",
         ),
         (
-            "UPDATE horsies.horsies_task_runs SET options_id = 2147483647 WHERE id = $1",
+            "UPDATE perennial.perennial_task_runs SET options_id = 2147483647 WHERE id = $1",
             "the options 2147483647 of task run",
         ),
         (
-            "UPDATE horsies.horsies_task_runs SET rerun_epoch = 0 WHERE id = $1",
+            "UPDATE perennial.perennial_task_runs SET rerun_epoch = 0 WHERE id = $1",
             "rerun epoch",
         ),
     ] {
@@ -263,7 +263,7 @@ async fn a_run_with_no_row_ends_at_its_first_claim_and_its_key_ends_with_it() {
     let mut item = TaskSendItem::new(RETRYING_TASK, fx.period_14d_class, b"{}".to_vec());
     item.once = Some(SendOnce::new("the-key-of-a-lost-row", 600).expect("a valid key"));
     let lost = sent(&fx, &item, &PrepareSendConfig::default()).await;
-    let delete = "DELETE FROM horsies.horsies_task_runs WHERE id = $1";
+    let delete = "DELETE FROM perennial.perennial_task_runs WHERE id = $1";
     change_one_row(&client, delete, &[&lost]).await;
 
     let pass = pass_of(&fx, None).await;
@@ -271,10 +271,10 @@ async fn a_run_with_no_row_ends_at_its_first_claim_and_its_key_ends_with_it() {
     assert_eq!(pass.unreadable_task_run_ids, vec![lost]);
     assert!(pass.released.is_empty(), "an ended run is not released");
     assert_eq!(pass.settled_without_dispatch, 1);
-    assert_ended_unreadable(&client, lost, "has no row in horsies_task_runs").await;
+    assert_ended_unreadable(&client, lost, "has no row in perennial_task_runs").await;
     let key = client
         .query_one(
-            "SELECT state, end_kind FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
+            "SELECT state, end_kind FROM perennial.perennial_idempotency_keys WHERE subject_id = $1",
             &[&lost],
         )
         .await
@@ -316,13 +316,13 @@ async fn a_begin_that_works_keeps_the_count_and_the_retry_carries_it() {
     let run = sent_run(&fx, RETRYING_TASK).await;
     let options_id: i32 = client
         .query_one(
-            "SELECT options_id FROM horsies.horsies_task_runs WHERE id = $1",
+            "SELECT options_id FROM perennial.perennial_task_runs WHERE id = $1",
             &[&run],
         )
         .await
         .expect("the row of the run")
         .get(0);
-    let set_options = "UPDATE horsies.horsies_task_runs SET options_id = $2 WHERE id = $1";
+    let set_options = "UPDATE perennial.perennial_task_runs SET options_id = $2 WHERE id = $1";
     change_one_row(&client, set_options, &[&run, &i32::MAX]).await;
     let _failed = pass_of(&fx, None).await;
     assert_eq!(entry_of(&client, run).await, Some((1, 1, 1)));
@@ -337,7 +337,7 @@ async fn a_begin_that_works_keeps_the_count_and_the_retry_carries_it() {
     assert_eq!(entry_of(&client, run).await, Some((3, 1, 1)));
     let next: Option<i16> = client
         .query_one(
-            "SELECT next_attempt FROM horsies.horsies_end_task_run( \
+            "SELECT next_attempt FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => 1::smallint, \
                  p_outcome => 2::smallint, p_worker_id => $3, p_claim_generation => $4, \
                  p_attempt => 1::smallint, p_ended_how => 19::smallint, \
@@ -365,7 +365,7 @@ async fn a_begin_that_works_keeps_the_count_and_the_retry_carries_it() {
 async fn a_worker_counts_no_failed_begin_on_a_database_of_a_newer_schema_version() {
     let fx = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fx.pool.url()).await;
-    let store_input = "UPDATE horsies.horsies_task_runs SET input = $2 WHERE id = $1";
+    let store_input = "UPDATE perennial.perennial_task_runs SET input = $2 WHERE id = $1";
     let mut runs: Vec<(Uuid, &str)> = Vec::new();
     for (input, part) in [
         (vec![0x07_u8, b'{', b'}'], "has the header of no known form"),
@@ -376,7 +376,7 @@ async fn a_worker_counts_no_failed_begin_on_a_database_of_a_newer_schema_version
         runs.push((run, part));
     }
     let newer = expected_schema_version() + 1;
-    let record = "INSERT INTO horsies.horsies_migrations \
+    let record = "INSERT INTO perennial.perennial_migrations \
                       (version, description, installed_on, checksum, execution_time, \
                        min_compatible_version) \
                   VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, 1)";
@@ -391,7 +391,7 @@ async fn a_worker_counts_no_failed_begin_on_a_database_of_a_newer_schema_version
         due_now(&client, *run).await;
     }
 
-    let forget = "DELETE FROM horsies.horsies_migrations WHERE version = $1";
+    let forget = "DELETE FROM perennial.perennial_migrations WHERE version = $1";
     change_one_row(&client, forget, &[&newer]).await;
 
     let pass = pass_of(&fx, None).await;

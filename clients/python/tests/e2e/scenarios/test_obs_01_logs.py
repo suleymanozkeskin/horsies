@@ -7,7 +7,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import WORKER_STOP_BOUND, WorkerProcess, open_app, wait_until, when_range_open
@@ -22,7 +22,7 @@ LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_logs:app_shared_async'
 HELD_LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_logs:app_isolated'
 LABEL: Final = 'e13p'
 CLEAN_EXIT: Final = 0
-WORKER_LOGGER: Final = 'horsies.worker'
+WORKER_LOGGER: Final = 'perennial.worker'
 BOOT_LINE_START: Final = 'worker boot: '
 BOOT_STEPS: Final = (
     'memory_fit', 'database_start', 'connection_fit', 'registration', 'beat_runtime', 'partition_coverage',
@@ -55,21 +55,21 @@ async def test_obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api
     async with open_app(prog.definitions, scenario.url) as app:
         worker_id = await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.duty, observed_logs.LogIn(label=LABEL)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         end = await wait_for_end(app, started.run, bound=STEP_BOUND)
         # guarantee: E13p
-        assert end == horsies.Completed(observed_logs.LogOut(label=LABEL, timed_out=True)), end
+        assert end == perennial.Completed(observed_logs.LogOut(label=LABEL, timed_out=True)), end
 
         steps = await inv.steps(app, started.run)
-        task_steps = [step for step in steps if step.kind is horsies.StepKind.TASK]
+        task_steps = [step for step in steps if step.kind is perennial.StepKind.TASK]
         assert len(task_steps) == 1, steps
         task_step = task_steps[0]
-        assert isinstance(task_step.run, horsies.StepHasRun) and isinstance(task_step.run.run_id, horsies.TaskRunId), task_step
+        assert isinstance(task_step.run, perennial.StepHasRun) and isinstance(task_step.run.run_id, perennial.TaskRunId), task_step
         task_text = task_step.run.run_id.to_text()
         worker_text = worker_id.to_text()
 
         drained = await app.ops.drain_worker(worker_id, reason='e13p log fields')
-        assert isinstance(drained, horsies.Applied), drained
+        assert isinstance(drained, perennial.Applied), drained
         await wait_until(
             lambda: _poll_or_none(worker), bound=WORKER_STOP_BOUND, what='the drained worker to stop'
         )
@@ -118,9 +118,9 @@ async def test_obs_01_the_log_line_of_a_wake_up_names_its_run_and_its_generation
         await live_worker_id(app, worker.pid)
         run = await start_run(app, prog.held, observed_logs.LogIn(label=LABEL))
         quarantine = await wait_quarantined(app, run, what='the run whose wake-up did not stop to be quarantined')
-        wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        wake_ups = inv.events_of(await inv.history(app, run), perennial.WakeUpEndedEvent)
         assert len(wake_ups) == 1, (quarantine, wake_ups)
-        assert wake_ups[0].ended_how is horsies.WakeUpEndCode.STUCK_CHILD_KILLED, wake_ups
+        assert wake_ups[0].ended_how is perennial.WakeUpEndCode.STUCK_CHILD_KILLED, wake_ups
 
         run_lines = lines_with(json_lines_of(worker), 'workflow_run_id', run.id.to_text())
         stuck_lines = [line for line in run_lines if 'did not stop within its cancel grace' in str(line.get('message', ''))]

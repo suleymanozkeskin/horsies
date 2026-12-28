@@ -5,24 +5,24 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     PublishedReadAnswer, ReasonCode, RequestEndOutcome, RunDeadline, RunEndKind, SendOutcome,
     SignalOutcome, StartOutcome, StateChangeCause, StepFacts, Task, WaitAnswer, WorkflowRunEvent,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, producer, try_wait_until, wait_for_workers, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, StepAddress};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::wait_bounds::{
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, StepAddress};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::wait_bounds::{
     self as program, Awaited, CALL, COURIER_GATE, Call, DeskIn, DeskOut, DeskRef, OfDesk, POSITION,
     SHORT_BOUND, TIME_REACHED, Tick,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::sch_helpers::database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::sch_helpers::database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -62,7 +62,7 @@ fn second_answer(awaited: Awaited) -> &'static str {
     }
 }
 
-async fn step_facts(app: &horsies::Client, desk: &DeskRef, number: u32) -> Option<StepFacts> {
+async fn step_facts(app: &perennial::Client, desk: &DeskRef, number: u32) -> Option<StepFacts> {
     invariants::steps(app, desk)
         .await
         .into_iter()
@@ -74,7 +74,7 @@ async fn step_facts(app: &horsies::Client, desk: &DeskRef, number: u32) -> Optio
 /// Each read sends a task. Its notice starts a claim pass of the worker at once, so a wake-up that is due before its bound
 /// also runs before it, and one that is due at its bound runs right after it.
 async fn ring_until_the_waits_return(
-    app: &horsies::Client,
+    app: &perennial::Client,
     desks: &HashMap<Awaited, DeskRef>,
 ) -> HashMap<Awaited, StepFacts> {
     let read = async || {
@@ -102,7 +102,7 @@ async fn ring_until_the_waits_return(
 /// The facts of the desk's wait with the short bound once it ended, or those that it has after `STEP_BOUND` (`None`: the
 /// desk did not call it).
 async fn returned_wait(
-    app: &horsies::Client,
+    app: &perennial::Client,
     desk: &DeskRef,
     awaited: Awaited,
 ) -> Option<StepFacts> {

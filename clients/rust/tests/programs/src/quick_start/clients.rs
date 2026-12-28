@@ -1,5 +1,5 @@
 //! Outside mailer client of quick-start task. The test double answers from its arguments alone, so a worker process
-//! and a test runtime give the same answer. No horsies name.
+//! and a test runtime give the same answer. No Perennial name.
 
 pub struct MailerClient;
 

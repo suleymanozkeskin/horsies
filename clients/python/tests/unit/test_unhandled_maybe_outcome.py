@@ -12,9 +12,9 @@ from typing import Any, cast
 
 import pytest
 
-import horsies
-from horsies import BuiltInCode, CallName, CheckProblemCode, ReasonSubject, RetryCondition
-from horsies._outcome_support import (
+import perennial
+from perennial import BuiltInCode, CallName, CheckProblemCode, ReasonSubject, RetryCondition
+from perennial._outcome_support import (
     BodyEndClean,
     FailedOutcomeReturned,
     UnhandledFailedOutcome,
@@ -24,26 +24,26 @@ from horsies._outcome_support import (
     judge_body_end,
     track_failed_outcome,
 )
-from horsies.core.client_checks import python_language_problems
-from horsies.core.compile import wrap_task_body
-from horsies.core.durable import durable_end_in_pieces, wrap_async_durable_body
-from horsies.core.pieces import at_once
+from perennial.core.client_checks import python_language_problems
+from perennial.core.compile import wrap_task_body
+from perennial.core.durable import durable_end_in_pieces, wrap_async_durable_body
+from perennial.core.pieces import at_once
 
 _SUBJECT = ReasonSubject(call=CallName.SEND, target=None)
 
 
-def _maybe_sent() -> horsies.MaybeSent[Any, horsies.LostReplyOnlyAsRepeat]:
-    reason = horsies.LostReply(retry=RetryCondition.ONLY_AS_REPEAT, why=horsies.ReplyLost(), subject=_SUBJECT, detail='the reply was lost')
-    return horsies.MaybeSent(reason, None)
+def _maybe_sent() -> perennial.MaybeSent[Any, perennial.LostReplyOnlyAsRepeat]:
+    reason = perennial.LostReply(retry=RetryCondition.ONLY_AS_REPEAT, why=perennial.ReplyLost(), subject=_SUBJECT, detail='the reply was lost')
+    return perennial.MaybeSent(reason, None)
 
 
-def _maybe_keyed_sent() -> horsies.MaybeKeyedSent[Any, horsies.LostReplyCallAgain]:
-    reason = horsies.LostReply(retry=RetryCondition.SAME_CALL_AGAIN, why=horsies.ReplyLost(), subject=_SUBJECT, detail='the reply was lost')
-    return horsies.MaybeKeyedSent(reason, None)
+def _maybe_keyed_sent() -> perennial.MaybeKeyedSent[Any, perennial.LostReplyCallAgain]:
+    reason = perennial.LostReply(retry=RetryCondition.SAME_CALL_AGAIN, why=perennial.ReplyLost(), subject=_SUBJECT, detail='the reply was lost')
+    return perennial.MaybeKeyedSent(reason, None)
 
 
-def _not_read() -> horsies.NotRead[Any]:
-    return horsies.NotRead(horsies.RunNotFound(subject=ReasonSubject(call=CallName.WAIT, target=None), detail='no run'))
+def _not_read() -> perennial.NotRead[Any]:
+    return perennial.NotRead(perennial.RunNotFound(subject=ReasonSubject(call=CallName.WAIT, target=None), detail='no run'))
 
 
 def test_a_maybe_that_nobody_looked_at_is_an_unhandled_maybe_outcome() -> None:
@@ -69,7 +69,7 @@ def test_a_maybe_that_the_body_looked_at_is_clean() -> None:
     try:
         maybe = track_failed_outcome(_maybe_sent(), 'SEND')
         match maybe:
-            case horsies.MaybeSent():
+            case perennial.MaybeSent():
                 pass
             case _:
                 pytest.fail('the class pattern did not match')
@@ -125,7 +125,7 @@ def _core_attempt() -> SimpleNamespace:
 
 
 def _task_that_forgets(outcome_of_body: Callable[[], object]) -> Callable[..., Coroutine[Any, Any, object]]:
-    async def body(attempt: horsies.AsyncAttempt, value: None) -> None:
+    async def body(attempt: perennial.AsyncAttempt, value: None) -> None:
         _ = track_failed_outcome(outcome_of_body(), 'SEND')
 
     task = SimpleNamespace(_body=body, _input_type=type(None), _ok_type=type(None))
@@ -173,7 +173,7 @@ def test_a_durable_body_that_forgets_a_certain_failure_ends_with_the_code_unhand
 
 
 def test_the_durable_runner_reports_a_forgotten_maybe_as_the_bridge_kind() -> None:
-    async def body(ctx: horsies.AsyncWorkflowContext, value: None) -> None:
+    async def body(ctx: perennial.AsyncWorkflowContext, value: None) -> None:
         _ = track_failed_outcome(_maybe_sent(), 'SEND')
 
     workflow = SimpleNamespace(name='w', _body=body, _input_type=type(None), _ok_type=type(None))
@@ -230,13 +230,13 @@ class _InlineStepEngine:
 
 def test_a_durable_context_inline_step_names_its_call_ctx_run_inline_step() -> None:
     async_engine = _InlineStepEngine()
-    async_ctx = horsies.AsyncWorkflowContext(cast('Any', async_engine))  # SAFETY: a stand-in engine or task takes the place of the real one: the test reads only the call that reaches it
+    async_ctx = perennial.AsyncWorkflowContext(cast('Any', async_engine))  # SAFETY: a stand-in engine or task takes the place of the real one: the test reads only the call that reaches it
     asyncio.run(async_ctx.run_inline_step(cast('Any', SimpleNamespace()), None))  # SAFETY: a stand-in engine or task takes the place of the real one: the test reads only the call that reaches it
     assert async_engine.named_as == 'ctx.run_inline_step'
     assert async_engine.call is CallName.SEND
 
     blocking_engine = _InlineStepEngine()
-    blocking_ctx = horsies.WorkflowContext(cast('Any', blocking_engine))  # SAFETY: a stand-in engine or task takes the place of the real one: the test reads only the call that reaches it
+    blocking_ctx = perennial.WorkflowContext(cast('Any', blocking_engine))  # SAFETY: a stand-in engine or task takes the place of the real one: the test reads only the call that reaches it
     blocking_ctx.run_inline_step(cast('Any', SimpleNamespace()), None)  # SAFETY: a stand-in engine or task takes the place of the real one: the test reads only the call that reaches it
     assert blocking_engine.named_as == 'ctx.run_inline_step'
     assert blocking_engine.call is CallName.SEND
@@ -245,53 +245,53 @@ def test_a_durable_context_inline_step_names_its_call_ctx_run_inline_step() -> N
 # --- a retry policy that names UNHANDLED_MAYBE_OUTCOME
 
 
-_DATABASE = horsies.Database(url='postgresql://postgres@127.0.0.1:55433/uhm_never_connected')
-_QUEUE = horsies.Queue('uhm_main', priority=1)
+_DATABASE = perennial.Database(url='postgresql://postgres@127.0.0.1:55433/uhm_never_connected')
+_QUEUE = perennial.Queue('uhm_main', priority=1)
 
 
-def _task_with_retry(name: str, retry: horsies.Retry) -> horsies.AnyTask:
-    @horsies.task(
+def _task_with_retry(name: str, retry: perennial.Retry) -> perennial.AnyTask:
+    @perennial.task(
         name,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         queue=_QUEUE,
         timeout=timedelta(seconds=10),
         retry=retry,
-        retention=horsies.Retention.days(1),
+        retention=perennial.Retention.days(1),
     )
-    async def body(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    async def body(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
     return body
 
 
-def _fixed_retry(*codes: BuiltInCode) -> horsies.Retry:
-    return horsies.Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=tuple(codes))
+def _fixed_retry(*codes: BuiltInCode) -> perennial.Retry:
+    return perennial.Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=tuple(codes))
 
 
 def test_a_retry_policy_that_names_unhandled_maybe_outcome_is_not_a_host_problem() -> None:
     task = _task_with_retry('uhm_names_it', _fixed_retry(BuiltInCode.UNHANDLED_EXCEPTION, BuiltInCode.UNHANDLED_MAYBE_OUTCOME))
-    assert python_language_problems(horsies.Definitions(tasks=(task,))) == []
+    assert python_language_problems(perennial.Definitions(tasks=(task,))) == []
 
 
 def test_a_retry_policy_without_it_is_no_host_problem_also_when_it_names_unhandled_failed_outcome() -> None:
     task = _task_with_retry('uhm_other_codes', _fixed_retry(BuiltInCode.UNHANDLED_EXCEPTION, BuiltInCode.UNHANDLED_FAILED_OUTCOME))
-    assert python_language_problems(horsies.Definitions(tasks=(task,))) == []
-    assert python_language_problems(horsies.Definitions(tasks=(_task_with_retry('uhm_none', horsies.Retry.none()),))) == []
+    assert python_language_problems(perennial.Definitions(tasks=(task,))) == []
+    assert python_language_problems(perennial.Definitions(tasks=(_task_with_retry('uhm_none', perennial.Retry.none()),))) == []
 
 
 def test_create_refuses_a_retry_policy_that_names_unhandled_maybe_outcome() -> None:
     task = _task_with_retry('uhm_create', _fixed_retry(BuiltInCode.UNHANDLED_MAYBE_OUTCOME))
     for created in (
-        horsies.AsyncHorsies.create(horsies.Definitions(tasks=(task,)), database=_DATABASE),
-        horsies.Horsies.create(horsies.Definitions(tasks=(task,)), database=_DATABASE),
+        perennial.AsyncPerennial.create(perennial.Definitions(tasks=(task,)), database=_DATABASE),
+        perennial.Perennial.create(perennial.Definitions(tasks=(task,)), database=_DATABASE),
     ):
-        assert isinstance(created, horsies.Err)
+        assert isinstance(created, perennial.Err)
         assert {p.code for p in created.error.problems} == {CheckProblemCode.RETRY_ON_UNHANDLED_MAYBE_OUTCOME}
 
 
 def test_check_refuses_a_retry_policy_that_names_unhandled_maybe_outcome() -> None:
     task = _task_with_retry('uhm_check', _fixed_retry(BuiltInCode.UNHANDLED_MAYBE_OUTCOME))
-    checked = horsies.check(horsies.Definitions(tasks=(task,)))
-    assert isinstance(checked, horsies.Err)
+    checked = perennial.check(perennial.Definitions(tasks=(task,)))
+    assert isinstance(checked, perennial.Err)
     assert CheckProblemCode.RETRY_ON_UNHANDLED_MAYBE_OUTCOME in {p.code for p in checked.error.problems}

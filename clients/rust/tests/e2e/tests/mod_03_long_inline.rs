@@ -2,17 +2,17 @@
 
 use std::collections::BTreeMap;
 
-use horsies::{BuiltInCode, RunEndKind, WakeUpEndCode};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
-use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::{
+use perennial::{BuiltInCode, RunEndKind, WakeUpEndCode};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer};
+use perennial_e2e::invariants::{self, body_key, completed_text, effect_set};
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::{
     DEATH_BOUND, check_fresh_completed, fresh_producer, is_clean_wake_up_end, wait_completed,
     wake_up_ends,
 };
-use horsies_e2e::programs::long_inline::{self as program, LongIn, LongReport, Napped, nap_key};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::programs::long_inline::{self as program, LongIn, LongReport, Napped, nap_key};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const KEY: &str = "run-1";

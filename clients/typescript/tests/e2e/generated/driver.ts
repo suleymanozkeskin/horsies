@@ -1,6 +1,6 @@
 // The driver of a case on the TypeScript test runtime: the time grid, outside events and faults.
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import {
   EVENT_HEADROOM_SECONDS,
@@ -18,7 +18,7 @@ import type { Palette } from "./palette.ts";
 import { KEY_KEEP_LONG_UNITS } from "./tasks.ts";
 import { indexRuns, openRunCount } from "./runs.ts";
 import type { EngineFailure, RunHandle } from "./runs.ts";
-import type { Instant } from "../../../horsies/src/engine/value_kinds.ts";
+import type { Instant } from "../../../perennial/src/engine/value_kinds.ts";
 
 export interface FaultReport {
   readonly step_index: number;

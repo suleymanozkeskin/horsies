@@ -3,12 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use horsies::{BlockingTask, CancelScope, Task, TaskRunState, sets::TaskRunEndCancel};
-use horsies_test_worker::harness::{Must, Suite, cancelled, failed, succeeded};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::markers;
-use horsies_test_worker::tasks::basic::{Pid, PidInput, TokenInput};
-use horsies_test_worker::tasks::cancel::{
+use perennial::{BlockingTask, CancelScope, Task, TaskRunState, sets::TaskRunEndCancel};
+use perennial_test_worker::harness::{Must, Suite, cancelled, failed, succeeded};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::markers;
+use perennial_test_worker::tasks::basic::{Pid, PidInput, TokenInput};
+use perennial_test_worker::tasks::cancel::{
     CancelCode, CancelIgnoredLeaveToBody, CancelIgnoredWithGrace, CancelIsolatedAsync,
     CancelIsolatedBlocking, CancelSharedAsync, CancelSharedThread, CancelWaitedIsolated,
     CancelWaitedShared, SAW_SEPARATOR,
@@ -16,7 +16,7 @@ use horsies_test_worker::tasks::cancel::{
 use serial_test::serial;
 use uuid::Uuid;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const START_WAIT: Duration = Duration::from_secs(30);
 const SEEN_BOUND_MS: u128 = 3_000;
 const MARKER_WAIT: Duration = Duration::from_secs(15);

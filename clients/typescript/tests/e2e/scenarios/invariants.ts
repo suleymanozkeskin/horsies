@@ -7,13 +7,13 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
-import { WakeUpEndCode as WakeUpEndCodeValues } from "../../../horsies/src/_catalog/catalog.ts";
-import * as H from "../../../horsies/src/index.ts";
-import type * as horsiesSets from "../../../horsies/src/sets.ts";
+import { WakeUpEndCode as WakeUpEndCodeValues } from "../../../perennial/src/_catalog/catalog.ts";
+import * as H from "../../../perennial/src/index.ts";
+import type * as perennialSets from "../../../perennial/src/sets.ts";
 
 import * as ledger from "./ledger.ts";
 import { microsOf, microsText } from "./time.ts";
-import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import { isInstant } from "../../../perennial/src/engine/value_kinds.ts";
 
 export const PAGE_SIZE = 1_000;
 /** The largest page of a read (the API bound); a scenario's runs have far fewer events or steps. */
@@ -61,7 +61,7 @@ export interface WaitLike {
 }
 
 export async function waitWorkflow(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef | AnyTaskRunRef,
   maxWait: H.Duration,
 ): Promise<WaitLike> {
@@ -193,7 +193,7 @@ function sortedNumber(values: Iterable<number>): number[] {
   return [...values].sort((left, right) => left - right);
 }
 
-export async function history(app: H.Horsies, run: AnyWorkflowRunRef): Promise<HistoryEntry[]> {
+export async function history(app: H.Perennial, run: AnyWorkflowRunRef): Promise<HistoryEntry[]> {
   const events: HistoryEntry[] = [];
   let after: H.PageCursor | undefined;
 
@@ -220,7 +220,7 @@ export async function history(app: H.Horsies, run: AnyWorkflowRunRef): Promise<H
   assert.fail(`history of ${idText(run.id)}: more than ${String(PAGE_BOUND)} pages`);
 }
 
-export async function steps(app: H.Horsies, run: AnyWorkflowRunRef): Promise<H.StepFacts[]> {
+export async function steps(app: H.Perennial, run: AnyWorkflowRunRef): Promise<H.StepFacts[]> {
   const facts: H.StepFacts[] = [];
   let after: H.PageCursor | undefined;
 
@@ -251,7 +251,7 @@ export async function steps(app: H.Horsies, run: AnyWorkflowRunRef): Promise<H.S
   assert.fail(`steps of ${idText(run.id)}: more than ${String(PAGE_BOUND)} pages`);
 }
 
-export async function attempts(app: H.Horsies, run: AnyTaskRunRef): Promise<H.AttemptFacts[]> {
+export async function attempts(app: H.Perennial, run: AnyTaskRunRef): Promise<H.AttemptFacts[]> {
   const found = await app.attempts(run);
 
   assert.equal(found.kind, "FOUND", `attempts of ${idText(run.id)}: ${JSON.stringify(found)}`);
@@ -273,7 +273,7 @@ export function eventsOf<K extends H.WorkflowRunEvent["kind"]>(
 }
 
 export async function stepRunId(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef,
   step: number | string,
   definition: unknown,
@@ -521,7 +521,7 @@ export const WORKER_LIVED_ON_CODES: ReadonlySet<H.BuiltInCode | H.DeadlineCause>
 /** Whether recovery wrote the end of `attempt` and the end code does not say that its worker lived on. */
 function lostWithItsWorker(attempt: H.AttemptFacts): boolean {
   return attempt.kind === "ENDED"
-    && attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+    && attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE"
     && attempt.end.endedBy === "RECOVERY"
     && !WORKER_LIVED_ON_CODES.has(attempt.end.code);
 }
@@ -577,7 +577,7 @@ export function checkAttemptStarts(
         + `before attempt ${String(previous.number)} ended at ${microsText(previousEnd)}`,
     );
 
-    const loss = previous.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+    const loss = previous.end.kind === "ATTEMPT_ENDED_BY_ENGINE"
       && LOSS_ATTEMPT_CODES.has(previous.end.code)
       && (previous.end.endedBy === "RECOVERY" || previous.end.endedBy === "WORKER");
 
@@ -595,11 +595,11 @@ export function checkAttemptStarts(
 /** What a read of one or more run lists gives. */
 export type ListedRuns =
   | { readonly kind: "FOUND"; readonly value: { readonly items: readonly H.RunSummary[] } }
-  | H.NotRead<horsiesSets.ListRunsReason>;
+  | H.NotRead<perennialSets.ListRunsReason>;
 
 /** Every run of `workflow`, each run once. The ended runs are read last: a run that ends between the lists is in two of
  * them, and its ended row counts. */
-export async function everyWorkflowRun(app: H.Horsies, workflow: AnyWorkflowDefinition | string): Promise<ListedRuns> {
+export async function everyWorkflowRun(app: H.Perennial, workflow: AnyWorkflowDefinition | string): Promise<ListedRuns> {
   const rows = new Map<string, H.RunSummary>();
 
   for (const filter of [
@@ -623,7 +623,7 @@ export async function everyWorkflowRun(app: H.Horsies, workflow: AnyWorkflowDefi
   return { kind: "FOUND", value: { items: [...rows.values()] } };
 }
 
-async function everyRunPage(app: H.Horsies, filter: H.RunFilter, subject: string): Promise<readonly H.RunSummary[]> {
+async function everyRunPage(app: H.Perennial, filter: H.RunFilter, subject: string): Promise<readonly H.RunSummary[]> {
   const items: H.RunSummary[] = [];
   let after: H.PageCursor | undefined;
 
@@ -651,7 +651,7 @@ async function everyRunPage(app: H.Horsies, filter: H.RunFilter, subject: string
 }
 
 /** The number of wake-ups that live workers report as running now. */
-export async function openWakeUpCount(app: H.Horsies): Promise<number> {
+export async function openWakeUpCount(app: H.Perennial): Promise<number> {
   const health = await app.ops.health();
 
   assert.equal(health.kind, "FOUND", JSON.stringify(health));
@@ -666,7 +666,7 @@ export async function openWakeUpCount(app: H.Horsies): Promise<number> {
   );
 }
 
-export async function checkNoStuckRun(app: H.Horsies): Promise<void> {
+export async function checkNoStuckRun(app: H.Perennial): Promise<void> {
   const live = await everyRunPage(app, H.RunFilter.openTaskRuns({ states: ["CLAIMED", "RUNNING", "CANCELLING"] }), "live task runs");
 
   assert.equal(live.length, 0, `task runs still claimed or running: ${JSON.stringify(live)}`);
@@ -710,7 +710,7 @@ export type SignalResolution = (typeof SignalResolution)[keyof typeof SignalReso
 type ExpectedSignal = readonly [H.SignalDelivery, SignalResolution];
 
 export async function checkSignalsOnce(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef,
   expected: readonly ExpectedSignal[],
 ): Promise<void> {
@@ -838,7 +838,7 @@ function countsText(counts: ReadonlyMap<string, number>): string {
   return JSON.stringify(sortedCounts(counts));
 }
 
-export async function endEvent(app: H.Horsies, run: AnyWorkflowRunRef): Promise<H.WorkflowRunEndedEvent> {
+export async function endEvent(app: H.Perennial, run: AnyWorkflowRunRef): Promise<H.WorkflowRunEndedEvent> {
   const ends = eventsOf(await history(app, run), "WORKFLOW_RUN_ENDED_EVENT");
 
   assert.equal(ends.length, 1, `${idText(run.id)}: ${String(ends.length)} end events`);
@@ -852,7 +852,7 @@ export async function endEvent(app: H.Horsies, run: AnyWorkflowRunRef): Promise<
   return first;
 }
 
-export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Promise<H.WorkflowRunEndedEvent> {
+export async function feedEndEvent(app: H.Perennial, run: AnyWorkflowRunRef): Promise<H.WorkflowRunEndedEvent> {
   const reader = `oc1-feed-${randomUUID().replaceAll("-", "")}`;
 
   const registered = await app.feed.register(reader, {
@@ -923,7 +923,7 @@ export async function feedEndEvent(app: H.Horsies, run: AnyWorkflowRunRef): Prom
 }
 
 export async function checkFeedEnd(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef,
   historyEnd: H.WorkflowRunEndedEvent,
 ): Promise<void> {
@@ -945,7 +945,7 @@ export const GRAPH_STEP_END_STATES: ReadonlySet<H.StepStateCode> = new Set([
 ]);
 /** StepRecorded states that end a graph node step. */
 
-export async function checkGraphEndOrder(app: H.Horsies, run: AnyGraphRunRef): Promise<void> {
+export async function checkGraphEndOrder(app: H.Perennial, run: AnyGraphRunRef): Promise<void> {
   const events = await history(app, run);
 
   const ends = events.filter(
@@ -1075,7 +1075,7 @@ function expectedWorkflowEndCauseCode(waited: WaitLike): string | undefined {
 }
 
 export async function checkWorkflowEnd(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef,
   end: H.RunEndKind,
   outcome: unknown,
@@ -1228,7 +1228,7 @@ export function checkLostThenRetried(
 
     const end = attempt.end;
 
-    if (end.kind === "ATTEMPT_ENDED_BY_HORSIES" && LOSS_ATTEMPT_CODES.has(end.code)) {
+    if (end.kind === "ATTEMPT_ENDED_BY_ENGINE" && LOSS_ATTEMPT_CODES.has(end.code)) {
       assert.equal(end.endedBy, "RECOVERY", `${subject}: loss not ended by recovery: ${JSON.stringify(attempt)}`);
       assert.ok(isSameId(attempt.worker, worker), `${subject}: loss on ${idText(attempt.worker)}, the killed worker is ${idText(worker)}`);
       lost += 1;
@@ -1242,7 +1242,7 @@ export function checkLostThenRetried(
 
   if (last.kind === "ENDED") {
     assert.ok(
-      !(last.end.kind === "ATTEMPT_ENDED_BY_HORSIES" && LOSS_ATTEMPT_CODES.has(last.end.code)),
+      !(last.end.kind === "ATTEMPT_ENDED_BY_ENGINE" && LOSS_ATTEMPT_CODES.has(last.end.code)),
       `${subject}: the last attempt is a loss: ${JSON.stringify(last)}`,
     );
 
@@ -1377,7 +1377,7 @@ export function checkLostWakeUpsInRecords(
     for (const attempt of facts) {
       if (
         attempt.kind === "ENDED"
-        && attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+        && attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE"
         && attempt.end.code === expectedAttemptCode
       ) {
         assert.ok(
@@ -1400,7 +1400,7 @@ export function checkLostWakeUpsInRecords(
 }
 
 export async function checkLostWakeUpsOn(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef,
   workers: ReadonlySet<H.WorkerId>,
   options: {
@@ -1413,7 +1413,7 @@ export async function checkLostWakeUpsOn(
 }
 
 export async function checkLostWakeUps(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef,
   worker: H.WorkerId,
   options: {
@@ -1468,7 +1468,7 @@ function typedValueEqual(left: unknown, right: unknown): boolean {
 }
 
 export async function checkOrigin(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef | AnyTaskRunRef,
   origin: H.Origin,
 ): Promise<void> {
@@ -1570,7 +1570,7 @@ export function workflowRunIdOfStep(facts: H.StepFacts): H.WorkflowRunId {
 }
 
 /** The child processes that live workers report DRAINING (they take no new work) and that hold occupants. */
-export async function drainingChildren(app: H.Horsies): Promise<H.ChildProcessFacts[]> {
+export async function drainingChildren(app: H.Perennial): Promise<H.ChildProcessFacts[]> {
   const health = await app.ops.health();
 
   assert.equal(health.kind, "FOUND", JSON.stringify(health));
@@ -1587,7 +1587,7 @@ export async function drainingChildren(app: H.Horsies): Promise<H.ChildProcessFa
 }
 
 export async function checkEndReads(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef | AnyTaskRunRef,
   end: H.RunEndKind,
   matches: (outcome: unknown) => boolean,
@@ -1795,7 +1795,7 @@ export async function checkBodyStartsAfterCrash(
 }
 
 export async function checkWorkflowNotCompleted(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef,
   end: H.RunEndKind,
   reasonKind: string,
@@ -1845,14 +1845,14 @@ export async function checkWorkflowNotCompleted(
   }
 }
 
-export async function stateCauses(app: H.Horsies, run: AnyWorkflowRunRef): Promise<H.StateChangeCause[]> {
+export async function stateCauses(app: H.Perennial, run: AnyWorkflowRunRef): Promise<H.StateChangeCause[]> {
   return eventsOf(await history(app, run), "WORKFLOW_RUN_STATE_CHANGED_EVENT")
     .filter((event) => isSameId(event.runId, run.id))
     .map((event) => event.cause);
 }
 
 export async function stepWasCompleted(
-  app: H.Horsies,
+  app: H.Perennial,
   run: AnyWorkflowRunRef,
   step: number | string,
   definition: unknown,
@@ -1877,7 +1877,7 @@ export async function stepWasCompleted(
 }
 
 export async function checkCompletedIffEffect(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   run: AnyWorkflowRunRef,
   step: number | string,

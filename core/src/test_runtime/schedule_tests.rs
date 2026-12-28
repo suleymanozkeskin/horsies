@@ -55,7 +55,10 @@ fn every_minute_schedule() -> DeclaredCodeSchedule {
 async fn task_run_ids(database: &TestDatabase) -> Vec<Uuid> {
     database
         .client()
-        .query("SELECT id FROM horsies.horsies_task_runs ORDER BY id", &[])
+        .query(
+            "SELECT id FROM perennial.perennial_task_runs ORDER BY id",
+            &[],
+        )
         .await
         .expect("read the task runs")
         .iter()
@@ -117,7 +120,7 @@ async fn refused_fires(database: &TestDatabase) -> Vec<i16> {
     database
         .client()
         .query(
-            "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals ORDER BY fire_time",
+            "SELECT refusal_cause FROM perennial.perennial_schedule_fire_refusals ORDER BY fire_time",
             &[],
         )
         .await
@@ -300,7 +303,7 @@ async fn the_default_queue_has_the_default_queue_priority() {
     let stored: i16 = database
         .client()
         .query_one(
-            "SELECT priority FROM horsies.horsies_queues WHERE name = 'default'",
+            "SELECT priority FROM perennial.perennial_queues WHERE name = 'default'",
             &[],
         )
         .await
@@ -374,7 +377,7 @@ async fn the_test_runtime_scheduler_decodes_its_stored_input_with_the_app_codec(
     let stored_digest: Option<Uuid> = database
         .client()
         .query_one(
-            "SELECT limit_key_digest FROM horsies.horsies_task_runs WHERE id = $1",
+            "SELECT limit_key_digest FROM perennial.perennial_task_runs WHERE id = $1",
             &[&runs[0]],
         )
         .await

@@ -1,18 +1,18 @@
-// A number of the configuration that is no whole number of its range: `Horsies.create` answers `INVALID_CONFIG` with the
+// A number of the configuration that is no whole number of its range: `Perennial.create` answers `INVALID_CONFIG` with the
 // place of the number. It raises nothing, and it takes no such number as "not set". The refusals need no addon; the
-// accepted configuration needs it (HORSIES_NATIVE_ADDON_PATH). No database is opened.
+// accepted configuration needs it (PERENNIAL_NATIVE_ADDON_PATH). No database is opened.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, type ValueCodec } from "../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, type ValueCodec } from "../../perennial/src/index.ts";
 
 const TASK = defineTask({ name: "config_numbers_task", input: h.none(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10), retention: Retention.days(1) });
 const DEFINITIONS = Definitions({ tasks: [implement(TASK, async () => ok(null))] });
-const DATABASE = { url: "postgresql://user@127.0.0.1:55433/horsies_never_opened" };
+const DATABASE = { url: "postgresql://user@127.0.0.1:55433/perennial_never_opened" };
 const POOL = { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) };
 
-type Config = Parameters<typeof Horsies.create>[1];
+type Config = Parameters<typeof Perennial.create>[1];
 
 /** A codec that holds a client of a key service, as a program writes it: the client refers to itself, and it has numbers
  * of its own. */
@@ -49,7 +49,7 @@ const REFUSED: Readonly<Record<string, readonly [Config, string]>> = {
 describe("a number of the configuration out of its range", () => {
   for (const [what, [config, place]] of Object.entries(REFUSED)) {
     test(`is refused with its place: ${what}`, () => {
-      const created = Horsies.create(DEFINITIONS, config);
+      const created = Perennial.create(DEFINITIONS, config);
 
       assert.ok(created.kind === "ERR", "the configuration was accepted");
       assert.deepEqual(
@@ -60,14 +60,14 @@ describe("a number of the configuration out of its range", () => {
   }
 
   test("is looked for in the configuration only, not in the value codec of the program", () => {
-    const created = Horsies.create(DEFINITIONS, { database: DATABASE, valueCodec: new KeyServiceCodec(), worker: { name: "w", sharedAsync: { ...POOL, count: 1.5 } } });
+    const created = Perennial.create(DEFINITIONS, { database: DATABASE, valueCodec: new KeyServiceCodec(), worker: { name: "w", sharedAsync: { ...POOL, count: 1.5 } } });
 
     assert.ok(created.kind === "ERR", "the configuration was accepted");
     assert.deepEqual(created.error.problems.map((problem) => problem.subject.text), ["config worker.sharedAsync.count"]);
   });
 
   test("does not concern whole numbers in their range, and a codec with numbers of its own", () => {
-    const created = Horsies.create(DEFINITIONS, {
+    const created = Perennial.create(DEFINITIONS, {
       database: { ...DATABASE, poolSize: 8 },
       valueCodec: new KeyServiceCodec(),
       worker: { name: "w", sharedAsync: { ...POOL, recycleAfterCount: 1_000, recycleAboveMemoryBytes: 8 * 1_024 ** 3, databaseStepConnections: 1 }, prefetchBuffer: 0 },

@@ -14,12 +14,12 @@ A schedule makes a run of a task, a durable function or a graph at each fire tim
 
 | Part | What it is |
 |------|------------|
-| Schedule | A name, a target, one input value, a [pattern](/horsies/scheduling/schedule-patterns/), a time zone and a `catch_up` count. |
+| Schedule | A name, a target, one input value, a [pattern](/perennial/scheduling/schedule-patterns/), a time zone and a `catch_up` count. |
 | Fire time | One moment that the pattern gives in the time zone of the schedule. |
 | Scheduler | The loop in a worker process that makes the runs of the fire times that are due. |
 | Fire record | One row for a fire time that the scheduler made a run for, or refused to make a run for. |
 
-There is no separate scheduler process and no `horsies scheduler` command. A worker whose app has a `Scheduler` runs the loop beside its child processes. It is the only switch: a worker that lists schedules and has no `Scheduler` fires none of them, and `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER`. See [Schedule Config](/horsies/scheduling/schedule-config/) for the code.
+There is no separate scheduler process and no `perennial scheduler` command. A worker whose app has a `Scheduler` runs the loop beside its child processes. It is the only switch: a worker that lists schedules and has no `Scheduler` fires none of them, and `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER`. See [Schedule Config](/perennial/scheduling/schedule-config/) for the code.
 
 ## Two Owners
 
@@ -51,7 +51,7 @@ A worker that starts writes the schedules of its set. It deletes each schedule o
 - **To move a schedule to another set, or to rename a set:** first deploy the old set without the schedule, then deploy the new set. A schedule name belongs to one set at a time.
 - **A rolling deploy that adds a schedule:** a worker of the old build that starts during the deploy deletes the new schedule, because both builds have the same set. The list of the worker that started last counts while that worker lives. When it stops, a live worker of the new build writes its own list again, with no restart. The schedule comes back with its pause and its counts.
 - **Another set takes a name while a worker of the old set runs:** a live worker that writes its set again is refused for the whole set. It logs a warning with the name and the two sets each 10 seconds, and still writes its tasks, queues and `Cluster` settings. When the name is free again, the worker writes the set.
-- **Two live workers of one set with different lists:** `horsies check --live` compares the list of its build with the list that a live worker registered. It reports a difference as the finding `WORKERS_DISAGREE_ON_SCHEDULES`.
+- **Two live workers of one set with different lists:** `perennial check --live` compares the list of its build with the list that a live worker registered. It reports a difference as the finding `WORKERS_DISAGREE_ON_SCHEDULES`.
 - **A deleted schedule keeps its pause and its counts.** They come back when a later deploy lists the name again.
 
 ## One Run for Each Fire Time
@@ -93,7 +93,7 @@ When more fire times are due than one tick expects, the scheduler fires the newe
 
 `catch_up` is at least 1 and has no named upper bound below 2,147,483,647. A value of 1 makes the schedule fire at most the newest missed fire time after a long stop. A schedule that must not lose a fire time sets a count above the most that it can miss.
 
-Each run is stored in the UTC day of its fire time. With a retention of more than 16 days, [several days are stored together](/horsies/configuration/retention-config/#how-records-are-dropped). A few minutes after the end of a day, a worker closes the day when no run of it is open. A missed fire time of such a day opens the day again for its run, and a day that no worker opened gets its storage then. A day that retention already deletes stays closed. A missed fire time of that day does not fire: it counts as one of the `catch_up` fire times, its fire record is a refusal with `ID_RANGE_CLOSED`, and the scheduler goes on with the newer fire times. A run with `Retention.forever()` is not stored by day, so this refusal does not apply to it.
+Each run is stored in the UTC day of its fire time. With a retention of more than 16 days, [several days are stored together](/perennial/configuration/retention-config/#how-records-are-dropped). A few minutes after the end of a day, a worker closes the day when no run of it is open. A missed fire time of such a day opens the day again for its run, and a day that no worker opened gets its storage then. A day that retention already deletes stays closed. A missed fire time of that day does not fire: it counts as one of the `catch_up` fire times, its fire record is a refusal with `ID_RANGE_CLOSED`, and the scheduler goes on with the newer fire times. A run with `Retention.forever()` is not stored by day, so this refusal does not apply to it.
 
 Example: a schedule fires each day at 20:00 UTC. It is paused at 19:00 and resumed at 08:00 of the next day. A worker closed the day at night. The fire time of 20:00 fires at the resume, in the day of its fire time.
 
@@ -129,11 +129,11 @@ A worker opens each day ahead of time. A fire time of a day that is not over and
 
 - `app.schedules.fires(name, page_size=...)` (Python form) lists it as `FireRefused`. Its `code` is a `FireRefusalCode`: one of the causes above.
 - The feed gets a `ScheduleFireRefusedEvent`.
-- The metric `horsies_schedule_fires_refused_total` counts it by schedule and cause.
+- The metric `perennial_schedule_fires_refused_total` counts it by schedule and cause.
 
 ## Start-up Checks
 
-`horsies check` validates the schedules without a database: the target is listed in `Definitions`, the name is not repeated, the input has the type of the target and fits the stored value limit, and `catch_up` is in range. A schedule that fails gives a problem, and the create call of the app refuses the definitions (Python: `AsyncHorsies.create`; Rust: `Client::create`). See [CLI Reference](/horsies/cli/).
+`perennial check` validates the schedules without a database: the target is listed in `Definitions`, the name is not repeated, the input has the type of the target and fits the stored value limit, and `catch_up` is in range. A schedule that fails gives a problem, and the create call of the app refuses the definitions (Python: `AsyncPerennial.create`; Rust: `Client::create`). See [CLI Reference](/perennial/cli/).
 
 ## Stop
 

@@ -8,7 +8,7 @@
 //!   ([`RELAY_LISTEN_CONNECTIONS`]); a polling relay opens none.
 //!
 //! The counts are compared per server (the `servers` module): with the
-//! worker's own connections on the server of the horsies database, and with
+//! worker's own connections on the server of the Perennial database, and with
 //! the other app databases on the same server. Two app databases whose
 //! relays listen on one URL share one process listener, so the count is an
 //! upper bound.
@@ -72,7 +72,7 @@ impl AppDatabaseRelayConnections {
 
 #[cfg(test)]
 /// The relay connections of one worker to each separate app database of
-/// `app_databases`, in name order. An entry on the horsies database opens
+/// `app_databases`, in name order. An entry on the Perennial database opens
 /// none. Pure.
 pub fn app_database_relay_connections(
     app_databases: &AppDatabases,
@@ -103,11 +103,11 @@ mod tests {
     }
 
     /// Per app database: the relay pool of one connection, plus one LISTEN
-    /// connection for each listening relay; none for the horsies database.
+    /// connection for each listening relay; none for the Perennial database.
     #[test]
     fn each_app_database_counts_its_relay_pool_and_the_listen_connection_of_a_listening_relay() {
         let declared = AppDatabases::new([
-            ("main", AppDatabaseLocation::SameAsHorsiesDatabase),
+            ("main", AppDatabaseLocation::SameAsEngineDatabase),
             ("direct", separate(RelayWake::ListenOnDatabaseUrl)),
             (
                 "pooled",

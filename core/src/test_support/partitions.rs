@@ -2,7 +2,7 @@
 //! tables (`tests/partition_seed_guard.rs`).
 //!
 //! Any test function inserting or updating a non-clock key into one of the
-//! 6 task fact tables, 8 workflow fact tables, or `horsies_feed_events` goes
+//! 6 task fact tables, 8 workflow fact tables, or `perennial_feed_events` goes
 //! through [`covered_task_range`], [`covered_workflow_range`], or
 //! [`covered_feed_leaf`] so the covering aligned partition leaf is provisioned
 //! deterministically before the write.
@@ -47,7 +47,7 @@ pub(crate) struct CoveredWorkflowRange {
     pub leaf_days: u16,
 }
 
-/// Proof returned by [`covered_feed_leaf`] that `horsies_feed_events` has an
+/// Proof returned by [`covered_feed_leaf`] that `perennial_feed_events` has an
 /// attached leaf covering `[lower_position, upper_position)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CoveredFeedLeaf {
@@ -58,7 +58,7 @@ pub(crate) struct CoveredFeedLeaf {
 
 static INIT_FEED_COUNTER: TypedStatement = TypedStatement::new(
     "test_init_feed_counter",
-    "INSERT INTO horsies.horsies_feed_counter (next_position, dropped_below) \
+    "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) \
      VALUES (1, 1) \
      ON CONFLICT ((true)) DO NOTHING",
     &[],
@@ -67,7 +67,7 @@ static INIT_FEED_COUNTER: TypedStatement = TypedStatement::new(
 static FIND_FEED_LEAF_COVERING: TypedStatement = TypedStatement::new(
     "test_find_feed_leaf_covering",
     "SELECT lower_position, upper_position \
-     FROM horsies.horsies_feed_leaves \
+     FROM perennial.perennial_feed_leaves \
      WHERE state = 1 AND lower_position <= $1 AND upper_position > $1 \
      ORDER BY lower_position \
      LIMIT 1",
@@ -76,7 +76,7 @@ static FIND_FEED_LEAF_COVERING: TypedStatement = TypedStatement::new(
 
 /// Ensures the aligned task-family partition range covering `at` exists across
 /// all 6 task fact tables for `retention_class_id` and is recorded in
-/// `horsies_partition_ranges`.
+/// `perennial_partition_ranges`.
 pub(crate) async fn covered_task_range(
     pool: &CorePool,
     retention_class_id: i16,
@@ -98,7 +98,9 @@ pub(crate) async fn covered_task_range_for_date(
         .into_iter()
         .find(|row| row.retention_class_id == retention_class_id)
         .unwrap_or_else(|| {
-            panic!("retention_class_id {retention_class_id} not found in horsies_retention_classes")
+            panic!(
+                "retention_class_id {retention_class_id} not found in perennial_retention_classes"
+            )
         });
     assert_eq!(
         class.family,
@@ -136,7 +138,7 @@ pub(crate) async fn covered_task_range_for_date(
 
 /// Ensures the aligned workflow-family partition range covering `at` exists
 /// across all 14 fact tables (8 workflow + 6 task) for `retention_class_id`
-/// and is recorded in `horsies_partition_ranges`.
+/// and is recorded in `perennial_partition_ranges`.
 pub(crate) async fn covered_workflow_range(
     pool: &CorePool,
     retention_class_id: i16,
@@ -158,7 +160,9 @@ pub(crate) async fn covered_workflow_range_for_date(
         .into_iter()
         .find(|row| row.retention_class_id == retention_class_id)
         .unwrap_or_else(|| {
-            panic!("retention_class_id {retention_class_id} not found in horsies_retention_classes")
+            panic!(
+                "retention_class_id {retention_class_id} not found in perennial_retention_classes"
+            )
         });
     assert_eq!(
         class.family,
@@ -194,8 +198,8 @@ pub(crate) async fn covered_workflow_range_for_date(
     }
 }
 
-/// Ensures `horsies_feed_counter` is initialized and an attached
-/// `horsies_feed_events` leaf covers `position` with leaves of width
+/// Ensures `perennial_feed_counter` is initialized and an attached
+/// `perennial_feed_events` leaf covers `position` with leaves of width
 /// `leaf_positions`.
 pub(crate) async fn covered_feed_leaf(
     pool: &CorePool,
@@ -215,7 +219,7 @@ pub(crate) async fn covered_feed_leaf(
             deadline,
         )
         .await
-        .expect("initialize horsies_feed_counter");
+        .expect("initialize perennial_feed_counter");
 
     let needed_leaves = i32::try_from((position - 1) / leaf_positions + 2).unwrap_or(2);
     let _created = ensure_feed_leaves(pool, StatementLog::Off, leaf_positions, needed_leaves)

@@ -43,7 +43,7 @@ use crate::workflow_engine::limit_keying::TargetRunLimit;
 
 /// The most limit keys that a slice locks for its nodes and its task runs: the target
 /// runs that one frontier transaction locks. The lock budget of a seat
-/// (`horsies check --live`) counts this many.
+/// (`perennial check --live`) counts this many.
 pub(super) const LIMIT_KEYS_OF_STEPS_MAXIMUM: usize = FRONTIER_TARGETS_MAXIMUM;
 
 /// The key of a run limit: the limit and the digest of the key.

@@ -1,13 +1,13 @@
 //! Shared wire-reply and check-problem N-API records for the v9 bridge.
 
-use horsies_core::catalog::CodeEnum;
-use horsies_core::check::{CheckProblem, CheckSeverity, DefinitionDefaults, ProblemLocation};
-use horsies_core::client::ClientFamily;
-use horsies_core::operations::wire::refusal_record::refusal_record;
-use horsies_core::operations::wire::{WireCall, WireReply};
-use horsies_core::refusal::Refusal;
 use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
+use perennial_core::catalog::CodeEnum;
+use perennial_core::check::{CheckProblem, CheckSeverity, DefinitionDefaults, ProblemLocation};
+use perennial_core::client::ClientFamily;
+use perennial_core::operations::wire::refusal_record::refusal_record;
+use perennial_core::operations::wire::{WireCall, WireReply};
+use perennial_core::refusal::Refusal;
 
 /// Wire reply returned across N-API: `{ answered, meta, values }`.
 #[napi(object)]

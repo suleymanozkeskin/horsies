@@ -104,7 +104,7 @@ async fn the_read_inside_the_interval_does_not_touch_the_database() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
@@ -136,7 +136,7 @@ async fn a_latched_refusal_stays_after_the_database_changes() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
@@ -153,7 +153,7 @@ async fn a_latched_refusal_stays_after_the_database_changes() {
     database
         .client()
         .execute(
-            "DELETE FROM horsies.horsies_migrations WHERE version = 2",
+            "DELETE FROM perennial.perennial_migrations WHERE version = 2",
             &[],
         )
         .await

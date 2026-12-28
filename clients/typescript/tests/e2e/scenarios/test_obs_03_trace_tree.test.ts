@@ -9,7 +9,7 @@ import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-ho
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 import { startSpanCollector } from "../../support/otlp_spans.ts";
 import type { SpanCollector, SpanFacts } from "../../support/otlp_spans.ts";
 
@@ -64,18 +64,18 @@ const EXPECTED_SPAN_COUNTS: Readonly<Record<string, number>> = {
 const EXPECTED_SPAN_COUNT = Object.values(EXPECTED_SPAN_COUNTS).reduce((left, right) => left + right, 0);
 
 const ALLOWED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
-  "horsies.task.id",
-  "horsies.task.name",
-  "horsies.queue.name",
-  "horsies.attempt",
-  "horsies.worker.id",
-  "horsies.execution",
-  "horsies.workflow.id",
-  "horsies.step.seq",
-  "horsies.workflow.root_id",
-  "horsies.seat_end",
+  "perennial.task.id",
+  "perennial.task.name",
+  "perennial.queue.name",
+  "perennial.attempt",
+  "perennial.worker.id",
+  "perennial.execution",
+  "perennial.workflow.id",
+  "perennial.step.seq",
+  "perennial.workflow.root_id",
+  "perennial.seat_end",
   "error.type",
-  "horsies.attempt.end",
+  "perennial.attempt.end",
 ]);
 
 const PAYLOAD_LIKE_KEYS: readonly string[] = ["input", "output", "result", "payload", "value", "approver"];
@@ -118,7 +118,7 @@ function isOpenWaitStep(step: H.StepFacts): boolean {
 }
 
 async function waitOrderOpen(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.DurableRunRef<OrderIn, Shipment, OrderError>,
   orderId: string,
 ): Promise<void> {
@@ -129,7 +129,7 @@ async function waitOrderOpen(
 }
 
 async function orderRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   root: H.GraphRunRef<Batch, BatchReport>,
 ): Promise<Map<string, H.DurableRunRef<OrderIn, Shipment, OrderError>>> {
@@ -150,7 +150,7 @@ async function orderRuns(
 }
 
 async function signalOrder(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.DurableRunRef<OrderIn, Shipment, OrderError>,
   orderId: string,
 ): Promise<void> {
@@ -185,28 +185,28 @@ function checkNoPayloadAttributes(spans: readonly SpanFacts[], sentinels: readon
 }
 
 const TREE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
-  "horsies.workflow.id",
-  "horsies.workflow.name",
-  "horsies.workflow.form",
-  "horsies.workflow.version",
-  "horsies.workflow.root_id",
-  "horsies.workflow.depth",
-  "horsies.workflow.origin",
-  "horsies.workflow.end",
-  "horsies.wake_up.generation",
-  "horsies.worker.id",
-  "horsies.wake_up.end",
-  "horsies.wake_up.steps_recorded",
-  "horsies.step.seq",
-  "horsies.step.kind",
-  "horsies.step.end",
-  "horsies.wait.kind",
-  "horsies.wait.outcome",
+  "perennial.workflow.id",
+  "perennial.workflow.name",
+  "perennial.workflow.form",
+  "perennial.workflow.version",
+  "perennial.workflow.root_id",
+  "perennial.workflow.depth",
+  "perennial.workflow.origin",
+  "perennial.workflow.end",
+  "perennial.wake_up.generation",
+  "perennial.worker.id",
+  "perennial.wake_up.end",
+  "perennial.wake_up.steps_recorded",
+  "perennial.step.seq",
+  "perennial.step.kind",
+  "perennial.step.end",
+  "perennial.wait.kind",
+  "perennial.wait.outcome",
   "error.type",
 ]);
 
 function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string, rootSpanId: string, rootRunText: string): void {
-  const tree = spans.filter((span) => !span.attributes.has("horsies.task.name"));
+  const tree = spans.filter((span) => !span.attributes.has("perennial.task.name"));
 
   // guarantee: E14p
   assert.ok(
@@ -223,11 +223,11 @@ function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string, rootSpan
   const byId = new Map(tree.map((span) => [span.spanId, span]));
 
   assert.equal(byId.size, tree.length, "duplicate span ids in the tree");
-  const attempts = spans.filter((span) => span.attributes.has("horsies.task.name"));
-  const runSpans = tree.filter((span) => span.name.startsWith("horsies.workflow."));
-  const wakeSpans = tree.filter((span) => span.name.startsWith("horsies.wake_up."));
-  const stepSpans = tree.filter((span) => span.name.startsWith("horsies.step."));
-  const waitSpans = tree.filter((span) => span.name.startsWith("horsies.wait."));
+  const attempts = spans.filter((span) => span.attributes.has("perennial.task.name"));
+  const runSpans = tree.filter((span) => span.name.startsWith("perennial.workflow."));
+  const wakeSpans = tree.filter((span) => span.name.startsWith("perennial.wake_up."));
+  const stepSpans = tree.filter((span) => span.name.startsWith("perennial.step."));
+  const waitSpans = tree.filter((span) => span.name.startsWith("perennial.wait."));
 
   assert.ok(runSpans.length > 0 && wakeSpans.length > 0 && stepSpans.length > 0 && waitSpans.length > 0);
   const roots = runSpans.filter((span) => !byId.has(span.parentSpanId));
@@ -236,9 +236,9 @@ function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string, rootSpan
   const root = roots[0];
 
   assert.ok(root !== undefined);
-  assert.equal(root.name, "horsies.workflow.cmp01_fulfil_batch");
+  assert.equal(root.name, "perennial.workflow.cmp01_fulfil_batch");
   assert.equal(root.parentSpanId, rootSpanId);
-  assert.equal(root.attributes.get("horsies.workflow.id"), rootRunText);
+  assert.equal(root.attributes.get("perennial.workflow.id"), rootRunText);
 
   for (const span of tree) {
     const unknown = [...span.attributes.keys()].filter((key) => !TREE_ATTRIBUTE_KEYS.has(key));
@@ -253,56 +253,56 @@ function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string, rootSpan
 
     const parent = byId.get(span.parentSpanId);
 
-    assert.ok(parent !== undefined && parent.name.startsWith("horsies.step."), `child run ${span.name} under a step span`);
+    assert.ok(parent !== undefined && parent.name.startsWith("perennial.step."), `child run ${span.name} under a step span`);
   }
 
   for (const span of wakeSpans) {
     const parent = byId.get(span.parentSpanId);
 
-    assert.ok(parent !== undefined && parent.name.startsWith("horsies.workflow."), `wake-up ${span.name} under a run span`);
-    assert.equal(parent.attributes.get("horsies.workflow.id"), span.attributes.get("horsies.workflow.id"));
+    assert.ok(parent !== undefined && parent.name.startsWith("perennial.workflow."), `wake-up ${span.name} under a run span`);
+    assert.equal(parent.attributes.get("perennial.workflow.id"), span.attributes.get("perennial.workflow.id"));
   }
 
   for (const span of stepSpans.concat(waitSpans)) {
     const parent = byId.get(span.parentSpanId);
 
-    assert.ok(parent !== undefined && parent.name.startsWith("horsies.wake_up."), `step ${span.name} under a wake-up span`);
-    assert.equal(parent.attributes.get("horsies.workflow.id"), span.attributes.get("horsies.workflow.id"));
+    assert.ok(parent !== undefined && parent.name.startsWith("perennial.wake_up."), `step ${span.name} under a wake-up span`);
+    assert.equal(parent.attributes.get("perennial.workflow.id"), span.attributes.get("perennial.workflow.id"));
   }
 
   for (const span of attempts) {
     const parent = byId.get(span.parentSpanId);
 
-    assert.ok(parent !== undefined && parent.name.startsWith("horsies.step."), `attempt ${span.name} under a step span`);
-    assert.equal(parent.attributes.get("horsies.workflow.id"), span.attributes.get("horsies.workflow.id"));
+    assert.ok(parent !== undefined && parent.name.startsWith("perennial.step."), `attempt ${span.name} under a step span`);
+    assert.equal(parent.attributes.get("perennial.workflow.id"), span.attributes.get("perennial.workflow.id"));
   }
 
-  const price = attempts.filter((span) => span.attributes.get("horsies.task.name") === "cmp01_price_batch");
+  const price = attempts.filter((span) => span.attributes.get("perennial.task.name") === "cmp01_price_batch");
 
   assert.equal(price.length, 2);
   assert.equal(new Set(price.map((span) => span.parentSpanId)).size, 1, "the price retry moved to another step span");
-  const waitsWithSignal = waitSpans.filter((span) => span.events.some((event) => event.name === "horsies.signal.consumed"));
+  const waitsWithSignal = waitSpans.filter((span) => span.events.some((event) => event.name === "perennial.signal.consumed"));
 
   assert.equal(waitsWithSignal.length, 2);
-  const runsWithSignal = runSpans.filter((span) => span.events.some((event) => event.name === "horsies.signal.accepted"));
+  const runsWithSignal = runSpans.filter((span) => span.events.some((event) => event.name === "perennial.signal.accepted"));
 
   assert.equal(runsWithSignal.length, 2);
 
   for (const span of runsWithSignal) {
     const names = span.events.map((event) => event.name);
 
-    assert.equal(names.filter((name) => name === "horsies.signal.accepted").length, 1);
-    assert.equal(names.filter((name) => name === "horsies.signal.consumed").length, 1);
+    assert.equal(names.filter((name) => name === "perennial.signal.accepted").length, 1);
+    assert.equal(names.filter((name) => name === "perennial.signal.consumed").length, 1);
   }
 
   const attemptKeys = attempts.map(
-    (span) => `${String(span.attributes.get("horsies.task.id"))}:${String(span.attributes.get("horsies.attempt"))}:${span.parentSpanId}`,
+    (span) => `${String(span.attributes.get("perennial.task.id"))}:${String(span.attributes.get("perennial.attempt"))}:${span.parentSpanId}`,
   );
 
   assert.equal(new Set(attemptKeys).size, attemptKeys.length, "duplicate attempt span");
 
   const wakeKeys = wakeSpans.map(
-    (span) => `${String(span.attributes.get("horsies.workflow.id"))}:${String(span.attributes.get("horsies.wake_up.generation"))}`,
+    (span) => `${String(span.attributes.get("perennial.workflow.id"))}:${String(span.attributes.get("perennial.wake_up.generation"))}`,
   );
 
   assert.equal(new Set(wakeKeys).size, wakeKeys.length, "duplicate wake-up span");
@@ -351,7 +351,7 @@ function runMadeBy(step: H.StepFacts): H.TaskRunId | H.WorkflowRunId | undefined
 }
 
 async function stepsOfRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   root: invariants.AnyWorkflowRunRef,
   refs: ReadonlyMap<string, invariants.AnyWorkflowRunRef>,
 ): Promise<StepsOfRuns> {
@@ -387,7 +387,7 @@ async function stepsOfRuns(
 }
 
 /** The generation of the last wake-up of `run`, once it left the run waiting. */
-async function suspendedGeneration(app: H.Horsies, run: invariants.AnyWorkflowRunRef, what: string): Promise<number> {
+async function suspendedGeneration(app: H.Perennial, run: invariants.AnyWorkflowRunRef, what: string): Promise<number> {
   return await harness.waitUntil(
     async () => {
       const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
@@ -403,7 +403,7 @@ async function suspendedGeneration(app: H.Horsies, run: invariants.AnyWorkflowRu
  * that opened the wait. It can stay on its seat while the wait is open, so the history has it only after its end. A
  * `Date` holds milliseconds, so two wake-ups can fit when one ended in the millisecond in which the next one recorded
  * the wait. */
-async function openingGenerations(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<readonly number[]> {
+async function openingGenerations(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<readonly number[]> {
   const waits = (await invariants.steps(app, run)).filter((step) => step.kind === "WAIT_FOR_FIRST" && step.state === "ENDED");
   const [wait] = waits;
 
@@ -420,7 +420,7 @@ async function openingGenerations(app: H.Horsies, run: invariants.AnyWorkflowRun
 /** An attempt is under the span of its own step, a child run under the step span that started it, and a wait span
  * under the wake-up span that opened it. */
 function checkTreeLinks(result: RunResult): void {
-  const tree = result.spans.filter((span) => !span.attributes.has("horsies.task.name"));
+  const tree = result.spans.filter((span) => !span.attributes.has("perennial.task.name"));
   const byId = new Map(tree.map((span) => [span.spanId, span]));
 
   const parentOf = (span: SpanFacts): SpanFacts => {
@@ -432,37 +432,37 @@ function checkTreeLinks(result: RunResult): void {
   };
 
   const stepOf = (span: SpanFacts): string =>
-    `${String(span.attributes.get("horsies.workflow.id"))} ${String(span.attributes.get("horsies.step.seq"))}`;
+    `${String(span.attributes.get("perennial.workflow.id"))} ${String(span.attributes.get("perennial.step.seq"))}`;
 
   // Every id on a span is in the API text form, as `toText()` of the id gives it.
   for (const span of result.spans) {
-    if (span.attributes.has("horsies.workflow.root_id")) {
+    if (span.attributes.has("perennial.workflow.root_id")) {
       // guarantee: E09p
-      assert.equal(span.attributes.get("horsies.workflow.root_id"), result.rootRunText, span.name);
+      assert.equal(span.attributes.get("perennial.workflow.root_id"), result.rootRunText, span.name);
     }
 
-    if (span.attributes.has("horsies.worker.id")) {
+    if (span.attributes.has("perennial.worker.id")) {
       // guarantee: E09p
-      assert.equal(span.attributes.get("horsies.worker.id"), result.worker, `worker of the wake-up span: ${span.name}`);
+      assert.equal(span.attributes.get("perennial.worker.id"), result.worker, `worker of the wake-up span: ${span.name}`);
     }
   }
 
-  for (const span of result.spans.filter((found) => found.attributes.has("horsies.task.name"))) {
+  for (const span of result.spans.filter((found) => found.attributes.has("perennial.task.name"))) {
     const stepSpan = parentOf(span);
-    const made = result.steps.ofTaskRun.get(String(span.attributes.get("horsies.task.id")));
+    const made = result.steps.ofTaskRun.get(String(span.attributes.get("perennial.task.id")));
 
     // guarantee: E09p
     assert.equal(stepOf(stepSpan), `${String(made?.run)} ${String(made?.seq)}`, `step of the step span: ${span.name}`);
     // guarantee: E09p
     assert.equal(
-      span.attributes.get("horsies.step.seq"),
-      stepSpan.attributes.get("horsies.step.seq"),
+      span.attributes.get("perennial.step.seq"),
+      stepSpan.attributes.get("perennial.step.seq"),
       `step number of the attempt span: ${span.name}`,
     );
   }
 
-  for (const span of tree.filter((found) => found.name.startsWith("horsies.workflow."))) {
-    const uuid = String(span.attributes.get("horsies.workflow.id"));
+  for (const span of tree.filter((found) => found.name.startsWith("perennial.workflow."))) {
+    const uuid = String(span.attributes.get("perennial.workflow.id"));
 
     if (uuid === result.rootRunText) {
       continue;
@@ -474,14 +474,14 @@ function checkTreeLinks(result: RunResult): void {
     assert.equal(stepOf(parentOf(span)), `${String(made?.run)} ${String(made?.seq)}`, `step of the step span: ${span.name}`);
   }
 
-  for (const span of tree.filter((found) => found.name.startsWith("horsies.wait."))) {
-    if (!span.events.some((event) => event.name === "horsies.signal.consumed")) {
+  for (const span of tree.filter((found) => found.name.startsWith("perennial.wait."))) {
+    if (!span.events.some((event) => event.name === "perennial.signal.consumed")) {
       continue;
     }
 
     const opener = parentOf(span);
-    const openedIn = result.waitOpenedIn.get(String(opener.attributes.get("horsies.workflow.id"))) ?? [];
-    const generation = Number(opener.attributes.get("horsies.wake_up.generation"));
+    const openedIn = result.waitOpenedIn.get(String(opener.attributes.get("perennial.workflow.id"))) ?? [];
+    const generation = Number(opener.attributes.get("perennial.wake_up.generation"));
 
     // guarantee: E09p
     assert.ok(openedIn.includes(generation), `the wake-up that opened the wait ${span.name}: ${String(generation)}, not ${openedIn.join(" or ")}`);
@@ -626,7 +626,7 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
 
         await harness.waitUntil(
           async () => (collector.spans().some(
-            (span) => span.name.startsWith("horsies.workflow.") && span.attributes.get("horsies.workflow.id") === rootRunText,
+            (span) => span.name.startsWith("perennial.workflow.") && span.attributes.get("perennial.workflow.id") === rootRunText,
           ) ? true : undefined),
           { bound: harness.STEP_BOUND, what: "the root workflow run span" },
         );
@@ -656,13 +656,13 @@ describe("OBS-03 trace tree", () => {
   test("obs_03_exports_attempt_spans_without_payloads", async () => {
     await harness.withScenario("obs03_spans", async (scenario) => {
       const result = await runScenario(scenario);
-      const spans = result.spans.filter((span) => span.attributes.has("horsies.task.name"));
+      const spans = result.spans.filter((span) => span.attributes.has("perennial.task.name"));
 
       assert.equal(spans.length, EXPECTED_SPAN_COUNT, `${String(spans.length)} spans, expected ${String(EXPECTED_SPAN_COUNT)}`);
       const names: Record<string, number> = {};
 
       for (const span of spans) {
-        const taskName = span.attributes.get("horsies.task.name");
+        const taskName = span.attributes.get("perennial.task.name");
         const key = String(taskName);
 
         names[key] = (names[key] ?? 0) + 1;
@@ -671,10 +671,10 @@ describe("OBS-03 trace tree", () => {
       assert.deepEqual(names, EXPECTED_SPAN_COUNTS, `${JSON.stringify(names)}, expected ${JSON.stringify(EXPECTED_SPAN_COUNTS)}`);
 
       for (const span of spans) {
-        const taskName = span.attributes.get("horsies.task.name");
+        const taskName = span.attributes.get("perennial.task.name");
 
-        assert.equal(typeof taskName, "string", `${span.name}: no horsies.task.name ${JSON.stringify(taskName)}`);
-        assert.equal(span.name, `horsies.task.${String(taskName)}`, `${span.name} ${String(taskName)}`);
+        assert.equal(typeof taskName, "string", `${span.name}: no perennial.task.name ${JSON.stringify(taskName)}`);
+        assert.equal(span.name, `perennial.task.${String(taskName)}`, `${span.name} ${String(taskName)}`);
         assert.match(span.traceId, /^[0-9a-f]{32}$/u, span.traceId);
         assert.match(span.spanId, /^[0-9a-f]{16}$/u, span.spanId);
         const unknown = [...span.attributes.keys()].filter((key) => !ALLOWED_ATTRIBUTE_KEYS.has(key));
@@ -749,19 +749,19 @@ describe("OBS-03 trace tree", () => {
 
             const ofTheRun = (prefix: string): SpanFacts[] =>
               collector.spans().filter(
-                (span) => span.name.startsWith(prefix) && span.attributes.get("horsies.workflow.id") === uuid,
+                (span) => span.name.startsWith(prefix) && span.attributes.get("perennial.workflow.id") === uuid,
               );
 
             const moved = (): SpanFacts[] =>
-              ofTheRun("horsies.wake_up.").filter(
-                (span) => span.attributes.get("horsies.worker.id") === secondId.toText(),
+              ofTheRun("perennial.wake_up.").filter(
+                (span) => span.attributes.get("perennial.worker.id") === secondId.toText(),
               );
 
             await harness.waitUntil(
-              async () => (moved().length > 0 && ofTheRun("horsies.workflow.").length > 0 ? true : undefined),
+              async () => (moved().length > 0 && ofTheRun("perennial.workflow.").length > 0 ? true : undefined),
               { bound: harness.STEP_BOUND, what: "the run span and a wake-up span of the second worker" },
             );
-            const runSpans = ofTheRun("horsies.workflow.");
+            const runSpans = ofTheRun("perennial.workflow.");
 
             assert.equal(runSpans.length, 1);
             const runSpan = runSpans[0] as SpanFacts;

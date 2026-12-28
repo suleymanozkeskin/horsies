@@ -99,13 +99,13 @@ async fn until_it_waits(worker: &TestWorker, run: Uuid) {
         .client()
         .query_one(
             "SELECT concat_ws('; ', \
-                 'run ' || (SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1), \
+                 'run ' || (SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1), \
                  'quarantine ' || (SELECT string_agg(to_jsonb(q)::text, ',') \
-                                   FROM horsies.horsies_workflow_run_quarantines q \
+                                   FROM perennial.perennial_workflow_run_quarantines q \
                                    WHERE q.workflow_run_id = $1), \
-                 'entry ' || (SELECT to_jsonb(e)::text FROM horsies.horsies_wake_up_queue e \
+                 'entry ' || (SELECT to_jsonb(e)::text FROM perennial.perennial_wake_up_queue e \
                               WHERE e.workflow_run_id = $1), \
-                 'open waits ' || (SELECT count(*) FROM horsies.horsies_workflow_run_open_waits \
+                 'open waits ' || (SELECT count(*) FROM perennial.perennial_workflow_run_open_waits \
                                    WHERE workflow_run_id = $1))",
             &[&run],
         )
@@ -121,9 +121,9 @@ async fn waits_with_its_claim(worker: &TestWorker, run: Uuid) -> bool {
         .database
         .client()
         .query_one(
-            "SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_open_waits \
+            "SELECT EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_open_waits \
                             WHERE workflow_run_id = $1) \
-                AND EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue \
+                AND EXISTS (SELECT 1 FROM perennial.perennial_wake_up_queue \
                             WHERE workflow_run_id = $1 AND state = 2)",
             &[&run],
         )
@@ -194,7 +194,7 @@ async fn a_parent_on_the_only_seat_gives_it_to_its_child_run_at_once() {
         .client()
         .query_one(
             "SELECT extract(epoch FROM max(ended_at) - min(began_at))::float8 \
-             FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1",
+             FROM perennial.perennial_workflow_run_wake_ups WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -245,7 +245,7 @@ async fn a_crash_during_a_lingering_signal_wait_loses_no_signal() {
         .database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
+            "SELECT count(*) FROM perennial.perennial_workflow_run_signals \
              WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NOT NULL",
             &[&run],
         )

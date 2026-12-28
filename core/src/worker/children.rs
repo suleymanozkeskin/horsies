@@ -93,8 +93,8 @@ use crate::worker_manifest::WorkerEndedSpans;
 #[cfg(test)]
 mod tests;
 
-/// The process name of every child (Python `process_name='horsies-child'`).
-pub const CHILD_PROCESS_NAME: &str = "horsies-child";
+/// The process name of every child (Python `process_name='perennial-child'`).
+pub const CHILD_PROCESS_NAME: &str = "perennial-child";
 
 /// The tasks that may wait in one pool per task of the claim budget.
 const PENDING_TASKS_PER_CLAIM_BUDGET: NonZeroUsize = match NonZeroUsize::new(2) {
@@ -456,7 +456,7 @@ fn drain_time_of(max_drain_time_micros: NonZeroU64) -> MaxDrainTimeMicros {
 /// The fixed facts that every pool of the worker shares.
 #[derive(Debug, Clone)]
 pub struct PoolFacts {
-    /// The id of the worker in `horsies_workers`, which every run frame
+    /// The id of the worker in `perennial_workers`, which every run frame
     /// carries.
     pub worker_id: i32,
     /// Tasks that may wait in one pool ([`pending_task_limit`]).

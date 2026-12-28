@@ -11,8 +11,12 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::UTC;
-use horsies::sets::HeldNewRunReason;
-use horsies::{
+use opentelemetry::propagation::text_map_propagator::FieldIter;
+use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
+use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
+use opentelemetry::{Context as OtelContext, global};
+use perennial::sets::HeldNewRunReason;
+use perennial::{
     AnyHeldCall, AnyRunRef, ApplyRefusedCause, AttemptEnd, AttemptFacts, BatchSendOutcome,
     BatchStartOutcome, BlockingTask, BuiltInCode, CallName, CancelScope, ChildProcessState, Client,
     CommandOutcome, Config, Database, Definitions, DrainClock, DurableFunction, DurableRunRef,
@@ -33,28 +37,24 @@ use horsies::{
         WorkflowCommandReason, WorkflowRerunReason,
     },
 };
-use horsies_core::text_forms::{FeedPositionText, WorkerIdText};
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{
+use perennial_core::text_forms::{FeedPositionText, WorkerIdText};
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{
     Scenario, WorkerExit, WorkerRef, live_worker_id, producer, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, StepAddress};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mod_helpers::{send_task, wait_completed};
-use horsies_e2e::obs_ver_helpers::{
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, StepAddress};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mod_helpers::{send_task, wait_completed};
+use perennial_e2e::obs_ver_helpers::{
     quarantine_of, unknown_task_run_ref, unknown_workflow_run_ref, wait_quarantined,
     wait_suspended_in,
 };
-use horsies_e2e::programs::surface_reasons::{self as program, EXTRA, GO, Go, label_of};
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::wrk_txn_helpers::{answer_of, assert_call_not_yet_applied, assert_no_run};
-use horsies_program_test_support::database::ScratchDatabase;
-use opentelemetry::propagation::text_map_propagator::FieldIter;
-use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
-use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
-use opentelemetry::{Context as OtelContext, global};
+use perennial_e2e::programs::surface_reasons::{self as program, EXTRA, GO, Go, label_of};
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::wrk_txn_helpers::{answer_of, assert_call_not_yet_applied, assert_no_run};
+use perennial_program_test_support::database::ScratchDatabase;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 /// The bound of one run or one answer of the Python tests of this file.
@@ -133,13 +133,13 @@ fn command_set(commands: &[WorkflowCommand]) -> HashSet<WorkflowCommand> {
 
 async fn workflow_state<W>(app: &Client, run: &W) -> WorkflowRunFacts
 where
-    W: horsies::WorkflowRef + RunRef<Facts = WorkflowRunFacts>,
+    W: perennial::WorkflowRef + RunRef<Facts = WorkflowRunFacts>,
 {
     app.state(run).await.expect("the workflow run state")
 }
 
 /// `sr_go` with `note` and the match key `key`.
-fn go_signal(note: &str, key: &str) -> horsies::SignalCall<Go, Infallible> {
+fn go_signal(note: &str, key: &str) -> perennial::SignalCall<Go, Infallible> {
     GO.with_match_key(
         Go {
             note: note.to_owned(),
@@ -524,7 +524,7 @@ async fn surface_02_single_run_reason_refusals() {
     assert!(
         matches!(
             &reason,
-            horsies::sets::ReadReason::RunOfAnotherDefinition(other)
+            perennial::sets::ReadReason::RunOfAnotherDefinition(other)
                 if other.found == NamedTarget { kind: NameKind::Task, name: "sr_decline".to_owned() }
         ),
         "{reason:?}"
@@ -843,7 +843,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
     assert!(
         matches!(
             &changed,
-            horsies::ScheduleChangeOutcome::NotApplied(horsies::sets::ScheduleChangeReason::ScheduleOwnedByCode(reason))
+            perennial::ScheduleChangeOutcome::NotApplied(perennial::sets::ScheduleChangeReason::ScheduleOwnedByCode(reason))
                 if reason.subject.call == CallName::ChangeSchedule
         ),
         "reason of the change of a code schedule: {changed:?}"
@@ -855,7 +855,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
     assert!(
         matches!(
             &removed,
-            horsies::ScheduleChangeOutcome::NotApplied(horsies::sets::ScheduleRemoveReason::ScheduleOwnedByCode(reason))
+            perennial::ScheduleChangeOutcome::NotApplied(perennial::sets::ScheduleRemoveReason::ScheduleOwnedByCode(reason))
                 if reason.subject.call == CallName::RemoveSchedule
         ),
         "{removed:?}"
@@ -914,7 +914,10 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
         )
         .await;
     assert!(
-        matches!(changed_data, horsies::ScheduleChangeOutcome::Applied { .. }),
+        matches!(
+            changed_data,
+            perennial::ScheduleChangeOutcome::Applied { .. }
+        ),
         "{changed_data:?}"
     );
     let again = app
@@ -924,7 +927,7 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
     assert!(
         matches!(
             &again,
-            ScheduleFireOutcome::NotFired(horsies::sets::ScheduleFireReason::FireTimeTakenByAnotherRun(reason))
+            ScheduleFireOutcome::NotFired(perennial::sets::ScheduleFireReason::FireTimeTakenByAnotherRun(reason))
                 if reason.run_id == RunId::Task(fired_run.id().clone())
                     && reason.subject.call == CallName::FireSchedule
         ),
@@ -942,7 +945,10 @@ async fn surface_02_schedule_ownership_and_fire_time_reasons() {
         .remove("sr_data_sched", "surface: remove the data schedule")
         .await;
     assert!(
-        matches!(removed_data, horsies::ScheduleChangeOutcome::Applied { .. }),
+        matches!(
+            removed_data,
+            perennial::ScheduleChangeOutcome::Applied { .. }
+        ),
         "{removed_data:?}"
     );
     invariants::check_no_stuck_run(&app).await;
@@ -1354,15 +1360,17 @@ async fn surface_02_version_move_refusals_for_changed_limit_and_buffered_signal(
     finish(scenario, worker, app).await;
 }
 
-/// Send `sr_echo` with a key in a transaction of the application on the horsies database, and commit it.
+/// Send `sr_echo` with a key in a transaction of the application on the Perennial database, and commit it.
 async fn committed_keyed_send(
     app: &Client,
     url: &str,
     label: &str,
     key: &str,
 ) -> SendHeld<
-    horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>,
-    horsies::HeldKeyedSend<horsies::TaskRunRef<program::Label, program::Done, horsies::NoError>>,
+    perennial::TaskRunRef<program::Label, program::Done, perennial::NoError>,
+    perennial::HeldKeyedSend<
+        perennial::TaskRunRef<program::Label, program::Done, perennial::NoError>,
+    >,
 > {
     let (mut pg_client, driver) = application_connection(url).await;
     let mut pg_tx = pg_client.transaction().await.expect("begin");
@@ -1558,7 +1566,7 @@ async fn surface_02_apply_refused_for_a_task_the_worker_does_not_register() {
     );
     assert_eq!(
         refused.retry(),
-        horsies::RetryCondition::AfterDeploymentChange,
+        perennial::RetryCondition::AfterDeploymentChange,
         "{refused:?}"
     );
     assert_eq!(refused.subject().call, CallName::HeldAnswer, "{refused:?}");
@@ -1701,7 +1709,7 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
     assert!(
         matches!(
             &not_tested,
-            Err(horsies::sets::ReplayTestReason::InvalidCall(reason))
+            Err(perennial::sets::ReplayTestReason::InvalidCall(reason))
                 if reason.code().text() == "COUNT_OUT_OF_RANGE"
                     && reason.field == "max_runs"
                     && reason.subject.call == CallName::ReplayTest
@@ -2232,7 +2240,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
             Once::forever("surface-state-key"),
         )
         .await;
-    let horsies::KeyedStartOutcome::Started(keyed) = keyed_start else {
+    let perennial::KeyedStartOutcome::Started(keyed) = keyed_start else {
         panic!("the keyed start: {keyed_start:?}");
     };
     let keyed_run = keyed.run;
@@ -2301,7 +2309,7 @@ async fn surface_02_run_states_summaries_and_keyed_open_ended() {
     assert_eq!(graph_state.form, WorkflowForm::Graph, "{graph_state:?}");
     let graph_rows = list_run_rows(
         &app,
-        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+        RunFilter::ended_workflow_runs(perennial::ChildRuns::Included)
             .definition(program::SrGraph::definition()),
     )
     .await;
@@ -2675,24 +2683,24 @@ fn refused_command<N: Reason>(outcome: CommandOutcome<N>, expected: CallName) {
 /// A task whose retry policy `check` refuses.
 pub struct RefusedRetry;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RefusedRetry {
     const NAME: &'static str = "surface_call_name_bad_task";
     type Input = program::Label;
     type Output = program::Done;
-    type Error = horsies::NoError;
+    type Error = perennial::NoError;
 
-    fn spec() -> horsies::TaskSpec<Self> {
-        horsies::TaskSpec::new(horsies::Execution::Shared, Duration::from_secs(1)).retry(
-            horsies::Retry::fixed(1, Duration::from_secs(1))
+    fn spec() -> perennial::TaskSpec<Self> {
+        perennial::TaskSpec::new(perennial::Execution::Shared, Duration::from_secs(1)).retry(
+            perennial::Retry::fixed(1, Duration::from_secs(1))
                 .on_built_in(&[BuiltInCode::TaskTimeout]),
         )
     }
 
     async fn run(
-        _attempt: horsies::Attempt,
+        _attempt: perennial::Attempt,
         value: program::Label,
-    ) -> Result<program::Done, horsies::AttemptStop<horsies::NoError>> {
+    ) -> Result<program::Done, perennial::AttemptStop<perennial::NoError>> {
         Ok(program::Done { label: value.label })
     }
 }
@@ -2726,7 +2734,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
     named(&reason, CallName::Send);
     let batch = app
         .send_batch(Vec::<
-            horsies::TaskCall<program::Label, program::Done, horsies::NoError>,
+            perennial::TaskCall<program::Label, program::Done, perennial::NoError>,
         >::new())
         .await;
     let BatchSendOutcome::NotSent(reason) = batch else {
@@ -2742,7 +2750,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
     named(&reason, CallName::Start);
     let started_batch = app
         .start_batch(Vec::<
-            horsies::DurableFunctionCall<program::Label, program::Done, horsies::NoError>,
+            perennial::DurableFunctionCall<program::Label, program::Done, perennial::NoError>,
         >::new())
         .await;
     let BatchStartOutcome::NotStarted(reason) = started_batch else {
@@ -2899,7 +2907,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
         CallName::ResumeQueue,
     );
     let set = app.limits().set_max_open(&bad_name, 1, "cn").await;
-    let horsies::LimitSetMaxOpenOutcome::NotApplied(reason) = set else {
+    let perennial::LimitSetMaxOpenOutcome::NotApplied(reason) = set else {
         panic!("limits.set_max_open: {set:?}");
     };
     named(&reason, CallName::SetMaxOpen);
@@ -2933,12 +2941,12 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
         panic!("a client with one app database name twice was made");
     };
     named(&invalid, CallName::Create);
-    let checked = horsies::check(&Definitions::new().task::<RefusedRetry>());
+    let checked = perennial::check(&Definitions::new().task::<RefusedRetry>());
     let Err(invalid) = checked else {
         panic!("check accepted the retry policy");
     };
     named(&invalid, CallName::Check);
-    let parsed = "not-a-workflow-run-id".parse::<horsies::WorkflowRunId>();
+    let parsed = "not-a-workflow-run-id".parse::<perennial::WorkflowRunId>();
     let Err(invalid) = parsed else {
         panic!("the text parsed as a workflow run id");
     };

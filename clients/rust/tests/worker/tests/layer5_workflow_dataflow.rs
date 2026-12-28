@@ -3,15 +3,15 @@
 
 use std::time::Duration;
 
-use horsies::Graph;
-use horsies_test_worker::harness::{Must, Suite, succeeded};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::workflow::{
+use perennial::Graph;
+use perennial_test_worker::harness::{Must, Suite, succeeded};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::workflow::{
     DictDataflowGraph, FanOutInput, FanOutQuorumGraph, MaybeFailInput,
 };
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
 #[tokio::test]

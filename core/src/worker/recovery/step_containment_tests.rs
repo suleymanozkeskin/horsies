@@ -76,7 +76,7 @@ fn failed_steps(report: &ReaperPassReport) -> Vec<RecoveryStep> {
 async fn a_step_that_fails_on_every_pass_does_not_stop_the_steps_after_it() {
     let fx = TaskSendFixture::new().await;
     let releaser = releaser_of(&fx);
-    sql::query("ALTER TABLE horsies.horsies_run_limit_keys RENAME TO keys_gone")
+    sql::query("ALTER TABLE perennial.perennial_run_limit_keys RENAME TO keys_gone")
         .execute(&fx.pool)
         .await
         .unwrap();
@@ -84,8 +84,8 @@ async fn a_step_that_fails_on_every_pass_does_not_stop_the_steps_after_it() {
     let never_stopped = CancellationToken::new();
 
     for pass in 0..FAIL_EVERY_PASS_PASSES {
-        let leaf = format!("horsies_task_runs_c{}", fx.forever_class);
-        sql::query(&format!("DROP TABLE horsies.{leaf}"))
+        let leaf = format!("perennial_task_runs_c{}", fx.forever_class);
+        sql::query(&format!("DROP TABLE perennial.{leaf}"))
             .execute(&fx.pool)
             .await
             .unwrap();
@@ -127,7 +127,7 @@ async fn a_step_that_fails_on_every_pass_does_not_stop_the_steps_after_it() {
             .coverage
             .expect_done();
         assert!(coverage.class_partitions_created >= 1, "pass {pass}");
-        let exists: bool = sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
+        let exists: bool = sql::query_scalar("SELECT to_regclass('perennial.' || $1) IS NOT NULL")
             .bind(leaf)
             .fetch_one(&fx.pool)
             .await
@@ -149,13 +149,13 @@ async fn a_failing_class_does_not_block_another_class_of_the_coverage() {
     let failing = *classes.iter().min().expect("three classes");
     let healthy = *classes.iter().max().expect("three classes");
     sql::query(&format!(
-        "ALTER TABLE horsies.horsies_task_runs DETACH PARTITION horsies.horsies_task_runs_c{failing}"
+        "ALTER TABLE perennial.perennial_task_runs DETACH PARTITION perennial.perennial_task_runs_c{failing}"
     ))
     .execute(&fx.pool)
     .await
     .unwrap();
     sql::query(&format!(
-        "DROP TABLE horsies.horsies_task_run_ends_c{healthy}"
+        "DROP TABLE perennial.perennial_task_run_ends_c{healthy}"
     ))
     .execute(&fx.pool)
     .await
@@ -170,13 +170,13 @@ async fn a_failing_class_does_not_block_another_class_of_the_coverage() {
         report.failures.iter().any(|failure| matches!(
             &failure.unit,
             PartitionUnit::ClassPartition { retention_class_id, table_name }
-                if *retention_class_id == failing && *table_name == "horsies_task_runs"
+                if *retention_class_id == failing && *table_name == "perennial_task_runs"
         )),
         "{:?}",
         report.failures
     );
     let healthy_again: bool = sql::query_scalar(&format!(
-        "SELECT to_regclass('horsies.horsies_task_run_ends_c{healthy}') IS NOT NULL"
+        "SELECT to_regclass('perennial.perennial_task_run_ends_c{healthy}') IS NOT NULL"
     ))
     .fetch_one(&fx.pool)
     .await
@@ -196,14 +196,14 @@ async fn a_failing_leaf_does_not_block_the_other_leaves_of_the_coverage() {
     let _later = fx.advance_clock(Duration::from_secs(24 * 60 * 60)).await;
     fx.ensure_coverage_now().await;
     let leaf_of_now: String = sql::query_scalar(
-        "SELECT horsies.horsies_task_fact_leaf_name('horsies_task_runs', $1, $2)",
+        "SELECT perennial.perennial_task_fact_leaf_name('perennial_task_runs', $1, $2)",
     )
     .bind(class)
     .bind(fx.mint_id_at_db_now().await)
     .fetch_one(&fx.pool)
     .await
     .unwrap();
-    let parent = format!("horsies_task_runs_c{class}");
+    let parent = format!("perennial_task_runs_c{class}");
     let leaves: Vec<String> = sql::query_scalar::<String>(
         "SELECT c.relname::text FROM pg_inherits i \
          JOIN pg_class c ON c.oid = i.inhrelid \
@@ -217,20 +217,20 @@ async fn a_failing_leaf_does_not_block_the_other_leaves_of_the_coverage() {
     .unwrap();
     assert!(leaves.len() >= 2, "{leaves:?}");
     let (first, second) = (&leaves[0], &leaves[1]);
-    sql::query(&format!("DROP TABLE horsies.{first}"))
+    sql::query(&format!("DROP TABLE perennial.{first}"))
         .execute(&fx.pool)
         .await
         .unwrap();
     sql::query(&format!(
-        "CREATE VIEW horsies.{first} AS SELECT 1 AS blocked"
+        "CREATE VIEW perennial.{first} AS SELECT 1 AS blocked"
     ))
     .execute(&fx.pool)
     .await
     .unwrap();
-    let same_window_other_table = first.replace("horsies_task_runs", "horsies_task_run_ends");
+    let same_window_other_table = first.replace("perennial_task_runs", "perennial_task_run_ends");
     let later_window = second.clone();
     for leaf in [&same_window_other_table, &later_window] {
-        sql::query(&format!("DROP TABLE horsies.{leaf}"))
+        sql::query(&format!("DROP TABLE perennial.{leaf}"))
             .execute(&fx.pool)
             .await
             .unwrap();
@@ -244,13 +244,13 @@ async fn a_failing_leaf_does_not_block_the_other_leaves_of_the_coverage() {
     assert!(
         report.failures.iter().any(|failure| matches!(
             &failure.unit,
-            PartitionUnit::Leaf { table_name, .. } if *table_name == "horsies_task_runs"
+            PartitionUnit::Leaf { table_name, .. } if *table_name == "perennial_task_runs"
         )),
         "{:?}",
         report.failures
     );
     for leaf in [&same_window_other_table, &later_window] {
-        let made: bool = sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
+        let made: bool = sql::query_scalar("SELECT to_regclass('perennial.' || $1) IS NOT NULL")
             .bind(leaf.clone())
             .fetch_one(&fx.pool)
             .await
@@ -368,7 +368,7 @@ async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded
 
     // Rename the attempt queue table so the deadline pass SQL fails inside a reaper pass;
     // the failure is recorded under RecoveryStep::TaskDeadlines and deadline_pass stays None.
-    sql::query("ALTER TABLE horsies.horsies_attempt_queue RENAME TO attempt_queue_gone")
+    sql::query("ALTER TABLE perennial.perennial_attempt_queue RENAME TO attempt_queue_gone")
         .execute(&fx.pool)
         .await
         .expect("rename attempt queue");
@@ -483,22 +483,22 @@ async fn install_pool_routing_triggers(fx: &TaskSendFixture) {
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(
-            "CREATE TABLE horsies.test_pool_writes (
+            "CREATE TABLE perennial.test_pool_writes (
                  relation_name text NOT NULL,
                  application_name text NOT NULL
              );
-             CREATE FUNCTION horsies.test_record_pool_write() RETURNS trigger
+             CREATE FUNCTION perennial.test_record_pool_write() RETURNS trigger
              LANGUAGE plpgsql AS $body$
              BEGIN
-                 INSERT INTO horsies.test_pool_writes
+                 INSERT INTO perennial.test_pool_writes
                  VALUES (TG_TABLE_NAME, current_setting('application_name'));
                  RETURN NULL;
              END
              $body$;
-             CREATE TRIGGER test_queue_writes AFTER UPDATE ON horsies.horsies_attempt_queue
-                 FOR EACH STATEMENT EXECUTE FUNCTION horsies.test_record_pool_write();
-             CREATE TRIGGER test_range_writes AFTER INSERT ON horsies.horsies_partition_ranges
-                 FOR EACH STATEMENT EXECUTE FUNCTION horsies.test_record_pool_write();",
+             CREATE TRIGGER test_queue_writes AFTER UPDATE ON perennial.perennial_attempt_queue
+                 FOR EACH STATEMENT EXECUTE FUNCTION perennial.test_record_pool_write();
+             CREATE TRIGGER test_range_writes AFTER INSERT ON perennial.perennial_partition_ranges
+                 FOR EACH STATEMENT EXECUTE FUNCTION perennial.test_record_pool_write();",
         )
         .await
         .expect("install pool routing triggers");
@@ -527,11 +527,11 @@ async fn seed_expired_claim_and_advance_clock(fx: &TaskSendFixture) {
         other => panic!("expected Sent, got {other:?}"),
     };
     sql::query(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 2, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now() - interval '120 seconds', \
-             lease_until = horsies.horsies_now() - interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now() - interval '120 seconds', \
+             lease_until = perennial.perennial_now() - interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1",
     )
     .bind(task_id)
@@ -581,23 +581,23 @@ async fn the_reaper_recovers_on_the_main_pool_and_maintains_on_the_session_pool(
     assert_eq!(report.end, PassEnd::Completed, "{:?}", report.failures());
 
     let writes: Vec<(String, String)> =
-        sql::query_as("SELECT relation_name, application_name FROM horsies.test_pool_writes")
+        sql::query_as("SELECT relation_name, application_name FROM perennial.test_pool_writes")
             .fetch_all(&fx.pool)
             .await
             .expect("read pool writes");
     let queue_writers: Vec<&str> = writes
         .iter()
-        .filter(|(rel, _)| rel == "horsies_attempt_queue")
+        .filter(|(rel, _)| rel == "perennial_attempt_queue")
         .map(|(_, app)| app.as_str())
         .collect();
     let range_writers: Vec<&str> = writes
         .iter()
-        .filter(|(rel, _)| rel == "horsies_partition_ranges")
+        .filter(|(rel, _)| rel == "perennial_partition_ranges")
         .map(|(_, app)| app.as_str())
         .collect();
     assert!(
         !queue_writers.is_empty(),
-        "recovery must update horsies_attempt_queue"
+        "recovery must update perennial_attempt_queue"
     );
     assert!(
         queue_writers.iter().all(|app| *app == "reaper_main"),
@@ -605,7 +605,7 @@ async fn the_reaper_recovers_on_the_main_pool_and_maintains_on_the_session_pool(
     );
     assert!(
         !range_writers.is_empty(),
-        "maintenance must insert horsies_partition_ranges"
+        "maintenance must insert perennial_partition_ranges"
     );
     assert!(
         range_writers.iter().all(|app| *app == "reaper_session"),
@@ -623,7 +623,7 @@ async fn a_failing_close_unit_does_not_block_the_other_ranges_of_the_close_pass(
     fx.advance_clock(Duration::from_secs(2 * 86_400)).await;
     let eligible: Vec<(i32, i16)> = sql::query_as(
         "SELECT DISTINCT ON (retention_class_id) range_id, retention_class_id \
-         FROM horsies.horsies_partition_ranges \
+         FROM perennial.perennial_partition_ranges \
          WHERE state = 1 \
          ORDER BY retention_class_id, range_id ASC",
     )
@@ -640,7 +640,7 @@ async fn a_failing_close_unit_does_not_block_the_other_ranges_of_the_close_pass(
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(&format!(
-            "CREATE FUNCTION horsies.test_fail_one_range_close() RETURNS trigger
+            "CREATE FUNCTION perennial.test_fail_one_range_close() RETURNS trigger
              LANGUAGE plpgsql AS $$
              BEGIN
                  IF NEW.range_id = {fail_id} THEN
@@ -650,8 +650,8 @@ async fn a_failing_close_unit_does_not_block_the_other_ranges_of_the_close_pass(
              END;
              $$;
              CREATE TRIGGER test_fail_one_range_close
-             BEFORE UPDATE ON horsies.horsies_partition_ranges
-             FOR EACH ROW EXECUTE FUNCTION horsies.test_fail_one_range_close();"
+             BEFORE UPDATE ON perennial.perennial_partition_ranges
+             FOR EACH ROW EXECUTE FUNCTION perennial.test_fail_one_range_close();"
         ))
         .await
         .expect("install close failure trigger");
@@ -684,7 +684,7 @@ async fn a_failing_close_unit_does_not_block_the_other_ranges_of_the_close_pass(
 }
 
 /// Seeds one ended task on `fx.forever_class` so both forever leaves
-/// (`horsies_task_run_ends_c{class}` and `horsies_task_runs_c{class}`) are at
+/// (`perennial_task_run_ends_c{class}` and `perennial_task_runs_c{class}`) are at
 /// least one heap page and eligible for `ANALYZE`.
 async fn seed_two_nonempty_forever_leaves(fx: &TaskSendFixture) -> (String, String) {
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
@@ -709,10 +709,10 @@ async fn seed_two_nonempty_forever_leaves(fx: &TaskSendFixture) -> (String, Stri
         other => panic!("expected Sent, got {other:?}"),
     };
     let gen: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
-         SET state = 3, worker_id = $2, claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+        "UPDATE perennial.perennial_attempt_queue \
+         SET state = 3, worker_id = $2, claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 \
          RETURNING claim_generation",
     )
@@ -740,8 +740,8 @@ async fn seed_two_nonempty_forever_leaves(fx: &TaskSendFixture) -> (String, Stri
     )
     .await
     .expect("complete forever task");
-    let ends_leaf = format!("horsies_task_run_ends_c{}", fx.forever_class);
-    let runs_leaf = format!("horsies_task_runs_c{}", fx.forever_class);
+    let ends_leaf = format!("perennial_task_run_ends_c{}", fx.forever_class);
+    let runs_leaf = format!("perennial_task_runs_c{}", fx.forever_class);
     (ends_leaf, runs_leaf)
 }
 
@@ -774,7 +774,7 @@ async fn a_failing_analyze_unit_does_not_block_the_other_leaves_of_the_analyze_p
     // blocked_leaf so it hits lock_timeout (55P03) inside analyze_one_leaf.
     lock_tx
         .batch_execute(&format!(
-            "LOCK TABLE horsies.{blocked_leaf} IN SHARE UPDATE EXCLUSIVE MODE"
+            "LOCK TABLE perennial.{blocked_leaf} IN SHARE UPDATE EXCLUSIVE MODE"
         ))
         .await
         .expect("lock blocked leaf");

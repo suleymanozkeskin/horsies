@@ -1,4 +1,4 @@
-//! The end of a durable body whose value is above the most that horsies
+//! The end of a durable body whose value is above the most that Perennial
 //! stores, so that its client does not send it.
 //!
 //! A client that writes the value stops at

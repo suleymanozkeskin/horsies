@@ -51,7 +51,7 @@ pub(super) const fn owner_origin_columns(owned: bool) -> &'static str {
              w.rerun_of_workflow_run_id AS owner_rerun_of_workflow_run_id, \
              w.hook_of_workflow_run_id AS owner_hook_of_workflow_run_id, \
              w.hook_of_step_seq AS owner_hook_of_step_seq, \
-             (SELECT sn.name FROM horsies.horsies_schedule_names sn \
+             (SELECT sn.name FROM perennial.perennial_schedule_names sn \
               WHERE sn.schedule_name_id = w.schedule_name_id) AS owner_schedule_name"
         }
         false => {
@@ -208,8 +208,8 @@ struct TaskOriginFacts<'a> {
 impl TaskOriginFacts<'_> {
     /// Checks the workflow run and the step that the row names: a step run and a
     /// step hook name both, a run hook names the run, and every other task run
-    /// names none (`horsies_task_runs_owner_by_origin`,
-    /// `horsies_task_runs_step_by_origin`). The first step has the number 1.
+    /// names none (`perennial_task_runs_owner_by_origin`,
+    /// `perennial_task_runs_step_by_origin`). The first step has the number 1.
     /// Pure.
     ///
     /// Errors: the row names less or more than its origin has, or a step below 1.
@@ -389,9 +389,9 @@ async fn workflow_root_origin(
         "SELECT r.origin, r.parent_workflow_run_id, r.parent_step_seq, \
                 r.started_by_workflow_run_id, r.started_by_step_seq, \
                 r.rerun_of_workflow_run_id, r.hook_of_workflow_run_id, r.hook_of_step_seq, \
-                (SELECT sn.name FROM horsies.horsies_schedule_names sn \
+                (SELECT sn.name FROM perennial.perennial_schedule_names sn \
                  WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
-         FROM horsies.{leaf} r WHERE r.id = $1 AND r.retention_class_id = $2"
+         FROM perennial.{leaf} r WHERE r.id = $1 AND r.retention_class_id = $2"
     );
     let result = query_unnamed_on(
         conn,

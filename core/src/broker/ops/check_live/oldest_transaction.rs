@@ -1,4 +1,4 @@
-//! The oldest open transaction of the server of the horsies database, a fact that
+//! The oldest open transaction of the server of the Perennial database, a fact that
 //! `check --live` prints. While a transaction that has written is open in any database of
 //! the server, PostgreSQL does not mark the index entries of rows that ended after its
 //! start, so each claim reads them again.

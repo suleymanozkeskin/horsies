@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
     GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, Reason, RunLimit, RunStop, Signal,
@@ -78,7 +78,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct CallVendor;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for CallVendor {
                 const NAME: &'static str = "lim01_call_vendor";
                 type Input = CallIn;
@@ -103,7 +103,7 @@ macro_rules! async_program {
             }
 
             pub struct VendorSession;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for VendorSession {
                 const NAME: &'static str = "lim01_vendor_session";
                 const VERSION: u16 = 1;
@@ -124,7 +124,7 @@ macro_rules! async_program {
             }
 
             pub struct Orchestrate;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Orchestrate {
                 const NAME: &'static str = "lim01_orchestrate";
                 const VERSION: u16 = 1;
@@ -169,7 +169,7 @@ macro_rules! async_program {
             }
 
             pub struct TwoSteps;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for TwoSteps {
                 const NAME: &'static str = "lim01_two_steps";
                 const VERSION: u16 = 1;
@@ -206,7 +206,7 @@ macro_rules! async_program {
             }
 
             pub struct VendorGraph;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for VendorGraph {
                 const NAME: &'static str = "lim01_vendor_graph";
                 const VERSION: u16 = 1;
@@ -343,34 +343,34 @@ pub type SessionRef = DurableRunRef<SessionIn, SessionOut, NoError>;
 pub type OrchestrateRef = DurableRunRef<OrchestrateIn, Refusals, NoError>;
 pub type VendorGraphRef = GraphRunRef<SessionIn, SessionOut>;
 
-pub fn call_ref(id: horsies::TaskRunId) -> CallRef {
+pub fn call_ref(id: perennial::TaskRunId) -> CallRef {
     isolated::CallVendor::ref_of(id)
 }
 
-pub fn session_ref(id: horsies::WorkflowRunId) -> SessionRef {
+pub fn session_ref(id: perennial::WorkflowRunId) -> SessionRef {
     isolated::VendorSession::ref_of(id)
 }
 
-pub fn orchestrate_ref(id: horsies::WorkflowRunId) -> OrchestrateRef {
+pub fn orchestrate_ref(id: perennial::WorkflowRunId) -> OrchestrateRef {
     isolated::Orchestrate::ref_of(id)
 }
 
-pub fn vendor_graph_ref(id: horsies::WorkflowRunId) -> VendorGraphRef {
+pub fn vendor_graph_ref(id: perennial::WorkflowRunId) -> VendorGraphRef {
     isolated::VendorGraph::ref_of(id)
 }
 
-pub fn call_definition() -> horsies::DefinitionRef<CallRef> {
+pub fn call_definition() -> perennial::DefinitionRef<CallRef> {
     isolated::CallVendor::definition()
 }
 
-pub fn session_definition() -> horsies::DefinitionRef<SessionRef> {
+pub fn session_definition() -> perennial::DefinitionRef<SessionRef> {
     isolated::VendorSession::definition()
 }
 
-pub fn orchestrate_definition() -> horsies::DefinitionRef<OrchestrateRef> {
+pub fn orchestrate_definition() -> perennial::DefinitionRef<OrchestrateRef> {
     isolated::Orchestrate::definition()
 }
 
-pub fn vendor_graph_definition() -> horsies::DefinitionRef<VendorGraphRef> {
+pub fn vendor_graph_definition() -> perennial::DefinitionRef<VendorGraphRef> {
     isolated::VendorGraph::definition()
 }

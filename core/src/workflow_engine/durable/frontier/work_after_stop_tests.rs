@@ -52,7 +52,7 @@ async fn pass_the_deadline(url: &str, run: Uuid) {
     let client = crate::test_support::connect(url).await;
     let changed = client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs \
+            "UPDATE perennial.perennial_workflow_runs \
              SET deadline = due_at + interval '1 millisecond' WHERE id = $1",
             &[&run],
         )
@@ -66,7 +66,7 @@ async fn next_wake_up_is_due(url: &str, run: Uuid) -> bool {
     let client = crate::test_support::connect(url).await;
     client
         .query_one(
-            "SELECT due_at <= horsies.horsies_now() FROM horsies.horsies_wake_up_queue \
+            "SELECT due_at <= perennial.perennial_now() FROM perennial.perennial_wake_up_queue \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )
@@ -140,7 +140,7 @@ async fn a_moved_run_that_accepted_a_stop_starts_no_new_step() {
     let steps: i64 =
         h.db.client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+                "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1",
                 &[&run],
             )
@@ -273,7 +273,7 @@ async fn run_with_a_due_next_attempt(
         .db
         .client()
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(make_interval(secs => $1::int + 1))",
+            "SELECT perennial.perennial_test_clock_advance(make_interval(secs => $1::int + 1))",
             &[&i32::try_from(RETRY_DELAY_SECONDS).expect("a small delay")],
         )
         .await
@@ -441,9 +441,9 @@ async fn a_run_that_accepted_a_stop_starts_no_queued_step_and_no_child_run() {
                 .db
                 .client()
                 .query_one(
-                    "SELECT (SELECT count(*) FROM horsies.horsies_workflow_run_steps) \
-                          + (SELECT count(*) FROM horsies.horsies_attempt_queue) \
-                          + (SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id <> $1)",
+                    "SELECT (SELECT count(*) FROM perennial.perennial_workflow_run_steps) \
+                          + (SELECT count(*) FROM perennial.perennial_attempt_queue) \
+                          + (SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id <> $1)",
                     &[&run],
                 )
                 .await

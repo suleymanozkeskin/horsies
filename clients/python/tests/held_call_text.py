@@ -16,7 +16,7 @@ from typing import Final
 
 from tests.json_values import Json, JsonObject, object_of, objects_of, text_of, whole_number_of
 
-_CHECKSUM_DOMAIN: Final[bytes] = b'horsies.text_form.v1\0'
+_CHECKSUM_DOMAIN: Final[bytes] = b'perennial.text_form.v1\0'
 _ENVELOPE: Final[bytes] = bytes([1, 8])
 """The version of the text forms and the number of the kind `HeldCall`."""
 
@@ -89,7 +89,7 @@ def _definition(definition: JsonObject) -> bytes:
 
 
 def held_call_text(call: JsonObject, caller_transaction: int | None) -> str:
-    """The text of the held call `call`. `caller_transaction`: the id of the transaction that holds it on the horsies
+    """The text of the held call `call`. `caller_transaction`: the id of the transaction that holds it on the Perennial
     database; `None` for a call that no such transaction holds."""
     runs = objects_of(call['runs'])
     record = b''.join((

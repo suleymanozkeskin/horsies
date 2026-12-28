@@ -137,8 +137,9 @@ async fn the_table_refuses_a_part_of_a_configuration_and_a_value_below_its_bound
             "shared_thread_",
         ),
     ] {
-        let statement =
-            format!("UPDATE horsies.horsies_workers SET {change} WHERE worker_id = {worker_id}");
+        let statement = format!(
+            "UPDATE perennial.perennial_workers SET {change} WHERE worker_id = {worker_id}"
+        );
         let refused = client.execute(&statement, &[]).await;
         let refused = refused.expect_err("the table refuses the change");
         let named = refused
@@ -146,7 +147,7 @@ async fn the_table_refuses_a_part_of_a_configuration_and_a_value_below_its_bound
             .and_then(|error| error.constraint())
             .unwrap_or_default();
         assert!(
-            named.starts_with(&format!("horsies_workers_{constraint}")),
+            named.starts_with(&format!("perennial_workers_{constraint}")),
             "{change}: {refused}"
         );
     }

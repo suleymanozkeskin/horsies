@@ -11,33 +11,33 @@ from typing import Any
 
 import pytest
 
-import horsies
+import perennial
 from tests.flow_support import Num, ok_task, open_runtime, run_idle
 
 
-@horsies.graph(
+@perennial.graph(
     'pv_blocking_graph',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(hours=3),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
     check_inputs=(Num(n=1),),
 )
-def _sleeping_graph(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
+def _sleeping_graph(g: perennial.GraphBuilder, data: Num) -> perennial.GraphEnd[int]:
     pause = g.sleep('pause', timedelta(hours=1))
-    only = g.task('only', ok_task, data, waits_for=horsies.AllOf(pause))
-    return g.end(output=only, completes_when=horsies.AllOf(only))
+    only = g.task('only', ok_task, data, waits_for=perennial.AllOf(pause))
+    return g.end(output=only, completes_when=perennial.AllOf(only))
 
 
-DEFINITIONS = horsies.Definitions(tasks=(ok_task,), workflows=(_sleeping_graph,))
+DEFINITIONS = perennial.Definitions(tasks=(ok_task,), workflows=(_sleeping_graph,))
 
 
 def _blocking_calls(db_url: str) -> dict[str, Any]:  # SAFETY: the answers of the blocking calls, by call name: outcomes of different classes
-    created = horsies.Horsies.create(DEFINITIONS, database=horsies.Database(url=db_url))
-    assert isinstance(created, horsies.Ok), created
+    created = perennial.Perennial.create(DEFINITIONS, database=perennial.Database(url=db_url))
+    assert isinstance(created, perennial.Ok), created
     with created.value as app:
         started = app.start(_sleeping_graph, Num(n=3))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         paused = app.pause(started.run, reason='hold')
         paused_state = app.state(started.run)
         resumed = app.resume(started.run, reason='go')
@@ -65,11 +65,11 @@ async def test_the_blocking_app_starts_pauses_and_resumes_a_graph_and_a_wait_of_
     async with runtime:
         calls = await asyncio.to_thread(_blocking_calls, db_url)
         await run_idle(runtime)
-    assert isinstance(calls['paused'], horsies.Applied), calls['paused']
-    assert isinstance(calls['paused_state'], horsies.Found)
-    assert isinstance(calls['paused_state'].value.state, horsies.WorkflowRunPaused)
-    assert isinstance(calls['resumed'], horsies.Applied), calls['resumed']
-    assert isinstance(calls['resumed_state'], horsies.Found)
-    assert isinstance(calls['resumed_state'].value.state, horsies.WorkflowRunOpen)
-    assert calls['waited'] == horsies.StillOpen(horsies.WorkflowRunStateCode.ACTIVE)
+    assert isinstance(calls['paused'], perennial.Applied), calls['paused']
+    assert isinstance(calls['paused_state'], perennial.Found)
+    assert isinstance(calls['paused_state'].value.state, perennial.WorkflowRunPaused)
+    assert isinstance(calls['resumed'], perennial.Applied), calls['resumed']
+    assert isinstance(calls['resumed_state'], perennial.Found)
+    assert isinstance(calls['resumed_state'].value.state, perennial.WorkflowRunOpen)
+    assert calls['waited'] == perennial.StillOpen(perennial.WorkflowRunStateCode.ACTIVE)
     assert 0.4 <= calls['lasted'] < 10

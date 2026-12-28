@@ -1,16 +1,16 @@
 // What a task body that throws gives as the end of its run: every thrown value is UNHANDLED_EXCEPTION, and its detail is
 // `Name: message` of an Error (the `Type: message` of the Python client), else the text of the value. 0.9.0 keeps no
 // cause chain and no traceback, and cuts no message. Needs the addon
-// (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineTask, implement, Retention } from "../../horsies/src/index.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { Definitions, defineTask, implement, Retention } from "../../perennial/src/index.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { TestRuntime } from "../../perennial/src/engine/test_runtime.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();

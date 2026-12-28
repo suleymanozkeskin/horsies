@@ -2,7 +2,7 @@
 // from a client to a worker and back through a task on each execution kind, a durable function and a graph; the
 // bounds of the kinds hold on the worker side; the data of a declared error carries kinds. One worker serves all
 // programs of `support/value_kinds_programs.ts` on a shared async seat and on an isolated child process.
-// Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -11,8 +11,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
 
-import { Duration, Horsies, Instant } from "../../horsies/src/index.ts";
-import { HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
+import { Duration, Perennial, Instant } from "../../perennial/src/index.ts";
+import { PERENNIAL_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertOk } from "../support/outcomes.ts";
 import {
@@ -66,11 +66,11 @@ const GRAPH_EDGE: AllKinds = Object.freeze({
 });
 
 const WORKER_SCRIPT = `
-import { Duration, Horsies } from ${JSON.stringify(HORSIES_INDEX_URL)};
+import { Duration, Perennial } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 import { VALUE_KINDS_DEFINITIONS as definitions } from ${JSON.stringify(pathToFileURL(path.join(TS_ROOT, "tests/support/value_kinds_programs.ts")).href)};
 
-const created = Horsies.create(definitions, {
-  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },
+const created = Perennial.create(definitions, {
+  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },
   worker: {
     name: "value-kinds-worker",
     sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
@@ -86,8 +86,8 @@ await created.value.close();
 process.exit(stopped.kind === "OK" ? 0 : 3);
 `;
 
-async function withLiveWorker(label: string, body: (client: Horsies) => Promise<void>): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-kinds-"));
+async function withLiveWorker(label: string, body: (client: Perennial) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-kinds-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -96,7 +96,7 @@ async function withLiveWorker(label: string, body: (client: Horsies) => Promise<
       writeFileSync(scriptPath, WORKER_SCRIPT, "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl);
-      const client = assertOk(Horsies.create(VALUE_KINDS_DEFINITIONS, { database: { url: databaseUrl } }));
+      const client = assertOk(Perennial.create(VALUE_KINDS_DEFINITIONS, { database: { url: databaseUrl } }));
 
       try {
         await untilLive(client, worker.stderr);

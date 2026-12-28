@@ -1,4 +1,4 @@
-# Held-out program q11 (e-commerce checkout) on the horsies API v10 Rust crate.
+# Held-out program q11 (e-commerce checkout) on the Perennial API v10 Rust crate.
 [package]
 name = "q11-ecommerce-checkout"
 version = "0.1.0"
@@ -7,7 +7,7 @@ rust-version = "1.91"
 publish = false
 
 [dependencies]
-horsies.workspace = true
+perennial-engine.workspace = true
 serde.workspace = true
 
 [lints]

@@ -6,7 +6,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::test_support::queue_plans::{fill_attempt_queue, plan_in_a_core_session, reads_index};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
-const DUE_ENTRIES: &str = "INSERT INTO horsies.horsies_attempt_queue \
+const DUE_ENTRIES: &str = "INSERT INTO perennial.perennial_attempt_queue \
         (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, origin, \
          suspect_count, retention_class_id) \
      SELECT gen_random_uuid(), now() - interval '1 minute', r, 1, 50, 1, 1, 0, 1, 0, 1 \
@@ -19,16 +19,16 @@ async fn fill_four_queues(client: &tokio_postgres::Client) {
     client
         .batch_execute(&format!(
             "SET session_replication_role = replica; \
-             INSERT INTO horsies.horsies_claim_routes (route_id, queue_id, kind, execution_mode) \
+             INSERT INTO perennial.perennial_claim_routes (route_id, queue_id, kind, execution_mode) \
              SELECT g, g, 1, 1 FROM generate_series(9101, 9104) g; \
-             INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+             INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
              SELECT g, 50 FROM generate_series(9101, 9104) g; \
-             INSERT INTO horsies.horsies_queue_permit_pools \
+             INSERT INTO perennial.perennial_queue_permit_pools \
                  (pool_id, permit_limit, queue_id, kind, stripe_count) \
              VALUES (9101, 12, 9101, 1, 1), (9104, 4, 9104, 1, 1); \
-             INSERT INTO horsies.horsies_queue_permit_stripes (pool_id, stripe, capacity, free) \
+             INSERT INTO perennial.perennial_queue_permit_stripes (pool_id, stripe, capacity, free) \
              VALUES (9101, 1, 12, 0), (9104, 1, 4, 3); \
-             INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \
+             INSERT INTO perennial.perennial_queue_pauses (command_id, paused_at, queue_id) \
              VALUES (gen_random_uuid(), now(), 9103); \
              {DUE_ENTRIES} \
              RESET session_replication_role;"
@@ -73,10 +73,13 @@ async fn the_count_reads_the_claim_indexes_and_no_queue_whole() {
 
     let plan = plan_in_a_core_session(&client, READ_DUE_WORK.sql()).await;
 
-    for index in ["horsies_attempt_queue_claim", "horsies_wake_up_queue_claim"] {
+    for index in [
+        "perennial_attempt_queue_claim",
+        "perennial_wake_up_queue_claim",
+    ] {
         assert!(reads_index(&plan, index), "{index}: {plan:#?}");
     }
-    for table in ["horsies_attempt_queue", "horsies_wake_up_queue"] {
+    for table in ["perennial_attempt_queue", "perennial_wake_up_queue"] {
         let whole = format!("Seq Scan on {table}");
         assert!(!plan.iter().any(|line| line.contains(&whole)), "{plan:#?}");
     }

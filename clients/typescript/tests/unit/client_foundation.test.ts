@@ -1,22 +1,22 @@
 // The foundation of the v10 client: outcomes, reasons, durations, ids, definitions and run ends.
-// Needs the addon for the text-form parses: set HORSIES_NATIVE_ADDON_PATH.
+// Needs the addon for the text-form parses: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { ignoreOutcome as ignore, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { DEFAULT_QUEUE, Definitions, defineError, defineTask, Queue, Retention } from "../../horsies/src/engine/definitions.ts";
-import { DurableRunRef, GraphRunRef, TaskRunId } from "../../horsies/src/engine/ids.ts";
-import { err, HorsiesDefect, ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Duration, DurationNotWholeMicroseconds, durationToMicros } from "../../horsies/src/engine/units.ts";
-import type { DefinitionsInternal } from "../../horsies/src/engine/definitions.ts";
-import { REPLY_LOST, lostCallOf, makeLostReply, parseLostCallTextForm, refusalFromRecord } from "../../horsies/src/engine/results.ts";
-import type { SchemaResult } from "../../horsies/src/engine/schema.ts";
-import { completed, reviveCancelledStep, reviveDeclaredOrSystemError, reviveFailedStep } from "../../horsies/src/engine/schema.ts";
-import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
+import { ignoreOutcome as ignore, makeOutcome, OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { DEFAULT_QUEUE, Definitions, defineError, defineTask, Queue, Retention } from "../../perennial/src/engine/definitions.ts";
+import { DurableRunRef, GraphRunRef, TaskRunId } from "../../perennial/src/engine/ids.ts";
+import { err, PerennialDefect, ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Duration, DurationNotWholeMicroseconds, durationToMicros } from "../../perennial/src/engine/units.ts";
+import type { DefinitionsInternal } from "../../perennial/src/engine/definitions.ts";
+import { REPLY_LOST, lostCallOf, makeLostReply, parseLostCallTextForm, refusalFromRecord } from "../../perennial/src/engine/results.ts";
+import type { SchemaResult } from "../../perennial/src/engine/schema.ts";
+import { completed, reviveCancelledStep, reviveDeclaredOrSystemError, reviveFailedStep } from "../../perennial/src/engine/schema.ts";
+import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
 import { refusalRecordOf as record } from "../support/refusal_records.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 const RUN_TEXT_PATTERN = /^tr_/;
 
@@ -66,7 +66,7 @@ describe("outcomes and the looked-at ledger", () => {
   });
 
   it("an outcome field named kind is refused", () => {
-    assert.throws(() => makeOutcome("SENT", { kind: "x" }, undefined, "app.send"), HorsiesDefect);
+    assert.throws(() => makeOutcome("SENT", { kind: "x" }, undefined, "app.send"), PerennialDefect);
   });
 });
 
@@ -112,7 +112,7 @@ describe("reasons of the wire", () => {
   it("a lost reply that the client did not make has no lost call facts", () => {
     assert.throws(
       () => lostCallOf({ kind: "LOST_REPLY", code: "LOST_REPLY", retry: "ONLY_AS_REPEAT", why: { kind: "REPLY_LOST" }, subject: { call: "SEND" }, detail: "" }),
-      HorsiesDefect,
+      PerennialDefect,
     );
   });
 
@@ -167,8 +167,8 @@ describe("reasons of the wire", () => {
       return;
     }
 
-    assert.throws(() => reason.end, (error: unknown) => error instanceof HorsiesDefect && error.subject === "RunAlreadyEnded.end");
-    assert.throws(() => reason.endedAt, (error: unknown) => error instanceof HorsiesDefect && error.subject === "RunAlreadyEnded.endedAt");
+    assert.throws(() => reason.end, (error: unknown) => error instanceof PerennialDefect && error.subject === "RunAlreadyEnded.end");
+    assert.throws(() => reason.endedAt, (error: unknown) => error instanceof PerennialDefect && error.subject === "RunAlreadyEnded.endedAt");
     assert.doesNotThrow(() => JSON.stringify(reason));
   });
 
@@ -192,7 +192,7 @@ describe("reasons of the wire", () => {
   });
 
   it("an unknown wire code is a defect of the client", () => {
-    assert.throws(() => refusalFromRecord(record({ code: "NOT_A_CODE" })), HorsiesDefect);
+    assert.throws(() => refusalFromRecord(record({ code: "NOT_A_CODE" })), PerennialDefect);
   });
 });
 
@@ -293,7 +293,7 @@ describe("run ends", () => {
   });
 
   it("a cancelled step with neither cause is a defect", () => {
-    assert.throws(() => reviveCancelledStep("test", facts), HorsiesDefect);
+    assert.throws(() => reviveCancelledStep("test", facts), PerennialDefect);
   });
 
   it("a failed step with an undeclared code is NOT_COMPLETED with a BUILT_IN_FAILURE reason", () => {
@@ -330,12 +330,12 @@ describe("run ends", () => {
   it("a failed step with an undeclared code and no end time is a defect", () => {
     assert.throws(
       () => reviveFailedStep("test", "TASK_TIMEOUT", "late", undefined, [], { ...facts, endedAt: undefined }),
-      HorsiesDefect,
+      PerennialDefect,
     );
   });
 
   it("a built-in failure of a plain read with no end time is a defect", () => {
-    assert.throws(() => reviveDeclaredOrSystemError("TASK_TIMEOUT", "late", undefined, [], undefined), HorsiesDefect);
+    assert.throws(() => reviveDeclaredOrSystemError("TASK_TIMEOUT", "late", undefined, [], undefined), PerennialDefect);
   });
 
   it("completed carries its value", () => {

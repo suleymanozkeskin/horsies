@@ -1,16 +1,16 @@
 // The body of a failed task run that is rerun, on the test runtime, reads the same origin as the state of the run:
 // the run that it reruns. A rerun starts a new tree, so its root origin is that same run and not the first run of its
-// chain. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// chain. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineError, defineTask, implement, Retention } from "../../horsies/src/engine/definitions.ts";
-import { err } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { Definitions, defineError, defineTask, implement, Retention } from "../../perennial/src/engine/definitions.ts";
+import { err } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { TestRuntime } from "../../perennial/src/engine/test_runtime.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertDone } from "../support/outcomes.ts";
 

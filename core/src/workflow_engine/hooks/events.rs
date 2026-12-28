@@ -31,24 +31,24 @@ pub(crate) struct HookNotStarted {
 fn not_started_events_sql(events_leaf: &str) -> String {
     format!(
         "WITH ev AS ( \
-             INSERT INTO horsies.{events_leaf} ( \
+             INSERT INTO perennial.{events_leaf} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data, \
                  operator_reason \
              ) \
-             SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), $2, u.step_seq, $3, \
+             SELECT $1, nextval('perennial.perennial_workflow_run_event_seq'), $2, u.step_seq, $3, \
                     u.code, $4, int2send(u.hook_index), NULL \
              FROM unnest($5::int4[], $6::int2[], $7::int2[]) \
                   WITH ORDINALITY AS u(step_seq, code, hook_index, ord) \
              ORDER BY u.ord \
              RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason \
          ), feed AS ( \
-             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-             SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
+             INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+             SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), \
                     count(*)::smallint, \
                     string_agg( \
-                        horsies.horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, \
+                        perennial.perennial_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, \
                                            ev.code, ev.seq, ev.at, \
-                                           horsies.horsies_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint), \
+                                           perennial.perennial_feed_workflow_event_data(ev.data, ev.step_seq, 0::smallint), \
                                            ev.operator_reason), \
                         ''::bytea ORDER BY ev.seq) \
              FROM ev \

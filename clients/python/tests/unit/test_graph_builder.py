@@ -1,4 +1,4 @@
-"""Unit tests for `@horsies.graph`, `GraphBuilder`, nested v2 `JoinTreeData`, dataflow bindings, and graph checks."""
+"""Unit tests for `@perennial.graph`, `GraphBuilder`, nested v2 `JoinTreeData`, dataflow bindings, and graph checks."""
 
 from __future__ import annotations
 
@@ -10,10 +10,10 @@ from typing import Any, Literal, TypedDict, cast
 
 import pytest
 
-import horsies
-import horsies._core as _core
-from horsies.core import compile as compile_mod
-from horsies import (
+import perennial
+import perennial._core as _core
+from perennial.core import compile as compile_mod
+from perennial import (
     AllOf,
     AnyOf,
     AsyncAttempt,
@@ -42,13 +42,13 @@ from horsies import (
     outcomes_of,
     values_of,
 )
-from horsies.sets import NodeOutcome
-from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
-from horsies.core.bridge_dict import BridgeDict
-from horsies.core.graph import GraphBuildState
+from perennial.sets import NodeOutcome
+from perennial._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
+from perennial.core.bridge_dict import BridgeDict
+from perennial.core.graph import GraphBuildState
 
 
-def _build_graph_json[In, T](wf: horsies.Graph[In, T], inp: In) -> str:
+def _build_graph_json[In, T](wf: perennial.Graph[In, T], inp: In) -> str:
     state = GraphBuildState()
     # SAFETY: the test runs the private `_builder` of the graph with a fresh build state to read the blueprint JSON; no public name does this
     end_obj = wf._builder(GraphBuilder(state), inp)  # pyright: ignore[reportPrivateUsage]
@@ -90,71 +90,71 @@ class _OutcomeListIn:
     outcomes: tuple[NodeOutcome[int, object], ...]
 
 
-@horsies.signal('go_signal', buffer_limit=4)
+@perennial.signal('go_signal', buffer_limit=4)
 @dataclass(frozen=True)
 class _GoSignal(Signal):
     note: str
 
 
-@horsies.task('g_step', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@perennial.task('g_step', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_step(attempt: AsyncAttempt, data: _StepIn) -> TaskResult[int]:
     _ = attempt
     return Ok(data.value * 2)
 
 
-@horsies.task('g_echo_int', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@perennial.task('g_echo_int', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_echo_int(attempt: AsyncAttempt, data: int) -> TaskResult[int]:
     _ = attempt
     return Ok(data)
 
 
-@horsies.task('g_sum', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@perennial.task('g_sum', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_sum(attempt: AsyncAttempt, data: _ListIn) -> TaskResult[int]:
     _ = attempt
     return Ok(sum(data.items))
 
 
-@horsies.task('g_collect', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@perennial.task('g_collect', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_collect(attempt: AsyncAttempt, data: _OutcomeListIn) -> TaskResult[int]:
     _ = attempt
     return Ok(len(data.outcomes))
 
 
-@horsies.task('g_step_hook', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@perennial.task('g_step_hook', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_step_hook(attempt: AsyncAttempt, hook: StepEndHookInput[_StepIn, int, object]) -> TaskResult[None]:
     _ = (attempt, hook)
     return Ok(None)
 
 
-@horsies.task('g_run_hook', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@perennial.task('g_run_hook', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_run_hook(attempt: AsyncAttempt, hook: RunEndHookInput[_StepIn, int, object]) -> TaskResult[None]:
     _ = (attempt, hook)
     return Ok(None)
 
 
-@horsies.durable_function('g_child', version=1, **_WF_EXEC, deadline=timedelta(minutes=5), retention=_RET)
+@perennial.durable_function('g_child', version=1, **_WF_EXEC, deadline=timedelta(minutes=5), retention=_RET)
 async def _g_child(ctx: AsyncWorkflowContext, data: _StepIn) -> WorkflowResult[int]:
     _ = ctx
     return Ok(data.value)
 
 
 def _check_graph(
-    wf: horsies.AnyWorkflow,
+    wf: perennial.AnyWorkflow,
     *,
-    extra_tasks: tuple[horsies.AnyTask, ...] = (),
-    extra_wfs: tuple[horsies.AnyWorkflow, ...] = (),
+    extra_tasks: tuple[perennial.AnyTask, ...] = (),
+    extra_wfs: tuple[perennial.AnyWorkflow, ...] = (),
 ) -> Ok[CheckPassed] | Err[InvalidConfig]:
     defs = Definitions(
         tasks=(_g_step, _g_sum, _g_collect, _g_step_hook, _g_run_hook, *extra_tasks),
         workflows=(_g_child, wf, *extra_wfs),
     )
-    return horsies.check(defs)
+    return perennial.check(defs)
 
 
 def test_graph_v2_blueprint_passes_core_parser() -> None:
     """Linear task + child + sleep + signal_wait graph builds v2 JSON accepted by `parse_graph_blueprint_data`."""
 
-    @horsies.graph(
+    @perennial.graph(
         'g_full_v2',
         version=1,
         **_WF_EXEC,
@@ -193,7 +193,7 @@ def test_graph_v2_blueprint_passes_core_parser() -> None:
 def test_graph_nested_join_tree_in_waits_for_and_end_completes_when() -> None:
     """Nested `AllOf(AnyOf(...), QuorumOf(...))` encodes as v2 `JoinTreeData` without synthetic join nodes."""
 
-    @horsies.graph(
+    @perennial.graph(
         'g_nested_joins',
         version=1,
         **_WF_EXEC,
@@ -228,7 +228,7 @@ def test_graph_nested_join_tree_in_waits_for_and_end_completes_when() -> None:
 def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
     """`values_of` and `outcomes_of` emit bindings for non-empty sequences and static `[]` for empty sequences."""
 
-    @horsies.graph(
+    @perennial.graph(
         'g_fan_collect',
         version=1,
         **_WF_EXEC,
@@ -258,19 +258,19 @@ def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
 def test_graph_whole_value_node_with_a_keyed_limit_stores_no_key() -> None:
     """A whole-value node's limit key comes from the real upstream value, so the build stores no key."""
 
-    @horsies.task(
+    @perennial.task(
         'g_whole_keyed',
         **_EXEC,
         timeout=timedelta(seconds=10),
         retry=Retry.none(),
         retention=_RET,
-        run_limit=horsies.RunLimit('whole_keyed', initial_max_open=5, when_full=horsies.WhenFull.WAIT).per_key(field='tenant'),
+        run_limit=perennial.RunLimit('whole_keyed', initial_max_open=5, when_full=perennial.WhenFull.WAIT).per_key(field='tenant'),
     )
     async def _g_whole_keyed(attempt: AsyncAttempt, data: int) -> TaskResult[int]:
         _ = attempt
         return Ok(data)
 
-    @horsies.graph(
+    @perennial.graph(
         'g_whole_keyed_build',
         version=1,
         **_WF_EXEC,
@@ -294,7 +294,7 @@ def test_graph_whole_value_node_with_a_keyed_limit_stores_no_key() -> None:
 def test_graph_whole_value_binding_is_the_whole_input() -> None:
     """A node value passed as the whole input emits one empty-field binding and no static input."""
 
-    @horsies.graph(
+    @perennial.graph(
         'g_whole_binding',
         version=1,
         **_WF_EXEC,
@@ -321,7 +321,7 @@ def test_graph_whole_value_binding_is_the_whole_input() -> None:
 def test_graph_sleep_accepts_absolute_utc_datetime() -> None:
     """`g.sleep` accepts both relative `timedelta` and absolute aware `datetime`."""
 
-    @horsies.graph(
+    @perennial.graph(
         'g_abs_sleep',
         version=1,
         **_WF_EXEC,
@@ -417,7 +417,7 @@ def test_graph_builder_static_defect_detection(
                 return None  # type: ignore[return-value]
 
     _build.__annotations__ = {'g': GraphBuilder, 'data': object, 'return': GraphEnd[int]}
-    wf = horsies.graph(
+    wf = perennial.graph(
         f'g_bad_{kind}',
         version=1,
         **_WF_EXEC,
@@ -436,7 +436,7 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
     """Referencing a node created in another `GraphBuilder` raises a graph check defect."""
     captured: list[Any] = []
 
-    @horsies.graph(
+    @perennial.graph(
         'g_donor',
         version=1,
         **_WF_EXEC,
@@ -449,7 +449,7 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
         captured.append(a)
         return g.end(output=a, completes_when=AllOf(a))
 
-    @horsies.graph(
+    @perennial.graph(
         'g_thief',
         version=1,
         **_WF_EXEC,
@@ -471,7 +471,7 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
 def _check_graph_with_inputs(
     name: str, check_inputs: tuple[object, *tuple[object, ...]], builder: Callable[[GraphBuilder, object], GraphEnd[int]]
 ) -> Ok[CheckPassed] | Err[InvalidConfig]:
-    wf = horsies.graph(
+    wf = perennial.graph(
         name,
         version=1,
         **_WF_EXEC,
@@ -564,16 +564,16 @@ def test_a_builder_that_raises_an_error_whose_text_cannot_be_read_is_a_problem_o
 @pytest.mark.parametrize(
     ('word', 'expected_kind'),
     [
-        pytest.param(Execution.SHARED, horsies.ExecutionKind.SHARED_ASYNC, id='shared_is_an_async_seat'),
-        pytest.param(Execution.ISOLATED, horsies.ExecutionKind.ISOLATED, id='isolated_is_isolated'),
+        pytest.param(Execution.SHARED, perennial.ExecutionKind.SHARED_ASYNC, id='shared_is_an_async_seat'),
+        pytest.param(Execution.ISOLATED, perennial.ExecutionKind.ISOLATED, id='isolated_is_isolated'),
     ],
 )
 def test_graph_builder_def_body_runs_on_the_seat_kind_that_a_worker_with_async_seats_serves(
-    word: Execution, expected_kind: horsies.ExecutionKind
+    word: Execution, expected_kind: perennial.ExecutionKind
 ) -> None:
     """A graph builder is a plain `def`; `SHARED` must not resolve to a thread seat, or a worker with async seats never claims the wake-up of the run."""
 
-    @horsies.graph(
+    @perennial.graph(
         'g_seat_kind',
         version=1,
         execution=word,
@@ -597,7 +597,7 @@ def test_graph_builder_def_body_runs_on_the_seat_kind_that_a_worker_with_async_s
 def test_whole_value_rule_matches_shared_vectors() -> None:
     """Every shared whole-value vector gives the agreed answer in Python."""
     from pathlib import Path
-    from horsies.core.graph import is_whole_value_input
+    from perennial.core.graph import is_whole_value_input
 
     fixture = Path(__file__).resolve().parents[4] / 'core' / 'tests' / 'fixtures' / 'whole_value' / 'vectors.json'
     data = json.loads(fixture.read_text(encoding='utf-8'))

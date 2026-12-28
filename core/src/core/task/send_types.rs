@@ -1,6 +1,6 @@
 /// Typed error types for task send operations.
 ///
-/// Mirrors Python's `clients/python/horsies/core/models/task_send_types.py`: one variant per
+/// Mirrors Python's `clients/python/perennial/core/models/task_send_types.py`: one variant per
 /// code.
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -15,7 +15,7 @@ use crate::error_catalog::{
 use crate::refusal::TextHasNul;
 use crate::FailureCause;
 
-/// When a task run's deadline applies (`horsies_task_runs.deadline_scope`).
+/// When a task run's deadline applies (`perennial_task_runs.deadline_scope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DeadlineScope {
@@ -57,7 +57,7 @@ impl DeadlineScope {
 /// - `keep_micros: Some(us)` keeps the key active for `us` microseconds after
 ///   the run ends (`us >= 0`, up to `i64::MAX` microseconds; zero is permitted).
 /// - `keep_micros: None` ([`SendOnce::forever`]) keeps the key indefinitely
-///   (`horsies_idempotency_keys.keep IS NULL`, closing with
+///   (`perennial_idempotency_keys.keep IS NULL`, closing with
 ///   `expires_at = 'infinity'`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct SendOnce {
@@ -152,11 +152,11 @@ impl SendOnce {
 /// Categorized task send failure codes.
 ///
 /// [`TaskSendError`] has one variant per member.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, perennial_core_derive::CodeCatalog)]
 #[code_catalog(module = "task_send", values = "equal_text")]
 pub enum TaskSendErrorCode {
     /// Send called while suppression is active (worker/scheduler import phase,
-    /// `check()`, or `HORSIES_SUPPRESS_SENDS=1`). Non-retryable.
+    /// `check()`, or `PERENNIAL_SUPPRESS_SENDS=1`). Non-retryable.
     SendSuppressed,
     /// A sync or blocking send or resend was called
     /// on a thread that runs an event loop or a tokio runtime;
@@ -297,13 +297,13 @@ impl TaskSendPayload {
 /// Error from task send operations: one variant per
 /// [`TaskSendErrorCode`] that the core or a client's blocking form
 /// produces, each with only the facts of its state (Python
-/// `clients/python/horsies/core/models/task_send_types.py`).
+/// `clients/python/perennial/core/models/task_send_types.py`).
 ///
 /// The `///` lines of each variant are the docstring of its generated
-/// Python class (`horsies._catalog.task_send_errors`); Rust notes are `//`
+/// Python class (`perennial._catalog.task_send_errors`); Rust notes are `//`
 /// comments.
 #[derive(
-    Debug, Clone, horsies_core_derive::ErrorCatalog, horsies_core_derive::ErrorClassValues,
+    Debug, Clone, perennial_core_derive::ErrorCatalog, perennial_core_derive::ErrorClassValues,
 )]
 #[error_catalog(
     module = "task_send_errors",
@@ -315,7 +315,7 @@ pub enum TaskSendError {
     /// Sends are suppressed in this process. Nothing was serialized or written.
     ///
     /// Suppression is active during the worker and scheduler import phase,
-    /// during ``check()``, and under ``HORSIES_SUPPRESS_SENDS=1``. The resend
+    /// during ``check()``, and under ``PERENNIAL_SUPPRESS_SENDS=1``. The resend
     /// methods refuse this error.
     #[error_class(class = "TaskSendSuppressed", code = "SendSuppressed")]
     Suppressed {
@@ -505,7 +505,7 @@ impl TaskSendError {
 
     /// The task id and payload when the resend methods accept this error,
     /// else `None`. Python's accepted set (`TaskSendResendable`,
-    /// `clients/python/horsies/core/models/task_send_types.py`): an async
+    /// `clients/python/perennial/core/models/task_send_types.py`): an async
     /// context and an enqueue failure. A refusal is never replayed, because
     /// the same input meets the same refusal. A key conflict is a refusal: a
     /// repeat of the same send meets the same conflict, or starts a second

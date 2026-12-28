@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime
 from typing import Final
 
-import horsies
+import perennial
 import pytest
 from tests.e2e.generated import tasks
 from tests.e2e.generated.case import Case, Durable, Graph
@@ -36,15 +36,15 @@ def plant_double_effect(monkeypatch: pytest.MonkeyPatch) -> None:
     original_async = tasks.async_body
     original_blocking = tasks.blocking_body
 
-    async def async_twice(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
+    async def async_twice(attempt: perennial.AsyncAttempt, value: WorkIn) -> perennial.TaskResult[WorkOut, GenError]:
         result = await original_async(attempt, value)
-        if attempt.number == PLANTED_ATTEMPT and isinstance(result, horsies.Ok):
+        if attempt.number == PLANTED_ATTEMPT and isinstance(result, perennial.Ok):
             await ledger.apply_effect_async(value.step_kind, value.path, facts_of(attempt))
         return result
 
-    def blocking_twice(attempt: horsies.Attempt, value: WorkIn) -> horsies.TaskResult[WorkOut, GenError]:
+    def blocking_twice(attempt: perennial.Attempt, value: WorkIn) -> perennial.TaskResult[WorkOut, GenError]:
         result = original_blocking(attempt, value)
-        if attempt.number == PLANTED_ATTEMPT and isinstance(result, horsies.Ok):
+        if attempt.number == PLANTED_ATTEMPT and isinstance(result, perennial.Ok):
             ledger.apply_effect(value.step_kind, value.path, facts_of(attempt))
         return result
 

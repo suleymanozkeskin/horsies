@@ -23,7 +23,7 @@ use crate::test_support::TestDatabase;
 const OWN_PROCESS: OwnProcess = OwnProcess::of_module("web::tests", "wt_");
 
 /// A URL whose server never answers: nothing listens on port 1.
-const UNREACHABLE_URL: &str = "postgresql://horsies@127.0.0.1:1/horsies";
+const UNREACHABLE_URL: &str = "postgresql://perennial@127.0.0.1:1/perennial";
 
 const ALLOWED: AccessGrant = AccessGrant {
     view: Verdict::Allowed,
@@ -543,7 +543,7 @@ async fn a_built_asset_is_served_with_its_bytes() {
     let parts = handler.handle(get_request("/assets/app.js"), PUBLIC).await;
 
     assert_eq!(parts.status, StatusCode::OK);
-    assert_eq!(parts.body.as_ref(), b"console.log('horsies')");
+    assert_eq!(parts.body.as_ref(), b"console.log('perennial')");
     let content_type = parts
         .headers
         .iter()
@@ -571,7 +571,7 @@ async fn a_path_that_leaves_the_asset_folder_gets_the_page_and_never_a_file() {
 
         let page = String::from_utf8(parts.body.to_vec()).expect("text");
         assert_eq!(parts.status, StatusCode::OK, "{path}");
-        assert!(page.contains("__HORSIES_UI__"), "{path} gave {page}");
+        assert!(page.contains("__PERENNIAL_UI__"), "{path} gave {page}");
         assert!(!page.contains("console.log"), "{path} gave a file: {page}");
     }
 }

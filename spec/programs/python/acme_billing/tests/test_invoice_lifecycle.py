@@ -4,7 +4,7 @@ approval with its reply, and the refund when the ledger refuses the payment."""
 import os
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AsyncAttempt,
     CallName,
     Completed,
@@ -87,7 +87,7 @@ async def period_closed(attempt: AsyncAttempt, input: PaymentPosting) -> TaskRes
 
 
 async def open_runtime() -> TestRuntime:
-    created = await TestRuntime.create(DEFINITIONS, url=os.environ["HORSIES_TEST_DATABASE_URL"])
+    created = await TestRuntime.create(DEFINITIONS, url=os.environ["PERENNIAL_TEST_DATABASE_URL"])
     if not isinstance(created, Ok):
         raise AssertionError(f"test runtime not created: {created.error.code}: {created.error.detail}")
     runtime = created.value
@@ -105,7 +105,7 @@ async def run_until_idle(rt: TestRuntime) -> None:
 
 
 async def advance_clock(rt: TestRuntime, by: timedelta) -> None:
-    """Moves the database clock (horsies_now()) with no real sleep, then runs the work that became due."""
+    """Moves the database clock (perennial_now()) with no real sleep, then runs the work that became due."""
     advanced = await rt.clock.advance(by)
     if not isinstance(advanced, Ok):
         raise AssertionError(f"clock not advanced: {advanced.error.code}")

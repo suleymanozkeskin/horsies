@@ -1,6 +1,6 @@
 // Operator repair commands with exhaustive outcome matching and single lost-reply repair.
 
-import type { DurableRunRef, EncodedError, EncodedValue, Horsies, QuarantineId, Reason } from "horsies";
+import type { DurableRunRef, EncodedError, EncodedValue, Perennial, QuarantineId, Reason } from "perennial-engine";
 
 /** A run that the operator tool read from a list: it has an id and no definition, so its values stay encoded. */
 export type OperatorRunRef = DurableRunRef<EncodedValue, EncodedValue, EncodedError>;
@@ -12,7 +12,7 @@ function refusal(what: string, reason: Reason): string {
 /** Unblocks one quarantined run. A lost reply is repaired once: a command sets a state, so the same command again
  * is safe. */
 export async function unblockRun(
-  app: Horsies,
+  app: Perennial,
   ref: OperatorRunRef,
   quarantine: QuarantineId,
   operatorReason: string,
@@ -39,7 +39,7 @@ export async function unblockRun(
 /** Moves one quarantined run to another registered version. A lost reply is repaired once, by the same command
  * again. */
 export async function moveRunToVersion(
-  app: Horsies,
+  app: Perennial,
   ref: OperatorRunRef,
   version: number,
   operatorReason: string,

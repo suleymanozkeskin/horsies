@@ -152,7 +152,7 @@ impl DrainWorker {
         self.database
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+                "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
                 &[&run],
             )
             .await

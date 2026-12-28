@@ -23,9 +23,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -118,21 +118,21 @@ class Watched:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    watch: horsies.DurableFunction[Hold, Watched, None]
-    held_step: horsies.Task[Hold, Held, None]
-    held_inline: horsies.Task[Hold, Held, None]
-    culprit: horsies.Task[Spoil, Spoiled, None]
-    quick: horsies.Task[Hold, Held, None]
+    definitions: perennial.Definitions
+    watch: perennial.DurableFunction[Hold, Watched, None]
+    held_step: perennial.Task[Hold, Held, None]
+    held_inline: perennial.Task[Hold, Held, None]
+    culprit: perennial.Task[Spoil, Spoiled, None]
+    quick: perennial.Task[Hold, Held, None]
 
 
-def inline_result(outcome: horsies.sets.StepOutcome[Held, None]) -> Held | InlineLost:
+def inline_result(outcome: perennial.sets.StepOutcome[Held, None]) -> Held | InlineLost:
     """The inline step has no retry policy: a kill of its wake-up ends it with the code of the kill, and the body goes on
     with that fact (a durable body decides what a lost step means to it)."""
     match outcome:
-        case horsies.Completed(held):
+        case perennial.Completed(held):
             return held
-        case horsies.NotCompleted(horsies.BuiltInFailure() as failure):
+        case perennial.NotCompleted(perennial.BuiltInFailure() as failure):
             return InlineLost(code=str(failure.code.value))
         case other:
             raise RuntimeError(f'the inline step ended with an unexpected outcome: {other}')
@@ -146,127 +146,127 @@ def program(mode: Mode, drain: DrainTimes = CATALOG_DRAIN) -> Program:
         case Mode.ISOLATED:
             raise ValueError('MOD-02 runs on shared seats only: an isolated body has no neighbour')
     execution = mode.execution
-    neighbour_codes = (horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, horsies.BuiltInCode.NEIGHBOUR_STUCK)
-    neighbour_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=neighbour_codes)
-    culprit_retry = horsies.Retry.fixed(
+    neighbour_codes = (perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP, perennial.BuiltInCode.NEIGHBOUR_STUCK)
+    neighbour_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=neighbour_codes)
+    culprit_retry = perennial.Retry.fixed(
         max_attempts=2, delay=RETRY_DELAY,
-        on=(horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, horsies.BuiltInCode.TASK_STUCK, horsies.BuiltInCode.TASK_TIMEOUT),
+        on=(perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, perennial.BuiltInCode.TASK_STUCK, perennial.BuiltInCode.TASK_TIMEOUT),
     )
 
     if mode.blocking:
 
-        @horsies.task('mod02_held_step', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=neighbour_retry)
-        def held_step(attempt: horsies.Attempt, value: Hold) -> horsies.TaskResult[Held]:
+        @perennial.task('mod02_held_step', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=neighbour_retry)
+        def held_step(attempt: perennial.Attempt, value: Hold) -> perennial.TaskResult[Held]:
             ledger.record_start('step', value.key, facts_of(attempt))
             closed = ledger.wait_gate(HOLD_GATE)
             if closed is not None:
                 raise RuntimeError(f'step {value.key}: the gate {closed.gate} was never opened')
             ledger.apply_effect('step', value.key, facts_of(attempt))
-            return horsies.Ok(Held(key=value.key))
+            return perennial.Ok(Held(key=value.key))
 
-        @horsies.task('mod02_held_inline', execution=execution, timeout=drain.inline_step_timeout)
-        def held_inline(attempt: horsies.Attempt, value: Hold) -> horsies.TaskResult[Held]:
+        @perennial.task('mod02_held_inline', execution=execution, timeout=drain.inline_step_timeout)
+        def held_inline(attempt: perennial.Attempt, value: Hold) -> perennial.TaskResult[Held]:
             ledger.record_start('inline', value.key, facts_of(attempt))
             closed = ledger.wait_gate(HOLD_GATE)
             if closed is not None:
                 raise RuntimeError(f'inline {value.key}: the gate {closed.gate} was never opened')
             ledger.apply_effect('inline', value.key, facts_of(attempt))
-            return horsies.Ok(Held(key=value.key))
+            return perennial.Ok(Held(key=value.key))
 
-        @horsies.task('mod02_quick', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        def quick(attempt: horsies.Attempt, value: Hold) -> horsies.TaskResult[Held]:
+        @perennial.task('mod02_quick', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        def quick(attempt: perennial.Attempt, value: Hold) -> perennial.TaskResult[Held]:
             ledger.record_start('quick', value.key, facts_of(attempt))
-            return horsies.Ok(Held(key=value.key))
+            return perennial.Ok(Held(key=value.key))
 
-        @horsies.task('mod02_culprit', execution=execution, timeout=THREAD_CULPRIT_TIMEOUT, retry=culprit_retry)
-        def culprit(attempt: horsies.Attempt, value: Spoil) -> horsies.TaskResult[Spoiled]:
+        @perennial.task('mod02_culprit', execution=execution, timeout=THREAD_CULPRIT_TIMEOUT, retry=culprit_retry)
+        def culprit(attempt: perennial.Attempt, value: Spoil) -> perennial.TaskResult[Spoiled]:
             ledger.record_start('culprit', value.key, facts_of(attempt))
             if attempt.number == 1:
                 time.sleep(drain.culprit_blocks_for.total_seconds())  # a thread seat cannot be stopped: this ignores the timeout
             ledger.apply_effect('culprit', value.key, facts_of(attempt))
-            return horsies.Ok(Spoiled(key=value.key))
+            return perennial.Ok(Spoiled(key=value.key))
 
     else:
 
-        @horsies.task('mod02_held_step', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=neighbour_retry)
-        async def held_step(attempt: horsies.AsyncAttempt, value: Hold) -> horsies.TaskResult[Held]:
+        @perennial.task('mod02_held_step', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=neighbour_retry)
+        async def held_step(attempt: perennial.AsyncAttempt, value: Hold) -> perennial.TaskResult[Held]:
             await ledger.record_start_async('step', value.key, facts_of(attempt))
             closed = await ledger.wait_gate_async(HOLD_GATE)
             if closed is not None:
                 raise RuntimeError(f'step {value.key}: the gate {closed.gate} was never opened')
             await ledger.apply_effect_async('step', value.key, facts_of(attempt))
-            return horsies.Ok(Held(key=value.key))
+            return perennial.Ok(Held(key=value.key))
 
-        @horsies.task('mod02_held_inline', execution=execution, timeout=drain.inline_step_timeout)
-        async def held_inline(attempt: horsies.AsyncAttempt, value: Hold) -> horsies.TaskResult[Held]:
+        @perennial.task('mod02_held_inline', execution=execution, timeout=drain.inline_step_timeout)
+        async def held_inline(attempt: perennial.AsyncAttempt, value: Hold) -> perennial.TaskResult[Held]:
             await ledger.record_start_async('inline', value.key, facts_of(attempt))
             closed = await ledger.wait_gate_async(HOLD_GATE)
             if closed is not None:
                 raise RuntimeError(f'inline {value.key}: the gate {closed.gate} was never opened')
             await ledger.apply_effect_async('inline', value.key, facts_of(attempt))
-            return horsies.Ok(Held(key=value.key))
+            return perennial.Ok(Held(key=value.key))
 
-        @horsies.task('mod02_quick', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        async def quick(attempt: horsies.AsyncAttempt, value: Hold) -> horsies.TaskResult[Held]:
+        @perennial.task('mod02_quick', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        async def quick(attempt: perennial.AsyncAttempt, value: Hold) -> perennial.TaskResult[Held]:
             await ledger.record_start_async('quick', value.key, facts_of(attempt))
-            return horsies.Ok(Held(key=value.key))
+            return perennial.Ok(Held(key=value.key))
 
-        @horsies.task('mod02_culprit', execution=execution, timeout=ASYNC_CULPRIT_TIMEOUT, retry=culprit_retry)
-        async def culprit(attempt: horsies.AsyncAttempt, value: Spoil) -> horsies.TaskResult[Spoiled]:
+        @perennial.task('mod02_culprit', execution=execution, timeout=ASYNC_CULPRIT_TIMEOUT, retry=culprit_retry)
+        async def culprit(attempt: perennial.AsyncAttempt, value: Spoil) -> perennial.TaskResult[Spoiled]:
             await ledger.record_start_async('culprit', value.key, facts_of(attempt))
             if attempt.number == 1:
                 time.sleep(drain.culprit_blocks_for.total_seconds())  # blocks the event loop of the shared child on purpose  # noqa: ASYNC251 -- the program under test blocks the loop on purpose
             await ledger.apply_effect_async('culprit', value.key, facts_of(attempt))
-            return horsies.Ok(Spoiled(key=value.key))
+            return perennial.Ok(Spoiled(key=value.key))
 
     if mode.blocking:
 
-        @horsies.durable_function('mod02_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        def watch(ctx: horsies.WorkflowContext, value: Hold) -> horsies.WorkflowResult[Watched]:
+        @perennial.durable_function('mod02_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def watch(ctx: perennial.WorkflowContext, value: Hold) -> perennial.WorkflowResult[Watched]:
             pending = ctx.start_step(held_step, value)
             inline = inline_result(ctx.run_inline_step(held_inline, value))
             (stepped,) = ctx.wait_all_list([pending])
             match stepped:
-                case horsies.Completed(step):
-                    return horsies.Ok(Watched(key=value.key, step=step, inline=inline))
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(step):
+                    return perennial.Ok(Watched(key=value.key, step=step, inline=inline))
+                case perennial.NotCompleted() as failure:
                     return failure
 
     else:
 
-        @horsies.durable_function('mod02_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        async def watch(ctx: horsies.AsyncWorkflowContext, value: Hold) -> horsies.WorkflowResult[Watched]:
+        @perennial.durable_function('mod02_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        async def watch(ctx: perennial.AsyncWorkflowContext, value: Hold) -> perennial.WorkflowResult[Watched]:
             pending = await ctx.start_step(held_step, value)
             inline = inline_result(await ctx.run_inline_step(held_inline, value))
             (stepped,) = await ctx.wait_all_list([pending])
             match stepped:
-                case horsies.Completed(step):
-                    return horsies.Ok(Watched(key=value.key, step=step, inline=inline))
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(step):
+                    return perennial.Ok(Watched(key=value.key, step=step, inline=inline))
+                case perennial.NotCompleted() as failure:
                     return failure
 
-    definitions = horsies.Definitions(tasks=(held_step, held_inline, culprit, quick), workflows=(watch,))
+    definitions = perennial.Definitions(tasks=(held_step, held_inline, culprit, quick), workflows=(watch,))
     return Program(
         mode=mode, definitions=definitions, watch=watch, held_step=held_step, held_inline=held_inline, culprit=culprit,
         quick=quick,
     )
 
 
-def _worker(mode: Mode, drain: DrainTimes) -> horsies.Worker:
+def _worker(mode: Mode, drain: DrainTimes) -> perennial.Worker:
     """One shared child of the mode under test, and isolated children for the retry of the culprit; the crash limit is
     `WAKE_UP_CRASH_LIMIT`."""
-    shared_async = horsies.SharedAsyncProcesses(
+    shared_async = perennial.SharedAsyncProcesses(
         count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=drain.max_drain_time
     )
-    shared_thread = horsies.SharedThreadProcesses(
+    shared_thread = perennial.SharedThreadProcesses(
         count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=drain.max_drain_time
     )
-    return horsies.Worker(
+    return perennial.Worker(
         f'mod02-{mode.value}',
-        isolated=horsies.IsolatedProcesses(count=ISOLATED_PROCESSES),
+        isolated=perennial.IsolatedProcesses(count=ISOLATED_PROCESSES),
         shared_async=shared_async,
         shared_thread=shared_thread,
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -275,7 +275,7 @@ def _worker(mode: Mode, drain: DrainTimes) -> horsies.Worker:
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the worker app of one shared mode (locator `tests.e2e.scenarios.programs.noisy:app_shared_async`);
     `app_<mode>_long_drain`: the same with `SNAPSHOT_SEEN_DRAIN`."""
     for mode in (Mode.SHARED_ASYNC, Mode.SHARED_THREAD):

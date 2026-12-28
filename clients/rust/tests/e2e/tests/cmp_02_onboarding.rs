@@ -7,33 +7,33 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, CommandOutcome, DurableRunRef, HistoryRow, NoError, Origin,
     PauseReason, PublishedReadAnswer, ReasonCode, RunEndKind, RunId, RunningSteps, SendOutcome,
     StepFacts, StepKind, StepStateCode, WaitError, WorkerId, WorkflowRef, WorkflowRunEvent,
     WorkflowRunId, WorkflowRunOpenCode, WorkflowRunState,
 };
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{
     child_run, last_wake_up_suspended, suspended_in_step_of_kind, wait_body_keys, wait_for_end,
 };
-use horsies_e2e::invariants::{
+use perennial_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, task_id, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::obs_ver_helpers::{child_run_ref, wait_suspended_in};
-use horsies_e2e::programs::nested_waits::{self, Crew, CrewDone, Crews, CrewsDone};
-use horsies_e2e::programs::onboarding::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::obs_ver_helpers::{child_run_ref, wait_suspended_in};
+use perennial_e2e::programs::nested_waits::{self, Crew, CrewDone, Crews, CrewsDone};
+use perennial_e2e::programs::onboarding::{
     self as program, MIGRATE_GATE, Migrated, Onboarded, PHASE, PHASE_PROVISIONED, SERVICE_GATE,
     ServiceReady, Smoked, Tenant, host_of,
 };
-use horsies_e2e::programs::surface_ops::origin_text;
-use horsies_e2e::programs::survey;
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::wrk_txn_helpers::wait_for_task_end;
+use perennial_e2e::programs::surface_ops::origin_text;
+use perennial_e2e::programs::survey;
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::wrk_txn_helpers::wait_for_task_end;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -120,7 +120,7 @@ fn sent_by(run: &WorkflowRunId, step: u32) -> Origin {
 }
 
 /// The step `node` of `parent` made a workflow run.
-async fn graph_child<W: horsies::WorkflowRef>(
+async fn graph_child<W: perennial::WorkflowRef>(
     app: &Client,
     parent: &W,
     node: &str,
@@ -165,7 +165,7 @@ async fn scenario(mode: Mode) {
     let started =
         when_range_open(async || app.start(program::onboard_call(mode, tenant())).await).await;
     let root = match started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("the start of the root: {other:?}"),
     };
 
@@ -558,7 +558,7 @@ async fn build_tree(
     })
     .await;
     let root = match started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("the start of the root: {other:?}"),
     };
     let keys: Vec<String> = services_names
@@ -968,12 +968,12 @@ async fn scenario_cancel_depth3(mode: Mode) {
         let facts = invariants::attempts(&app, &node_ref).await;
         assert_eq!(facts.len(), 1, "{name}: {facts:?}");
         if let AttemptFacts::Ended(ended) = &facts[0]
-            && let AttemptEnd::EndedByHorsies { code, ended_by, .. } = &ended.end
+            && let AttemptEnd::EndedByEngine { code, ended_by, .. } = &ended.end
             && *code
-                == horsies::AttemptEndCode::BuiltIn(horsies::BuiltInCode::AttemptLostWithWorker)
+                == perennial::AttemptEndCode::BuiltIn(perennial::BuiltInCode::AttemptLostWithWorker)
         {
             assert_eq!(ended.worker, killed_worker, "{name}: {ended:?}");
-            assert_eq!(*ended_by, horsies::EndedBy::Recovery, "{name}: {ended:?}");
+            assert_eq!(*ended_by, perennial::EndedBy::Recovery, "{name}: {ended:?}");
             lost_steps += 1;
         }
     }
@@ -988,7 +988,7 @@ async fn scenario_cancel_depth3(mode: Mode) {
         assert!(
             !history
                 .iter()
-                .any(|row| matches!(row.event, horsies::WorkflowRunEvent::Quarantined { .. })),
+                .any(|row| matches!(row.event, perennial::WorkflowRunEvent::Quarantined { .. })),
             "a run of the cancelled tree was quarantined"
         );
     }
@@ -996,7 +996,7 @@ async fn scenario_cancel_depth3(mode: Mode) {
     assert!(
         !history
             .iter()
-            .any(|row| matches!(row.event, horsies::WorkflowRunEvent::Quarantined { .. }))
+            .any(|row| matches!(row.event, perennial::WorkflowRunEvent::Quarantined { .. }))
     );
     invariants::check_no_stuck_run(&app).await;
     let _exit = scenario

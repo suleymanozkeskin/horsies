@@ -3,20 +3,21 @@
 //! a shared class needs a timeout.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example worker_profiles -- worker
-//! cargo run -p horsies-examples --example worker_profiles -- demo
+//! cargo run -p perennial-examples --example worker_profiles -- worker
+//! cargo run -p perennial-examples --example worker_profiles -- demo
 //! ```
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use horsies::blocking::Attempt as BlockingAttempt;
-use horsies::{
+use perennial::blocking::Attempt as BlockingAttempt;
+use perennial::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Client, Definitions, Execution,
-    HorsiesError, IsolatedProcesses, NoError, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
-    SharedThreadProcesses, StopRequestAnswer, Task, TaskSpec, WaitAnswer, Worker,
+    IsolatedProcesses, NoError, PerennialError, SendOutcome, SharedAsyncProcesses,
+    SharedProcessSpec, SharedThreadProcesses, StopRequestAnswer, Task, TaskSpec, WaitAnswer,
+    Worker,
 };
-use horsies_examples::{config_with, main_of, DemoFuture};
+use perennial_examples::{config_with, main_of, DemoFuture};
 use serde::{Deserialize, Serialize};
 
 const ISOLATED_CHILDREN: u32 = 1;
@@ -24,16 +25,16 @@ const ASYNC_SEATS: u32 = 20;
 const THREAD_SEATS: u32 = 4;
 
 /// The codes of `fetch_page`'s own errors.
-#[derive(Debug, Clone, PartialEq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, PerennialError, Serialize, Deserialize)]
 pub enum FetchCode {
-    #[horsies(code = "INTERRUPTED")]
+    #[perennial(code = "INTERRUPTED")]
     Interrupted,
 }
 
 /// One task at a time in its own process: for code that may crash or leak.
 pub struct Checksum;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for Checksum {
     const NAME: &'static str = "checksum";
     type Input = Vec<u8>;
@@ -53,7 +54,7 @@ impl BlockingTask for Checksum {
 /// cancel signal, then `cancel_grace` to end.
 pub struct FetchPage;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FetchPage {
     const NAME: &'static str = "fetch_page";
     type Input = String;
@@ -84,7 +85,7 @@ impl Task for FetchPage {
 /// Many runs on the thread seats of a child.
 pub struct Resize;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for Resize {
     const NAME: &'static str = "resize";
     type Input = (u32, u32);
@@ -163,10 +164,10 @@ fn demo(app: &Client) -> DemoFuture<'_> {
     })
 }
 
-async fn send<In: horsies::Value, T: horsies::Value, E: HorsiesError>(
+async fn send<In: perennial::Value, T: perennial::Value, E: PerennialError>(
     app: &Client,
-    call: horsies::TaskCall<In, T, E>,
-) -> Result<horsies::TaskRunRef<In, T, E>, String> {
+    call: perennial::TaskCall<In, T, E>,
+) -> Result<perennial::TaskRunRef<In, T, E>, String> {
     match app.send(call).await {
         SendOutcome::Sent(sent) => Ok(sent.run),
         SendOutcome::NotSent(reason) => Err(format!("not sent: {reason:?}")),

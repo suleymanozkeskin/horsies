@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{ChildAtParentEnd, KeyedSent, RunStop, WorkflowContext};
+use perennial::{ChildAtParentEnd, KeyedSent, RunStop, WorkflowContext};
 use serde_json::{Value, json};
 
 use crate::generated::case_model::{Ending, FinalEnding, Member, Run, Stmt, Work, canonical_run};
@@ -75,7 +75,7 @@ async fn send_call_async(
                 "replayed".to_owned()
             }
             Ok(KeyedSent::KeyConflict(_)) => "key_conflict".to_owned(),
-            Err(horsies::sets::RecordedKeyedNewRunReason::RunLimitFull(_)) => {
+            Err(perennial::sets::RecordedKeyedNewRunReason::RunLimitFull(_)) => {
                 "run_limit_full".to_owned()
             }
             Err(other) => format!("unmodelled {other:?}"),
@@ -86,7 +86,7 @@ async fn send_call_async(
                 log_send(sender, work, &sent.run.id().to_string());
                 "sent".to_owned()
             }
-            Err(horsies::sets::RecordedNewRunReason::RunLimitFull(_)) => {
+            Err(perennial::sets::RecordedNewRunReason::RunLimitFull(_)) => {
                 "run_limit_full".to_owned()
             }
             Err(other) => format!("unmodelled {other:?}"),
@@ -94,18 +94,18 @@ async fn send_call_async(
     }
 }
 
-async fn start_call_word_async<S: horsies::StartCall>(
+async fn start_call_word_async<S: perennial::StartCall>(
     ctx: &WorkflowContext,
     call: S,
-    key: Option<horsies::Once>,
+    key: Option<perennial::Once>,
     sender: &str,
     child_path: &str,
 ) -> String {
     let started = match key {
         Some(key) => match ctx.start_keyed(call, key).await {
-            Ok(horsies::KeyedStarted::Started(_)) => Ok("started"),
-            Ok(horsies::KeyedStarted::AlreadyStarted(_)) => Ok("replayed"),
-            Ok(horsies::KeyedStarted::KeyConflict(_)) => Err("key_conflict"),
+            Ok(perennial::KeyedStarted::Started(_)) => Ok("started"),
+            Ok(perennial::KeyedStarted::AlreadyStarted(_)) => Ok("replayed"),
+            Ok(perennial::KeyedStarted::KeyConflict(_)) => Err("key_conflict"),
             Err(_) => Err("unmodelled"),
         },
         None => match ctx.start(call).await {

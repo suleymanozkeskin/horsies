@@ -86,7 +86,7 @@ PROCESS_LOSS_CODES: Final[frozenset[str]] = frozenset(
 CHILD_DEATH_CODES: Final[frozenset[str]] = frozenset({CRASHED_ITS_CHILD_PROCESS, LOST_WHEN_REUSED_CHILD_PROCESS_DIED})
 """The codes of an attempt whose child process died in its body: a fresh child is blamed, a reused one is not (model docstring)."""
 
-LOST_END_TEXT: Final[str] = 'ended_by_horsies'
+LOST_END_TEXT: Final[str] = 'ended_by_engine'
 """The `end` word of an attempt that the engine ended (a loss, a raise, a cancel): the observation's `_attempt_json`."""
 
 CANCELLED_END_TEXT: Final[str] = 'cancelled'
@@ -257,9 +257,9 @@ def fired_faults(observation: JsonObject) -> list[JsonObject]:
 
 
 def engine_clean(observation: JsonObject) -> list[Finding]:
-    """No read raised a `HorsiesDefect` (a worker log has none in the test runtime: it runs in the test process)."""
+    """No read raised a `PerennialDefect` (a worker log has none in the test runtime: it runs in the test process)."""
     return [
-        Finding('engine_clean', f'{d["call"]} {d["subject"]}', 'no HorsiesDefect', d['text'], None)
+        Finding('engine_clean', f'{d["call"]} {d["subject"]}', 'no PerennialDefect', d['text'], None)
         for d in map(_object, _list(observation['read_defects']))
     ]
 

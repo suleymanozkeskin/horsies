@@ -1,6 +1,6 @@
 //! Tests of the connection of a database step: the pool that it comes from, how
 //! long the step waits for it, and the phase of the wake-up around the code of
-//! the step. A time limit that passes in a database call of horsies is not
+//! the step. A time limit that passes in a database call of Perennial is not
 //! blamed on the run. Each test runs the engine's production path on
 //! PostgreSQL. Time passes on the client clock alone ([`pass_time`]).
 
@@ -236,7 +236,7 @@ async fn seat_ends(fx: &DurableFixture, run: Uuid) -> Vec<i16> {
     fx.db
         .client()
         .query(
-            "SELECT ended_how FROM horsies.horsies_workflow_run_wake_ups \
+            "SELECT ended_how FROM perennial.perennial_workflow_run_wake_ups \
              WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
             &[&run],
         )
@@ -415,23 +415,23 @@ impl LockMet {
     const fn take(self) -> &'static str {
         match self {
             Self::Open => {
-                "BEGIN; LOCK TABLE horsies.horsies_task_run_superseded_attempts \
+                "BEGIN; LOCK TABLE perennial.perennial_task_run_superseded_attempts \
                  IN ACCESS EXCLUSIVE MODE"
             }
             Self::Code => "BEGIN; LOCK TABLE app_ledger IN ACCESS EXCLUSIVE MODE",
-            Self::End => "BEGIN; LOCK TABLE horsies.horsies_task_run_ends IN SHARE MODE",
+            Self::End => "BEGIN; LOCK TABLE perennial.perennial_task_run_ends IN SHARE MODE",
         }
     }
 
     const fn phase(self) -> WakeUpPhase {
         match self {
             Self::Code => WakeUpPhase::DatabaseStepUserSql,
-            Self::Open | Self::End => WakeUpPhase::HorsiesDbCall,
+            Self::Open | Self::End => WakeUpPhase::PerennialDbCall,
         }
     }
 }
 
-/// The statements of horsies before and after the code of a step are a database
+/// The statements of Perennial before and after the code of a step are a database
 /// call, and the statements of the code are the code of the run.
 #[tokio::test]
 async fn a_step_is_a_database_call_except_in_its_own_code() {
@@ -487,7 +487,7 @@ async fn a_call_that_waits_for_the_run_row_is_a_database_call() {
         let in_the_code = Arc::clone(&in_the_code);
         Box::pin(async move {
             let hold = format!(
-                "BEGIN; SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = '{run}' FOR UPDATE"
+                "BEGIN; SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = '{run}' FOR UPDATE"
             );
             in_the_code
                 .batch_execute(&hold)

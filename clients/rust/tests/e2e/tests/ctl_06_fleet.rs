@@ -3,28 +3,28 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptFacts, FeedEvent, Origin, PauseReason, RunEndKind, RunId, SignalOutcome, StartOutcome,
     StateChangeCause, StepFacts, StepKind, StepRun, WaitAnswer, WaitError, WakeUpEndCode,
     WorkflowRef, WorkflowRunEvent, WorkflowRunState,
     sets::{DurableRunEndReason, WorkflowRunEndCancel},
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, task_id, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::lost_sessions::HeldWrites;
-use horsies_e2e::obs_ver_helpers::{feed_event_run_text, feed_since, watch_feed};
-use horsies_e2e::programs::fleet::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::lost_sessions::HeldWrites;
+use perennial_e2e::obs_ver_helpers::{feed_event_run_text, feed_since, watch_feed};
+use perennial_e2e::programs::fleet::{
     self as program, Done, Label, MemberRef, Supervised, SupervisorRef, Wake,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const LABEL: &str = "S1";
@@ -42,7 +42,7 @@ fn selection(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool) -> S
 }
 
 async fn start_supervisor(
-    app: &horsies::Client,
+    app: &perennial::Client,
     mode: Mode,
     supervisor_signals: bool,
     inline_checkpoint: bool,
@@ -66,10 +66,10 @@ async fn start_supervisor(
 }
 
 async fn member_ref(
-    app: &horsies::Client,
+    app: &perennial::Client,
     root: &SupervisorRef,
     number: u32,
-    make: fn(horsies::WorkflowRunId) -> MemberRef,
+    make: fn(perennial::WorkflowRunId) -> MemberRef,
 ) -> MemberRef {
     let run = wait_until(
         async || invariants::step_run_id(app, root, StepAddress::Number(number)).await,
@@ -80,7 +80,7 @@ async fn member_ref(
     make(workflow_id(run, "member run"))
 }
 
-async fn wait_for_checkpoint(app: &horsies::Client, url: &str, root: &SupervisorRef) {
+async fn wait_for_checkpoint(app: &perennial::Client, url: &str, root: &SupervisorRef) {
     wait_until(
         async || {
             if invariants::ledger_starts(url, Some("checkpoint"))
@@ -102,7 +102,7 @@ async fn wait_for_checkpoint(app: &horsies::Client, url: &str, root: &Supervisor
 }
 
 async fn wait_for_starts(
-    app: &horsies::Client,
+    app: &perennial::Client,
     root: &SupervisorRef,
     url: &str,
     body: &str,
@@ -133,7 +133,7 @@ async fn wait_for_starts(
 }
 
 async fn check_cancelled_by_reads(
-    app: &horsies::Client,
+    app: &perennial::Client,
     run: &MemberRef,
     cause: WorkflowRunEndCancel,
 ) {
@@ -189,7 +189,7 @@ fn expected_step_kinds(supervisor_signals: bool, inline_checkpoint: bool) -> Vec
     kinds
 }
 
-async fn wait_state_paused_run<W: WorkflowRef>(app: &horsies::Client, run: &W, what: &str) {
+async fn wait_state_paused_run<W: WorkflowRef>(app: &perennial::Client, run: &W, what: &str) {
     wait_until(
         async || match app.state(run).await {
             Ok(state) => matches!(
@@ -699,11 +699,11 @@ async fn ctl_06_a_connection_that_breaks_while_an_end_request_is_written_costs_o
     wait_for_checkpoint(&app, &url, &root).await;
     wait_for_starts(&app, &root, &url, "hold", LISTENER, 1).await;
     // The end request is the only signal that is written from here on.
-    let held = HeldWrites::hold(&url, "horsies_workflow_run_signals").await;
+    let held = HeldWrites::hold(&url, "perennial_workflow_run_signals").await;
     ledger::open_gate(&url, &format!("checkpoint:{LABEL}"))
         .await
         .expect("open checkpoint gate");
-    held.end_waiting_session("horsies_workflow_run_signals")
+    held.end_waiting_session("perennial_workflow_run_signals")
         .await;
     held.release().await;
 

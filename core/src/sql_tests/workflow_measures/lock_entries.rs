@@ -64,12 +64,12 @@ const ARRIVAL_DELAY: Duration = Duration::from_millis(1_000);
 const ARRIVAL_WAIT: Duration = Duration::from_millis(1_500);
 /// The tables whose writes the census notes.
 const NOTED_TABLES: [&str; 6] = [
-    "horsies_workflow_runs",
-    "horsies_wake_up_queue",
-    "horsies_attempt_queue",
-    "horsies_task_runs",
-    "horsies_task_run_ends",
-    "horsies_run_limit_keys",
+    "perennial_workflow_runs",
+    "perennial_wake_up_queue",
+    "perennial_attempt_queue",
+    "perennial_task_runs",
+    "perennial_task_run_ends",
+    "perennial_run_limit_keys",
 ];
 /// The entries of the server's lock table above which the test does not
 /// start: it may take about 2,000 more.

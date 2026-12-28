@@ -8,7 +8,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import live_worker_id, open_app
@@ -28,8 +28,8 @@ from tests.e2e.scenarios.programs.one_seat import (
 
 RUNS: Final = ('a', 'b')
 ENDINGS_THAT_ARE_NOT_LOSSES: Final = frozenset({
-    horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.RE_ARMED, horsies.WakeUpEndCode.YIELDED,
-    horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED,
+    perennial.WakeUpEndCode.SUSPENDED, perennial.WakeUpEndCode.RE_ARMED, perennial.WakeUpEndCode.YIELDED,
+    perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED,
 })
 
 
@@ -52,11 +52,11 @@ async def test_mod_04_a_lingering_wake_up_gives_its_only_seat_to_its_step_and_no
         assert elapsed < LINGER.total_seconds(), f'both runs took {elapsed:.1f} s, the linger is {LINGER}'
         for run, end in ends.items():
             # guarantee: D55p
-            assert end == horsies.Completed(Chained(run=run, steps=STEPS_PER_RUN)), f'{run}: {end}'
+            assert end == perennial.Completed(Chained(run=run, steps=STEPS_PER_RUN)), f'{run}: {end}'
 
         # outcome_everywhere
         for run, root in roots.items():
-            await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, ends[run])
+            await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, ends[run])
         await check_fresh_app_reads(prog.definitions, scenario.url, [(roots[r], ends[r]) for r in RUNS])
         # effects_once
         keys = {step_key(run, number) for run in RUNS for number in range(1, STEPS_PER_RUN + 1)}
@@ -71,7 +71,7 @@ async def test_mod_04_a_lingering_wake_up_gives_its_only_seat_to_its_step_and_no
         for key, run_ref in step_runs.items():
             (attempt,) = await attempts_of_run(app, run_ref)
             # guarantee: D56p
-            assert isinstance(attempt.end, horsies.AttemptCompleted), f'{key}: {attempt}'
+            assert isinstance(attempt.end, perennial.AttemptCompleted), f'{key}: {attempt}'
             assert attempt.began_at is not None
             worked = (attempt.end.ended_at - attempt.began_at).total_seconds()
             assert worked < STEP_TIMEOUT.total_seconds(), f'{key}: the step ran {worked:.2f} s from its own start'
@@ -83,14 +83,14 @@ async def test_mod_04_a_lingering_wake_up_gives_its_only_seat_to_its_step_and_no
         suspended = 0
         for run, root in roots.items():
             events = await inv.history(app, root)
-            wake_ups = inv.events_of(events, horsies.WakeUpEndedEvent)
+            wake_ups = inv.events_of(events, perennial.WakeUpEndedEvent)
             assert wake_ups, f'{run}: no wake-up ended'
             assert all(w.began_at <= w.ended_at for w in wake_ups), f'{run}: a wake-up ended before it began: {wake_ups}'
             codes = [e.ended_how for e in wake_ups]
             assert all(code in ENDINGS_THAT_ARE_NOT_LOSSES for code in codes), f'{run}: {codes}'
-            suspended_events = [e for e in wake_ups if e.ended_how is horsies.WakeUpEndCode.SUSPENDED]
+            suspended_events = [e for e in wake_ups if e.ended_how is perennial.WakeUpEndCode.SUSPENDED]
             assert suspended_events, f'{run}: no wake-up ended SUSPENDED: no wake-up gave its seat to its step'
-            ended_at = next(at for at, e in events if isinstance(e, horsies.WorkflowRunEndedEvent))
+            ended_at = next(at for at, e in events if isinstance(e, perennial.WorkflowRunEndedEvent))
             assert all(e.ended_at <= ended_at for e in suspended_events), f'{run}: {suspended_events}'
             suspended += len(suspended_events)
         assert suspended >= 1, 'no wake-up ended SUSPENDED: no wake-up gave its seat to its step'

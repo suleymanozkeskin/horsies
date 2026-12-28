@@ -5,31 +5,31 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptEnded, AttemptFacts, BlockingTask, BuiltInCode, Client, NoError,
     QueueStateCode, Task, TaskRunOpenCode, TaskRunQueue, TaskRunRef, TaskRunState, Timestamp,
     WaitAnswer, WaitError, sets::TaskRunEndFailure,
 };
-use horsies_test_support::process::TestProcess;
-use horsies_test_support::{poll, rows};
-use horsies_test_worker::harness::{
+use perennial_test_support::process::TestProcess;
+use perennial_test_support::{poll, rows};
+use perennial_test_worker::harness::{
     Must, READY_LIMIT, Suite, failed, succeeded, system_failure, wait_claimed, wait_running,
 };
-use horsies_test_worker::instance::{
+use perennial_test_worker::instance::{
     CLUSTER_WIDE_CAP, HIGH_QUEUE, INSTANCE_ENV, Instance, LOW_QUEUE, Profile,
 };
-use horsies_test_worker::tasks::basic::{
+use perennial_test_worker::tasks::basic::{
     DurationInput, Idempotent, Pid, PidInput, Slow, SlowIdempotent, SlowRetriedOnLoss,
     SlowTokenInput, Stamp, TokenInput,
 };
-use horsies_test_worker::tasks::custom::{
+use perennial_test_worker::tasks::custom::{
     HighTask, LowTask, NormalTask, SlowHighTask, SlowLowTask, SlowNormalTask,
 };
-use horsies_test_worker::tasks::retry::{RetryCode, RetryExhausted};
+use perennial_test_worker::tasks::retry::{RetryCode, RetryExhausted};
 use serial_test::serial;
 use uuid::Uuid;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
 #[tokio::test]
@@ -146,24 +146,24 @@ async fn test_a_queue_priority_outside_its_bound_refuses_the_worker_with_one_pro
     assert_eq!(problems, 1, "{}", refused.report());
     assert!(
         refused.logs_contain(
-            "invalid horsies config (1 item(s)); VALUE_OUT_OF_BOUND [queue priority_zero]: \
+            "invalid Perennial config (1 item(s)); VALUE_OUT_OF_BOUND [queue priority_zero]: \
              `priority` is 0; the bound is 1..=100"
         ),
         "{}",
         refused.report()
     );
 
-    let horsies_schemas: i64 = suite
+    let perennial_schemas: i64 = suite
         .client()
         .await
         .query_one(
-            "SELECT count(*) FROM pg_namespace WHERE nspname = 'horsies'",
+            "SELECT count(*) FROM pg_namespace WHERE nspname = 'perennial'",
             &[],
         )
         .await
-        .must("count the horsies schema")
+        .must("count the Perennial schema")
         .get(0);
-    assert_eq!(horsies_schemas, 0, "the refused worker wrote nothing");
+    assert_eq!(perennial_schemas, 0, "the refused worker wrote nothing");
 
     let _worker = suite.worker(Profile::Isolated1).await;
     let sent = suite.app.send(HighTask::call(())).await.must("send high");
@@ -509,8 +509,8 @@ async fn test_a_killed_worker_loses_its_runs_and_a_retry_policy_recovers_them() 
     assert!(
         matches!(
             ended_attempt_of(&attempts[0]).end,
-            AttemptEnd::EndedByHorsies {
-                code: horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+            AttemptEnd::EndedByEngine {
+                code: perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                 ..
             }
         ),

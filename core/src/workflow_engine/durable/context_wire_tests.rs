@@ -184,7 +184,7 @@ async fn journal(fx: &DurableFixture, run: Uuid) -> Vec<(i32, i16, i16)> {
     fx.db
         .client()
         .query(
-            "SELECT step_seq, kind, state FROM horsies.horsies_workflow_run_steps \
+            "SELECT step_seq, kind, state FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
@@ -201,7 +201,7 @@ pub(super) async fn advance_past_the_sleep(fx: &DurableFixture) {
         .db
         .client()
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '61 seconds')",
             &[],
         )
         .await
@@ -1204,7 +1204,7 @@ async fn wire_send_resolves_named_retention_class_from_cache_and_refuses_unknown
         .db
         .client()
         .query_one(
-            "SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1",
+            "SELECT retention_class_id FROM perennial.perennial_task_runs WHERE id = $1",
             &[&task_run_id],
         )
         .await
@@ -1300,10 +1300,10 @@ async fn seed_published_parent_run(fx: &DurableFixture, code: &Arc<AppCode>) -> 
     fx.db
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_workflow_version_waits \
+            "INSERT INTO perennial.perennial_workflow_version_waits \
                 (workflow_version_id, edge_kind, target_kind, target_id) \
              SELECT $1, 2::smallint, 2::smallint, workflow_id \
-             FROM horsies.horsies_workflows WHERE name = 'dur.parent'",
+             FROM perennial.perennial_workflows WHERE name = 'dur.parent'",
             &[&fx.parent_vid],
         )
         .await
@@ -1411,11 +1411,11 @@ async fn declare_published_value(fx: &DurableFixture, name: &str) {
         .db
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_value_names \
+            "INSERT INTO perennial.perennial_value_names \
                 (value_name_id, workflow_id, task_name_id, owner_kind, name) \
-             SELECT (SELECT max(value_name_id) + 1 FROM horsies.horsies_value_names), \
+             SELECT (SELECT max(value_name_id) + 1 FROM perennial.perennial_value_names), \
                 workflow_id, NULL::int, 2::smallint, $1::text \
-             FROM horsies.horsies_workflows WHERE name = 'dur.parent'",
+             FROM perennial.perennial_workflows WHERE name = 'dur.parent'",
             &[&name],
         )
         .await

@@ -3,30 +3,30 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use horsies::{
+use perennial::{
     AttemptFacts, Client, RunEndKind, RunId, StepFacts, StepKind, TaskRunState, WorkerStateCode,
     WorkflowRef,
 };
-use horsies_e2e::flt_helpers::{
+use perennial_e2e::flt_helpers::{
     DEATH_WATCH_BOUND, DatabaseOutage, RECOVERED_WORK_BOUND, attempt_interval, check_fresh_read,
     start_run, state_at_next_beat, wait_body_starts, worker_beat,
 };
-use horsies_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::{
+use perennial_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer, wait_until};
+use perennial_e2e::helpers::{
     AttemptsOfBody, check_attempts_match_ledger, last_wake_up_suspended, wait_for_end,
 };
-use horsies_e2e::invariants::{
+use perennial_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, task_id, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{BEAT_INTERVAL, STEP_BOUND};
-use horsies_e2e::programs::region_sync::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{BEAT_INTERVAL, STEP_BOUND};
+use perennial_e2e::programs::region_sync::{
     self as program, DURABLE_LEAF_KEY, FIRST_WAVE_KEYS, GRAPH_IN_DURABLE_KEY, GRAPH_LEAF_KEY,
     REGION_A_KEY, REGION_B_KEY, ROOT_KEY, RegionDone, RegionIn, STEP_KEYS, SYNC_GATE, Synced,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::worker_outage::WorkerOutage;
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::worker_outage::WorkerOutage;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const REGION: &str = "region-1";
@@ -90,8 +90,8 @@ struct Runs {
 
 fn step_has_run(step: &StepFacts) -> bool {
     match step {
-        StepFacts::Open(open) => matches!(open.run, horsies::OpenStepRun::StepHasRun(_)),
-        StepFacts::Ended(ended) => matches!(ended.run, horsies::StepRun::StepHasRun(_)),
+        StepFacts::Open(open) => matches!(open.run, perennial::OpenStepRun::StepHasRun(_)),
+        StepFacts::Ended(ended) => matches!(ended.run, perennial::StepRun::StepHasRun(_)),
         StepFacts::Skipped(_) | StepFacts::KeptRunning(_) => false,
     }
 }
@@ -99,11 +99,11 @@ fn step_has_run(step: &StepFacts) -> bool {
 fn step_run(step: &StepFacts) -> RunId {
     match step {
         StepFacts::Open(open) => match &open.run {
-            horsies::OpenStepRun::StepHasRun(made) => made.run_id.clone(),
+            perennial::OpenStepRun::StepHasRun(made) => made.run_id.clone(),
             other => panic!("step run: {other:?}"),
         },
         StepFacts::Ended(ended) => match &ended.run {
-            horsies::StepRun::StepHasRun(made) => made.run_id.clone(),
+            perennial::StepRun::StepHasRun(made) => made.run_id.clone(),
             other => panic!("step run: {other:?}"),
         },
         other => panic!("step has no run: {other:?}"),
@@ -445,7 +445,7 @@ async fn scenario(mode: Mode) {
     let task_steps: Vec<u32> = invariants::steps(&app, &runs.d_child)
         .await
         .into_iter()
-        .filter(|step| step.kind() == horsies::StepKind::Task)
+        .filter(|step| step.kind() == perennial::StepKind::Task)
         .map(|step| step.number())
         .collect();
     assert_eq!(

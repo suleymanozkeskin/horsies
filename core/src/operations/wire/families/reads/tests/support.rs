@@ -209,11 +209,11 @@ pub(super) fn publishes_one_and_completes(ctx: &mut DurableContext) -> DurableBo
 /// generation.
 pub(super) async fn begin_attempt(fx: &TaskSendFixture, run: TaskRunId) -> i64 {
     sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(run.uuid())
@@ -232,8 +232,8 @@ fn fence_of(fx: &TaskSendFixture, run: TaskRunId, generation: i64) -> AttemptFen
 pub(super) async fn register_progress(fx: &TaskSendFixture) -> i32 {
     let task_name_id = fx.ids.task_names["plain_task"];
     sql::query_scalar(
-        "INSERT INTO horsies.horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
-         VALUES ((SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies.horsies_value_names), \
+        "INSERT INTO perennial.perennial_value_names (value_name_id, owner_kind, task_name_id, name) \
+         VALUES ((SELECT coalesce(max(value_name_id), 0) + 1 FROM perennial.perennial_value_names), \
                  1, $1, 'progress') \
          RETURNING value_name_id",
     )
@@ -300,7 +300,7 @@ pub(super) async fn write_chunk(
 /// Ends the begun attempt of `run` as completed with the result `{}`.
 pub(super) async fn end_completed(fx: &TaskSendFixture, run: TaskRunId, generation: i64) {
     let _ended_row = sql::query(
-        "SELECT write_status FROM horsies.horsies_end_task_run( \
+        "SELECT write_status FROM perennial.perennial_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => 1::smallint, \
              p_outcome => 1::smallint, p_worker_id => $3, p_claim_generation => $4, \
              p_attempt => 1::smallint, p_ended_how => 19::smallint, p_result => '\\x007b7d'::bytea)",

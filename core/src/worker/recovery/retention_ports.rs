@@ -94,7 +94,7 @@ async fn maintenance_pass(
 }
 
 async fn relation_exists(fx: &TaskSendFixture, relation: &str) -> bool {
-    sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
+    sql::query_scalar("SELECT to_regclass('perennial.' || $1) IS NOT NULL")
         .bind(relation)
         .fetch_one(&fx.pool)
         .await
@@ -105,7 +105,7 @@ async fn relation_exists(fx: &TaskSendFixture, relation: &str) -> bool {
 /// its row, read from the row's `tableoid`.
 async fn leaf_of_row(fx: &TaskSendFixture, table: &str, id_column: &str, id: Uuid) -> String {
     let sql =
-        format!("SELECT tableoid::regclass::text FROM horsies.{table} WHERE {id_column} = $1");
+        format!("SELECT tableoid::regclass::text FROM perennial.{table} WHERE {id_column} = $1");
     sql::query_scalar::<String>(&sql)
         .bind(id)
         .fetch_one(&fx.pool)
@@ -122,9 +122,9 @@ async fn the_pass_keeps_a_leaf_inside_its_period_and_drops_it_past_it() {
     let first_leaf: String = sql::query_scalar(
         "SELECT c.relname::text FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = 'horsies' AND c.relname LIKE $1 ORDER BY c.relname LIMIT 1",
+         WHERE n.nspname = 'perennial' AND c.relname LIKE $1 ORDER BY c.relname LIMIT 1",
     )
-    .bind(format!("horsies\\_task\\_runs\\_c{class}\\_%"))
+    .bind(format!("perennial\\_task\\_runs\\_c{class}\\_%"))
     .fetch_one(&fx.pool)
     .await
     .expect("the oldest leaf of the class");
@@ -166,10 +166,10 @@ async fn the_pass_keeps_a_leaf_inside_its_period_and_drops_it_past_it() {
 async fn the_pass_opens_the_leaves_of_the_declared_periods() {
     let fx = TaskSendFixture::new().await;
     for class in [fx.period_14d_class, fx.period_30d_class] {
-        let parent = format!("horsies_task_runs_c{class}");
+        let parent = format!("perennial_task_runs_c{class}");
         assert!(relation_exists(&fx, &parent).await, "{parent}");
         let leaves: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_partition_ranges WHERE retention_class_id = $1",
+            "SELECT count(*) FROM perennial.perennial_partition_ranges WHERE retention_class_id = $1",
         )
         .bind(class)
         .fetch_one(&fx.pool)
@@ -177,10 +177,11 @@ async fn the_pass_opens_the_leaves_of_the_declared_periods() {
         .expect("count the ranges");
         assert_eq!(leaves, 4, "today and three leaves ahead of class {class}");
     }
-    let declared: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_retention_classes")
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count the classes");
+    let declared: i64 =
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_retention_classes")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count the classes");
     assert_eq!(declared, 3, "the 14 day, the 30 day and the forever class");
 }
 
@@ -195,7 +196,7 @@ async fn declaring_nothing_registers_nothing_extra() {
     let classes: i64 = database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_retention_classes",
+            "SELECT count(*) FROM perennial.perennial_retention_classes",
             &[],
         )
         .await
@@ -229,12 +230,12 @@ async fn a_finished_row_lands_in_the_leaf_of_its_class() {
         };
         fx.end_task_run_completed(id, class).await;
 
-        let leaf = leaf_of_row(&fx, "horsies_task_run_ends", "task_run_id", id).await;
+        let leaf = leaf_of_row(&fx, "perennial_task_run_ends", "task_run_id", id).await;
         let want = if class == fx.forever_class {
-            format!("horsies.horsies_task_run_ends_c{class}")
+            format!("perennial.perennial_task_run_ends_c{class}")
         } else {
             let day = fx.db_now().await.format("%Y%m%d").to_string();
-            format!("horsies.horsies_task_run_ends_c{class}_{day}")
+            format!("perennial.perennial_task_run_ends_c{class}_{day}")
         };
         assert_eq!(leaf, want, "class {class}");
     }
@@ -288,8 +289,8 @@ async fn full_reaper_pass(fx: &TaskSendFixture) {
 /// `days` ago.
 async fn window_ended(fx: &TaskSendFixture, run: Uuid, days: i32) {
     let moved = sql::query(
-        "UPDATE horsies.horsies_idempotency_keys \
-         SET expires_at = horsies.horsies_now() - make_interval(days => $2) \
+        "UPDATE perennial.perennial_idempotency_keys \
+         SET expires_at = perennial.perennial_now() - make_interval(days => $2) \
          WHERE subject_id = $1 AND state = 2",
     )
     .bind(run)
@@ -323,7 +324,7 @@ async fn the_pass_deletes_only_the_key_rows_past_their_window() {
     full_reaper_pass(&fx).await;
 
     let mut left: Vec<Uuid> =
-        sql::query_scalar("SELECT subject_id FROM horsies.horsies_idempotency_keys")
+        sql::query_scalar("SELECT subject_id FROM perennial.perennial_idempotency_keys")
             .fetch_all(&fx.pool)
             .await
             .expect("read the key rows");

@@ -13,7 +13,7 @@ import pg from "pg";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retry,
   defineError,
   defineTask,
@@ -22,12 +22,12 @@ import {
   implement,
   ok,
   PROCESS_LOSS_CODES,
-} from "../../../../clients/typescript/horsies/src/index.ts";
-import type { Attempt, Horsies as HorsiesApp, TaskResult } from "../../../../clients/typescript/horsies/src/index.ts";
-import { taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/engine/ids.ts";
+} from "../../../../clients/typescript/perennial/src/index.ts";
+import type { Attempt, Perennial as PerennialApp, TaskResult } from "../../../../clients/typescript/perennial/src/index.ts";
+import { taskRunIdToUuid } from "../../../../clients/typescript/perennial/src/engine/ids.ts";
 
 const DEFAULT_DB_URL =
-  "postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_ts_default";
+  "postgresql://perennial:perennial@postgres:5432/perennial_faults_ts?application_name=fault_ts_default";
 const DEFAULT_SHARED_DIR = "/fault-shared";
 const GATE_POLL_MS = 20;
 const WEB_POOL_TIMEOUT_FAST_S = 5;
@@ -37,7 +37,7 @@ const WEB_POOL_TIMEOUT_DEFAULT_S = 30;
 const L5_SHARED_TIMEOUT_MS = 600_000;
 
 export type BuiltApp =
-  | { readonly ok: true; readonly app: HorsiesApp }
+  | { readonly ok: true; readonly app: PerennialApp }
   | { readonly ok: false; readonly message: string };
 
 function resolvePoolTimeoutOverride(isDefaultBounds: boolean): number | undefined {
@@ -651,7 +651,7 @@ export function buildApp(
     };
   }
 
-  const created = Horsies.create(DEFINITIONS, {
+  const created = Perennial.create(DEFINITIONS, {
     database: {
       url: resolvedDbUrl,
       poolSize: 5,

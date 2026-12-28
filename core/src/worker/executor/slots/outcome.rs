@@ -1,19 +1,19 @@
 //! The hand-off from an [`AttemptEnd`] to the unified 64-item
-//! [`FinalizeBatcher`] (`horsies_end_task_run`) and to the releases of
+//! [`FinalizeBatcher`] (`perennial_end_task_run`) and to the releases of
 //! attempts.
 //!
 //! Each end produced by an isolated or shared slot maps to either:
-//! - `horsies_release_unreached_attempt` for [`AttemptEnd::NotDispatched`]: no
+//! - `perennial_release_unreached_attempt` for [`AttemptEnd::NotDispatched`]: no
 //!   child took the attempt, so it waits again as if it never began. The
 //!   worker releases by the same path each claim that it does not begin
 //!   ([`OutcomeWriter::release_unreached`]);
-//! - `horsies_release_begun_attempt` for [`AttemptEnd::ReleasedAtDrain`]: the
+//! - `perennial_release_begun_attempt` for [`AttemptEnd::ReleasedAtDrain`]: the
 //!   body returned at a worker drain, and its begun attempt goes back to the
 //!   queue with no retry used; the release records that the attempt began
 //!   and which worker released it;
-//! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` for
+//! - unified 64-item [`FinalizeBatcher`] -> `perennial_end_task_run` for
 //!   [`AttemptEnd::Result`] and [`AttemptEnd::TimedOut`];
-//! - unified 64-item [`FinalizeBatcher`] -> `horsies_end_task_run` with the
+//! - unified 64-item [`FinalizeBatcher`] -> `perennial_end_task_run` with the
 //!   seat end `StoppedAtStopRequest` for [`AttemptEnd::Cancelled`]: the body
 //!   stopped at a stop request (a cancel, an ending, stop steps), and the end
 //!   statement ends the run cancelled with the stopper's cause;
@@ -29,9 +29,9 @@
 //! than an end.
 //!
 //! All terminal and retry writes go exclusively through
-//! [`crate::broker::terminalization::end_task_run_batch`] (`horsies_end_task_run`);
-//! this module never executes direct SQL against `horsies_task_run_ends` or
-//! `horsies_task_run_superseded_attempts`.
+//! [`crate::broker::terminalization::end_task_run_batch`] (`perennial_end_task_run`);
+//! this module never executes direct SQL against `perennial_task_run_ends` or
+//! `perennial_task_run_superseded_attempts`.
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -291,7 +291,7 @@ pub(crate) fn retry_after_refused_result(
 }
 
 /// Settles attempt ends through the unified 64-item [`FinalizeBatcher`]
-/// (`horsies_end_task_run`) and the two releases
+/// (`perennial_end_task_run`) and the two releases
 /// ([`release_unreached_attempt`], [`release_begun_attempt`]). Every write is
 /// held in `held_ends` while it is sent.
 #[derive(Clone)]
@@ -403,7 +403,7 @@ impl OutcomeWriter {
     }
 
     /// Reads and settles one attempt end via a release or the unified
-    /// 64-item [`FinalizeBatcher`] (`horsies_end_task_run`).
+    /// 64-item [`FinalizeBatcher`] (`perennial_end_task_run`).
     pub async fn settle(&self, task: &ClaimedTask, end: AttemptEnd) -> Settlement {
         let read = self.read_end(task, end);
         self.write_end(task, read).await
@@ -928,7 +928,7 @@ mod unit_tests {
         assert_eq!(
             map_item_outcome(
                 &EndTaskRunItemOutcome::LeafNotMade {
-                    leaf_name: "horsies_task_run_ends_c1_20260101".to_owned(),
+                    leaf_name: "perennial_task_run_ends_c1_20260101".to_owned(),
                 },
                 true,
             ),
@@ -937,7 +937,7 @@ mod unit_tests {
         assert_eq!(
             map_item_outcome(
                 &EndTaskRunItemOutcome::LeafGone {
-                    leaf_name: "horsies_task_run_ends_c1_20200101".to_owned(),
+                    leaf_name: "perennial_task_run_ends_c1_20200101".to_owned(),
                 },
                 false,
             ),

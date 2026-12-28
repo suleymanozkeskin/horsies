@@ -1,6 +1,6 @@
 //! The JSON forms of a step, child, node or run end that the model and the checker read.
 
-use horsies::{
+use perennial::{
     CodeSet, NoError, ReasonCode, ReturnedDeclaredError, ReturnedOutcome, StepError, WaitError,
 };
 use serde_json::{Map, Value, json};
@@ -211,10 +211,10 @@ pub trait ReasonView {
 
 macro_rules! view_reason_set {
     ($set:ident { $($variant:ident),+ $(,)? }) => {
-        impl ReasonView for horsies::sets::$set {
+        impl ReasonView for perennial::sets::$set {
             fn view(&self) -> Value {
                 match self {
-                    $(horsies::sets::$set::$variant(reason) => { view_reason_variant!($variant, reason) },)+
+                    $(perennial::sets::$set::$variant(reason) => { view_reason_variant!($variant, reason) },)+
                 }
             }
         }
@@ -302,7 +302,7 @@ pub fn view_of_step_outcome(
 pub fn view_of_durable_child_outcome(
     outcome: &Result<
         crate::generated::palette_types::PaletteNodeValue,
-        StepError<GenError, horsies::sets::DurableChildEndReason>,
+        StepError<GenError, perennial::sets::DurableChildEndReason>,
     >,
 ) -> Value {
     match outcome {
@@ -314,7 +314,7 @@ pub fn view_of_durable_child_outcome(
 pub fn view_of_graph_child_outcome(
     outcome: &Result<
         crate::generated::palette_types::PaletteNodeValue,
-        StepError<NoError, horsies::sets::GraphChildEndReason>,
+        StepError<NoError, perennial::sets::GraphChildEndReason>,
     >,
 ) -> Value {
     match outcome {

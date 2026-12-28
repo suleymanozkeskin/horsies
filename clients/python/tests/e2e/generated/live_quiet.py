@@ -11,7 +11,7 @@ public surfaces:
    of a child run that it made. A cause that came later has no wake-up yet, so the run is not yet at its wait.
 
 The read is two sweeps that must agree: a cause that lands during the first sweep shows in the second. A read that raises a
-`HorsiesDefect` is data (`QuietDefect`): the run's history cannot be read, so the state is not known.
+`PerennialDefect` is data (`QuietDefect`): the run's history cannot be read, so the state is not known.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.generated.palette import Palette
 from tests.e2e.generated.runs import EngineFailure, RunHandle, index_runs
 from tests.e2e.scenarios.invariants import PAGE_BOUND, PAGE_SIZE
@@ -43,7 +43,7 @@ class Busy:
 
 @dataclass(frozen=True, slots=True)
 class QuietDefect:
-    """A read of the quiet state raised a `HorsiesDefect`: `call` and `subject` name the read, `text` is the defect."""
+    """A read of the quiet state raised a `PerennialDefect`: `call` and `subject` name the read, `text` is the defect."""
 
     call: str
     subject: str
@@ -52,8 +52,8 @@ class QuietDefect:
 
 QuietRead = Quiet | Busy | QuietDefect | EngineFailure
 
-WAITING_WAKE_UP_ENDS: Final[frozenset[horsies.WakeUpEndCode]] = frozenset(
-    {horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.RE_ARMED, horsies.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN}
+WAITING_WAKE_UP_ENDS: Final[frozenset[perennial.WakeUpEndCode]] = frozenset(
+    {perennial.WakeUpEndCode.SUSPENDED, perennial.WakeUpEndCode.RE_ARMED, perennial.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN}
 )
 """The ends of a wake-up after which the run waits for a cause: `SUSPENDED` (nothing due) and `RE_ARMED` (a timer is due later,
 for example the time limit of a signal wait) and `QUARANTINED_WORKFLOW_RUN` (the engine blocked the run: it waits for an outside
@@ -61,53 +61,53 @@ cancel; the ends of its own steps, which its block cancelled, wake it no more). 
 the end of the run, and a recovery follows."""
 
 
-async def _open_task_runs(app: horsies.AsyncHorsies) -> tuple[str, ...] | EngineFailure:
+async def _open_task_runs(app: perennial.AsyncPerennial) -> tuple[str, ...] | EngineFailure:
     """The open task runs that a worker or a timer will move, each as its task name and state text. A task run that waits for
     its workflow run (`WAITS_FOR_WORKFLOW_RUN`, for example a retry of a step whose run the engine blocked) waits for an outside
     cause of that run: the judge reads the state of the workflow run, not of this task run."""
-    found = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=PAGE_SIZE)
-    if not isinstance(found, horsies.Found):
+    found = await app.ops.list_runs(perennial.RunFilter.open_task_runs(), page_size=PAGE_SIZE)
+    if not isinstance(found, perennial.Found):
         return EngineFailure('ops.list_runs', repr(found))
     return tuple(
         f'{item.name} {item.state}'
         for item in found.value.items
-        if isinstance(item, horsies.TaskRunSummary) and not waits_for_its_workflow_run(item)
+        if isinstance(item, perennial.TaskRunSummary) and not waits_for_its_workflow_run(item)
     )
 
 
-def waits_for_its_workflow_run(item: horsies.TaskRunSummary) -> bool:
-    return isinstance(item.state, horsies.TaskRunOpen) and item.state.code is horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN
+def waits_for_its_workflow_run(item: perennial.TaskRunSummary) -> bool:
+    return isinstance(item.state, perennial.TaskRunOpen) and item.state.code is perennial.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN
 
 
-IN_FLIGHT_CODES: Final[frozenset[horsies.TaskRunStateCode]] = frozenset(
-    {horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING}
+IN_FLIGHT_CODES: Final[frozenset[perennial.TaskRunStateCode]] = frozenset(
+    {perennial.TaskRunStateCode.CLAIMED, perennial.TaskRunStateCode.RUNNING, perennial.TaskRunStateCode.CANCELLING}
 )
 """The open states of a task run whose attempt a worker holds: a kill of that worker takes the attempt."""
 
 
-async def in_flight_task_runs(app: horsies.AsyncHorsies) -> int | EngineFailure:
+async def in_flight_task_runs(app: perennial.AsyncPerennial) -> int | EngineFailure:
     """How many task runs have an attempt that a worker holds now (claimed, running, or being stopped)."""
-    found = await app.ops.list_runs(horsies.RunFilter.open_task_runs(), page_size=PAGE_SIZE)
-    if not isinstance(found, horsies.Found):
+    found = await app.ops.list_runs(perennial.RunFilter.open_task_runs(), page_size=PAGE_SIZE)
+    if not isinstance(found, perennial.Found):
         return EngineFailure('ops.list_runs', repr(found))
     return sum(
         1
         for item in found.value.items
-        if isinstance(item, horsies.TaskRunSummary) and isinstance(item.state, horsies.TaskRunOpen) and item.state.code in IN_FLIGHT_CODES
+        if isinstance(item, perennial.TaskRunSummary) and isinstance(item.state, perennial.TaskRunOpen) and item.state.code in IN_FLIGHT_CODES
     )
 
 
-async def _history(app: horsies.AsyncHorsies, handle: RunHandle) -> list[tuple[datetime, object]] | QuietDefect | EngineFailure:
+async def _history(app: perennial.AsyncPerennial, handle: RunHandle) -> list[tuple[datetime, object]] | QuietDefect | EngineFailure:
     ref = handle.workflow_ref
     assert ref is not None
     events: list[tuple[datetime, object]] = []
-    after: horsies.PageCursor | None = None
+    after: perennial.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         try:
             found = await app.history(ref, page_size=PAGE_SIZE, after=after)
-        except horsies.HorsiesDefect as defect:
+        except perennial.PerennialDefect as defect:
             return QuietDefect('app.history', handle.path, str(defect))
-        if not isinstance(found, horsies.Found):
+        if not isinstance(found, perennial.Found):
             return EngineFailure('app.history', repr(found))
         events.extend(found.value.items)
         after = found.value.next_page
@@ -118,22 +118,22 @@ async def _history(app: horsies.AsyncHorsies, handle: RunHandle) -> list[tuple[d
 
 def _end_time_of_history(events: list[tuple[datetime, object]]) -> datetime | None:
     for at, event in events:
-        if isinstance(event, horsies.WorkflowRunEndedEvent):
+        if isinstance(event, perennial.WorkflowRunEndedEvent):
             return at
     return None
 
 
-async def _task_end_time(app: horsies.AsyncHorsies, handle: RunHandle) -> datetime | None | QuietDefect | EngineFailure:
+async def _task_end_time(app: perennial.AsyncPerennial, handle: RunHandle) -> datetime | None | QuietDefect | EngineFailure:
     """When the last attempt of a task run ended; `None` while an attempt is open or none began."""
     ref = handle.task_ref
     assert ref is not None
     try:
         found = await app.attempts(ref)
-    except horsies.HorsiesDefect as defect:
+    except perennial.PerennialDefect as defect:
         return QuietDefect('app.attempts', handle.path, str(defect))
-    if not isinstance(found, horsies.Found):
+    if not isinstance(found, perennial.Found):
         return EngineFailure('app.attempts', repr(found))
-    ended = [a.end.ended_at for a in found.value if isinstance(a, horsies.AttemptEnded)]
+    ended = [a.end.ended_at for a in found.value if isinstance(a, perennial.AttemptEnded)]
     return max(ended) if ended else None
 
 
@@ -156,7 +156,7 @@ class Sweep:
         )
 
 
-async def _sweep(app: horsies.AsyncHorsies, pal: Palette) -> Sweep | QuietDefect | EngineFailure:
+async def _sweep(app: perennial.AsyncPerennial, pal: Palette) -> Sweep | QuietDefect | EngineFailure:
     indexed = await index_runs(app, pal)
     if isinstance(indexed, EngineFailure):
         return indexed
@@ -186,7 +186,7 @@ def judge_sweep(sweep: Sweep) -> Quiet | Busy:
     ends = {path: _end_time_of_history(events) for path, events in sweep.histories.items()}
     causes: dict[str, list[datetime]] = {path: [] for path in sweep.histories}
     for path, events in sweep.histories.items():
-        causes[path].extend(at for at, event in events if isinstance(event, horsies.SignalAcceptedEvent))
+        causes[path].extend(at for at, event in events if isinstance(event, perennial.SignalAcceptedEvent))
     for path, maker in sweep.makers.items():
         ended_at = sweep.task_ends[path] if path in sweep.task_ends else ends[path]
         if maker is not None and maker in causes and ended_at is not None:
@@ -196,11 +196,11 @@ def judge_sweep(sweep: Sweep) -> Quiet | Busy:
         if ends[path] is not None:
             continue
         last = events[-1][1]
-        if not isinstance(last, horsies.WakeUpEndedEvent):
+        if not isinstance(last, perennial.WakeUpEndedEvent):
             return Busy(path, 'the last history event is not a wake-up end')
         if last.ended_how not in WAITING_WAKE_UP_ENDS:
             return Busy(path, f'the last wake-up ended {last.ended_how.name}')
-        if last.ended_how is horsies.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN:
+        if last.ended_how is perennial.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN:
             waiting.add(path)  # a blocked run takes no wake-up for the end of a step or a child: only an outside cancel ends it
             continue
         if causes[path] and last.began_at <= max(causes[path]):
@@ -209,7 +209,7 @@ def judge_sweep(sweep: Sweep) -> Quiet | Busy:
     return Quiet(frozenset(waiting))
 
 
-async def read_quiet(app: horsies.AsyncHorsies, pal: Palette) -> QuietRead:
+async def read_quiet(app: perennial.AsyncPerennial, pal: Palette) -> QuietRead:
     """One read of the quiet state: two sweeps over the public surfaces, which must agree. A wake-up that is in flight has a
     cause with a time after the last wake-up end (so the first sweep finds it busy); a cause that lands during a sweep makes
     the second sweep differ from the first. Changes nothing."""

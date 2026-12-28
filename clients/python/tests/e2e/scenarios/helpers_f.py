@@ -9,9 +9,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Final, cast, overload
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import wait_until, when_range_open
@@ -22,73 +22,73 @@ STEP_BOUND: Final = timedelta(seconds=60)
 
 @overload
 async def start_workflow[In, T, E](
-    app: horsies.AsyncHorsies,
-    workflow: horsies.DurableFunction[In, T, E],
+    app: perennial.AsyncPerennial,
+    workflow: perennial.DurableFunction[In, T, E],
     value: In,
     *,
     deadline: timedelta | None = None,
     delay: timedelta | datetime | None = None,
     priority: int | None = None,
-    retention: horsies.Retention | None = None,
-) -> horsies.DurableRunRef[In, T, E]: ...
+    retention: perennial.Retention | None = None,
+) -> perennial.DurableRunRef[In, T, E]: ...
 
 
 @overload
 async def start_workflow[In, T](
-    app: horsies.AsyncHorsies,
-    workflow: horsies.Graph[In, T],
+    app: perennial.AsyncPerennial,
+    workflow: perennial.Graph[In, T],
     value: In,
     *,
     deadline: timedelta | None = None,
     delay: timedelta | datetime | None = None,
     priority: int | None = None,
-    retention: horsies.Retention | None = None,
-) -> horsies.GraphRunRef[In, T]: ...
+    retention: perennial.Retention | None = None,
+) -> perennial.GraphRunRef[In, T]: ...
 
 
 async def start_workflow(
-    app: horsies.AsyncHorsies,
-    workflow: horsies.DurableFunction[object, object, object] | horsies.Graph[object, object],
+    app: perennial.AsyncPerennial,
+    workflow: perennial.DurableFunction[object, object, object] | perennial.Graph[object, object],
     value: object,  # SAFETY: the overloads of start_workflow tie the workflow kind and the input type to the returned ref; the implementation starts whichever kind and input the caller gives
     *,
     deadline: timedelta | None = None,
     delay: timedelta | datetime | None = None,
     priority: int | None = None,
-    retention: horsies.Retention | None = None,
-) -> horsies.AnyWorkflowRunRef:
+    retention: perennial.Retention | None = None,
+) -> perennial.AnyWorkflowRunRef:
     """Start a workflow run (the transient ID_RANGE_NOT_OPEN of a fresh database is retried); gives its ref."""
 
-    async def start_once() -> horsies.sets.StartOutcome[horsies.AnyWorkflowRunRef]:
+    async def start_once() -> perennial.sets.StartOutcome[perennial.AnyWorkflowRunRef]:
         # SAFETY: the overloads of start_workflow tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
         return cast(
-            'horsies.sets.StartOutcome[horsies.AnyWorkflowRunRef]',
+            'perennial.sets.StartOutcome[perennial.AnyWorkflowRunRef]',
             await app.start(  # pyright: ignore[reportCallIssue]  # SAFETY: the overloads of start_workflow tie the workflow kind and its input to the returned ref; app.start starts whichever kind the caller gives
                 workflow, value, deadline=deadline, delay=delay, priority=priority, retention=retention
             ),
         )
 
     started = await when_range_open(start_once)
-    assert isinstance(started, horsies.Started), started
+    assert isinstance(started, perennial.Started), started
     return started.run
 
 
-async def wait_state(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, wanted: object, what: str) -> None:  # SAFETY: `wanted` is the state that the run must reach, a state class or a state code of any kind
+async def wait_state(app: perennial.AsyncPerennial, run: perennial.AnyRunRef, wanted: object, what: str) -> None:  # SAFETY: `wanted` is the state that the run must reach, a state class or a state code of any kind
     """Wait until the state of `run` equals `wanted`."""
 
     async def read() -> bool | None:
         state = await app.state(run)
-        assert isinstance(state, horsies.Found), state
+        assert isinstance(state, perennial.Found), state
         return True if state.value.state == wanted else None
 
     await wait_until(read, bound=STEP_BOUND, what=what)
 
 
 async def wait_end(
-    app: horsies.AsyncHorsies, run: horsies.AnyRunRef, *, bound: timedelta = STEP_BOUND
-) -> horsies.sets.TaskWaitOutcome[object, object] | horsies.sets.DurableWaitOutcome[object, object] | horsies.sets.GraphWaitOutcome[object]:
+    app: perennial.AsyncPerennial, run: perennial.AnyRunRef, *, bound: timedelta = STEP_BOUND
+) -> perennial.sets.TaskWaitOutcome[object, object] | perennial.sets.DurableWaitOutcome[object, object] | perennial.sets.GraphWaitOutcome[object]:
     """The outcome of a run that must end within `bound`; a run that stays open fails with its description."""
     outcome = await app.wait(run, max_wait=bound)
-    if isinstance(outcome, horsies.StillOpen):
+    if isinstance(outcome, perennial.StillOpen):
         state = await app.state(run)
         raise AssertionError(f'run {run.id} did not end within {bound}: {state}')
     return outcome
@@ -96,31 +96,31 @@ async def wait_end(
 
 @overload
 async def child_ref[In, T, E](
-    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int | str, definition: horsies.Task[In, T, E]
-) -> horsies.TaskRunRef[In, T, E]: ...
+    app: perennial.AsyncPerennial, parent: perennial.AnyWorkflowRunRef, number: int | str, definition: perennial.Task[In, T, E]
+) -> perennial.TaskRunRef[In, T, E]: ...
 
 
 @overload
 async def child_ref[In, T, E](
-    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int | str, definition: horsies.DurableFunction[In, T, E]
-) -> horsies.DurableRunRef[In, T, E]: ...
+    app: perennial.AsyncPerennial, parent: perennial.AnyWorkflowRunRef, number: int | str, definition: perennial.DurableFunction[In, T, E]
+) -> perennial.DurableRunRef[In, T, E]: ...
 
 
 @overload
 async def child_ref[In, T](
-    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int | str, definition: horsies.Graph[In, T]
-) -> horsies.GraphRunRef[In, T]: ...
+    app: perennial.AsyncPerennial, parent: perennial.AnyWorkflowRunRef, number: int | str, definition: perennial.Graph[In, T]
+) -> perennial.GraphRunRef[In, T]: ...
 
 
 async def child_ref(
-    app: horsies.AsyncHorsies,
-    parent: horsies.AnyWorkflowRunRef,
+    app: perennial.AsyncPerennial,
+    parent: perennial.AnyWorkflowRunRef,
     number: int | str,
     definition: Any,  # SAFETY: the overloads of child_ref tie the definition kind to the returned ref; this implementation runs the step read for whichever definition kind the caller gives
-) -> horsies.AnyTaskRunRef | horsies.AnyWorkflowRunRef:
+) -> perennial.AnyTaskRunRef | perennial.AnyWorkflowRunRef:
     """The ref of the child run that step `number` (or node) of `parent` made, once it made it."""
 
-    async def read() -> horsies.TaskRunId | horsies.WorkflowRunId | None:
+    async def read() -> perennial.TaskRunId | perennial.WorkflowRunId | None:
         return await inv.step_run_id(app, parent, number, definition)
 
     made = await wait_until(read, bound=STEP_BOUND, what=f'the run of step {number} of {parent.id}')
@@ -129,32 +129,32 @@ async def child_ref(
 
 @overload
 async def sent_ref[In, T, E](
-    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int, definition: horsies.Task[In, T, E]
-) -> horsies.TaskRunRef[In, T, E]: ...
+    app: perennial.AsyncPerennial, parent: perennial.AnyWorkflowRunRef, number: int, definition: perennial.Task[In, T, E]
+) -> perennial.TaskRunRef[In, T, E]: ...
 
 
 @overload
 async def sent_ref[In, T, E](
-    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int, definition: horsies.DurableFunction[In, T, E]
-) -> horsies.DurableRunRef[In, T, E]: ...
+    app: perennial.AsyncPerennial, parent: perennial.AnyWorkflowRunRef, number: int, definition: perennial.DurableFunction[In, T, E]
+) -> perennial.DurableRunRef[In, T, E]: ...
 
 
 @overload
 async def sent_ref[In, T](
-    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int, definition: horsies.Graph[In, T]
-) -> horsies.GraphRunRef[In, T]: ...
+    app: perennial.AsyncPerennial, parent: perennial.AnyWorkflowRunRef, number: int, definition: perennial.Graph[In, T]
+) -> perennial.GraphRunRef[In, T]: ...
 
 
 async def sent_ref(
-    app: horsies.AsyncHorsies,
-    parent: horsies.AnyWorkflowRunRef,
+    app: perennial.AsyncPerennial,
+    parent: perennial.AnyWorkflowRunRef,
     number: int,
     definition: Any,  # SAFETY: the overloads of sent_ref tie the definition kind to the returned ref; this implementation makes the ref of whichever definition kind the caller gave
-) -> horsies.AnyTaskRunRef | horsies.AnyWorkflowRunRef:
+) -> perennial.AnyTaskRunRef | perennial.AnyWorkflowRunRef:
     """The ref of the run that the send or the start step `number` of `parent` made, once the step is recorded. The
     step runs no definition, so `app.step` refuses it: the list of the steps gives its run."""
 
-    async def read() -> horsies.StepFacts | None:
+    async def read() -> perennial.StepFacts | None:
         return next((facts for facts in await inv.steps(app, parent) if facts.number == number), None)
 
     facts = await wait_until(read, bound=STEP_BOUND, what=f'step {number} of {parent.id}')
@@ -182,20 +182,20 @@ async def wait_effects(url: str, effect: str, keys: set[str], *, what: str) -> N
 
 
 def change_times(
-    events: inv.HistoryEvents, cause: horsies.StateChangeCause
+    events: inv.HistoryEvents, cause: perennial.StateChangeCause
 ) -> list[datetime]:
     """The times of the state changes of a run with `cause`, in order."""
     return [
-        at for at, event in events if isinstance(event, horsies.WorkflowRunStateChangedEvent) and event.cause is cause
+        at for at, event in events if isinstance(event, perennial.WorkflowRunStateChangedEvent) and event.cause is cause
     ]
 
 
-async def check_cancelled_by_reads(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, cause: horsies.CancelCause) -> None:
+async def check_cancelled_by_reads(app: perennial.AsyncPerennial, run: perennial.AnyRunRef, cause: perennial.CancelCause) -> None:
     """outcome_everywhere for a workflow run that ended cancelled, by the reads that need no history: `app.wait` and
     `app.state`."""
     waited = await app.wait(run, max_wait=timedelta(0))
-    assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
+    assert isinstance(waited, perennial.NotCompleted) and isinstance(waited.reason, perennial.Cancelled), waited
     assert waited.reason.code is cause, waited
     state = await app.state(run)
-    assert isinstance(state, horsies.Found), state
-    assert state.value.state == horsies.RunEnded(end=horsies.RunEndKind.CANCELLED), state
+    assert isinstance(state, perennial.Found), state
+    assert state.value.state == perennial.RunEnded(end=perennial.RunEndKind.CANCELLED), state

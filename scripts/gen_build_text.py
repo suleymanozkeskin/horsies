@@ -41,7 +41,7 @@ class Client:
 def python_module(text: str) -> str:
     return (
         '# Written by scripts/gen_build_text.py. Do not edit.\n'
-        '"""The build that the native module `horsies._core` must come from."""\n\n'
+        '"""The build that the native module `perennial._core` must come from."""\n\n'
         f"BUILD_TEXT = '{text}'\n"
     )
 
@@ -64,20 +64,20 @@ def native_module(text: str) -> str:
 
 def clients() -> tuple[Client, ...]:
     pyproject = tomllib.loads((PYTHON / 'pyproject.toml').read_text(encoding='utf-8'))
-    manifest = json.loads((TYPESCRIPT / 'horsies/package.json').read_text(encoding='utf-8'))
+    manifest = json.loads((TYPESCRIPT / 'perennial/package.json').read_text(encoding='utf-8'))
     return (
         Client(
             version=pyproject['project']['version'],
-            catalog_files=tuple((PYTHON / 'horsies/_catalog').glob('*.py')),
+            catalog_files=tuple((PYTHON / 'perennial/_catalog').glob('*.py')),
             bridge=PYTHON / 'bridge/src',
-            package_file=PYTHON / 'horsies/_build_text.py',
+            package_file=PYTHON / 'perennial/_build_text.py',
             package_text=python_module,
         ),
         Client(
             version=manifest['version'],
-            catalog_files=tuple((TYPESCRIPT / 'horsies/src/_catalog').glob('*.ts')),
+            catalog_files=tuple((TYPESCRIPT / 'perennial/src/_catalog').glob('*.ts')),
             bridge=TYPESCRIPT / 'bridge/src',
-            package_file=TYPESCRIPT / 'horsies/src/native/build_text.ts',
+            package_file=TYPESCRIPT / 'perennial/src/native/build_text.ts',
             package_text=typescript_module,
         ),
     )

@@ -808,7 +808,9 @@ async fn a_step_with_an_oversized_input_ends_failed_and_the_replay_keeps_that_en
     );
     fx.db
         .client()
-        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 16777216")
+        .batch_execute(
+            "UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 16777216",
+        )
         .await
         .expect("raise the limit");
     advance_past_the_sleep(&fx).await;
@@ -1072,7 +1074,7 @@ async fn task_runs_of(fx: &DurableFixture, run: Uuid) -> i64 {
     fx.db
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -1081,7 +1083,7 @@ async fn task_runs_of(fx: &DurableFixture, run: Uuid) -> i64 {
 }
 
 /// Sends a waiting `work.echo` task run, advances the database clock by 2 days,
-/// drops its earlier `horsies_task_run_ends` leaf, and runs a maintenance pass
+/// drops its earlier `perennial_task_run_ends` leaf, and runs a maintenance pass
 /// (which covers today and ahead, not the earlier window).
 async fn send_waiting_echo_with_dropped_earlier_ends_leaf(fx: &DurableFixture) -> TaskRunLocation {
     use crate::broker::core_rows::StatementLog;
@@ -1112,7 +1114,7 @@ async fn send_waiting_echo_with_dropped_earlier_ends_leaf(fx: &DurableFixture) -
         .db
         .client()
         .query_one(
-            "SELECT lower_id FROM horsies.horsies_partition_ranges \
+            "SELECT lower_id FROM perennial.perennial_partition_ranges \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&fx.task_rc_id, &task_run_id],
         )
@@ -1121,19 +1123,19 @@ async fn send_waiting_echo_with_dropped_earlier_ends_leaf(fx: &DurableFixture) -
         .get(0);
     let lower_date = uuid_utc_date(lower_id).expect("range lower date");
     let ends_leaf =
-        period_leaf_name("horsies_task_run_ends", fx.task_rc_id, lower_date).expect("leaf name");
+        period_leaf_name("perennial_task_run_ends", fx.task_rc_id, lower_date).expect("leaf name");
 
     fx.db
         .client()
         .execute(
-            "SELECT horsies.horsies_test_clock_advance(interval '2 days')",
+            "SELECT perennial.perennial_test_clock_advance(interval '2 days')",
             &[],
         )
         .await
         .expect("advance test clock");
     fx.db
         .client()
-        .batch_execute(&format!("DROP TABLE horsies.{};", ends_leaf.as_str()))
+        .batch_execute(&format!("DROP TABLE perennial.{};", ends_leaf.as_str()))
         .await
         .expect("drop earlier end leaf");
     let _report =
@@ -1146,7 +1148,7 @@ async fn send_waiting_echo_with_dropped_earlier_ends_leaf(fx: &DurableFixture) -
     }
 }
 
-/// Cancelling a waiting task run whose `horsies_task_run_ends` leaf is lost in
+/// Cancelling a waiting task run whose `perennial_task_run_ends` leaf is lost in
 /// an earlier open window quarantines the calling durable workflow run with
 /// `STEP_START_DEPLOYMENT_PROBLEM` (`DATABASE_PARTITION_MISSING`) instead of
 /// deferring forever.
@@ -1207,7 +1209,7 @@ async fn a_durable_cancel_of_a_task_run_with_an_uncovered_lost_end_leaf_quaranti
 }
 
 /// Sends a waiting `work.echo` task run in today's open window and drops its
-/// `horsies_task_run_ends` leaf while maintenance still covers that window.
+/// `perennial_task_run_ends` leaf while maintenance still covers that window.
 async fn send_waiting_echo_with_dropped_todays_ends_leaf(fx: &DurableFixture) -> TaskRunLocation {
     use crate::broker::core_rows::StatementLog;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
@@ -1235,7 +1237,7 @@ async fn send_waiting_echo_with_dropped_todays_ends_leaf(fx: &DurableFixture) ->
         .db
         .client()
         .query_one(
-            "SELECT lower_id FROM horsies.horsies_partition_ranges \
+            "SELECT lower_id FROM perennial.perennial_partition_ranges \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&fx.task_rc_id, &task_run_id],
         )
@@ -1244,10 +1246,10 @@ async fn send_waiting_echo_with_dropped_todays_ends_leaf(fx: &DurableFixture) ->
         .get(0);
     let lower_date = uuid_utc_date(lower_id).expect("range lower date");
     let ends_leaf =
-        period_leaf_name("horsies_task_run_ends", fx.task_rc_id, lower_date).expect("leaf name");
+        period_leaf_name("perennial_task_run_ends", fx.task_rc_id, lower_date).expect("leaf name");
     fx.db
         .client()
-        .batch_execute(&format!("DROP TABLE horsies.{};", ends_leaf.as_str()))
+        .batch_execute(&format!("DROP TABLE perennial.{};", ends_leaf.as_str()))
         .await
         .expect("drop today end leaf");
     TaskRunLocation {
@@ -1256,7 +1258,7 @@ async fn send_waiting_echo_with_dropped_todays_ends_leaf(fx: &DurableFixture) ->
     }
 }
 
-/// Cancelling a waiting task run whose `horsies_task_run_ends` leaf is missing
+/// Cancelling a waiting task run whose `perennial_task_run_ends` leaf is missing
 /// in today's maintenance-covered window defers via
 /// `DeferredCallCause::TaskRunEndLeafMissing` (suspending with a due time, no
 /// quarantine) and succeeds once maintenance recreates the leaf.
@@ -1309,7 +1311,7 @@ async fn a_durable_cancel_of_a_task_run_with_a_covered_missing_end_leaf_defers_a
     fx.db
         .client()
         .execute(
-            "SELECT horsies.horsies_test_clock_advance(interval '60 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '60 seconds')",
             &[],
         )
         .await

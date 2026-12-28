@@ -19,8 +19,8 @@ pub enum CapError {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cap {
-    /// No concurrency cap (`horsies_queues.permit_cap_kind = 1` /
-    /// `horsies_cluster_settings.cluster_cap IS NULL`).
+    /// No concurrency cap (`perennial_queues.permit_cap_kind = 1` /
+    /// `perennial_cluster_settings.cluster_cap IS NULL`).
     #[default]
     Unlimited,
     /// At most `n` (`>= 1`) attempts claimed or running at once.
@@ -139,7 +139,7 @@ pub struct CustomQueueConfig {
 }
 
 /// Longest allowed queue name in bytes: the stored bound of
-/// `horsies_queues.name` (check `horsies_queues_name_length`, 1 to 255 bytes),
+/// `perennial_queues.name` (check `perennial_queues_name_length`, 1 to 255 bytes),
 /// the bound of every other registered name. A longer name is refused here, before the registry insert would fail that
 /// check.
 pub(crate) const MAX_QUEUE_NAME_BYTES: usize = crate::core::defaults::QUEUE_NAME_MAX_BYTES;
@@ -153,7 +153,7 @@ pub enum CustomQueueConfigError {
     EdgeWhitespace { name: String },
     #[error(
         "queue '{name}' name is {len} bytes; the stored queue name is at most {max} bytes \
-         (`horsies_queues_name_length`)"
+         (`perennial_queues_name_length`)"
     )]
     NameTooLong {
         name: String,

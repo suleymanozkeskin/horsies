@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -30,15 +30,15 @@ KEEP: Final = timedelta(seconds=30)
 """How long the key of a customer outlives the end of its run."""
 
 
-@horsies.signal('sig02_usage', buffer_limit=USAGE_BUFFER)
+@perennial.signal('sig02_usage', buffer_limit=USAGE_BUFFER)
 @dataclass(frozen=True)
-class Usage(horsies.Signal):
+class Usage(perennial.Signal):
     units: int
 
 
-@horsies.signal('sig02_close', buffer_limit=2)
+@perennial.signal('sig02_close', buffer_limit=2)
 @dataclass(frozen=True)
-class Close(horsies.Signal):
+class Close(perennial.Signal):
     reason: str
 
 
@@ -69,81 +69,81 @@ class Billed:
     customer: str
 
 
-class SessionAbandoned(horsies.Error, code='SESSION_ABANDONED'):
+class SessionAbandoned(perennial.Error, code='SESSION_ABANDONED'):
     customer: str
 
 
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    meter_session: horsies.DurableFunction[MeterIn, Metered, SessionAbandoned]
-    session_graph: horsies.Graph[MeterIn, Billed]
-    bill: horsies.Task[BillIn, Billed, Any]
-    record: horsies.Task[RecordIn, Billed, Any]
+    definitions: perennial.Definitions
+    meter_session: perennial.DurableFunction[MeterIn, Metered, SessionAbandoned]
+    session_graph: perennial.Graph[MeterIn, Billed]
+    bill: perennial.Task[BillIn, Billed, Any]
+    record: perennial.Task[RecordIn, Billed, Any]
 
 
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
 
-    @horsies.task('sig02_bill', execution=execution, timeout=BODY_TIMEOUT)
-    async def bill(attempt: horsies.AsyncAttempt, value: BillIn) -> horsies.TaskResult[Billed]:
+    @perennial.task('sig02_bill', execution=execution, timeout=BODY_TIMEOUT)
+    async def bill(attempt: perennial.AsyncAttempt, value: BillIn) -> perennial.TaskResult[Billed]:
         await ledger.record_start_async('bill', value.customer, facts_of(attempt))
         await ledger.apply_effect_async('bill', value.customer, facts_of(attempt))
-        return horsies.Ok(Billed(customer=value.customer))
+        return perennial.Ok(Billed(customer=value.customer))
 
-    @horsies.task('sig02_record', execution=execution, timeout=BODY_TIMEOUT)
-    async def record(attempt: horsies.AsyncAttempt, value: RecordIn) -> horsies.TaskResult[Billed]:
+    @perennial.task('sig02_record', execution=execution, timeout=BODY_TIMEOUT)
+    async def record(attempt: perennial.AsyncAttempt, value: RecordIn) -> perennial.TaskResult[Billed]:
         await ledger.record_start_async('record', 'g1', facts_of(attempt))
         await ledger.apply_effect_async('record', 'g1', facts_of(attempt))
-        return horsies.Ok(Billed(customer=f'units-{value.usage.units}'))
+        return perennial.Ok(Billed(customer=f'units-{value.usage.units}'))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'sig02_meter_session', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Usage, Close)
     )
     async def meter_session(
-        ctx: horsies.AsyncWorkflowContext, value: MeterIn
-    ) -> horsies.WorkflowResult[Metered, SessionAbandoned]:
+        ctx: perennial.AsyncWorkflowContext, value: MeterIn
+    ) -> perennial.WorkflowResult[Metered, SessionAbandoned]:
         total = 0
         for _ in range(EVENTS_PER_SESSION):
             match await ctx.wait_first(
-                horsies.Named('usage', Usage.arrival()), horsies.Named('close', Close.arrival()), until=SIGNAL_WINDOW
+                perennial.Named('usage', Usage.arrival()), perennial.Named('close', Close.arrival()), until=SIGNAL_WINDOW
             ):
-                case horsies.First('usage', used):
+                case perennial.First('usage', used):
                     total += used.payload.units
-                case horsies.First('close', _):
+                case perennial.First('close', _):
                     match await ctx.run_step(bill, BillIn(customer=value.customer, total=total)):
-                        case horsies.Completed():
-                            return horsies.Ok(Metered(customer=value.customer, total=total))
-                        case horsies.NotCompleted() as failure:
+                        case perennial.Completed():
+                            return perennial.Ok(Metered(customer=value.customer, total=total))
+                        case perennial.NotCompleted() as failure:
                             return failure
-                case horsies.TimeReached():
-                    return horsies.Err(SessionAbandoned(customer=value.customer))
-        return horsies.Err(SessionAbandoned(customer=value.customer))
+                case perennial.TimeReached():
+                    return perennial.Err(SessionAbandoned(customer=value.customer))
+        return perennial.Err(SessionAbandoned(customer=value.customer))
 
-    @horsies.graph(
+    @perennial.graph(
         'sig02_session_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(MeterIn(customer='check'),), signals=(Usage,),
     )
-    def session_graph(g: horsies.GraphBuilder, value: MeterIn) -> horsies.GraphEnd[Billed]:
+    def session_graph(g: perennial.GraphBuilder, value: MeterIn) -> perennial.GraphEnd[Billed]:
         take = g.signal_wait('take', Usage, until=SIGNAL_WINDOW)
-        recorded = g.task('record', record, RecordIn(usage=take.value()), waits_for=horsies.AllOf(take))
-        return g.end(output=recorded, completes_when=horsies.AllOf(recorded))
+        recorded = g.task('record', record, RecordIn(usage=take.value()), waits_for=perennial.AllOf(take))
+        return g.end(output=recorded, completes_when=perennial.AllOf(recorded))
 
-    definitions = horsies.Definitions(tasks=(bill, record), workflows=(meter_session, session_graph))
+    definitions = perennial.Definitions(tasks=(bill, record), workflows=(meter_session, session_graph))
     return Program(
         mode=mode, definitions=definitions, meter_session=meter_session, session_graph=session_graph, bill=bill,
         record=record,
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'sig02-{mode.value}', isolated=6, shared_seats=8)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':
             return _app(mode)

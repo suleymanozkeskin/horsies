@@ -1,4 +1,4 @@
-//! Scenario CLI-01: a Rust program that gives its command line to `horsies::cli::create_and_run`.
+//! Scenario CLI-01: a Rust program that gives its command line to `perennial::cli::create_and_run`.
 //!
 //! The program is the binary `e2e-cli` (one task that names only its timeout, one shared async worker). Each test runs
 //! it as a process and reads its exit status, its standard output and its standard error:
@@ -22,16 +22,16 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use horsies::{NoError, SendOutcome, Task, TaskCall, TaskRunRef, WaitAnswer};
-use horsies_e2e::harness::{live_worker_id, producer, when_range_open};
-use horsies_e2e::programs::command_line::{
+use perennial::{NoError, SendOutcome, Task, TaskCall, TaskRunRef, WaitAnswer};
+use perennial_e2e::harness::{live_worker_id, producer, when_range_open};
+use perennial_e2e::programs::command_line::{
     self, IsolatedPing, Ping, REPEATED_TASK_NAME, SHARED_AND_ISOLATED, WorkerChoice,
 };
-use horsies_e2e::programs::schedule_sets::SetBuild;
-use horsies_program_test_support::database::ScratchDatabase;
+use perennial_e2e::programs::schedule_sets::SetBuild;
+use perennial_program_test_support::database::ScratchDatabase;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_e2e-cli");
-const UNREACHABLE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/horsies";
+const UNREACHABLE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/perennial";
 const READY_BOUND: Duration = Duration::from_secs(90);
 const STOP_BOUND: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(250);
@@ -52,7 +52,7 @@ struct OutputFolder(PathBuf);
 impl OutputFolder {
     fn new(label: &str) -> OutputFolder {
         let folder =
-            std::env::temp_dir().join(format!("horsies-cli01-{label}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("perennial-cli01-{label}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("the output folder");
         OutputFolder(folder)
     }
@@ -194,7 +194,7 @@ fn an_argument_that_is_not_utf_8_prints_the_usage_and_exits_64() {
     assert!(ran.stderr.starts_with("usage: "), "{}", ran.stderr);
 }
 
-/// The program gives its definitions to `horsies::cli::create_and_run`, so a refused `Client::create` is an answer of
+/// The program gives its definitions to `perennial::cli::create_and_run`, so a refused `Client::create` is an answer of
 /// the command.
 #[test]
 fn a_check_of_definitions_with_a_problem_exits_8() {
@@ -418,7 +418,7 @@ fn check_live_output_matches_its_status(ran: &Ran) {
 /// Sends the task call that `call` makes, again while the id range of the fresh database is not open, and gives its
 /// outcome.
 async fn sent(
-    app: &horsies::Client,
+    app: &perennial::Client,
     call: fn(()) -> TaskCall<(), (), NoError>,
 ) -> SendOutcome<TaskRunRef<(), (), NoError>> {
     when_range_open(async || app.send(call(())).await).await
@@ -454,7 +454,7 @@ impl Drop for WorkerProcess {
     }
 }
 
-/// The worker of `cli::run` starts its child processes as the same binary with `--horsies-child <fd> <pid>`; `run`
+/// The worker of `cli::run` starts its child processes as the same binary with `--perennial-child <fd> <pid>`; `run`
 /// serves them, so a shared task and an isolated task end completed within `TASK_END_BOUND`.
 #[tokio::test]
 async fn a_worker_of_the_command_runs_a_shared_and_an_isolated_task_in_its_child_processes() {

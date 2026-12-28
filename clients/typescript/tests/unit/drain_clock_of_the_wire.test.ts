@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { DrainClock } from "../../horsies/src/api/types.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
-import { convertDrainClock } from "../../horsies/src/engine/wire_convert.ts";
+import type { DrainClock } from "../../perennial/src/api/types.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
+import { convertDrainClock } from "../../perennial/src/engine/wire_convert.ts";
 
 describe("the drain clock of a child process", () => {
   it("reads a wire child process without a clock as NO_DRAIN_CLOCK", () => {

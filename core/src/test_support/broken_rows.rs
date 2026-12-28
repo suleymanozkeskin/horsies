@@ -7,7 +7,7 @@ use tokio_postgres::Client;
 use super::schema_rules::lift_rule;
 use crate::broker::error::BrokerError;
 
-/// Lifts `checks`, CHECKs or foreign keys of `horsies.<table>`, each where the
+/// Lifts `checks`, CHECKs or foreign keys of `perennial.<table>`, each where the
 /// schema keeps it ([`lift_rule`]); a partitioned table lifts them from its
 /// partitions too.
 pub(crate) async fn lift_checks(client: &Client, table: &str, checks: &[&str]) {

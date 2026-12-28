@@ -167,7 +167,7 @@ mod tests {
         }
     }
 
-    /// Add 1 to `horsies.task.attempts.end_not_known` for the task `task`
+    /// Add 1 to `perennial.task.attempts.end_not_known` for the task `task`
     /// on the queue `queue`, as the worker records it.
     fn record_end_not_known(registry: &Registry, task: &str, queue: &str) {
         let ended = registry

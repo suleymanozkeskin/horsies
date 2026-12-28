@@ -17,7 +17,7 @@
 
 use crate::operations::CallName;
 use crate::refusal::{
-    CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal, RefusalCode,
+    CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect, Refusal, RefusalCode,
     RefusalSubject, SubjectTarget,
 };
 
@@ -46,7 +46,7 @@ pub(crate) fn refusal_at_prepare(
                 },
                 detail,
             ),
-            false => HorsiesDefect {
+            false => PerennialDefect {
                 subject: DefectSubject::Component(CoreComponent::Dispatch),
                 cause: DefectCause::RefusalOutsideCallContract { code: kind.code() },
             }

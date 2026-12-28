@@ -8,7 +8,7 @@
 //! The step `announce` of the parent waits at the gate `announce:<campaign>`, so the harness sees every child stand at
 //! its gate before the parent returns. The gated bodies end at the first stop request.
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, ChildAtParentEnd, DefinitionRef, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndHook, Execution, Graph,
     GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop, StepEnd, StepEndHookInput,
@@ -121,7 +121,7 @@ macro_rules! async_program {
 
             pub struct WaveStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for WaveStep {
                 const NAME: &'static str = "cmp06_wave_step";
                 type Input = Label;
@@ -139,7 +139,7 @@ macro_rules! async_program {
 
             pub struct WaveNode;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for WaveNode {
                 const NAME: &'static str = "cmp06_wave_node";
                 type Input = Label;
@@ -157,7 +157,7 @@ macro_rules! async_program {
 
             pub struct AnnounceStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for AnnounceStep {
                 const NAME: &'static str = "cmp06_announce";
                 type Input = Label;
@@ -175,7 +175,7 @@ macro_rules! async_program {
 
             pub struct SideStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for SideStep {
                 const NAME: &'static str = "cmp06_side";
                 type Input = Label;
@@ -193,7 +193,7 @@ macro_rules! async_program {
 
             pub struct RaceA;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for RaceA {
                 const NAME: &'static str = "cmp06_race_a";
                 type Input = Label;
@@ -211,7 +211,7 @@ macro_rules! async_program {
 
             pub struct RaceB;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for RaceB {
                 const NAME: &'static str = "cmp06_race_b";
                 type Input = Label;
@@ -230,7 +230,7 @@ macro_rules! async_program {
             /// Starts two gated steps, waits for the first, and returns while the other stands at its gate.
             pub struct RaceReturn;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for RaceReturn {
                 const NAME: &'static str = "cmp06_race_return";
                 const VERSION: u16 = 1;
@@ -265,7 +265,7 @@ macro_rules! async_program {
             /// The hook task that the registered definitions hold; its input type is the durable child hook input.
             pub struct RecordChildEnd;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for RecordChildEnd {
                 const NAME: &'static str = "cmp06_record_child_end";
                 type Input = StepEndHookInput<Label, Done, NoError, DurableChildEndReason>;
@@ -288,7 +288,7 @@ macro_rules! async_program {
             /// child's end hook. The definitions register only `RecordChildEnd`: a released hook carries no reason.
             pub struct RecordChildEndGraph;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for RecordChildEndGraph {
                 const NAME: &'static str = "cmp06_record_child_end";
                 type Input = StepEndHookInput<Label, Done, NoError, GraphChildEndReason>;
@@ -309,7 +309,7 @@ macro_rules! async_program {
 
             pub struct SendWave;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for SendWave {
                 const NAME: &'static str = "cmp06_send_wave";
                 const VERSION: u16 = 1;
@@ -328,7 +328,7 @@ macro_rules! async_program {
 
             pub struct AuditWave;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for AuditWave {
                 const NAME: &'static str = "cmp06_audit_wave";
                 const VERSION: u16 = 1;
@@ -347,7 +347,7 @@ macro_rules! async_program {
 
             pub struct WaveReport;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for WaveReport {
                 const NAME: &'static str = "cmp06_wave_report";
                 const VERSION: u16 = 1;
@@ -372,7 +372,7 @@ macro_rules! async_program {
 
             pub struct AuditReport;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for AuditReport {
                 const NAME: &'static str = "cmp06_audit_report";
                 const VERSION: u16 = 1;
@@ -397,7 +397,7 @@ macro_rules! async_program {
 
             pub struct LaunchCampaign;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for LaunchCampaign {
                 const NAME: &'static str = "cmp06_launch_campaign";
                 const VERSION: u16 = 1;
@@ -540,23 +540,23 @@ pub type LaunchRef = DurableRunRef<Campaign, Launched, NoError>;
 pub type WaveDurableRef = DurableRunRef<Label, Done, NoError>;
 pub type WaveGraphRef = GraphRunRef<Label, Done>;
 
-pub fn launch_ref(id: horsies::WorkflowRunId) -> LaunchRef {
+pub fn launch_ref(id: perennial::WorkflowRunId) -> LaunchRef {
     isolated::LaunchCampaign::ref_of(id)
 }
 
-pub fn send_ref(id: horsies::WorkflowRunId) -> WaveDurableRef {
+pub fn send_ref(id: perennial::WorkflowRunId) -> WaveDurableRef {
     isolated::SendWave::ref_of(id)
 }
 
-pub fn audit_ref(id: horsies::WorkflowRunId) -> WaveDurableRef {
+pub fn audit_ref(id: perennial::WorkflowRunId) -> WaveDurableRef {
     isolated::AuditWave::ref_of(id)
 }
 
-pub fn report_ref(id: horsies::WorkflowRunId) -> WaveGraphRef {
+pub fn report_ref(id: perennial::WorkflowRunId) -> WaveGraphRef {
     isolated::WaveReport::ref_of(id)
 }
 
-pub fn audit_report_ref(id: horsies::WorkflowRunId) -> WaveGraphRef {
+pub fn audit_report_ref(id: perennial::WorkflowRunId) -> WaveGraphRef {
     isolated::AuditReport::ref_of(id)
 }
 
@@ -603,10 +603,10 @@ pub fn race_call(mode: Mode, input: Campaign) -> DurableFunctionCall<Campaign, L
 }
 
 /// The ref of a task run of `side`, on any seat kind: the name and the types are the same.
-pub fn side_ref(id: horsies::TaskRunId) -> GatedTaskRef {
+pub fn side_ref(id: perennial::TaskRunId) -> GatedTaskRef {
     isolated::SideStep::ref_of(id)
 }
 
-pub fn race_b_ref(id: horsies::TaskRunId) -> GatedTaskRef {
+pub fn race_b_ref(id: perennial::TaskRunId) -> GatedTaskRef {
     isolated::RaceB::ref_of(id)
 }

@@ -166,12 +166,12 @@ async fn rows_of(fx: &TaskSendFixture, ids: &[Uuid]) -> String {
                     || jsonb_build_object( \
                         'of_run', k.subject_id = t.id, \
                         'digest_of_run', k.request_digest = t.request_digest), \
-                'route_priority', EXISTS (SELECT 1 FROM horsies.horsies_route_priorities p \
+                'route_priority', EXISTS (SELECT 1 FROM perennial.perennial_route_priorities p \
                     WHERE p.route_id = t.route_id AND p.priority = t.priority)) \
                 ORDER BY array_position($1::uuid[], t.id))) \
-             FROM horsies.horsies_task_runs t \
-             LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
-             LEFT JOIN horsies.horsies_idempotency_keys k ON k.key_digest = t.key_digest \
+             FROM perennial.perennial_task_runs t \
+             LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = t.id \
+             LEFT JOIN perennial.perennial_idempotency_keys k ON k.key_digest = t.key_digest \
              WHERE t.id = ANY($1::uuid[])",
             &[&ids],
         )
@@ -187,14 +187,14 @@ async fn events_and_notices(fx: &TaskSendFixture) -> (i64, i64, Vec<(String, Str
     let client = crate::test_support::connect(fx.pool.url()).await;
     let row = client
         .query_one(
-            "SELECT count(*), coalesce(sum(event_count), 0)::int8 FROM horsies.horsies_feed_pending",
+            "SELECT count(*), coalesce(sum(event_count), 0)::int8 FROM perennial.perennial_feed_pending",
             &[],
         )
         .await
         .expect("count the events");
     let notices = client
         .query(
-            "SELECT channel, payload FROM horsies.horsies_notice_outbox ORDER BY id",
+            "SELECT channel, payload FROM perennial.perennial_notice_outbox ORDER BY id",
             &[],
         )
         .await
@@ -417,8 +417,8 @@ async fn changed_defaults(fx: &TaskSendFixture) -> (TaskSendDefaults, Vec<TaskSe
     let row = client
         .query_one(
             "SELECT t.options_id, q.priority, t.retention_class_id \
-             FROM horsies.horsies_task_names t \
-             JOIN horsies.horsies_queues q ON q.queue_id = t.queue_id WHERE t.name = 'plain_task'",
+             FROM perennial.perennial_task_names t \
+             JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id WHERE t.name = 'plain_task'",
             &[],
         )
         .await

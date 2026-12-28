@@ -5,20 +5,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
+import { OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
 import {
   encodeDurableResultToNativeAnswer,
   encodeOnceOption,
   encodeRetentionOption,
   encodeTaskDeadlineOption,
-} from "../../horsies/src/engine/app.ts";
-import { createAttempt } from "../../horsies/src/engine/attempt.ts";
-import type { NativeCoreAttempt, NativeCallerParam } from "../../horsies/src/engine/bridge.ts";
+} from "../../perennial/src/engine/app.ts";
+import { createAttempt } from "../../perennial/src/engine/attempt.ts";
+import type { NativeCoreAttempt, NativeCallerParam } from "../../perennial/src/engine/bridge.ts";
 import {
   convertDriverResultToNative,
   convertNativeCallerParam,
-} from "../../horsies/src/engine/caller_tx.ts";
-import { parseChildMode } from "../../horsies/src/engine/child_host.ts";
+} from "../../perennial/src/engine/caller_tx.ts";
+import { parseChildMode } from "../../perennial/src/engine/child_host.ts";
 import {
   encodeCtxLocationRetention,
   encodeCtxOnce,
@@ -26,7 +26,7 @@ import {
   encodeStepDeadline,
   mapWfWireStateCode,
   mapWfWireStateToEndKind,
-} from "../../horsies/src/engine/context.ts";
+} from "../../perennial/src/engine/context.ts";
 import {
   EveryAttempt,
   FirstAttempt,
@@ -38,48 +38,48 @@ import {
   Retry,
   defineDurableFunction,
   defineTask,
-} from "../../horsies/src/index.ts";
-import { encodeEndHooks } from "../../horsies/src/engine/graph.ts";
+} from "../../perennial/src/index.ts";
+import { encodeEndHooks } from "../../perennial/src/engine/graph.ts";
 import {
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunRef,
-} from "../../horsies/src/engine/ids.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
-import { fromWireJsonValue, h } from "../../horsies/src/engine/schema.ts";
-import { serializeWaitTarget } from "../../horsies/src/engine/serialize.ts";
-import { problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
+} from "../../perennial/src/engine/ids.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
+import { fromWireJsonValue, h } from "../../perennial/src/engine/schema.ts";
+import { serializeWaitTarget } from "../../perennial/src/engine/serialize.ts";
+import { problemsOfRefusedCheck } from "../../perennial/src/engine/native_problems.ts";
 import {
   convertTaskRunNotice,
   convertTaskEndFacts,
   convertWorkflowEndFacts,
   convertWorkflowRunNotice,
   parseOriginJson,
-} from "../../horsies/src/engine/wire_convert.ts";
+} from "../../perennial/src/engine/wire_convert.ts";
 
 const UUID = "01990000-0000-7000-8000-000000000001";
 
-function defectOf(action: () => unknown): HorsiesDefect {
+function defectOf(action: () => unknown): PerennialDefect {
   try {
     action();
   } catch (error) {
-    assert.ok(error instanceof HorsiesDefect, `expected a HorsiesDefect, got ${String(error)}`);
+    assert.ok(error instanceof PerennialDefect, `expected a PerennialDefect, got ${String(error)}`);
 
     return error;
   }
 
-  return assert.fail("expected a HorsiesDefect");
+  return assert.fail("expected a PerennialDefect");
 }
 
-async function rejectionDefect(action: () => Promise<unknown>): Promise<HorsiesDefect> {
+async function rejectionDefect(action: () => Promise<unknown>): Promise<PerennialDefect> {
   try {
     await action();
   } catch (error) {
-    assert.ok(error instanceof HorsiesDefect, `expected a HorsiesDefect, got ${String(error)}`);
+    assert.ok(error instanceof PerennialDefect, `expected a PerennialDefect, got ${String(error)}`);
 
     return error;
   }
 
-  return assert.fail("expected a HorsiesDefect");
+  return assert.fail("expected a PerennialDefect");
 }
 
 describe("a missing fact of a deadline, once key or retention is a defect", () => {
@@ -224,13 +224,13 @@ function taskTools(): void {
           deadline_cause: "DEADLINE_PASSED_BEFORE_ATTEMPT",
           ended_at: "not-a-date",
         }),
-      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+      { name: "PerennialDefect", subject: "h.nodeOutcome" },
     );
   });
 
   it("a failed node outcome with no error code is a defect, not UNHANDLED_EXCEPTION", () => {
     assert.throws(() => fromWireJsonValue(h.nodeOutcome(task), { kind: "FAILED" }), {
-      name: "HorsiesDefect",
+      name: "PerennialDefect",
       subject: "h.nodeOutcome",
     });
   });
@@ -257,7 +257,7 @@ function taskTools(): void {
           kind: "END_JOIN_NOT_MET",
           ended_at: "2026-06-15T10:04:00.000Z",
         }),
-      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+      { name: "PerennialDefect", subject: "h.nodeOutcome" },
     );
   });
 

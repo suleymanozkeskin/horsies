@@ -2,24 +2,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
     StartOutcome, StepError, StepFacts, StepKind, WaitError, WorkflowFailureCause,
     WorkflowRunEndCause, sets::GraphRunEndReason,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{last_wake_up_suspended, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{last_wake_up_suspended, wait_for_end};
+use perennial_e2e::invariants::{
     self, BodyKey, EffectSet, StepAddress, body_key, completed_text, effect_set, failed_text,
     task_id, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::programs::fulfilment::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::programs::fulfilment::{
     self as program, Approved, Batch, BatchReport, FulfilOrderRef, ItemDamaged, Order, OrderError,
     PACK_GATE, Packed, Plan, Shipment,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const APPROVER: &str = "ops";
@@ -390,7 +390,7 @@ async fn scenario(plan: Plan) {
             // guarantee: D64p
             assert_eq!(ended.end, RunEndKind::Failed, "pack_g facts: {ended:?}");
             match &ended.run {
-                horsies::StepRun::StepHasRun(made) => made.run_id.clone(),
+                perennial::StepRun::StepHasRun(made) => made.run_id.clone(),
                 other => panic!("pack_g run: {other:?}"),
             }
         }

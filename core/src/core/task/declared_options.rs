@@ -13,7 +13,7 @@
 //!   [`RetryPolicy`]. Every length is whole microseconds in a `u64`; a timeout
 //!   is at most [`MAX_TASK_TIMEOUT_MICROS`](crate::MAX_TASK_TIMEOUT_MICROS).
 //! - Python reference: the `TaskOptions` and `RetryPolicy` models and
-//!   `check_execution_rules` (`clients/python/horsies/core/task_decorator.py`).
+//!   `check_execution_rules` (`clients/python/perennial/core/task_decorator.py`).
 //! - Pure: does no I/O and logs nothing.
 
 use std::time::Duration;
@@ -31,7 +31,7 @@ use super::options::{
 };
 use super::output_limit::TaskOutputLimit;
 
-/// Validate `max_attempts` against `horsies_task_runs_max_attempts_range` (`1..=32,767`).
+/// Validate `max_attempts` against `perennial_task_runs_max_attempts_range` (`1..=32,767`).
 ///
 /// `MAX_MAX_ATTEMPTS` equals `i16::MAX`, so every `i16` satisfies the upper ceiling.
 pub const fn check_max_attempts(max_attempts: i16) -> Result<i16, RetryPolicyError> {
@@ -43,7 +43,7 @@ pub const fn check_max_attempts(max_attempts: i16) -> Result<i16, RetryPolicyErr
         )),
     }
 }
-use crate::core::error::HorsiesErrorCode;
+use crate::core::error::EngineErrorCode;
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
 /// A length in whole microseconds that a task declares, or none.
@@ -119,48 +119,48 @@ pub struct DeclaredTaskOptions {
 /// declaration that breaks it. Each refusal has one catalog code.
 #[derive(Debug, Clone)]
 pub enum DeclaredOptionRefusal {
-    /// The retry policy breaks a rule of [`RetryPolicy`] (`HRS-102`).
+    /// The retry policy breaks a rule of [`RetryPolicy`] (`TASK_INVALID_OPTIONS`).
     RetryPolicy(RetryPolicyError),
-    /// A retry policy names no code that retries the task (`HRS-114`).
+    /// A retry policy names no code that retries the task (`TASK_RETRY_WITHOUT_CODE`).
     NoRetryCode,
-    /// A retry code breaks the text rule of retry matching (`HRS-115`).
+    /// A retry code breaks the text rule of retry matching (`TASK_RETRY_CODE_TEXT_INVALID`).
     RetryCodeText {
         code: String,
         refusal: CodeTextRefusal,
     },
-    /// A retry code is neither a built-in code nor a custom code (`HRS-116`).
+    /// A retry code is neither a built-in code nor a custom code (`TASK_RETRY_CODE_NOT_CUSTOM_CODE`).
     RetryCodeNotCustomCode { refused: CustomCodeRefused },
     /// A custom retry code that the task's declared list does not hold
-    /// (`HRS-117`).
+    /// (`TASK_RETRY_CODE_NOT_DECLARED`).
     RetryCodeNotDeclared { retry_code: String },
-    /// A timeout below [`MIN_TASK_TIMEOUT_MICROS`] (`HRS-118`).
+    /// A timeout below [`MIN_TASK_TIMEOUT_MICROS`] (`TASK_TIMEOUT_BELOW_MINIMUM`).
     TimeoutBelowMinimum,
-    /// A timeout above [`MAX_TASK_TIMEOUT_MICROS`] (`HRS-119`).
+    /// A timeout above [`MAX_TASK_TIMEOUT_MICROS`] (`TASK_TIMEOUT_ABOVE_MAXIMUM`).
     TimeoutAboveMaximum,
-    /// A class that needs a timeout, with none (`HRS-109`).
+    /// A class that needs a timeout, with none (`TASK_SHARED_EXECUTION_REQUIRES_TIMEOUT`).
     SharedClassWithoutTimeout { execution: ExecutionMode },
-    /// A grace on a class that takes none, `SHARED_THREAD` (`HRS-110`).
+    /// A grace on a class that takes none, `SHARED_THREAD` (`TASK_CANCEL_GRACE_REQUIRES_SHARED_ASYNC`).
     GraceNotTaken { execution: ExecutionMode },
-    /// A grace outside the bounds of [`check_cancel_grace_micros`] (`HRS-111`).
+    /// A grace outside the bounds of [`check_cancel_grace_micros`] (`TASK_CANCEL_GRACE_OUT_OF_RANGE`).
     GraceOutOfRange { execution: ExecutionMode },
 }
 
 impl DeclaredOptionRefusal {
     /// The catalog code of the refusal.
-    pub(crate) fn error_code(&self) -> HorsiesErrorCode {
+    pub(crate) fn error_code(&self) -> EngineErrorCode {
         match self {
-            Self::RetryPolicy(_) => HorsiesErrorCode::TaskInvalidOptions,
-            Self::NoRetryCode => HorsiesErrorCode::TaskRetryWithoutCode,
-            Self::RetryCodeText { .. } => HorsiesErrorCode::TaskRetryCodeTextInvalid,
-            Self::RetryCodeNotCustomCode { .. } => HorsiesErrorCode::TaskRetryCodeNotCustomCode,
-            Self::RetryCodeNotDeclared { .. } => HorsiesErrorCode::TaskRetryCodeNotDeclared,
-            Self::TimeoutBelowMinimum => HorsiesErrorCode::TaskTimeoutBelowMinimum,
-            Self::TimeoutAboveMaximum => HorsiesErrorCode::TaskTimeoutAboveMaximum,
+            Self::RetryPolicy(_) => EngineErrorCode::TaskInvalidOptions,
+            Self::NoRetryCode => EngineErrorCode::TaskRetryWithoutCode,
+            Self::RetryCodeText { .. } => EngineErrorCode::TaskRetryCodeTextInvalid,
+            Self::RetryCodeNotCustomCode { .. } => EngineErrorCode::TaskRetryCodeNotCustomCode,
+            Self::RetryCodeNotDeclared { .. } => EngineErrorCode::TaskRetryCodeNotDeclared,
+            Self::TimeoutBelowMinimum => EngineErrorCode::TaskTimeoutBelowMinimum,
+            Self::TimeoutAboveMaximum => EngineErrorCode::TaskTimeoutAboveMaximum,
             Self::SharedClassWithoutTimeout { .. } => {
-                HorsiesErrorCode::TaskSharedExecutionRequiresTimeout
+                EngineErrorCode::TaskSharedExecutionRequiresTimeout
             }
-            Self::GraceNotTaken { .. } => HorsiesErrorCode::TaskCancelGraceRequiresSharedAsync,
-            Self::GraceOutOfRange { .. } => HorsiesErrorCode::TaskCancelGraceOutOfRange,
+            Self::GraceNotTaken { .. } => EngineErrorCode::TaskCancelGraceRequiresSharedAsync,
+            Self::GraceOutOfRange { .. } => EngineErrorCode::TaskCancelGraceOutOfRange,
         }
     }
 }
@@ -552,7 +552,7 @@ mod tests {
         ));
         assert_eq!(
             refusals[0].error_code(),
-            HorsiesErrorCode::TaskInvalidOptions
+            EngineErrorCode::TaskInvalidOptions
         );
 
         let accepted_max = accepted(DeclaredTaskOptions {
@@ -718,14 +718,14 @@ mod tests {
                 timeout_micros: DeclaredMicroseconds::Set(below),
                 ..declared()
             }),
-            vec!["HRS-118"]
+            vec!["TASK_TIMEOUT_BELOW_MINIMUM"]
         );
         assert_eq!(
             codes_of(DeclaredTaskOptions {
                 timeout_micros: DeclaredMicroseconds::Set(MAX_TASK_TIMEOUT_MICROS + 1),
                 ..declared()
             }),
-            vec!["HRS-119"]
+            vec!["TASK_TIMEOUT_ABOVE_MAXIMUM"]
         );
         assert_eq!(
             accepted(DeclaredTaskOptions {
@@ -766,7 +766,7 @@ mod tests {
                     execution,
                     ..declared()
                 }),
-                vec!["HRS-109"],
+                vec!["TASK_SHARED_EXECUTION_REQUIRES_TIMEOUT"],
                 "{execution}"
             );
         }
@@ -781,7 +781,7 @@ mod tests {
                 cancel_grace_micros: DeclaredMicroseconds::Set(1_000_000),
                 ..declared()
             }),
-            vec!["HRS-110"]
+            vec!["TASK_CANCEL_GRACE_REQUIRES_SHARED_ASYNC"]
         );
     }
 
@@ -841,7 +841,7 @@ mod tests {
                     cancel_grace_micros: DeclaredMicroseconds::Set(micros),
                     ..declared()
                 }),
-                vec!["HRS-111"],
+                vec!["TASK_CANCEL_GRACE_OUT_OF_RANGE"],
                 "{execution} {micros}"
             );
         }
@@ -869,7 +869,12 @@ mod tests {
                 },
                 ..declared()
             }),
-            vec!["HRS-102", "HRS-115", "HRS-109", "HRS-110"]
+            vec![
+                "TASK_INVALID_OPTIONS",
+                "TASK_RETRY_CODE_TEXT_INVALID",
+                "TASK_SHARED_EXECUTION_REQUIRES_TIMEOUT",
+                "TASK_CANCEL_GRACE_REQUIRES_SHARED_ASYNC"
+            ]
         );
     }
 
@@ -901,7 +906,15 @@ mod tests {
             .collect();
         assert_eq!(
             codes,
-            vec!["HRS-102", "HRS-114", "HRS-115", "HRS-116", "HRS-117", "HRS-118", "HRS-119"]
+            vec![
+                "TASK_INVALID_OPTIONS",
+                "TASK_RETRY_WITHOUT_CODE",
+                "TASK_RETRY_CODE_TEXT_INVALID",
+                "TASK_RETRY_CODE_NOT_CUSTOM_CODE",
+                "TASK_RETRY_CODE_NOT_DECLARED",
+                "TASK_TIMEOUT_BELOW_MINIMUM",
+                "TASK_TIMEOUT_ABOVE_MAXIMUM"
+            ]
         );
     }
 }

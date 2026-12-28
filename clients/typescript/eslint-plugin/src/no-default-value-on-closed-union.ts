@@ -16,7 +16,7 @@ import { AST_NODE_TYPES, ESLintUtils, type TSESLint, type TSESTree } from "@type
 import ts from "typescript";
 
 /** The page that documents the rules of this package. */
-const RULE_DOCS_URL = "https://github.com/suleymanozkeskin/horsies/tree/main/clients/typescript/eslint-plugin#no-default-value-on-closed-union";
+const RULE_DOCS_URL = "https://github.com/suleymanozkeskin/perennial/tree/main/clients/typescript/eslint-plugin#no-default-value-on-closed-union";
 
 /** The ids of the messages that the rule reports. */
 export type DefaultValueMessage = "defaultReturnsValue";

@@ -1,4 +1,4 @@
-"""An app of `horsies worker` whose task starts another program, which serves an app of its own. The task ends the
+"""An app of `perennial worker` whose task starts another program, which serves an app of its own. The task ends the
 program when its stop file exists."""
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-import horsies
+import perennial
 from tests import environment
 
 
@@ -26,14 +26,14 @@ class ProgramToRun:
     stop_file: str
 
 
-@horsies.task(
+@perennial.task(
     'sp_run_program',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(seconds=180),
     cancel_grace=timedelta(seconds=1),
-    retention=horsies.Retention.days(1),
+    retention=perennial.Retention.days(1),
 )
-def run_program(attempt: horsies.Attempt, program: ProgramToRun) -> horsies.TaskResult[int]:
+def run_program(attempt: perennial.Attempt, program: ProgramToRun) -> perennial.TaskResult[int]:
     """Runs the program with the environment of this child, and gives its exit code."""
     _ = attempt
     with pathlib.Path(program.output_file).open('w', encoding='utf-8') as output:
@@ -46,19 +46,19 @@ def run_program(attempt: horsies.Attempt, program: ProgramToRun) -> horsies.Task
         while started.poll() is None and not pathlib.Path(program.stop_file).exists():
             time.sleep(0.1)
         started.terminate()
-        return horsies.Ok(started.wait(timeout=20))
+        return perennial.Ok(started.wait(timeout=20))
 
 
-DEFINITIONS = horsies.Definitions(tasks=(run_program,))
+DEFINITIONS = perennial.Definitions(tasks=(run_program,))
 
 
-def _build_app() -> horsies.AsyncHorsies:
-    created = horsies.AsyncHorsies.create(
+def _build_app() -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(
         DEFINITIONS,
-        database=horsies.Database(url=environment.app_database_url()),
-        worker=horsies.Worker('starts-a-program', isolated=horsies.IsolatedProcesses(count=1)),
+        database=perennial.Database(url=environment.app_database_url()),
+        worker=perennial.Worker('starts-a-program', isolated=perennial.IsolatedProcesses(count=1)),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 

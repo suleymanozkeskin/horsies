@@ -15,56 +15,56 @@ from typing import Any, cast
 
 import pytest
 
-import horsies
-from horsies.core import wire_sends
+import perennial
+from perennial.core import wire_sends
 
 _BAD = 'key-\ud800'
-_QUEUE = horsies.Queue('kt_q', priority=1)
+_QUEUE = perennial.Queue('kt_q', priority=1)
 
 
-@horsies.task(
+@perennial.task(
     'kt_task',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=_QUEUE,
     cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=10),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def _task(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskResult[int]:
+async def _task(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'kt_flow',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=_QUEUE,
     deadline=timedelta(hours=1),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
 )
-async def _flow(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
+async def _flow(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-def _once(text: str) -> horsies.Once:
-    return horsies.Once(text, keep=timedelta(minutes=1))
+def _once(text: str) -> perennial.Once:
+    return perennial.Once(text, keep=timedelta(minutes=1))
 
 
 # SAFETY: the builders answer a call tuple or an `InvalidCall`; the helper checks that the answer is the refusal
 def _refusal(built: object, field: str) -> None:
-    assert isinstance(built, horsies.InvalidCall), built
+    assert isinstance(built, perennial.InvalidCall), built
     # SAFETY: the refusal is an `InvalidCall` whose code the test narrows to the text refusal code
-    refusal = cast('horsies.InvalidCall[horsies.InvalidCallCode]', built)
-    assert refusal.code is horsies.InvalidCallCode.TEXT_NOT_UTF8
+    refusal = cast('perennial.InvalidCall[perennial.InvalidCallCode]', built)
+    assert refusal.code is perennial.InvalidCallCode.TEXT_NOT_UTF8
     assert refusal.field == field
 
 
 # SAFETY: `built` is the call that a batch builder made, or the refusal of one item; the first assertion below reads which one it is.
 def _item_refusal(built: object, *, item: int, field: str) -> None:
-    assert isinstance(built, horsies.BatchItemRefused), built
+    assert isinstance(built, perennial.BatchItemRefused), built
     assert built.item == item
     _refusal(built.cause, field)
 
@@ -84,20 +84,20 @@ def test_a_start_key_that_utf8_cannot_encode_is_refused() -> None:
 
 
 def test_a_send_batch_item_key_that_utf8_cannot_encode_is_refused() -> None:
-    items: list[Any] = [horsies.KeyedSendItem(1, key=_once('good')), horsies.KeyedSendItem(1, key=_once(_BAD))]
+    items: list[Any] = [perennial.KeyedSendItem(1, key=_once('good')), perennial.KeyedSendItem(1, key=_once(_BAD))]
     _item_refusal(wire_sends.build_send_batch_call(_task, items), item=1, field='key')
 
 
 def test_a_start_batch_item_key_that_utf8_cannot_encode_is_refused() -> None:
-    items: list[Any] = [horsies.KeyedStartItem(1, key=_once('good')), horsies.KeyedStartItem(1, key=_once(_BAD))]
+    items: list[Any] = [perennial.KeyedStartItem(1, key=_once('good')), perennial.KeyedStartItem(1, key=_once(_BAD))]
     _item_refusal(wire_sends.build_start_batch_call(_flow, items), item=1, field='key')
 
 
 @pytest.mark.parametrize('field', ['match_key', 'dedup_key'])
 def test_a_signal_key_that_utf8_cannot_encode_is_refused(field: str) -> None:
-    @horsies.signal('kt_signal', buffer_limit=4)
+    @perennial.signal('kt_signal', buffer_limit=4)
     @dataclass
-    class Ping(horsies.Signal):
+    class Ping(perennial.Signal):
         number: int = 0
 
     run: Any = None  # the key check comes before the run is read
@@ -116,19 +116,19 @@ def test_a_key_that_utf8_can_encode_is_not_refused() -> None:
 # --- the families that go through the app, the caller transaction and the durable context ----------------------------
 
 
-def _unreachable_app() -> horsies.Horsies:
-    created = horsies.Horsies.create(
-        horsies.Definitions(tasks=(_task,), workflows=(_flow,)),
-        database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/never_answers'),
+def _unreachable_app() -> perennial.Perennial:
+    created = perennial.Perennial.create(
+        perennial.Definitions(tasks=(_task,), workflows=(_flow,)),
+        database=perennial.Database(url='postgresql://postgres@127.0.0.1:1/never_answers'),
         give_up_after=timedelta(seconds=1),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-def _a_task_run_ref() -> horsies.AnyTaskRunRef:
+def _a_task_run_ref() -> perennial.AnyTaskRunRef:
     # SAFETY: `_from_uuid` is the private constructor of a run id; a test has no public way to make a run id of a run that never existed
-    return _task.ref(horsies.TaskRunId(uuid.uuid4()))
+    return _task.ref(perennial.TaskRunId(uuid.uuid4()))
 
 
 def test_a_rerun_key_or_reason_that_utf8_cannot_encode_is_refused_with_not_rerun() -> None:
@@ -136,19 +136,19 @@ def test_a_rerun_key_or_reason_that_utf8_cannot_encode_is_refused_with_not_rerun
         keyed = app.rerun_keyed(_a_task_run_ref(), reason='again', key=_once(_BAD))
         reasoned = app.rerun(_a_task_run_ref(), reason=_BAD)
     for outcome, field in ((keyed, 'key'), (reasoned, 'reason')):
-        assert isinstance(outcome, horsies.NotRerun), outcome
+        assert isinstance(outcome, perennial.NotRerun), outcome
         _refusal(outcome.reason, field)
 
 
 def test_a_run_for_key_key_that_utf8_cannot_encode_is_refused_with_not_read() -> None:
     with _unreachable_app() as app:
         outcome = app.run_for_key(_task, _BAD)
-    assert isinstance(outcome, horsies.NotRead), outcome
+    assert isinstance(outcome, perennial.NotRead), outcome
     _refusal(outcome.reason, 'key')
 
 
 def test_the_caller_transaction_builders_refuse_a_key_that_utf8_cannot_encode() -> None:
-    items: list[Any] = [horsies.KeyedSendItem(1, key=_once(_BAD))]
+    items: list[Any] = [perennial.KeyedSendItem(1, key=_once(_BAD))]
     _refusal(
         wire_sends.build_send_in_caller_call(
             None, _task, 1, key=_once(_BAD), start_by=None, delay=None, priority=None, retention=None, queue=None
@@ -166,16 +166,16 @@ def test_the_caller_transaction_builders_refuse_a_key_that_utf8_cannot_encode() 
 
 
 def test_the_durable_context_refuses_a_key_that_utf8_cannot_encode() -> None:
-    from horsies.core.durable import DurableContextEngine
+    from perennial.core.durable import DurableContextEngine
 
     core: Any = SimpleNamespace(origin={'kind': 'SENT_BY_CALLER'}, root_origin={'kind': 'SENT_BY_CALLER'})
     engine = DurableContextEngine(core, 'kt_flow')
     _refusal(engine.encode_send(_task, 1, _once(_BAD), None, None, None, None, None), 'key')
     _refusal(engine.encode_start(_flow, 1, _once(_BAD), None, None, None, None), 'key')
 
-    @horsies.signal('kt_ctx_signal', buffer_limit=4)
+    @perennial.signal('kt_ctx_signal', buffer_limit=4)
     @dataclass
-    class Ping(horsies.Signal):
+    class Ping(perennial.Signal):
         number: int = 0
 
     # SAFETY: the run is `None` on purpose: the text refusal answers before `prepare_signal` reads the run
@@ -188,65 +188,65 @@ def test_the_durable_context_refuses_a_key_that_utf8_cannot_encode() -> None:
 # --- a name or a reason text on the app sub-surfaces -------------------------------------------------------------------
 
 
-def _name_calls(app: horsies.Horsies) -> list[tuple[str, Callable[[], object], type, str]]:
+def _name_calls(app: perennial.Perennial) -> list[tuple[str, Callable[[], object], type, str]]:
     """Each call that takes a name (and a reason): the call, the outcome class of its refusal and the refused field."""
     from datetime import datetime, timezone
 
     # SAFETY: `_from_parts` is the private constructor of a feed position; a test has no public way to make one from fixed parts
-    position = horsies.FeedPosition('EVENT', 1, 9)
+    position = perennial.FeedPosition('EVENT', 1, 9)
     return [
-        ('schedules.remove', lambda: app.schedules.remove(_BAD, reason='r'), horsies.NotApplied, 'name'),
-        ('schedules.pause reason', lambda: app.schedules.pause('ok', reason=_BAD), horsies.NotApplied, 'reason'),
-        ('schedules.resume', lambda: app.schedules.resume(_BAD, reason='r'), horsies.NotApplied, 'name'),
+        ('schedules.remove', lambda: app.schedules.remove(_BAD, reason='r'), perennial.NotApplied, 'name'),
+        ('schedules.pause reason', lambda: app.schedules.pause('ok', reason=_BAD), perennial.NotApplied, 'reason'),
+        ('schedules.resume', lambda: app.schedules.resume(_BAD, reason='r'), perennial.NotApplied, 'name'),
         (
             'schedules.fire',
             lambda: app.schedules.fire(_BAD, fire_time=datetime(2026, 1, 1, tzinfo=timezone.utc), reason='r'),
-            horsies.NotFired,
+            perennial.NotFired,
             'name',
         ),
-        ('schedules.state', lambda: app.schedules.state(_BAD), horsies.NotRead, 'name'),
-        ('schedules.fires', lambda: app.schedules.fires(_BAD, page_size=5), horsies.NotRead, 'name'),
-        ('queues.state', lambda: app.queues.state(_BAD), horsies.NotRead, 'name'),
-        ('queues.pause', lambda: app.queues.pause(_BAD, reason='r'), horsies.NotApplied, 'name'),
-        ('queues.resume', lambda: app.queues.resume(_BAD, reason='r'), horsies.NotApplied, 'name'),
-        ('limits.set_max_open', lambda: app.limits.set_max_open(_BAD, max_open=3, reason='r'), horsies.NotApplied, 'name'),
-        ('limits.state', lambda: app.limits.state(_BAD), horsies.NotRead, 'name'),
-        ('limits.list_runs', lambda: app.limits.list_runs(_BAD, page_size=5), horsies.NotRead, 'name'),
-        ('feed.unregister', lambda: app.feed.unregister(_BAD), horsies.ReaderNotRemoved, 'name'),
-        ('ops.registered_workflow', lambda: app.ops.registered_workflow(_BAD), horsies.NotRead, 'name'),
-        ('feed.acknowledge_and_read', lambda: app.feed.acknowledge_and_read(_BAD, acknowledge_to=position, max_wait=timedelta(seconds=1)), horsies.NotRead, 'name'),
+        ('schedules.state', lambda: app.schedules.state(_BAD), perennial.NotRead, 'name'),
+        ('schedules.fires', lambda: app.schedules.fires(_BAD, page_size=5), perennial.NotRead, 'name'),
+        ('queues.state', lambda: app.queues.state(_BAD), perennial.NotRead, 'name'),
+        ('queues.pause', lambda: app.queues.pause(_BAD, reason='r'), perennial.NotApplied, 'name'),
+        ('queues.resume', lambda: app.queues.resume(_BAD, reason='r'), perennial.NotApplied, 'name'),
+        ('limits.set_max_open', lambda: app.limits.set_max_open(_BAD, max_open=3, reason='r'), perennial.NotApplied, 'name'),
+        ('limits.state', lambda: app.limits.state(_BAD), perennial.NotRead, 'name'),
+        ('limits.list_runs', lambda: app.limits.list_runs(_BAD, page_size=5), perennial.NotRead, 'name'),
+        ('feed.unregister', lambda: app.feed.unregister(_BAD), perennial.ReaderNotRemoved, 'name'),
+        ('ops.registered_workflow', lambda: app.ops.registered_workflow(_BAD), perennial.NotRead, 'name'),
+        ('feed.acknowledge_and_read', lambda: app.feed.acknowledge_and_read(_BAD, acknowledge_to=position, max_wait=timedelta(seconds=1)), perennial.NotRead, 'name'),
     ]
 
 
-def _reason_calls(app: horsies.Horsies) -> list[tuple[str, Callable[[], object], type, str]]:
+def _reason_calls(app: perennial.Perennial) -> list[tuple[str, Callable[[], object], type, str]]:
     """Each command of the app on a run or a worker, and the outbox install: the call, the outcome class of its refusal
     and the refused field."""
     task_run = _a_task_run_ref()
-    run = _flow.ref(horsies.WorkflowRunId(uuid.uuid4()))
-    quarantine = horsies.QuarantineId(1)
-    worker = horsies.WorkerId(1)
-    stop = horsies.RunningSteps.STOP_RUNNING_STEPS
+    run = _flow.ref(perennial.WorkflowRunId(uuid.uuid4()))
+    quarantine = perennial.QuarantineId(1)
+    worker = perennial.WorkerId(1)
+    stop = perennial.RunningSteps.STOP_RUNNING_STEPS
     return [
         (
             'cancel task run',
-            lambda: app.cancel(task_run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason=_BAD),
-            horsies.NotApplied,
+            lambda: app.cancel(task_run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason=_BAD),
+            perennial.NotApplied,
             'reason',
         ),
-        ('cancel workflow run', lambda: app.cancel(run, running_steps=stop, reason=_BAD), horsies.NotApplied, 'reason'),
-        ('pause', lambda: app.pause(run, reason=_BAD), horsies.NotApplied, 'reason'),
-        ('resume', lambda: app.resume(run, reason=_BAD), horsies.NotApplied, 'reason'),
-        ('unblock', lambda: app.unblock(run, quarantine=quarantine, reason=_BAD), horsies.NotApplied, 'reason'),
-        ('fail', lambda: app.fail(run, running_steps=stop, reason=_BAD), horsies.NotApplied, 'reason'),
+        ('cancel workflow run', lambda: app.cancel(run, running_steps=stop, reason=_BAD), perennial.NotApplied, 'reason'),
+        ('pause', lambda: app.pause(run, reason=_BAD), perennial.NotApplied, 'reason'),
+        ('resume', lambda: app.resume(run, reason=_BAD), perennial.NotApplied, 'reason'),
+        ('unblock', lambda: app.unblock(run, quarantine=quarantine, reason=_BAD), perennial.NotApplied, 'reason'),
+        ('fail', lambda: app.fail(run, running_steps=stop, reason=_BAD), perennial.NotApplied, 'reason'),
         (
             'request_end',
             lambda: app.request_end(run, window=timedelta(minutes=1), reason=_BAD),
-            horsies.NotApplied,
+            perennial.NotApplied,
             'reason',
         ),
-        ('move_to_version', lambda: app.move_to_version(run, version=2, reason=_BAD), horsies.NotApplied, 'reason'),
-        ('ops.drain_worker', lambda: app.ops.drain_worker(worker, reason=_BAD), horsies.NotApplied, 'reason'),
-        ('ops.install_outbox', lambda: app.ops.install_outbox(_BAD), horsies.OutboxNotInstalled, 'database'),
+        ('move_to_version', lambda: app.move_to_version(run, version=2, reason=_BAD), perennial.NotApplied, 'reason'),
+        ('ops.drain_worker', lambda: app.ops.drain_worker(worker, reason=_BAD), perennial.NotApplied, 'reason'),
+        ('ops.install_outbox', lambda: app.ops.install_outbox(_BAD), perennial.OutboxNotInstalled, 'database'),
     ]
 
 
@@ -266,12 +266,12 @@ def test_the_schedule_create_and_change_refuse_a_name_that_utf8_cannot_encode() 
     from zoneinfo import ZoneInfo
 
     with _unreachable_app() as app:
-        for call, failure in ((app.schedules.create, horsies.ScheduleNotCreated), (app.schedules.change, horsies.NotApplied)):
+        for call, failure in ((app.schedules.create, perennial.ScheduleNotCreated), (app.schedules.change, perennial.NotApplied)):
             outcome = call(
                 _BAD,
                 _task,
                 1,
-                pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+                pattern=perennial.SchedulePattern.daily(hour=3, minute=0),
                 timezone=ZoneInfo('UTC'),
                 catch_up=1,
                 reason='r',
@@ -286,30 +286,30 @@ def test_the_schedule_create_and_change_refuse_an_input_that_does_not_read_back_
     # SAFETY: the input breaks the declared type on purpose; the call must refuse it and write nothing
     misfit = cast('int', 'no number')
     with _unreachable_app() as app:
-        for call, failure in ((app.schedules.create, horsies.ScheduleNotCreated), (app.schedules.change, horsies.NotApplied)):
+        for call, failure in ((app.schedules.create, perennial.ScheduleNotCreated), (app.schedules.change, perennial.NotApplied)):
             outcome = call(
                 'nightly',
                 _task,
                 misfit,
-                pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+                pattern=perennial.SchedulePattern.daily(hour=3, minute=0),
                 timezone=ZoneInfo('UTC'),
                 catch_up=1,
                 reason='r',
             )
             assert isinstance(outcome, failure), outcome
-            assert isinstance(outcome.reason, horsies.InvalidCall), outcome
-            assert (outcome.reason.code, outcome.reason.field) == (horsies.InvalidCallCode.INPUT_REFUSED, 'input'), outcome
+            assert isinstance(outcome.reason, perennial.InvalidCall), outcome
+            assert (outcome.reason.code, outcome.reason.field) == (perennial.InvalidCallCode.INPUT_REFUSED, 'input'), outcome
 
 
 def test_the_feed_register_refuses_a_name_that_utf8_cannot_encode() -> None:
     with _unreachable_app() as app:
-        outcome = app.feed.register(_BAD, start=horsies.FeedStart.NOW, max_lag=timedelta(minutes=5))
-    assert isinstance(outcome, horsies.ReaderNotRegistered), outcome
+        outcome = app.feed.register(_BAD, start=perennial.FeedStart.NOW, max_lag=timedelta(minutes=5))
+    assert isinstance(outcome, perennial.ReaderNotRegistered), outcome
     _refusal(outcome.reason, 'name')
 
 
 def test_a_limit_runs_key_text_that_utf8_cannot_encode_is_refused() -> None:
     with _unreachable_app() as app:
         outcome = app.limits.list_runs('ok', key=_BAD, page_size=5)
-    assert isinstance(outcome, horsies.NotRead), outcome
+    assert isinstance(outcome, perennial.NotRead), outcome
     _refusal(outcome.reason, 'key')

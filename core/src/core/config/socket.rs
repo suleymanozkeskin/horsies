@@ -1,6 +1,6 @@
 //! TCP keepalives and the TCP user timeout of every core connection
 //! (Python `PostgresConfig.tcp_keepalives`, `tcp_user_timeout`,
-//! `clients/python/horsies/core/models/broker.py`).
+//! `clients/python/perennial/core/models/broker.py`).
 //!
 //! Each setting has two forms. The config form ([`input`]) is what
 //! `PostgresConfig` holds: each count is a plain number, and AppConfig
@@ -157,7 +157,7 @@ impl ManifestValue for TcpUserTimeoutMicros {
 
 /// TCP keepalives of every core connection, checked form.
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum TcpKeepalivesConfig {
@@ -204,7 +204,7 @@ impl TcpKeepalivesConfig {
 
 /// The TCP user timeout of every core connection, checked form.
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum TcpUserTimeoutConfig {

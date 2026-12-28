@@ -18,7 +18,7 @@ use crate::catalog::SeatEndCode;
 use crate::test_support::schema_rules::rule_expression;
 use crate::test_support::TestDatabase;
 
-/// A table of the schema `horsies` whose rows name a seat end.
+/// A table of the schema `perennial` whose rows name a seat end.
 struct SeatEndRows {
     table: &'static str,
     /// The CHECK of the codes of its rows.
@@ -31,21 +31,21 @@ struct SeatEndRows {
 
 const TABLES: [SeatEndRows; 3] = [
     SeatEndRows {
-        table: "horsies_task_run_ends",
-        codes: "horsies_task_run_ends_ended_how_known",
-        exits: "horsies_task_run_ends_exit_by_seat_end",
+        table: "perennial_task_run_ends",
+        codes: "perennial_task_run_ends_ended_how_known",
+        exits: "perennial_task_run_ends_exit_by_seat_end",
         holds: SeatEndCode::is_attempt_code,
     },
     SeatEndRows {
-        table: "horsies_task_run_superseded_attempts",
-        codes: "horsies_task_run_superseded_attempts_ended_how_known",
-        exits: "horsies_task_run_superseded_attempts_exit_by_seat_end",
+        table: "perennial_task_run_superseded_attempts",
+        codes: "perennial_task_run_superseded_attempts_ended_how_known",
+        exits: "perennial_task_run_superseded_attempts_exit_by_seat_end",
         holds: SeatEndCode::is_superseded_attempt_code,
     },
     SeatEndRows {
-        table: "horsies_workflow_run_wake_ups",
-        codes: "horsies_workflow_run_wake_ups_how_known",
-        exits: "horsies_workflow_run_wake_ups_exit_by_seat_end",
+        table: "perennial_workflow_run_wake_ups",
+        codes: "perennial_workflow_run_wake_ups_how_known",
+        exits: "perennial_workflow_run_wake_ups_exit_by_seat_end",
         holds: SeatEndCode::is_wake_up_code,
     },
 ];
@@ -80,7 +80,7 @@ impl Exit {
     }
 }
 
-/// The codes that the CHECK `constraint` of `horsies.<table>` allows in a row
+/// The codes that the CHECK `constraint` of `perennial.<table>` allows in a row
 /// with the exit facts `exit`, of all codes from 0 to twice the length of the
 /// enum.
 async fn codes_allowed_by(client: &Client, table: &str, constraint: &str, exit: Exit) -> Vec<i16> {

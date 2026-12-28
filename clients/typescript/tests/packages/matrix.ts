@@ -5,14 +5,14 @@
 // With `--only-release`, the matrices and the selection list hold the rows of that release state only
 // (`typescript-registry-check.yml` checks the published rows).
 //
-// It writes three output lines: `version` (the version of `horsies`, the one version of the release), `build_matrix`
+// It writes three output lines: `version` (the version of `perennial-engine`, the one version of the release), `build_matrix`
 // (one entry per platform) and `install_matrix` (one entry per platform and installer). Exit status: 0 when the lines
 // are written; 2 when the arguments, the platform list or the manifest do not read.
 
 import { parseArgs } from "node:util";
 
-import type { NativePlatform } from "../../horsies/src/native/addon-file.ts";
-import { manifestRefusedText, readHorsiesManifest } from "./manifest.ts";
+import type { NativePlatform } from "../../perennial/src/native/addon-file.ts";
+import { manifestRefusedText, readPerennialManifest } from "./manifest.ts";
 import { platformListRefusedText, platformPackageOf, readPlatformList } from "./platforms.ts";
 import type { NpmBuild, NpmInstall, ReleasePlatform, ReleaseState } from "./platforms.ts";
 
@@ -247,7 +247,7 @@ function main(args: readonly string[]): number {
     return 2;
   }
 
-  const manifest = readHorsiesManifest();
+  const manifest = readPerennialManifest();
 
   if (!manifest.ok) {
     console.error(manifestRefusedText(manifest.error));

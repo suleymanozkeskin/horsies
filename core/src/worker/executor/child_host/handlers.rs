@@ -32,7 +32,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::ended_spans::{EndedSpanScope, HandlerSpanSource};
 use super::host::ChildStartHook;
 use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
-use crate::core::error::HorsiesErrorCode;
+use crate::core::error::EngineErrorCode;
 use crate::events::{AnyEvent, EventTypeName, UnionEvent};
 use crate::worker::executor::protocol::{
     HandlerCounts, HandlerCountsList, HandlerName, MAX_EVENT_HANDLERS,
@@ -73,7 +73,7 @@ const _: () = assert!(
 );
 
 /// The name of the thread of each handler.
-const HANDLER_THREAD_NAME: &str = "horsies-event-handler";
+const HANDLER_THREAD_NAME: &str = "perennial-event-handler";
 
 /// Why an event handler failed for one event: the text that the handler
 /// child logs with the handler's name. `?` converts any
@@ -137,11 +137,11 @@ pub enum EventHandlerRefused {
 impl EventHandlerRefused {
     /// The code of this refusal: the code of the same refusal of the Python
     /// registration (`@app.on_event`), one code per refusal kind. Pure.
-    pub fn code(&self) -> HorsiesErrorCode {
+    pub fn code(&self) -> EngineErrorCode {
         match self {
-            Self::InvalidName { .. } => HorsiesErrorCode::EventHandlerInvalidName,
-            Self::RepeatedName { .. } => HorsiesErrorCode::EventHandlerDuplicateName,
-            Self::TooMany { .. } => HorsiesErrorCode::EventHandlerLimit,
+            Self::InvalidName { .. } => EngineErrorCode::EventHandlerInvalidName,
+            Self::RepeatedName { .. } => EngineErrorCode::EventHandlerDuplicateName,
+            Self::TooMany { .. } => EngineErrorCode::EventHandlerLimit,
         }
     }
 }

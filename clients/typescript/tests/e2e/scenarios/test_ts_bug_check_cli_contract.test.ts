@@ -1,4 +1,4 @@
-// Regression test of the TypeScript defect that OBS-02 found: `horsies check --live` exits by the table of the Python
+// Regression test of the TypeScript defect that OBS-02 found: `perennial check --live` exits by the table of the Python
 // command (problems 2, findings only 1, none 0) and prints each problem as `[SEVERITY] CODE (subject): detail`.
 
 import assert from "node:assert/strict";
@@ -14,7 +14,7 @@ import { BUILD_VARIABLE, PERMIT_BUILD, SHARED_WORKER_BUILD, URL_VARIABLE, progra
 
 const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
 
-describe("TypeScript finding: horsies check --live exit code and problem lines", () => {
+describe("TypeScript finding: perennial check --live exit code and problem lines", () => {
   test("the command exits by the worst severity and prints the Python problem line form", { timeout: 120_000 }, async () => {
     // A live worker installs the schema (on a database with no schema the live check does not run: NOT_CHECKED).
     await harness.withScenario("ts_bug_check_cli", async ({ url, workers }) => {
@@ -40,13 +40,13 @@ describe("TypeScript finding: horsies check --live exit code and problem lines",
         const environment: Record<string, string> = {};
 
         for (const [key, value] of Object.entries(process.env)) {
-          if (value !== undefined && key !== "HORSIES_FORCE_COLOR" && key !== "FORCE_COLOR") {
+          if (value !== undefined && key !== "PERENNIAL_FORCE_COLOR" && key !== "FORCE_COLOR") {
             environment[key] = value;
           }
         }
 
         environment["NO_COLOR"] = "1";
-        environment["HORSIES_SCENARIO_APP"] = "deploy_check:shared_async";
+        environment["PERENNIAL_SCENARIO_APP"] = "deploy_check:shared_async";
         environment[URL_VARIABLE] = url;
         environment[BUILD_VARIABLE] = String(PERMIT_BUILD);
 

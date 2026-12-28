@@ -1,7 +1,7 @@
 // The reads of a durable function on another run that it knows by an id alone (`TaskRunRef.ofId`, `DurableRunRef.ofId`), on
 // the test runtime. The core reads the definition of the run from its row, so the read gives the same answer as the read by
 // a ref of the definition. A ref of another definition is told which definition the run has, and changes nothing.
-// Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -22,7 +22,7 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { assertCame, assertDone, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

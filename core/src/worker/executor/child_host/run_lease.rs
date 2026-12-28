@@ -48,7 +48,7 @@ pub(super) const LEASE_WATCH_TICK: Duration = Duration::from_millis(100);
 /// The longest wait for the log of the cause before the lease exit: a part
 /// of the 500 ms budget of [`LEASE_WATCH_TICK`].
 pub(super) const LEASE_END_LOG_BOUND: Duration = Duration::from_millis(100);
-const LEASE_WATCH_THREAD_NAME: &str = "horsies-child-lease";
+const LEASE_WATCH_THREAD_NAME: &str = "perennial-child-lease";
 
 /// The lease that the child last received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,7 +262,7 @@ fn log_lease_end(runs: usize, overdue_ms: u64) {
 /// write to a pipe writes it whole or not at all. Pure.
 pub(super) fn lease_end_line(pid: u32, runs: usize, overdue_ms: u64) -> String {
     format!(
-        "horsies child {pid}: the run lease ended {overdue_ms} ms ago while the child holds \
+        "Perennial child {pid}: the run lease ended {overdue_ms} ms ago while the child holds \
          {runs} run(s): the worker confirmed none of their claims within its fail-closed \
          window, so the reaper may soon recover their rows; the child ends itself with exit \
          code {RUN_LEASE_ENDED_EXIT_CODE}\n",

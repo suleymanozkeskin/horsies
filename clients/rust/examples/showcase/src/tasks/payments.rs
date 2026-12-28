@@ -5,7 +5,7 @@
 //! retry, and the draw is a stable hash of the order id, so a rerun of a
 //! declined payment declines again.
 
-use horsies::{Attempt, AttemptStop, Execution, NodeOutcome, NodeOutcomeValue, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, NodeOutcome, NodeOutcomeValue, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
@@ -27,7 +27,7 @@ pub struct AuthorizePaymentInput {
 /// Hold the order total on the customer's card.
 pub struct AuthorizePayment;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for AuthorizePayment {
     const NAME: &'static str = "authorize_payment";
     type Input = AuthorizePaymentInput;
@@ -58,7 +58,7 @@ pub struct CapturePaymentInput {
 /// Settle the hold that the authorization node produced.
 pub struct CapturePayment;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CapturePayment {
     const NAME: &'static str = "capture_payment";
     type Input = CapturePaymentInput;
@@ -96,7 +96,7 @@ pub struct RefundPaymentInput {
 /// Refund a disputed order.
 pub struct RefundPayment;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RefundPayment {
     const NAME: &'static str = "refund_payment";
     type Input = RefundPaymentInput;
@@ -129,7 +129,7 @@ pub struct ReconcilePaymentsInput {
 /// Compare the authorizations and captures of one reconciliation window.
 pub struct ReconcilePayments;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReconcilePayments {
     const NAME: &'static str = "reconcile_payments";
     type Input = ReconcilePaymentsInput;

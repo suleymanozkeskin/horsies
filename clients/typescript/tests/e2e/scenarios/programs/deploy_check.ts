@@ -18,7 +18,7 @@ import {
   type TaskImplementation,
   type Worker,
   type WorkflowImplementation,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -37,8 +37,8 @@ import {
   scenarioDefinitions,
 } from "./common.ts";
 
-export const BUILD_VARIABLE = "HORSIES_E2E_OBS02_BUILD";
-export const URL_VARIABLE = "HORSIES_E2E_OBS02_URL";
+export const BUILD_VARIABLE = "PERENNIAL_E2E_OBS02_BUILD";
+export const URL_VARIABLE = "PERENNIAL_E2E_OBS02_URL";
 export const PERMIT_BUILD = 1;
 export const NOTICE_BUILD = 2;
 export const SHARED_WORKER_BUILD = 3;

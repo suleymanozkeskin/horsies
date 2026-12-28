@@ -1,7 +1,7 @@
 // Entry point for quick_start: create the app, send send_welcome_email once, wait up to 10 s, print outcome.
 
-import { Definitions, Duration, Horsies, type Database, type Reason, type Worker } from "horsies";
-import type { TaskRunEndReason } from "horsies/sets";
+import { Definitions, Duration, Perennial, type Database, type Reason, type Worker } from "perennial-engine";
+import type { TaskRunEndReason } from "perennial-engine/sets";
 
 import { exitProcess, printLine, readSetting } from "./clients";
 import type { WelcomeEmailInput } from "./domain";
@@ -22,8 +22,8 @@ export const WORKER: Worker = {
   },
 };
 
-export function buildApp(): Horsies {
-  const created = Horsies.create(DEFINITIONS, { database: DATABASE, worker: WORKER });
+export function buildApp(): Perennial {
+  const created = Perennial.create(DEFINITIONS, { database: DATABASE, worker: WORKER });
   if (created.kind !== "OK") {
     return exitProcess(`invalid config: ${JSON.stringify(created.error.problems)}`);
   }
@@ -55,7 +55,7 @@ function endMessage(reason: TaskRunEndReason): string {
   }
 }
 
-async function sendAndWait(app: Horsies, input: WelcomeEmailInput): Promise<ExitOutcome> {
+async function sendAndWait(app: Perennial, input: WelcomeEmailInput): Promise<ExitOutcome> {
   const sent = await app.send(sendWelcomeEmail, input);
   let run;
   switch (sent.kind) {

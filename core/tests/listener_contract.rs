@@ -3,7 +3,7 @@
 //! The core's [`Listener`] hands one [`PayloadSubscription`] per
 //! subscription.
 //!
-//! `HORSIES_TEST_DATABASE_URL` names the server; each test creates its own
+//! `PERENNIAL_TEST_DATABASE_URL` names the server; each test creates its own
 //! empty database through the core's test support (`src/test_support/database.rs`)
 //! and drops it at the end, so NOTIFY traffic of other tests cannot reach it.
 
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
-use horsies_core::db::{
+use perennial_core::db::{
     parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, DatabasePassword, EnvironmentPassword, HomeDirectory,
     IdlePing, Listener, ListenerClose, ParameterType, PayloadEvent, PayloadSubscription, PoolPlan,

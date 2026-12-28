@@ -4,11 +4,11 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Execution, NoError, Retention, Task,
     TaskSpec, blocking,
 };
-use horsies_core::host::current_run;
+use perennial_core::host::current_run;
 use serde::{Deserialize, Serialize};
 
 use crate::instance::DEFAULT_QUEUE;
@@ -35,7 +35,7 @@ fn unix_seconds() -> String {
 }
 
 pub struct QuickIsolated;
-#[horsies::task]
+#[perennial::task]
 impl Task for QuickIsolated {
     const NAME: &'static str = "e2e_quick_isolated";
     type Input = i64;
@@ -53,7 +53,7 @@ impl Task for QuickIsolated {
 }
 
 pub struct QuickShared;
-#[horsies::task]
+#[perennial::task]
 impl Task for QuickShared {
     const NAME: &'static str = "e2e_quick_shared";
     type Input = i64;
@@ -71,7 +71,7 @@ impl Task for QuickShared {
 }
 
 pub struct QuickThread;
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for QuickThread {
     const NAME: &'static str = "e2e_quick_thread";
     type Input = i64;
@@ -177,7 +177,7 @@ async fn past_the_deadline(
 }
 
 pub struct LeftEndsWithinGraceShared;
-#[horsies::task]
+#[perennial::task]
 impl Task for LeftEndsWithinGraceShared {
     const NAME: &'static str = "e2e_left_ends_within_grace_shared";
     type Input = LeftInput;
@@ -195,7 +195,7 @@ impl Task for LeftEndsWithinGraceShared {
 }
 
 pub struct LeftEndsWithinGraceIsolated;
-#[horsies::task]
+#[perennial::task]
 impl Task for LeftEndsWithinGraceIsolated {
     const NAME: &'static str = "e2e_left_ends_within_grace_isolated";
     type Input = LeftInput;
@@ -213,7 +213,7 @@ impl Task for LeftEndsWithinGraceIsolated {
 }
 
 pub struct LeftStartsMoreInGraceShared;
-#[horsies::task]
+#[perennial::task]
 impl Task for LeftStartsMoreInGraceShared {
     const NAME: &'static str = "e2e_left_starts_more_in_grace_shared";
     type Input = LeftInput;
@@ -231,7 +231,7 @@ impl Task for LeftStartsMoreInGraceShared {
 }
 
 pub struct LeftStartsMoreInGraceIsolated;
-#[horsies::task]
+#[perennial::task]
 impl Task for LeftStartsMoreInGraceIsolated {
     const NAME: &'static str = "e2e_left_starts_more_in_grace_isolated";
     type Input = LeftInput;
@@ -249,7 +249,7 @@ impl Task for LeftStartsMoreInGraceIsolated {
 }
 
 pub struct LeftAliveAfterGraceShared;
-#[horsies::task]
+#[perennial::task]
 impl Task for LeftAliveAfterGraceShared {
     const NAME: &'static str = "e2e_left_alive_after_grace_shared";
     type Input = LeftInput;
@@ -267,7 +267,7 @@ impl Task for LeftAliveAfterGraceShared {
 }
 
 pub struct LeftAliveAfterGraceIsolated;
-#[horsies::task]
+#[perennial::task]
 impl Task for LeftAliveAfterGraceIsolated {
     const NAME: &'static str = "e2e_left_alive_after_grace_isolated";
     type Input = LeftInput;
@@ -285,7 +285,7 @@ impl Task for LeftAliveAfterGraceIsolated {
 }
 
 pub struct LeftSwallowsEveryCancelShared;
-#[horsies::task]
+#[perennial::task]
 impl Task for LeftSwallowsEveryCancelShared {
     const NAME: &'static str = "e2e_left_swallows_every_cancel_shared";
     type Input = LeftInput;
@@ -303,7 +303,7 @@ impl Task for LeftSwallowsEveryCancelShared {
 }
 
 pub struct LeftSwallowsEveryCancelIsolated;
-#[horsies::task]
+#[perennial::task]
 impl Task for LeftSwallowsEveryCancelIsolated {
     const NAME: &'static str = "e2e_left_swallows_every_cancel_isolated";
     type Input = LeftInput;
@@ -321,7 +321,7 @@ impl Task for LeftSwallowsEveryCancelIsolated {
 }
 
 pub struct LeftPastTheDeadlineShared;
-#[horsies::task]
+#[perennial::task]
 impl Task for LeftPastTheDeadlineShared {
     const NAME: &'static str = "e2e_left_past_the_deadline_shared";
     type Input = LeftInput;
@@ -339,7 +339,7 @@ impl Task for LeftPastTheDeadlineShared {
 }
 
 pub struct LeftPastTheDeadlineIsolated;
-#[horsies::task]
+#[perennial::task]
 impl Task for LeftPastTheDeadlineIsolated {
     const NAME: &'static str = "e2e_left_past_the_deadline_isolated";
     type Input = LeftInput;

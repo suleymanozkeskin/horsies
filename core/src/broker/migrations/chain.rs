@@ -34,7 +34,7 @@
 //! A new stored form, for example a new codec header byte, ships with a
 //! migration too. A worker ends a task run whose stored form it does not know,
 //! unless the database holds a version above its own
-//! (`horsies_count_failed_begin`).
+//! (`perennial_count_failed_begin`).
 
 #![deny(
     clippy::too_many_lines,
@@ -64,7 +64,7 @@ pub(crate) struct StoredMigration {
 pub(crate) struct ShippedMigration {
     pub(crate) version: i64,
     pub(crate) checksum: Vec<u8>,
-    /// Written to `horsies_migrations.min_compatible_version`: at least `1`
+    /// Written to `perennial_migrations.min_compatible_version`: at least `1`
     /// and at most `version`.
     pub(crate) min_compatible_version: i64,
 }

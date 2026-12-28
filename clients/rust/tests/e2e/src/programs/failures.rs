@@ -5,11 +5,11 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Client, Cluster, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, IsolatedProcesses, NoError,
+    DurableFunctionSpec, DurableRunRef, Execution, IsolatedProcesses, NoError, PerennialError,
     RunStop, SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StartBy,
     StepError, StepFacts, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
     sets::StepEndReason,
@@ -48,15 +48,15 @@ pub const INVALID_PRIORITY: u8 = 0;
 pub const ISOLATED_PROCESSES: u32 = 2;
 pub const SEATS_PER_SHARED_PROCESS: u32 = 4;
 
-#[derive(Debug, Clone, PartialEq, Eq, horsies::HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial::PerennialError, Serialize, Deserialize)]
 pub enum Flaky {
-    #[horsies(code = "DUR06_FLAKY")]
+    #[perennial(code = "DUR06_FLAKY")]
     Flaky { attempt: u32 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, horsies::HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial::PerennialError, Serialize, Deserialize)]
 pub enum Late {
-    #[horsies(code = "DUR06_LATE")]
+    #[perennial(code = "DUR06_LATE")]
     Late { attempt: u32 },
 }
 
@@ -109,7 +109,7 @@ impl ReasonText for StepEndReason {
         match self {
             StepEndReason::BuiltInFailure(reason) => reason.code.text().to_owned(),
             StepEndReason::FailedOutcomeReturned(reason) => {
-                horsies::Reason::code(reason).text().to_owned()
+                perennial::Reason::code(reason).text().to_owned()
             }
             StepEndReason::Cancelled(reason) => format!("CANCELLED {}", reason.code.text()),
             StepEndReason::DeadlinePassed(reason) => {
@@ -119,25 +119,27 @@ impl ReasonText for StepEndReason {
     }
 }
 
-impl ReasonText for horsies::sets::NodeEndReason {
+impl ReasonText for perennial::sets::NodeEndReason {
     fn reason_text(&self) -> String {
         match self {
-            horsies::sets::NodeEndReason::BuiltInFailure(reason) => reason.code.text().to_owned(),
-            horsies::sets::NodeEndReason::FailedOutcomeReturned(reason) => {
-                horsies::Reason::code(reason).text().to_owned()
+            perennial::sets::NodeEndReason::BuiltInFailure(reason) => reason.code.text().to_owned(),
+            perennial::sets::NodeEndReason::FailedOutcomeReturned(reason) => {
+                perennial::Reason::code(reason).text().to_owned()
             }
-            horsies::sets::NodeEndReason::Cancelled(reason) => {
+            perennial::sets::NodeEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
             }
-            horsies::sets::NodeEndReason::DeadlinePassed(reason) => {
+            perennial::sets::NodeEndReason::DeadlinePassed(reason) => {
                 format!("DEADLINE {}", reason.code.text())
             }
-            horsies::sets::NodeEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
+            perennial::sets::NodeEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
         }
     }
 }
 
-pub fn describe<T, E: HorsiesError, N: ReasonText>(outcome: &Result<T, StepError<E, N>>) -> String {
+pub fn describe<T, E: PerennialError, N: ReasonText>(
+    outcome: &Result<T, StepError<E, N>>,
+) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
         Err(StepError::Failed(error)) => match error.code() {
@@ -149,23 +151,23 @@ pub fn describe<T, E: HorsiesError, N: ReasonText>(outcome: &Result<T, StepError
     }
 }
 
-fn exhaust_retry() -> horsies::Retry<Flaky> {
-    horsies::Retry::fixed(EXHAUST_ATTEMPTS, RETRY_DELAY).on(Flaky::DUR06_FLAKY)
+fn exhaust_retry() -> perennial::Retry<Flaky> {
+    perennial::Retry::fixed(EXHAUST_ATTEMPTS, RETRY_DELAY).on(Flaky::DUR06_FLAKY)
 }
 
-fn blocked_retry() -> horsies::Retry<Late> {
-    horsies::Retry::fixed(2, BLOCKED_RETRY_DELAY).on(Late::DUR06_LATE)
+fn blocked_retry() -> perennial::Retry<Late> {
+    perennial::Retry::fixed(2, BLOCKED_RETRY_DELAY).on(Late::DUR06_LATE)
 }
 
-fn other_retry() -> horsies::Retry<Flaky> {
-    horsies::Retry::fixed(2, RETRY_DELAY).on(Flaky::DUR06_FLAKY)
+fn other_retry() -> perennial::Retry<Flaky> {
+    perennial::Retry::fixed(2, RETRY_DELAY).on(Flaky::DUR06_FLAKY)
 }
 
 macro_rules! async_catalogue_tasks {
     ($execution:expr) => {
         pub struct Noop;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for Noop {
             const NAME: &'static str = "dur06_noop";
             type Input = StepIn;
@@ -184,7 +186,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct Raises;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for Raises {
             const NAME: &'static str = "dur06_raises";
             type Input = StepIn;
@@ -203,7 +205,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct WrongType;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for WrongType {
             const NAME: &'static str = "dur06_wrong_type";
             type Input = StepIn;
@@ -225,7 +227,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct UnencodableTask;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for UnencodableTask {
             const NAME: &'static str = "dur06_unencodable";
             type Input = StepIn;
@@ -247,7 +249,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct ReturnsNone;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for ReturnsNone {
             const NAME: &'static str = "dur06_returns_none";
             type Input = StepIn;
@@ -266,7 +268,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct TimesOut;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for TimesOut {
             const NAME: &'static str = "dur06_times_out";
             type Input = StepIn;
@@ -286,7 +288,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct TooLarge;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for TooLarge {
             const NAME: &'static str = "dur06_too_large";
             type Input = StepIn;
@@ -305,7 +307,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct DropsRefusal;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for DropsRefusal {
             const NAME: &'static str = "dur06_drops_refusal";
             type Input = StepIn;
@@ -333,7 +335,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct ReturnsRefusal;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for ReturnsRefusal {
             const NAME: &'static str = "dur06_returns_refusal";
             type Input = StepIn;
@@ -367,7 +369,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct Exhausts;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for Exhausts {
             const NAME: &'static str = "dur06_exhausts";
             type Input = StepIn;
@@ -389,7 +391,7 @@ macro_rules! async_catalogue_tasks {
 
         pub struct Blocked;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for Blocked {
             const NAME: &'static str = "dur06_blocked";
             type Input = StepIn;
@@ -420,7 +422,7 @@ macro_rules! async_program {
 
             pub struct FailureCatalogue;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for FailureCatalogue {
                 const NAME: &'static str = "dur06_failure_catalogue";
                 const VERSION: u16 = 1;
@@ -550,7 +552,7 @@ pub mod shared_thread {
 
     pub struct Noop;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Noop {
         const NAME: &'static str = "dur06_noop";
         type Input = StepIn;
@@ -568,7 +570,7 @@ pub mod shared_thread {
 
     pub struct Raises;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Raises {
         const NAME: &'static str = "dur06_raises";
         type Input = StepIn;
@@ -587,7 +589,7 @@ pub mod shared_thread {
 
     pub struct WrongType;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for WrongType {
         const NAME: &'static str = "dur06_wrong_type";
         type Input = StepIn;
@@ -609,7 +611,7 @@ pub mod shared_thread {
 
     pub struct UnencodableTask;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for UnencodableTask {
         const NAME: &'static str = "dur06_unencodable";
         type Input = StepIn;
@@ -631,7 +633,7 @@ pub mod shared_thread {
 
     pub struct ReturnsNone;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for ReturnsNone {
         const NAME: &'static str = "dur06_returns_none";
         type Input = StepIn;
@@ -650,7 +652,7 @@ pub mod shared_thread {
 
     pub struct TimesOut;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for TimesOut {
         const NAME: &'static str = "dur06_times_out";
         type Input = StepIn;
@@ -670,7 +672,7 @@ pub mod shared_thread {
 
     pub struct TooLarge;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for TooLarge {
         const NAME: &'static str = "dur06_too_large";
         type Input = StepIn;
@@ -689,7 +691,7 @@ pub mod shared_thread {
 
     pub struct DropsRefusal;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for DropsRefusal {
         const NAME: &'static str = "dur06_drops_refusal";
         type Input = StepIn;
@@ -714,7 +716,7 @@ pub mod shared_thread {
 
     pub struct ReturnsRefusal;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for ReturnsRefusal {
         const NAME: &'static str = "dur06_returns_refusal";
         type Input = StepIn;
@@ -742,7 +744,7 @@ pub mod shared_thread {
 
     pub struct Exhausts;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Exhausts {
         const NAME: &'static str = "dur06_exhausts";
         type Input = StepIn;
@@ -764,7 +766,7 @@ pub mod shared_thread {
 
     pub struct Blocked;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Blocked {
         const NAME: &'static str = "dur06_blocked";
         type Input = StepIn;
@@ -786,7 +788,7 @@ pub mod shared_thread {
 
     pub struct FailureCatalogue;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for FailureCatalogue {
         const NAME: &'static str = "dur06_failure_catalogue";
         const VERSION: u16 = 1;
@@ -927,7 +929,7 @@ pub fn catalogue_call(
 
 pub type CatalogueRef = DurableRunRef<CatalogueIn, Catalogue, NoError>;
 
-pub fn catalogue_ref(id: horsies::WorkflowRunId) -> CatalogueRef {
+pub fn catalogue_ref(id: perennial::WorkflowRunId) -> CatalogueRef {
     isolated::FailureCatalogue::ref_of(id)
 }
 
@@ -947,7 +949,7 @@ pub async fn step_outcome_text(
 
 pub fn task_ref(
     name: &str,
-    id: horsies::TaskRunId,
+    id: perennial::TaskRunId,
 ) -> TaskRunRef<serde_json::Value, serde_json::Value, serde_json::Value> {
     let task_name = match name {
         "raises" => "dur06_raises",

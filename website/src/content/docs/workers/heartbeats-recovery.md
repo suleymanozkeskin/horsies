@@ -1,7 +1,7 @@
 ---
 title: Heartbeats & Recovery
 section: shared
-summary: How horsies finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease, the death span and the settle span - which Worker settings set them, and what a lost run does with a retry policy.
+summary: How Perennial finds a dead worker and recovers its runs - the beat, the self-stop watchdog, the reaper, the claim lease, the death span and the settle span - which Worker settings set them, and what a lost run does with a retry policy.
 related: [worker-architecture, execution-modes, concurrency, ../tasks/retry-policy, ../concepts/fencing-token]
 tags: [workers, heartbeats, recovery, crash, reaper, lease]
 ---
@@ -18,8 +18,8 @@ The beat, the watchdog, the reaper and the lease work in the same way in each cl
 |------|--------|------------|------|
 | Time limits | `Worker(claim_lease=, beat_interval=, self_stop_after=, liveness_margin=, shutdown_wait_limit=)` | `worker: { claimLease, beatInterval, selfStopAfter, livenessMargin, shutdownWaitLimit }` | `Worker::new(name).claim_lease(..).beat_interval(..).self_stop_after(..).liveness_margin(..).shutdown_wait_limit(..)` |
 | Wake-up time limit | `WorkflowPolicy(wake_up_time_limit=)` | `worker: { workflows: { wakeUpTimeLimit } }` | `WorkflowPolicy::new(limit).wake_up_time_limit(..)` |
-| Start a worker | `horsies worker <module:app>` | `horsies worker ./setup.ts` | `<binary> worker` (the binary calls `horsies::cli::run(client)`) |
-| Check the server settings | `horsies check <module:app> --live` | `horsies check ./setup.ts --live` | `<binary> check --live` |
+| Start a worker | `perennial worker <module:app>` | `perennial worker ./setup.ts` | `<binary> worker` (the binary calls `perennial::cli::run(client)`) |
+| Check the server settings | `perennial check <module:app> --live` | `perennial check ./setup.ts --live` | `<binary> check --live` |
 | Retry on a lost process | `Retry(..., on=PROCESS_LOSS_CODES)` | `on: [...PROCESS_LOSS_CODES]` | `.on_built_in(PROCESS_LOSS_CODES)` |
 | Key for an outside system | `attempt.operation_key` | `attempt.operationKey` | `attempt.operation_key()` |
 | Fencing token | `attempt.fencing_token` | `attempt.fencingToken` | `attempt.fencing_token()` |
@@ -44,9 +44,9 @@ A thread of the worker process, independent of its async runtime, watches the ti
 
 The worker stops in the same way when the database gave no answer about the end of an attempt for `self_stop_after`. An end that waits for a lock, or behind the ends that wait for it, does not stop the worker: the worker keeps the end and writes it once the lock is gone.
 
-Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) holds its children frozen with it. When the worker resumes after the reaper declared it dead, its children resume too. They can run body code for a short window until the child's lease watch or the worker's kill ends them. horsies refuses their writes to its own tables. A user store refuses them with the fencing token (see [Fencing Token](/horsies/concepts/fencing-token/)).
+Each child process also holds a lease that each confirmed beat renews. A child that holds work and whose lease passes ends itself with exit code 83. Its runs end `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`. They are never blamed. A worker that is frozen (for example by a debugger) holds its children frozen with it. When the worker resumes after the reaper declared it dead, its children resume too. They can run body code for a short window until the child's lease watch or the worker's kill ends them. Perennial refuses their writes to its own tables. A user store refuses them with the fencing token (see [Fencing Token](/perennial/concepts/fencing-token/)).
 
-A frozen client also holds its open transaction and its locks. Set `idle_in_transaction_session_timeout` on the server below the worker's `wake_up_time_limit`, so the server ends the frozen session and frees its locks. Each start of a worker logs a warning when the value is not in this range, and the worker starts. `horsies check --live` reports a value of 0 as `IDLE_TRANSACTION_TIMEOUT_OFF` and a value at or above the wake-up time limit as `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/).
+A frozen client also holds its open transaction and its locks. Set `idle_in_transaction_session_timeout` on the server below the worker's `wake_up_time_limit`, so the server ends the frozen session and frees its locks. Each start of a worker logs a warning when the value is not in this range, and the worker starts. `perennial check --live` reports a value of 0 as `IDLE_TRANSACTION_TIMEOUT_OFF` and a value at or above the wake-up time limit as `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/).
 
 ## The Reaper
 
@@ -58,7 +58,7 @@ death span = self_stop_after + beat_interval + 5 s + liveness_margin
 
 Each worker writes its own death span into its row when it starts, and every reaper judges the worker by it. So workers with different settings can run side by side: a worker with a `beat_interval` of 30 s is healthy beside a reaper with a `beat_interval` of 1 s.
 
-The 5 s are the time that the worker has to kill its children. With the defaults the death span is 185 s. `horsies check` refuses a `Worker` whose `self_stop_after` is not above `beat_interval` (`SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`).
+The 5 s are the time that the worker has to kill its children. With the defaults the death span is 185 s. `perennial check` refuses a `Worker` whose `self_stop_after` is not above `beat_interval` (`SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`).
 
 Because the death span is longer than the time after which a silent worker stops itself, a worker that is still alive and can reach the database is never declared dead. A worker that is declared dead stops at its next beat. The reaper also sends it a notice, so a worker that is awake sends that beat at once. A worker whose wall clock jumps ahead of its monotonic clock sends a beat at once too.
 
@@ -83,13 +83,13 @@ The running work of a lost worker is recovered at most this long after its last 
 recovered within = death span + settle span + 3 recovery turns
 ```
 
-With the defaults this is 310 s (185 s + 35 s + 3 × 30 s). `horsies check` prints the death span and this time for the `Worker` of an app.
+With the defaults this is 310 s (185 s + 35 s + 3 × 30 s). `perennial check` prints the death span and this time for the `Worker` of an app.
 
 - The first turn passes until a reaper reads the last beat, and the second one until it declares the death.
 - The third turn is the time that the turns themselves take. The bound holds while one turn takes at most a third of its interval, 10 s with the defaults.
 - Another worker with the same settings must run and reach the database. When no worker runs, the work is recovered after the next one starts.
 
-A machine that stood still longer than both spans, and whose clocks did not show it, can still run the earlier attempt up to its next beat: the [fencing token](/horsies/concepts/fencing-token/) then protects your store.
+A machine that stood still longer than both spans, and whose clocks did not show it, can still run the earlier attempt up to its next beat: the [fencing token](/perennial/concepts/fencing-token/) then protects your store.
 
 A claim that a worker does not renew expires after `claim_lease` (default 60 s). The next pass of a reaper returns such a claim to the queue, so the claim is free again after about two times `claim_lease` at most. For a workflow wake-up that is claimed and not begun, the time counts from the last beat of the worker. A begun wake-up stays with its worker until the settle span after the declaration of its death. A worker that stops also gives back each run that it claimed and did not begin.
 
@@ -126,9 +126,9 @@ NEIGHBOUR_BLOCKED_LOOP
 NEIGHBOUR_STUCK
 ```
 
-`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP` name a culprit. They are not in that list. Name them in `on=` only when the task should retry after its own crash or timeout. `*TIMEOUT_CODES` names the two codes of a timeout. A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name every code of `PROCESS_LOSS_CODES`: `horsies check` refuses it otherwise (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
+`ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_TIMEOUT`, `TASK_STUCK` and `TASK_BLOCKED_EVENT_LOOP` name a culprit. They are not in that list. Name them in `on=` only when the task should retry after its own crash or timeout. `*TIMEOUT_CODES` names the two codes of a timeout. A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name every code of `PROCESS_LOSS_CODES`: `perennial check` refuses it otherwise (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
 
-A task that is not idempotent should use `attempt.operation_key` as the equality key at the outside system and `attempt.fencing_token` where the outside system can refuse a lower token. See [Fencing Token](/horsies/concepts/fencing-token/).
+A task that is not idempotent should use `attempt.operation_key` as the equality key at the outside system and `attempt.fencing_token` where the outside system can refuse a lower token. See [Fencing Token](/perennial/concepts/fencing-token/).
 
 ## Example: A Worker Dies and Another Finishes the Run
 
@@ -141,8 +141,8 @@ import asyncio
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Execution, Ok, PROCESS_LOSS_CODES, Retry, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, PROCESS_LOSS_CODES, Retry, TaskResult
 
 
 @dataclass(frozen=True)
@@ -150,7 +150,7 @@ class Report:
     name: str
 
 
-@horsies.task(
+@perennial.task(
     "build_report",
     execution=Execution.SHARED,
     timeout=timedelta(minutes=5),
@@ -170,7 +170,7 @@ DEFINITIONS = Definitions(tasks=(build_report,))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -184,12 +184,12 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -201,17 +201,17 @@ app = build_app()
 import asyncio
 import os
 
-from horsies import AsyncHorsies, Database, Err, Ok, Sent
+from perennial import AsyncPerennial, Database, Err, Ok, Sent
 
 from tasks import DEFINITIONS, Report, build_report
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.send(build_report, Report("monthly")):
@@ -232,17 +232,17 @@ import os
 import sys
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Completed, Database, Err, Found, NotCompleted, Ok, StillOpen, TaskRunId
+from perennial import AsyncPerennial, Completed, Database, Err, Found, NotCompleted, Ok, StillOpen, TaskRunId
 
 from tasks import DEFINITIONS, build_report
 
 
 async def main(run_text: str) -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
     match TaskRunId.parse(run_text):
         case Ok(run_id):
             run = build_report.ref(run_id)
@@ -273,17 +273,17 @@ asyncio.run(main(sys.argv[1]))
 Run the steps in this order:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
-horsies worker app:app &          # worker 1
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial worker app:app &          # worker 1
 RUN=$(python send.py)             # the run starts on worker 1
 kill -KILL %1                     # worker 1 dies: no clean stop
-horsies worker app:app &          # worker 2
+perennial worker app:app &          # worker 2
 python read.py $RUN
 ```
 
 ```text
 completed: monthly: attempt 2
-attempt 1: ENDED BY_HORSIES ATTEMPT_LOST_WITH_WORKER
+attempt 1: ENDED BY_ENGINE ATTEMPT_LOST_WITH_WORKER
 attempt 2: ENDED COMPLETED
 ```
 
@@ -291,5 +291,5 @@ Worker 2 declares worker 1 dead after one death span and at most two recovery tu
 
 ## Next Steps
 
-- [Retry Policy](/horsies/tasks/retry-policy/)
-- [Worker Architecture](/horsies/workers/worker-architecture/)
+- [Retry Policy](/perennial/tasks/retry-policy/)
+- [Worker Architecture](/perennial/workers/worker-architecture/)

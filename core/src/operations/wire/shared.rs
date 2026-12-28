@@ -38,7 +38,7 @@ use crate::operations::wire::scalars::{Decimal, Int, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, RunId, TaskRunId,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, RunId, TaskRunId,
     WorkflowRunId,
 };
 use crate::workflow_engine::quarantine::QuarantineId;
@@ -138,7 +138,7 @@ wire_answer_rw!(CommandCommitted {
 /// text form that the core reads back from its own rows fits its bound.
 pub fn unwritable_text(error: &TextFormError) -> ! {
     tracing::error!(%error, "an answer holds a text form that cannot be written: {error}");
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::WireAnswerNotWritable,
@@ -258,7 +258,7 @@ pub fn count_text(count: u64) -> Decimal<0, INT8_MAXIMUM> {
         Ok(count) => Decimal(count),
         Err(_) => {
             tracing::error!(count, "a count of an answer is above the bigint range");
-            HorsiesDefect {
+            PerennialDefect {
                 subject: DefectSubject::Component(CoreComponent::Dispatch),
                 cause: DefectCause::ContractBroken {
                     what: ContractDefect::WireAnswerNotWritable,

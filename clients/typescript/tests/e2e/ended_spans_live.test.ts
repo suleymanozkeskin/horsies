@@ -9,14 +9,14 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { Definitions, Duration, Horsies, Queue, Retention, Retry, check, defineTask, h, implement, ok } from "horsies";
+import { Definitions, Duration, Perennial, Queue, Retention, Retry, check, defineTask, h, implement, ok } from "perennial-engine";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
 
-const HORSIES_INDEX_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/index.ts")).href;
+const PERENNIAL_INDEX_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../perennial/src/index.ts")).href;
 
 const TASK_NAME = "e2e_span_hold";
 const SPAN_WAIT_MS = 20_000;
@@ -83,13 +83,13 @@ describe("ended spans (live worker with an OTLP trace endpoint)", () => {
 
         assertOk(check(defs));
 
-        const tmpDir = mkdtempSync(path.join(tmpdir(), "horsies-e2e-spans-"));
+        const tmpDir = mkdtempSync(path.join(tmpdir(), "perennial-e2e-spans-"));
         const workerScript = path.join(tmpDir, "span_worker.ts");
 
         writeFileSync(
           workerScript,
           `
-import { Definitions, Duration, Horsies, Queue, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
+import { Definitions, Duration, Perennial, Queue, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 
 const holdQueue = Queue("e2e_span_q", { priority: 50 });
@@ -110,15 +110,15 @@ const defs = Definitions({
   workflows: [],
 });
 
-const created = Horsies.create(defs, {
-  database: { url: process.env["HORSIES_E2E_DB_URL"] ?? "" },
+const created = Perennial.create(defs, {
+  database: { url: process.env["PERENNIAL_E2E_DB_URL"] ?? "" },
   worker: {
     name: "e2e-span-worker",
     isolated: { count: 1 },
     beatInterval: Duration.seconds(1),
     selfStopAfter: Duration.seconds(10),
   },
-  telemetry: { otlpTraceEndpoint: process.env["HORSIES_E2E_OTLP_ENDPOINT"] ?? "" },
+  telemetry: { otlpTraceEndpoint: process.env["PERENNIAL_E2E_OTLP_ENDPOINT"] ?? "" },
 });
 if (created.kind !== "OK") {
   process.stderr.write("create failed: " + JSON.stringify(created.error.problems) + "\\n");
@@ -132,7 +132,7 @@ process.exit(stopped.kind === "OK" ? 0 : 3);
         );
 
         const worker = spawn(process.execPath, [workerScript], {
-          env: { ...process.env, HORSIES_E2E_DB_URL: dbUrl, HORSIES_E2E_OTLP_ENDPOINT: collector.endpoint },
+          env: { ...process.env, PERENNIAL_E2E_DB_URL: dbUrl, PERENNIAL_E2E_OTLP_ENDPOINT: collector.endpoint },
           stdio: ["ignore", "pipe", "pipe"],
         });
 
@@ -143,7 +143,7 @@ process.exit(stopped.kind === "OK" ? 0 : 3);
         });
         worker.stdout.resume();
 
-        const client = assertOk(Horsies.create(defs, { database: { url: dbUrl } }));
+        const client = assertOk(Perennial.create(defs, { database: { url: dbUrl } }));
 
         try {
           const liveDeadline = Date.now() + LIVE_WAIT_MS;

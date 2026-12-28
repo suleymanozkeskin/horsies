@@ -1,5 +1,5 @@
 // The root that a value codec gets with each value: the run, the schedule or the held call whose key protects the value.
-// A codec that keeps one key for each tree finds the key by this root. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and
+// A codec that keeps one key for each tree finds the key by this root. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and
 // the test database.
 
 import assert from "node:assert/strict";
@@ -7,8 +7,8 @@ import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
-import { type CodecContext, defineDurableFunction, defineSignal, Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry, SchedulePattern, TestRuntime, type ValueCodec } from "../../horsies/src/index.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { type CodecContext, defineDurableFunction, defineSignal, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, SchedulePattern, TestRuntime, type ValueCodec } from "../../perennial/src/index.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 
@@ -65,7 +65,7 @@ describe("the root of a value codec context", () => {
       // The test runtime installs the schema that the client with the codec works on.
       const runtime = assertOk(await TestRuntime.create(DEFINITIONS, { url: databaseUrl }));
       const { codec, encoded, decoded } = recordingCodec();
-      const app = assertOk(Horsies.create(DEFINITIONS, { database: { url: databaseUrl }, valueCodec: codec }));
+      const app = assertOk(Perennial.create(DEFINITIONS, { database: { url: databaseUrl }, valueCodec: codec }));
       const connection = new Client({ connectionString: databaseUrl });
 
       await connection.connect();

@@ -8,7 +8,7 @@
 //!   (`NOT coalesce(e.task_name_id = ANY($skipped), false)`), capped at
 //!   [`MAX_SKIPPED_TASK_NAME_IDS`].
 //! - All task name ids observed without a body since worker start are tracked
-//!   for `horsies_worker_states.tasks_without_body` (capped at
+//!   for `perennial_worker_states.tasks_without_body` (capped at
 //!   `MONITORING_LIST_CAP`) alongside the uncapped total
 //!   `tasks_without_body_count`.
 //!
@@ -47,7 +47,7 @@ pub(crate) struct LearnedCounts {
     pub(crate) refused: usize,
 }
 
-/// Snapshot view of `tasks_without_body` for `horsies_worker_states`.
+/// Snapshot view of `tasks_without_body` for `perennial_worker_states`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct MissingBodySnapshot {
     /// Sorted list of task name ids capped at [`MONITORING_LIST_CAP`].
@@ -147,7 +147,7 @@ impl LearnedSkips {
         self.until.remove(&task_name_id).is_some()
     }
 
-    /// Returns the capped list and uncapped count for `horsies_worker_states`.
+    /// Returns the capped list and uncapped count for `perennial_worker_states`.
     pub(crate) fn tasks_without_body_snapshot(&self) -> MissingBodySnapshot {
         let total_count = self.observed_without_body.len();
         let ids: Vec<i32> = self

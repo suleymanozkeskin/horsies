@@ -49,7 +49,7 @@ macro_rules! impl_str_code_boilerplate {
 // 1. BuiltInCode (41 variants) + PROCESS_LOSS_CODES (10) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
-/// Built-in failure codes written by horsies for task runs, attempts, and steps.
+/// Built-in failure codes written by Perennial for task runs, attempts, and steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BuiltInCode {
@@ -76,7 +76,7 @@ pub enum BuiltInCode {
     ResultTooLarge,
     TaskTimeout,
     TaskStuck,
-    /// The body of the attempt returned, and the work of horsies after the
+    /// The body of the attempt returned, and the work of Perennial after the
     /// return (the encode and the send of the result) made no progress for its
     /// window, so the worker killed the child process. A retry runs a body
     /// again that had returned, so it needs this code by its name.
@@ -488,7 +488,7 @@ const DURABLE_STEP_ERROR_CODES: [&str; 2] = [
     crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
 ];
 
-/// Every error code that the engine itself writes in `horsies_error_codes`
+/// Every error code that the engine itself writes in `perennial_error_codes`
 /// references: the built-in codes of attempts, steps and losses
 /// ([`BuiltInCode`]), the three families of built-in task codes
 /// ([`OperationalCode`], [`ContractCode`], [`OutcomeCode`]:
@@ -609,7 +609,7 @@ pub enum QuarantineReason {
     SegmentFull,
     /// A stored record of the run cannot be read, or does not decode into its
     /// declared type: the input of the run, a step outcome, a signal payload,
-    /// a reply; or a row that horsies keeps for the run breaks its contract.
+    /// a reply; or a row that Perennial keeps for the run breaks its contract.
     /// The detail names the record.
     RecordUnreadable,
     GraphBuildRefused,
@@ -618,7 +618,7 @@ pub enum QuarantineReason {
     NewSegmentVersionNotRegistered,
     DurableSuspendSwallowed,
     StepStartDeploymentProblem,
-    /// The database refused a statement of horsies for this run, for a cause
+    /// The database refused a statement of Perennial for this run, for a cause
     /// that stays, in the wake-up that reached `wake_up_crash_limit`. The detail
     /// names the statement, the SQLSTATE and the text of the server.
     DatabaseStatementRefused,
@@ -737,7 +737,7 @@ impl QuarantineReason {
         }
     }
 
-    /// Explicit database `smallint` code (from 1; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (from 1; 8 is unused) matching `perennial_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -1039,7 +1039,7 @@ pub enum DeployCode {
     AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
-    AppDatabaseIsHorsiesDatabase,
+    AppDatabaseIsEngineDatabase,
     AppDatabaseOutboxSchemaOld,
     AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
@@ -1122,7 +1122,7 @@ impl DeployCode {
         Self::AppDatabaseRelayListenNotDelivered,
         Self::ListenerSubscriptionLimitReached,
         Self::DatabaseDataCorrupted,
-        Self::AppDatabaseIsHorsiesDatabase,
+        Self::AppDatabaseIsEngineDatabase,
         Self::AppDatabaseOutboxSchemaOld,
         Self::AppDatabaseOutboxOfAnotherInstallation,
         Self::DatabaseAuthorizationSpecificationInvalid,
@@ -1209,7 +1209,7 @@ impl DeployCode {
             Self::AppDatabaseRelayListenNotDelivered => "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED",
             Self::ListenerSubscriptionLimitReached => "LISTENER_SUBSCRIPTION_LIMIT_REACHED",
             Self::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
-            Self::AppDatabaseIsHorsiesDatabase => "APP_DATABASE_IS_HORSIES_DATABASE",
+            Self::AppDatabaseIsEngineDatabase => "APP_DATABASE_IS_ENGINE_DATABASE",
             Self::AppDatabaseOutboxSchemaOld => "APP_DATABASE_OUTBOX_SCHEMA_OLD",
             Self::AppDatabaseOutboxOfAnotherInstallation => {
                 "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
@@ -1309,7 +1309,7 @@ impl DeployCode {
             }
             "LISTENER_SUBSCRIPTION_LIMIT_REACHED" => Some(Self::ListenerSubscriptionLimitReached),
             "DATABASE_DATA_CORRUPTED" => Some(Self::DatabaseDataCorrupted),
-            "APP_DATABASE_IS_HORSIES_DATABASE" => Some(Self::AppDatabaseIsHorsiesDatabase),
+            "APP_DATABASE_IS_ENGINE_DATABASE" => Some(Self::AppDatabaseIsEngineDatabase),
             "APP_DATABASE_OUTBOX_SCHEMA_OLD" => Some(Self::AppDatabaseOutboxSchemaOld),
             "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION" => {
                 Some(Self::AppDatabaseOutboxOfAnotherInstallation)
@@ -1648,7 +1648,7 @@ impl_str_code_boilerplate!(RetryCondition, "RetryCondition");
 // 10. RunEndKind (4 variants, DB smallint 1..=4)
 // ---------------------------------------------------------------------------
 
-/// How a run ended (`horsies_task_run_ends.outcome`, `horsies_idempotency_keys.end_kind`).
+/// How a run ended (`perennial_task_run_ends.outcome`, `perennial_idempotency_keys.end_kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RunEndKind {
@@ -1816,7 +1816,7 @@ impl_str_code_boilerplate!(LimitPlace, "LimitPlace");
 // 13. AttemptEndedBy (9 variants, DB smallint 1..=9)
 // ---------------------------------------------------------------------------
 
-/// Which writer/path ended a task run (`horsies_task_run_ends.ended_by`).
+/// Which writer/path ended a task run (`perennial_task_run_ends.ended_by`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AttemptEndedBy {
@@ -2227,7 +2227,7 @@ impl SeatEndCode {
         }
     }
 
-    /// Valid for `horsies_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25, 27).
+    /// Valid for `perennial_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25, 27).
     pub const fn is_attempt_code(self) -> bool {
         matches!(
             self,
@@ -2251,7 +2251,7 @@ impl SeatEndCode {
         )
     }
 
-    /// Valid for `horsies_task_run_superseded_attempts.ended_how` (attempt codes
+    /// Valid for `perennial_task_run_superseded_attempts.ended_how` (attempt codes
     /// excluding 20 `StoppedAtStopRequest` and 23 `StoredInputUnreadable`).
     pub const fn is_superseded_attempt_code(self) -> bool {
         self.is_attempt_code()
@@ -2261,7 +2261,7 @@ impl SeatEndCode {
             )
     }
 
-    /// Valid for `horsies_workflow_run_wake_ups.ended_how` (codes 1..=18, 21, 24..=26,
+    /// Valid for `perennial_workflow_run_wake_ups.ended_how` (codes 1..=18, 21, 24..=26,
     /// 28, 29, 30).
     pub const fn is_wake_up_code(self) -> bool {
         matches!(
@@ -2402,7 +2402,7 @@ impl SeatEndCode {
 impl_str_code_boilerplate!(SeatEndCode, "SeatEndCode");
 
 /// How a workflow wake-up ended: the seat end codes that a wake-up can
-/// hold (`horsies_workflow_run_wake_ups.ended_how`). It is a [`SeatEndCode`]
+/// hold (`perennial_workflow_run_wake_ups.ended_how`). It is a [`SeatEndCode`]
 /// that no attempt ends with: the codes of a body that ended, a stop request,
 /// an unreadable input and an inline step stopped by the time limit or by a
 /// database failure belong to attempts only.
@@ -2841,7 +2841,7 @@ impl_str_code_boilerplate!(WorkflowRunStateCode, "WorkflowRunStateCode");
 // 18. WorkflowRunState (10 variants, DB smallint 1..=10)
 // ---------------------------------------------------------------------------
 
-/// Stored workflow run state (`horsies_workflow_runs.state`).
+/// Stored workflow run state (`perennial_workflow_runs.state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkflowRunState {
@@ -2987,7 +2987,7 @@ impl_str_code_boilerplate!(WorkflowRunState, "WorkflowRunState");
 // 19. PauseReason (3 variants, DB smallint 1..=3)
 // ---------------------------------------------------------------------------
 
-/// Why a workflow run is paused (`horsies_workflow_runs.pause_reason`).
+/// Why a workflow run is paused (`perennial_workflow_runs.pause_reason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PauseReason {
@@ -3040,7 +3040,7 @@ impl_str_code_boilerplate!(PauseReason, "PauseReason");
 // 20. WorkflowOrigin (6 variants, DB smallint 1..=6)
 // ---------------------------------------------------------------------------
 
-/// How a workflow run was started (`horsies_workflow_runs.origin`).
+/// How a workflow run was started (`perennial_workflow_runs.origin`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkflowOrigin {
@@ -3121,7 +3121,7 @@ impl_str_code_boilerplate!(WorkflowOrigin, "WorkflowOrigin");
 // 21. WakeUpQueueState (4 variants, DB smallint IN (1, 2, 6, 7))
 // ---------------------------------------------------------------------------
 
-/// Live state of an entry in `horsies_wake_up_queue`.
+/// Live state of an entry in `perennial_wake_up_queue`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WakeUpQueueState {
@@ -3184,7 +3184,7 @@ impl_str_code_boilerplate!(WakeUpQueueState, "WakeUpQueueState");
 // 22. GraphBuildStage (2 variants, DB smallint IN (1, 2))
 // ---------------------------------------------------------------------------
 
-/// Build lifecycle stage of a graph workflow run (`horsies_workflow_runs.build_stage`).
+/// Build lifecycle stage of a graph workflow run (`perennial_workflow_runs.build_stage`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum GraphBuildStage {
@@ -3280,7 +3280,7 @@ impl_str_code_boilerplate!(EndingTaskPolicy, "EndingTaskPolicy");
 // 24. WorkflowEventKind (11 variants, DB smallint 1..=11)
 // ---------------------------------------------------------------------------
 
-/// Kind of a stored event in `horsies_workflow_run_events.kind`.
+/// Kind of a stored event in `perennial_workflow_run_events.kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkflowEventKind {
@@ -3385,7 +3385,7 @@ impl_str_code_boilerplate!(WorkflowEventKind, "WorkflowEventKind");
 // 25. WorkflowStateChangeCause (25 variants, DB smallint 1..=25)
 // ---------------------------------------------------------------------------
 
-/// Cause code stored in `horsies_workflow_run_events.code` when `kind = 1`.
+/// Cause code stored in `perennial_workflow_run_events.code` when `kind = 1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WorkflowStateChangeCause {
@@ -3953,7 +3953,7 @@ mod tests {
                     digits,
                     Some(highest.as_str()),
                     "{file}:{}: this bound is the highest quarantine reason of the enum. Leave the bound of \
-                     v_event_code in horsies_end_workflow_run (0005): it is the ending cause of a run, another list",
+                     v_event_code in perennial_end_workflow_run (0005): it is the ending cause of a run, another list",
                     place + 1
                 );
                 bounds += 1;

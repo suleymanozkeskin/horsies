@@ -1,7 +1,7 @@
 //! The notice to a worker that was declared dead.
 //!
 //! The reaper that declares a worker dead owes one notice on the channel of that
-//! worker, `horsies_worker_<worker_id>`. A worker that still runs then sends a
+//! worker, `perennial_worker_<worker_id>`. A worker that still runs then sends a
 //! beat at once. The beat finds the row of the worker dead, and the watchdog
 //! kills the children and ends the process. So the notice stops nothing by
 //! itself: a notice that is lost, or that no declaration sent, costs one beat.
@@ -26,7 +26,7 @@ use crate::worker::runner_beats::BeatNow;
 
 /// The start of the notice channel of a worker; its worker id follows it. The
 /// statement of the declaration writes the same name.
-const WORKER_CHANNEL_PREFIX: &str = "horsies_worker_";
+const WORKER_CHANNEL_PREFIX: &str = "perennial_worker_";
 
 /// The payload of the notice to a worker that was declared dead.
 const DECLARED_DEAD_PAYLOAD: &str = "declared_dead";

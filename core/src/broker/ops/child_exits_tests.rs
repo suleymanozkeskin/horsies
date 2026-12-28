@@ -26,12 +26,12 @@ pub(crate) async fn insert_incident(
 ) {
     client
         .execute(
-            "INSERT INTO horsies.horsies_child_process_incidents ( \
+            "INSERT INTO perennial.perennial_child_process_incidents ( \
                  incident_id, at, worker_id, exit_value, execution_mode, exit_kind, \
                  suspect_count, suspects \
              ) VALUES ( \
-                 nextval('horsies.horsies_child_process_incident_id'), \
-                 horsies.horsies_now() - ($1::int * interval '1 minute'), $2, $3, 2, $4, \
+                 nextval('perennial.perennial_child_process_incident_id'), \
+                 perennial.perennial_now() - ($1::int * interval '1 minute'), $2, $3, 2, $4, \
                  2, E'\\\\x01'::bytea \
              )",
             &[&minutes_ago, &worker_id, &exit_value, &exit_kind],
@@ -54,7 +54,7 @@ async fn the_exits_group_by_worker_and_kind_with_the_latest_value() {
     insert_incident(&client, reaped, 3, Some(1), 1).await;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now(), reaped_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_workers SET dead_at = perennial.perennial_now(), reaped_at = perennial.perennial_now() \
              WHERE worker_id = $1",
             &[&reaped],
         )

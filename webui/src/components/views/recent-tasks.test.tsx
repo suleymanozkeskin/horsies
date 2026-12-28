@@ -71,7 +71,7 @@ describe('the newest task runs', () => {
     stubServer({ [SUMMARY]: noRecentTasks, '/workers': { ...workerFacts, workers: [] } });
     renderPage('/tasks');
 
-    expect(await screen.findByText('horsies worker <app>')).toBeTruthy();
+    expect(await screen.findByText('perennial worker <app>')).toBeTruthy();
   });
 
   it('says that no run was sent while a worker is up', async () => {

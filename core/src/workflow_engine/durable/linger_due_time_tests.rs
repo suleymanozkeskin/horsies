@@ -89,9 +89,9 @@ async fn set_run_timers(
         .db
         .client()
         .execute(
-            "UPDATE horsies.horsies_workflow_runs \
-             SET deadline = horsies.horsies_now() + $2::float8 * interval '1 second', \
-                 end_window_ends_at = horsies.horsies_now() + $3::float8 * interval '1 second' \
+            "UPDATE perennial.perennial_workflow_runs \
+             SET deadline = perennial.perennial_now() + $2::float8 * interval '1 second', \
+                 end_window_ends_at = perennial.perennial_now() + $3::float8 * interval '1 second' \
              WHERE id = $1",
             &[&run, &deadline, &end_window],
         )
@@ -198,7 +198,7 @@ async fn held_statement_texts(fx: &DurableFixture, begun: &BegunWakeUp) -> Vec<(
     let mut texts: Vec<(String, String)> = capture
         .events()
         .into_iter()
-        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.target == "perennial.sql")
         .filter_map(|event| {
             let name = event.field("statement")?.to_owned();
             HELD_STATEMENTS
@@ -234,7 +234,7 @@ async fn the_kept_plans_of_the_leaf_statements_of_a_turn_read_no_leaf_as_a_whole
     let client = fx.db.connect().await;
     let run_leaf: String = client
         .query_one(
-            "SELECT c.relname::text FROM horsies.horsies_workflow_runs r \
+            "SELECT c.relname::text FROM perennial.perennial_workflow_runs r \
              JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1",
             &[&run],
         )
@@ -244,15 +244,15 @@ async fn the_kept_plans_of_the_leaf_statements_of_a_turn_read_no_leaf_as_a_whole
     // The leaves of one run differ only in the name of their table: each
     // name ends with the class and the period of the run.
     let of_the_run = run_leaf
-        .strip_prefix("horsies_workflow_runs")
-        .expect("the leaf of the run is a leaf of horsies_workflow_runs")
+        .strip_prefix("perennial_workflow_runs")
+        .expect("the leaf of the run is a leaf of perennial_workflow_runs")
         .to_owned();
     for statistics in [false, true] {
         if statistics {
             let leaves = client
                 .query(
                     "SELECT c.relname::text FROM pg_class c \
-                     WHERE c.relnamespace = 'horsies'::regnamespace AND c.relkind = 'r' \
+                     WHERE c.relnamespace = 'perennial'::regnamespace AND c.relkind = 'r' \
                        AND right(c.relname, length($1)) = $1",
                     &[&of_the_run],
                 )
@@ -261,7 +261,7 @@ async fn the_kept_plans_of_the_leaf_statements_of_a_turn_read_no_leaf_as_a_whole
             for leaf in &leaves {
                 let name: String = leaf.get(0);
                 client
-                    .batch_execute(&format!("ANALYZE horsies.{name}"))
+                    .batch_execute(&format!("ANALYZE perennial.{name}"))
                     .await
                     .expect("the statistics of a leaf of the run");
             }
@@ -316,7 +316,7 @@ async fn a_wake_up_lingers_only_for_a_child_run_that_can_run_now() {
         .db
         .client()
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue SET due_at = due_at + interval '1 hour' \
+            "UPDATE perennial.perennial_wake_up_queue SET due_at = due_at + interval '1 hour' \
              WHERE workflow_run_id <> $1",
             &[&run],
         )

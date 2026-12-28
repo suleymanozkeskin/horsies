@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-import horsies
+import perennial
 
 
 def uuid7_born_at(born: datetime) -> uuid.UUID:
@@ -18,24 +18,24 @@ def uuid7_born_at(born: datetime) -> uuid.UUID:
     return uuid.UUID(bytes=bytes(raw))
 
 
-def unknown_workflow_run_ref(born: datetime | None = None) -> horsies.GraphRunRef[horsies.EncodedValue, horsies.EncodedValue]:
+def unknown_workflow_run_ref(born: datetime | None = None) -> perennial.GraphRunRef[perennial.EncodedValue, perennial.EncodedValue]:
     """A graph run ref of an id that no run has. The default time is two days ago: the id range is closed."""
     from datetime import timedelta
 
     when = born if born is not None else datetime.now(timezone.utc) - timedelta(days=2)
-    return horsies.GraphRunRef.of_id(horsies.WorkflowRunId._from_uuid(uuid7_born_at(when)))
+    return perennial.GraphRunRef.of_id(perennial.WorkflowRunId._from_uuid(uuid7_born_at(when)))
 
 
 def unknown_task_run_ref(
     born: datetime,
-) -> horsies.TaskRunRef[horsies.EncodedValue, horsies.EncodedValue, horsies.EncodedError]:
+) -> perennial.TaskRunRef[perennial.EncodedValue, perennial.EncodedValue, perennial.EncodedError]:
     """A task run ref of an id that no run has, made at `born`."""
-    return horsies.TaskRunRef.of_id(horsies.TaskRunId._from_uuid(uuid7_born_at(born)))
+    return perennial.TaskRunRef.of_id(perennial.TaskRunId._from_uuid(uuid7_born_at(born)))
 
 
-def uuid_of(run: horsies.AnyRunRef | horsies.TaskRunId | horsies.WorkflowRunId) -> uuid.UUID:
+def uuid_of(run: perennial.AnyRunRef | perennial.TaskRunId | perennial.WorkflowRunId) -> uuid.UUID:
     """The uuid of a run ref or of a run id (a test reads its rows in the test database with it)."""
-    run_id = run if isinstance(run, horsies.TaskRunId | horsies.WorkflowRunId) else run.id
+    run_id = run if isinstance(run, perennial.TaskRunId | perennial.WorkflowRunId) else run.id
     value = run_id._uuid
     assert isinstance(value, uuid.UUID), value
     return value

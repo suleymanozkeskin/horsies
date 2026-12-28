@@ -184,7 +184,7 @@ async fn send_go(h: &GraphTestHarness, workflow: &str, run: Uuid, payload: &[u8]
 async fn child_run_of(h: &GraphTestHarness, parent: Uuid) -> Uuid {
     h.db.client()
         .query_one(
-            "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1",
             &[&parent],
         )
         .await
@@ -282,13 +282,13 @@ async fn every_part_of_a_node_input_reaches_the_node_under_a_codec() {
 async fn stored_inputs_of(h: &GraphTestHarness, run: Uuid) -> Vec<(String, Vec<u8>)> {
     h.db.client()
         .query(
-            "SELECT 'step ' || step_seq, static_input FROM horsies.horsies_workflow_run_steps \
+            "SELECT 'step ' || step_seq, static_input FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND static_input IS NOT NULL \
              UNION ALL \
-             SELECT 'task run of step ' || step_seq, input FROM horsies.horsies_task_runs \
+             SELECT 'task run of step ' || step_seq, input FROM perennial.perennial_task_runs \
              WHERE workflow_run_id = $1 \
              UNION ALL \
-             SELECT 'run', input FROM horsies.horsies_workflow_runs \
+             SELECT 'run', input FROM perennial.perennial_workflow_runs \
              WHERE id = $1 OR parent_workflow_run_id = $1 \
              ORDER BY 1",
             &[&run],
@@ -535,7 +535,7 @@ async fn a_part_with_an_unknown_header_quarantines_the_run() {
     let broken =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workflow_run_step_outcomes \
+                "UPDATE perennial.perennial_workflow_run_step_outcomes \
                  SET envelope = set_byte(envelope, 0, 9) WHERE step_seq = 1",
                 &[],
             )
@@ -604,7 +604,7 @@ fn nodes_above_the_limit() -> GraphBlueprint {
 async fn an_input_above_the_stored_value_limit_fails_its_node_and_the_run_goes_on() {
     let (mut h, claimed) = harness().await;
     h.db.client()
-        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+        .batch_execute("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024")
         .await
         .expect("lower the stored value limit");
     h.on_task("t.a", |_| {

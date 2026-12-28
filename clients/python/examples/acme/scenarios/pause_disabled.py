@@ -9,7 +9,7 @@ restarts, until someone resumes the schedule.
 
 from __future__ import annotations
 
-from horsies import AlreadyInTargetState, Applied, MaybeApplied, NotApplied
+from perennial import AlreadyInTargetState, Applied, MaybeApplied, NotApplied
 
 from ..app import app
 from ..definitions import DISABLED_SCHEDULE_NAMES

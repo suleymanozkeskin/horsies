@@ -3,23 +3,23 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptEnded, BuiltInCode, Client, ReasonCode, RunEndKind, WaitAnswer,
     WakeUpEndCode,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
-use horsies_e2e::invariants::{self, BodyKey, Waited, body_key, completed_text, effect_set};
-use horsies_e2e::mix;
-use horsies_e2e::mix_helpers::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer};
+use perennial_e2e::invariants::{self, BodyKey, Waited, body_key, completed_text, effect_set};
+use perennial_e2e::mix;
+use perennial_e2e::mix_helpers::{
     check_thread_step_ended_between, claim_at_its_gates, has_reason_code, start_pid,
     stop_run_while_thread_body_runs,
 };
-use horsies_e2e::mod_helpers::{end_code, ended_attempt, send_task};
-use horsies_e2e::programs::claims::{
+use perennial_e2e::mod_helpers::{end_code, ended_attempt, send_task};
+use perennial_e2e::programs::claims::{
     self as program, BlockIn, Blocked, IntakeRef, RECORD_GATE, RECORD_STEP, Recorded, SCAN_GATE,
     SCORE_GATE,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CLAIM_DEADLINE: Duration = Duration::from_secs(6);
@@ -81,11 +81,11 @@ async fn mix_01_intake_waiting_on_isolated_and_thread_steps_survives_a_worker_ki
         .expect("the second worker starts");
     let second_pid = scenario.workers.pid(second);
     let _second_id = live_worker_id(&app, second_pid).await;
-    match horsies_e2e::ledger::open_gate(&url, SCAN_GATE).await {
+    match perennial_e2e::ledger::open_gate(&url, SCAN_GATE).await {
         Ok(()) => {}
         Err(error) => panic!("open scan gate: {error}"),
     }
-    match horsies_e2e::ledger::open_gate(&url, SCORE_GATE).await {
+    match perennial_e2e::ledger::open_gate(&url, SCORE_GATE).await {
         Ok(()) => {}
         Err(error) => panic!("open score gate: {error}"),
     }
@@ -165,15 +165,15 @@ async fn mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan() {
     );
     mix::kill_child(scenario.workers.get(worker), scan_pid);
     let _starts = mix::wait_body_starts(&url, "scan", claim_id, 2).await;
-    match horsies_e2e::ledger::open_gate(&url, SCAN_GATE).await {
+    match perennial_e2e::ledger::open_gate(&url, SCAN_GATE).await {
         Ok(()) => {}
         Err(error) => panic!("open scan gate: {error}"),
     }
-    match horsies_e2e::ledger::open_gate(&url, SCORE_GATE).await {
+    match perennial_e2e::ledger::open_gate(&url, SCORE_GATE).await {
         Ok(()) => {}
         Err(error) => panic!("open score gate: {error}"),
     }
-    let end = match app.wait(&root, horsies_e2e::liveness::STEP_BOUND).await {
+    let end = match app.wait(&root, perennial_e2e::liveness::STEP_BOUND).await {
         Ok(WaitAnswer::Completed(end)) => end,
         other => panic!(
             "the intake did not complete: {}",
@@ -343,11 +343,11 @@ async fn run_blocked_loop_event(claim_id: &str) -> BlockedLoopRun {
     let worker_pid = scenario.workers.pid(worker);
     let _worker_id = live_worker_id(&app, worker_pid).await;
     let (root, scan_run, score_run) = claim_at_its_gates(&url, &app, claim_id, true, None).await;
-    match horsies_e2e::ledger::open_gate(&url, SCAN_GATE).await {
+    match perennial_e2e::ledger::open_gate(&url, SCAN_GATE).await {
         Ok(()) => {}
         Err(error) => panic!("open scan gate: {error}"),
     }
-    match horsies_e2e::ledger::open_gate(&url, SCORE_GATE).await {
+    match perennial_e2e::ledger::open_gate(&url, SCORE_GATE).await {
         Ok(()) => {}
         Err(error) => panic!("open score gate: {error}"),
     }
@@ -362,7 +362,7 @@ async fn run_blocked_loop_event(claim_id: &str) -> BlockedLoopRun {
     .await;
     let _block_starts = mix::wait_body_starts(&url, "block", claim_id, 1).await;
     let _record_retry = mix::wait_body_starts(&url, "record", claim_id, 2).await;
-    match horsies_e2e::ledger::open_gate(&url, RECORD_GATE).await {
+    match perennial_e2e::ledger::open_gate(&url, RECORD_GATE).await {
         Ok(()) => {}
         Err(error) => panic!("open record gate: {error}"),
     }

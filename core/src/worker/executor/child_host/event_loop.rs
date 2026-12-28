@@ -345,7 +345,7 @@ pub trait HostLoopProgram: Send + Sync {
 pub(super) const LOOP_PLACE_WAIT: Duration = Duration::from_millis(200);
 
 /// Name of the thread that asks the host program where its loop stands.
-const LOOP_PLACE_THREAD_NAME: &str = "horsies-loop-place";
+const LOOP_PLACE_THREAD_NAME: &str = "perennial-loop-place";
 
 /// The program behind a host loop.
 enum LoopProgram {

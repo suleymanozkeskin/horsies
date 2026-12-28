@@ -35,11 +35,11 @@ async fn insert_inbox_step_end(fx: &DurableFixture, run: Uuid, step_seq: i32, ki
         .db
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+            "INSERT INTO perennial.perennial_workflow_run_inbox ( \
                  workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
                  kind, outcome_kind, command, fact_kind, ending_task_policy \
              ) VALUES ( \
-                 $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, $2, \
+                 $1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, NULL, $2, \
                  $3::smallint, 1::smallint, NULL, NULL, NULL \
              )",
             &[&run, &step_seq, &kind],
@@ -101,7 +101,7 @@ async fn an_inbox_item_of_an_older_segment_is_dropped_as_a_duplicate_with_an_eve
         .db
         .client()
         .query(
-            "SELECT step_seq, code FROM horsies.horsies_workflow_run_events \
+            "SELECT step_seq, code FROM perennial.perennial_workflow_run_events \
              WHERE workflow_run_id = $1 AND kind = $2",
             &[&run, &WorkflowEventKind::DuplicateInboxDropped.to_db_code()],
         )
@@ -174,7 +174,7 @@ async fn a_step_with_metadata_that_does_not_decode_is_a_shape_error() {
         .db
         .client()
         .execute(
-            "UPDATE horsies.horsies_workflow_run_steps SET static_input = $2 \
+            "UPDATE perennial.perennial_workflow_run_steps SET static_input = $2 \
              WHERE workflow_run_id = $1 AND step_seq = 1",
             &[&run, &b"not-heds1".to_vec()],
         )
@@ -247,14 +247,14 @@ async fn cancelled_step_error(
     fx.db
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_steps ( \
+            "INSERT INTO perennial.perennial_workflow_run_steps ( \
                  workflow_run_id, step_seq, retention_class_id, kind, state, segment, \
                  started_at, ended_at, ended_rank, task_run_id, child_workflow_run_id, \
                  static_input, span_id, wake_up_span_id \
              ) VALUES ( \
-                 $1, 2, $2, $3, 7::smallint, 1, horsies.horsies_now(), \
-                 horsies.horsies_now(), 1, $4, $5, $6, \
-                 horsies.horsies_mint_span_id(), horsies.horsies_mint_span_id() \
+                 $1, 2, $2, $3, 7::smallint, 1, perennial.perennial_now(), \
+                 perennial.perennial_now(), 1, $4, $5, $6, \
+                 perennial.perennial_mint_span_id(), perennial.perennial_mint_span_id() \
              )",
             &[
                 &run,

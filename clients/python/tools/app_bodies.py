@@ -26,10 +26,10 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, Never, Protocol, Self, cast, final, overload
 from zoneinfo import ZoneInfo
 
-import horsies._core as _core
-from horsies._outcome_support import track_if_failed
-from horsies._catalog import wire_ops as wo
-from horsies._outcomes import (
+import perennial._core as _core
+from perennial._outcome_support import track_if_failed
+from perennial._catalog import wire_ops as wo
+from perennial._outcomes import (
     HeldCall,
     Err,
     MaybeBatchSent,
@@ -59,14 +59,14 @@ from horsies._outcomes import (
     Ok,
     OutboxNotInstalled,
 )
-from horsies._reasons import (
+from perennial._reasons import (
     BatchItemRefused,
     CallName,
-    HorsiesDefect,
+    PerennialDefect,
     InvalidCall,
     LostReplyOnlyAsRepeat,
 )
-from horsies._runs import (
+from perennial._runs import (
     AnyDurableRunRef,
     AnyRunRef,
     AnyTaskRunRef,
@@ -91,10 +91,10 @@ from horsies._runs import (
     WorkflowRunId,
     CreatedByNoRun,
 )
-from horsies.core.caller_tx import AsyncStepConnection, StepWork, make_async_driver_runner, refusal_if_transaction_not_open, run_in_caller_task
-from horsies.core.outcome_map import WriteVerb
-from horsies.core.wire_fields import required_field
-from horsies.core.wire_reads import (
+from perennial.core.caller_tx import AsyncStepConnection, StepWork, make_async_driver_runner, refusal_if_transaction_not_open, run_in_caller_task
+from perennial.core.outcome_map import WriteVerb
+from perennial.core.wire_fields import required_field
+from perennial.core.wire_reads import (
     build_end_hooks_call,
     build_input_call,
     build_list_limit_runs_call,
@@ -149,7 +149,7 @@ from horsies.core.wire_reads import (
     build_workflow_run_of_id_call,
     form_of_ref,
 )
-from horsies.core.held_calls import (
+from perennial.core.held_calls import (
     decode_call_answer_reply,
     decode_rerun_in_caller_reply,
     decode_send_batch_in_caller_reply,
@@ -159,9 +159,9 @@ from horsies.core.held_calls import (
     decode_start_batch_in_caller_reply,
     decode_start_in_caller_reply,
 )
-from horsies.core.telemetry import get_producer_metrics
-from horsies.core.text_refusal import text_refusal
-from horsies.core.wire_sends import (
+from perennial.core.telemetry import get_producer_metrics
+from perennial.core.text_refusal import text_refusal
+from perennial.core.wire_sends import (
     build_refused_in_caller_call,
     build_rerun_call,
     build_rerun_in_caller_call,
@@ -191,7 +191,7 @@ from horsies.core.wire_sends import (
 )
 
 if TYPE_CHECKING:
-    from horsies._app import (
+    from perennial._app import (
         AppDatabase,
         AsgiApp,
         AsyncDbConnection,
@@ -208,8 +208,8 @@ if TYPE_CHECKING:
         Worker,
         WorkerStopped,
     )
-    from horsies._codes import *  # noqa: F403
-    from horsies._definitions import (
+    from perennial._codes import *  # noqa: F403
+    from perennial._definitions import (
         DatabaseStepTask,
         StartBy,
         Definitions,
@@ -224,10 +224,10 @@ if TYPE_CHECKING:
         Task,
         WorkflowDefinition,
     )
-    from horsies._outcomes import *  # noqa: F403
-    from horsies._reasons import *  # noqa: F403
-    from horsies._runs import *  # noqa: F403
-    from horsies._transaction_outcomes import *  # noqa: F403
+    from perennial._outcomes import *  # noqa: F403
+    from perennial._reasons import *  # noqa: F403
+    from perennial._runs import *  # noqa: F403
+    from perennial._transaction_outcomes import *  # noqa: F403
 
 
 class _AsyncWire(Protocol):
@@ -258,7 +258,7 @@ async def _run(core: _AsyncWire, built: _Built, invalid: _Invalid, decode: _Deco
 def _queue_name_for_task(task: Task[Any, Any, Any], queue: Queue | None) -> str:
     """The queue label of a send in the producer metrics. A database step task has no queue: the core refuses its
     send, and the label is the one of a batch that names no single queue."""
-    from horsies._definitions import DatabaseStepTask
+    from perennial._definitions import DatabaseStepTask
 
     if queue is not None:
         return queue.name
@@ -308,7 +308,7 @@ async def _run_start(
 
 def _workflow_segment_limits(definitions: Definitions) -> list[tuple[str, int, int]]:
     """The declared step limit of each durable function version: `(name, version, max_steps_per_segment)`."""
-    from horsies._definitions import DurableFunction as _DurableFunction
+    from perennial._definitions import DurableFunction as _DurableFunction
 
     return [
         (w.name, w.version, w._max_steps_per_segment)
@@ -347,7 +347,7 @@ def _repeat_verb(maybe: object) -> WriteVerb:
         case MaybeKeyedRerun():
             return WriteVerb.KEYED_RERUN
         case _:
-            raise HorsiesDefect('repeat', f'{type(maybe).__name__} is not a lost write that repeat takes')
+            raise PerennialDefect('repeat', f'{type(maybe).__name__} is not a lost write that repeat takes')
 '''
 
 # --- the calls of one caller transaction
@@ -356,7 +356,7 @@ ASYNC_TRANSACTION_CALLS = '''\
 @final
 class _AsyncTransactionCalls:
     """Runs the calls of one caller transaction: `tx.now` and `tx.after_commit` share it. `database`: the app database of
-    the transaction, or `None` for the horsies database."""
+    the transaction, or `None` for the Perennial database."""
 
     __slots__ = ('_core', '_conn', '_runner', 'database', '_step_tx')
 
@@ -387,7 +387,7 @@ class _AsyncTransactionCalls:
             return await self._step_tx.run_caller_wire(meta, values)
         core = self._core
         if core is None:
-            raise HorsiesDefect('AsyncCallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
+            raise PerennialDefect('AsyncCallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
         return await run_in_caller_task(self._runner, lambda runner: core.run_caller_wire_async(meta, values, runner))
 
     async def run(self, call: CallName, built: _Built, invalid: _Invalid, decode: _Decode) -> Any:
@@ -409,7 +409,7 @@ BLOCKING_TRANSACTION_CALLS = '''\
 @final
 class _BlockingTransactionCalls:
     """Runs the calls of one caller transaction: `tx.now` and `tx.after_commit` share it. `database`: the app database of
-    the transaction, or `None` for the horsies database."""
+    the transaction, or `None` for the Perennial database."""
 
     __slots__ = ('_core', '_conn', '_runner', 'database', '_step_tx')
 
@@ -439,7 +439,7 @@ class _BlockingTransactionCalls:
         if self._step_tx is not None:
             return self._step_tx.run_caller_wire_blocking(meta, values)
         if self._core is None:
-            raise HorsiesDefect('CallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
+            raise PerennialDefect('CallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
         return self._core.run_caller_wire_blocking(meta, values, self._runner)
 
     def run(self, call: CallName, built: _Built, invalid: _Invalid, decode: _Decode) -> Any:
@@ -698,7 +698,7 @@ async def cancel(
         return NotApplied(cast('Any', refused_reason))
     if isinstance(run, TaskRunRef):
         if scope is None:
-            raise HorsiesDefect('cancel', 'the cancel of a task run must name its `scope`')
+            raise PerennialDefect('cancel', 'the cancel of a task run must name its `scope`')
         task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
             'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
         )
@@ -708,7 +708,7 @@ async def cancel(
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
     if running_steps is None:
-        raise HorsiesDefect('cancel', 'the cancel of a workflow run must name its `running_steps`')
+        raise PerennialDefect('cancel', 'the cancel of a workflow run must name its `running_steps`')
     steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
         'LET_RUNNING_STEPS_FINISH'
         if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH
@@ -763,8 +763,8 @@ meta, values = wo.encode_move_workflow_to_version(
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_move_to_version_reply(answered, ans_meta, ans_values)'''
 
-# ---------------------------------------------------------------------------------------------- AsyncHorsies
-_H = 'AsyncHorsies'
+# ---------------------------------------------------------------------------------------------- AsyncPerennial
+_H = 'AsyncPerennial'
 APP_BODIES[(_H, 'create')] = '''\
 @staticmethod
 def create(
@@ -778,10 +778,10 @@ def create(
     value_codec: ValueCodec | None = None,
     refuse_sends_and_starts: bool = False,
     give_up_after: timedelta | None = None,
-) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-    from horsies._app import _DEFAULT_TELEMETRY
-    from horsies._outcomes import Err as _Err, Ok as _Ok
-    from horsies.core.compile import (
+) -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    from perennial._app import _DEFAULT_TELEMETRY
+    from perennial._outcomes import Err as _Err, Ok as _Ok
+    from perennial.core.compile import (
         client_refusal,
         client_settings_of,
         compile_client_inputs,
@@ -819,9 +819,9 @@ def create(
     core_client, err_dict = _core.CoreClient.create(inputs)
     if core_client is None:
         if err_dict is None:
-            raise HorsiesDefect('AsyncHorsies.create', 'core fact missing: the core gave neither a client nor an error')
-        return _Err(decode_invalid_config(required_field(err_dict, 'problems', 'AsyncHorsies.create'), CallName.CREATE))
-    return _Ok(AsyncHorsies(core_client, definitions, database, worker, value_codec))'''
+            raise PerennialDefect('AsyncPerennial.create', 'core fact missing: the core gave neither a client nor an error')
+        return _Err(decode_invalid_config(required_field(err_dict, 'problems', 'AsyncPerennial.create'), CallName.CREATE))
+    return _Ok(AsyncPerennial(core_client, definitions, database, worker, value_codec))'''
 for _name, _attr in (('schedules', '_schedules'), ('queues', '_queues'), ('limits', '_limits'), ('feed', '_feed'), ('ops', '_ops')):
     APP_BODIES[(_H, _name)] = f'return self.{_attr}'
 APP_BODIES[(_H, 'rerun')] = '''\
@@ -850,7 +850,7 @@ async def run_for_key(self, definition: Any, key: str) -> Any:
     return decode_run_for_key_reply(answered, ans_meta, ans_values, definition)'''
 APP_BODIES[(_H, 'transaction')] = '''\
 def transaction(self, connection: Any, *, database: str | None = None) -> Any:
-    from horsies._app_calls import AsyncCallerTransaction, AsyncOutboxTransaction
+    from perennial._app_calls import AsyncCallerTransaction, AsyncOutboxTransaction
 
     if database is None:
         return AsyncCallerTransaction(self._core, connection)
@@ -939,10 +939,10 @@ meta, values = wo.encode_read_history(
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_history_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_H, 'serve')] = '''\
-from horsies._app import decode_serve_outcome
-from horsies._outcomes import Err as _Err
-from horsies.core.worker.child_entry import enter_serve_async, the_one_serve_of_this_process
-from horsies.core.worker.serve_end import end_of_the_worker
+from perennial._app import decode_serve_outcome
+from perennial._outcomes import Err as _Err
+from perennial.core.worker.child_entry import enter_serve_async, the_one_serve_of_this_process
+from perennial.core.worker.serve_end import end_of_the_worker
 
 with the_one_serve_of_this_process():
     refused = await enter_serve_async(self, has_worker=self._worker is not None)
@@ -972,9 +972,9 @@ APP_BODIES[(_H, '__aenter__')] = 'return self'
 APP_BODIES[(_H, '__aexit__')] = '_ = (kind, error, trace)\nawait self._core.close_async()'
 APP_BODIES[(_H, 'close')] = 'await self._core.close_async()'
 APP_BODIES[(_H, 'with_give_up_after')] = '''\
-from horsies._give_up import give_up_micros
+from perennial._give_up import give_up_micros
 
-app = AsyncHorsies(
+app = AsyncPerennial(
     self._core.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
 )
 app._notice_handlers = self._notice_handlers
@@ -992,7 +992,7 @@ for _cls in ('AsyncCallerTransaction', 'AsyncOutboxTransaction'):
     APP_BODIES[(_cls, '__aexit__')] = '_ = (kind, error, trace)'
 APP_BODIES[('AsyncCallerTransaction', 'now')] = 'return self._now'
 
-# a new run with no key is written on the horsies database and held in the outbox of an app database
+# a new run with no key is written on the Perennial database and held in the outbox of an app database
 for _cls in (_TX_NOW, _OUTBOX_AFTER_COMMIT):
     APP_BODIES[(_cls, 'send')] = _tx_send('None', 'False')
     APP_BODIES[(_cls, 'send_batch')] = _tx_send_batch('False')
@@ -1175,16 +1175,16 @@ meta, values = wo.encode_replay_test(wo.ReplayTestReq(max_runs=max_runs))
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_replay_test_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_O, 'on_notice')] = '''\
-from horsies._app import _MAX_NOTICE_HANDLERS
-from horsies.core.events_conv import decode_feed_event_raw, notice_handler_refusal
+from perennial._app import _MAX_NOTICE_HANDLERS
+from perennial.core.events_conv import decode_feed_event_raw, notice_handler_refusal
 
 refused = notice_handler_refusal(handler)
 if refused is not None:
-    raise HorsiesDefect('ops.on_notice', refused)
+    raise PerennialDefect('ops.on_notice', refused)
 if self._worker is None:
-    raise HorsiesDefect('ops.on_notice', 'on_notice requires a Worker configuration')
+    raise PerennialDefect('ops.on_notice', 'on_notice requires a Worker configuration')
 if len(self._notice_handlers) >= _MAX_NOTICE_HANDLERS:
-    raise HorsiesDefect('ops.on_notice', f'at most {_MAX_NOTICE_HANDLERS} notice handlers allowed')
+    raise PerennialDefect('ops.on_notice', f'at most {_MAX_NOTICE_HANDLERS} notice handlers allowed')
 index = len(self._notice_handlers) + 1
 name = f'py_notice_{index}'
 
@@ -1194,7 +1194,7 @@ def _wrapped(raw: object) -> None:
 self._core.register_notice_handler(name, _wrapped)
 self._notice_handlers.append((name, _wrapped))'''
 APP_BODIES[(_O, 'web_ui')] = '''\
-from horsies.core.web import AsgiWebUi
+from perennial.core.web import AsgiWebUi
 
 return AsgiWebUi(
     self._core,
@@ -1281,7 +1281,7 @@ __slots__ = ('_core',)
 
 def __init__(self, core: _AsyncWire) -> None:
     self._core = core''',
-    'AsyncHorsies': '''\
+    'AsyncPerennial': '''\
 __slots__ = ('_definitions', '_database', '_worker', '_value_codec', '_notice_handlers', '_schedules', '_queues', '_limits', '_feed', '_ops')
 
 def __init__(
@@ -1307,10 +1307,10 @@ def __init__(
     self._ops = AsyncOps(core_client, worker, self._notice_handlers, segment_limits)
 
 @staticmethod
-def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> AsyncHorsies:
-    from horsies._app import Database
+def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> AsyncPerennial:
+    from perennial._app import Database
 
-    return AsyncHorsies(core_client, definitions, Database(url=url), None, None)''',
+    return AsyncPerennial(core_client, definitions, Database(url=url), None, None)''',
     'AsyncSchedules': '''\
 __slots__ = ('_core',)
 
@@ -1347,7 +1347,7 @@ def __init__(
     self._segment_limits = segment_limits''',
 }
 
-# the stub repeats the calls of the base class in `AsyncHorsies`; they have the same bodies
+# the stub repeats the calls of the base class in `AsyncPerennial`; they have the same bodies
 for (_cls_name, _member), _text in list(APP_BODIES.items()):
     if _cls_name == _NW:
         _ = APP_BODIES.setdefault((_H, _member), _text)
@@ -1416,13 +1416,13 @@ ASYNC_CLASSES = [
     'AsyncLimits',
     'AsyncFeed',
     'AsyncOps',
-    'AsyncHorsies',
+    'AsyncPerennial',
 ]
 
 
 # ---------------------------------------------------------------------------------------------- the blocking twin
 BLOCKING_NAMES: dict[str, str] = {
-    'Horsies': 'AsyncHorsies',
+    'Perennial': 'AsyncPerennial',
     'NoWaitApp': 'AsyncNoWaitApp',
     'CallsNow': 'AsyncCallsNow',
     'CallsAfterCommit': 'AsyncCallsAfterCommit',
@@ -1518,13 +1518,13 @@ class _ClientWire:
 ).replace(
     '    outcome = await _run(core, built, invalid, decode)',
     '    outcome = _run_sync(core, built, invalid, decode)',
-).replace('from horsies.core.caller_tx import AsyncStepConnection, StepWork, make_async_driver_runner, refusal_if_transaction_not_open, run_in_caller_task', 'from horsies.core.caller_tx import StepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open').replace('from collections.abc import Awaitable, Callable, Sequence', 'from collections.abc import Callable, Sequence').replace('        AsyncDbConnection,\n', '')
+).replace('from perennial.core.caller_tx import AsyncStepConnection, StepWork, make_async_driver_runner, refusal_if_transaction_not_open, run_in_caller_task', 'from perennial.core.caller_tx import StepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open').replace('from collections.abc import Awaitable, Callable, Sequence', 'from collections.abc import Callable, Sequence').replace('        AsyncDbConnection,\n', '')
 
 BLOCKING_BODIES: dict[tuple[str, str], str] = {}
-BLOCKING_BODIES[('Horsies', 'serve')] = '''\
-from horsies._app import decode_serve_outcome
-from horsies._outcomes import Err as _Err
-from horsies.core.worker.child_entry import enter_serve_blocking, the_one_serve_of_this_process
+BLOCKING_BODIES[('Perennial', 'serve')] = '''\
+from perennial._app import decode_serve_outcome
+from perennial._outcomes import Err as _Err
+from perennial.core.worker.child_entry import enter_serve_blocking, the_one_serve_of_this_process
 
 with the_one_serve_of_this_process():
     refused = enter_serve_blocking(self, has_worker=self._worker is not None)
@@ -1552,19 +1552,19 @@ with the_one_serve_of_this_process():
             except (ValueError, OSError):
                 pass
     return decode_serve_outcome(raw)'''
-BLOCKING_BODIES[('Horsies', '__exit__')] = '_ = (kind, error, trace)\nself._core.close_blocking()'
-BLOCKING_BODIES[('Horsies', 'close')] = 'self._core.close_blocking()'
-BLOCKING_BODIES[('Horsies', 'with_give_up_after')] = '''\
-from horsies._give_up import give_up_micros
+BLOCKING_BODIES[('Perennial', '__exit__')] = '_ = (kind, error, trace)\nself._core.close_blocking()'
+BLOCKING_BODIES[('Perennial', 'close')] = 'self._core.close_blocking()'
+BLOCKING_BODIES[('Perennial', 'with_give_up_after')] = '''\
+from perennial._give_up import give_up_micros
 
-app = Horsies(
+app = Perennial(
     self._core.client.with_give_up_after(give_up_micros(give_up_after)), self._definitions, self._database, self._worker, self._value_codec,
 )
 app._notice_handlers = self._notice_handlers
 app._ops = Ops(app._core, self._worker, self._notice_handlers, _workflow_segment_limits(self._definitions))
 return app'''
 BLOCKING_BODIES[('Ops', 'web_ui')] = '''\
-from horsies.core.web import AsgiWebUi
+from perennial.core.web import AsgiWebUi
 
 return AsgiWebUi(
     self._core.client,
@@ -1613,7 +1613,7 @@ __slots__ = ('_core',)
 
 def __init__(self, core: _BlockingWire) -> None:
     self._core = core''',
-    'Horsies': '''\
+    'Perennial': '''\
 __slots__ = ('_definitions', '_database', '_worker', '_value_codec', '_notice_handlers', '_schedules', '_queues', '_limits', '_feed', '_ops')
 
 def __init__(
@@ -1640,10 +1640,10 @@ def __init__(
     self._ops = Ops(wire, worker, self._notice_handlers, segment_limits)
 
 @staticmethod
-def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> Horsies:
-    from horsies._app import Database
+def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> Perennial:
+    from perennial._app import Database
 
-    return Horsies(core_client, definitions, Database(url=url), None, None)''',
+    return Perennial(core_client, definitions, Database(url=url), None, None)''',
     'Schedules': '''\
 __slots__ = ('_core',)
 

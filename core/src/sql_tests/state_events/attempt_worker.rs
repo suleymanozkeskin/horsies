@@ -48,7 +48,7 @@ const A_DELAY_SECONDS: u64 = 10 * 60;
 /// The claim generations come from a sequence that starts at 1, so no claim has
 /// this one.
 const GENERATION_OF_NO_CLAIM: i64 = 0;
-/// `horsies_task_runs.origin` of a plain send and of a step.
+/// `perennial_task_runs.origin` of a plain send and of a step.
 const ORIGIN_SEND: i16 = 1;
 const ORIGIN_STEP: i16 = 4;
 
@@ -327,8 +327,8 @@ impl AttemptWorker {
     ) -> TaskAnswer {
         let _one_row = client
             .execute(
-                "UPDATE horsies.horsies_workers \
-                 SET dead_at = greatest(horsies.horsies_now(), alive_at) WHERE worker_id = $1",
+                "UPDATE perennial.perennial_workers \
+                 SET dead_at = greatest(perennial.perennial_now(), alive_at) WHERE worker_id = $1",
                 &[&self.id],
             )
             .await
@@ -359,7 +359,7 @@ impl AttemptWorker {
 /// Each worker that was declared dead runs again under its id.
 pub(super) async fn revive_the_workers(client: &Client) {
     client
-        .batch_execute("UPDATE horsies.horsies_workers SET dead_at = NULL, reaped_at = NULL")
+        .batch_execute("UPDATE perennial.perennial_workers SET dead_at = NULL, reaped_at = NULL")
         .await
         .expect("revive the workers");
 }

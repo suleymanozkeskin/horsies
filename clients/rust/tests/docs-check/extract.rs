@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 /// repository root.
 const DOC_ROOTS: [&str; 2] = [
     "website/src/content/docs/rust",
-    "clients/rust/horsies/.agents/skills/horsies",
+    "clients/rust/perennial/.agents/skills/perennial",
 ];
 
 /// The single pages outside the docs roots whose blocks are checked too,
 /// relative to the repository root: the README of the crate, which the crate
 /// registry shows as the page of the crate.
-const DOC_PAGES: [&str; 1] = ["clients/rust/horsies/README.md"];
+const DOC_PAGES: [&str; 1] = ["clients/rust/perennial/README.md"];
 
 /// The repository root, relative to this crate.
 const REPO_ROOT_FROM_CRATE: &str = "../../../..";

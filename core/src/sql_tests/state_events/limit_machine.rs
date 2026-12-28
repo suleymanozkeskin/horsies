@@ -37,26 +37,26 @@ const SETTLE_STEPS: usize = 10;
 /// The run, its entry, and who stands where at the run limit.
 const READ_LIMITED_RUN: &str = "\
 SELECT r.state, r.pause_reason, r.intended_end, r.ending_task_policy, \
-       r.deadline <= horsies.horsies_now() AS deadline_has_passed, \
+       r.deadline <= perennial.perennial_now() AS deadline_has_passed, \
        r.wake_up_generation IS NOT NULL AS had_a_wake_up, \
-       EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
+       EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_inbox i \
                WHERE i.workflow_run_id = r.id AND i.kind = 4 AND i.command = 3 \
                  AND i.ending_task_policy = 2) AS parent_cancels, \
-       q.state AS entry_state, q.due_at <= horsies.horsies_now() AS entry_is_due, \
-       EXISTS (SELECT 1 FROM horsies.horsies_run_limit_waiters w WHERE w.subject_id = r.id) \
+       q.state AS entry_state, q.due_at <= perennial.perennial_now() AS entry_is_due, \
+       EXISTS (SELECT 1 FROM perennial.perennial_run_limit_waiters w WHERE w.subject_id = r.id) \
            AS stands_in_line, \
-       EXISTS (SELECT 1 FROM horsies.horsies_run_limit_places p WHERE p.holder_id = r.id) \
+       EXISTS (SELECT 1 FROM perennial.perennial_run_limit_places p WHERE p.holder_id = r.id) \
            AS has_the_place, \
-       EXISTS (SELECT 1 FROM horsies.horsies_run_limit_places p WHERE p.holder_id <> r.id) \
+       EXISTS (SELECT 1 FROM perennial.perennial_run_limit_places p WHERE p.holder_id <> r.id) \
            AS another_has_the_place \
-FROM horsies.horsies_workflow_runs r \
-LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+FROM perennial.perennial_workflow_runs r \
+LEFT JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id \
 WHERE r.id = $1";
 
 /// The counts of the limit, which are 0 when no run of it is open.
 const COUNT_THE_LIMIT: &str = "\
 SELECT coalesce(sum(holders), 0)::int8, coalesce(sum(waiters), 0)::int8 \
-FROM horsies.horsies_run_limit_keys";
+FROM perennial.perennial_run_limit_keys";
 
 /// The other run of the limit. Its worker holds its first wake-up from the start
 /// of the pair on, so no claim of the pair takes it.

@@ -114,7 +114,7 @@ async fn hold_a_conflicting_send(fx: &TaskSendFixture) -> Uuid {
 async fn is_answered(client: &Client, call: Uuid) -> bool {
     let state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            "SELECT state FROM perennial.perennial_caller_commands WHERE command_id = $1",
             &[&call],
         )
         .await
@@ -157,8 +157,8 @@ async fn a_refused_held_send_writes_its_answer_and_one_event_in_one_transaction(
     let client = session(&fx).await;
     let same_transaction: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_caller_commands c \
-             JOIN horsies.horsies_feed_pending p \
+            "SELECT count(*) FROM perennial.perennial_caller_commands c \
+             JOIN perennial.perennial_feed_pending p \
                ON (p.xact_id % 4294967296) = c.xmin::text::bigint \
              WHERE c.command_id = $1 AND c.state = 2",
             &[&call],
@@ -193,7 +193,7 @@ async fn a_try_that_rolls_back_writes_no_answer_and_no_event() {
         .batch_execute(
             "CREATE FUNCTION public.refuse_feed() RETURNS trigger LANGUAGE plpgsql \
              AS $$ BEGIN RAISE EXCEPTION 'the test refuses the event'; END $$; \
-             CREATE TRIGGER refuse_feed BEFORE INSERT ON horsies.horsies_feed_pending \
+             CREATE TRIGGER refuse_feed BEFORE INSERT ON perennial.perennial_feed_pending \
              FOR EACH ROW EXECUTE FUNCTION public.refuse_feed()",
         )
         .await
@@ -202,7 +202,7 @@ async fn a_try_that_rolls_back_writes_no_answer_and_no_event() {
     assert_eq!((failed.applied, failed.refused.len()), (0, 0), "{failed:?}");
     assert_eq!(failed.failed.len(), 1, "{failed:?}");
     client
-        .batch_execute("DROP TRIGGER refuse_feed ON horsies.horsies_feed_pending")
+        .batch_execute("DROP TRIGGER refuse_feed ON perennial.perennial_feed_pending")
         .await
         .expect("take the refusal back");
     assert!(!is_answered(&client, call).await, "the call stays queued");
@@ -218,9 +218,9 @@ async fn queue_unreadable(client: &Client, fx: &TaskSendFixture, kind: i16) -> U
     let payload: &[u8] = &[COMMAND_PAYLOAD_VERSION];
     let _queued = client
         .execute(
-            "INSERT INTO horsies.horsies_caller_commands \
+            "INSERT INTO perennial.perennial_caller_commands \
              (command_id, queued_at, kind, state, payload) \
-             VALUES ($1, horsies.horsies_now(), $2, 1, $3)",
+             VALUES ($1, perennial.perennial_now(), $2, 1, $3)",
             &[&call, &kind, &payload],
         )
         .await

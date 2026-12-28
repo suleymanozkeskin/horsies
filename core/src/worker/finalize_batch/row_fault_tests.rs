@@ -315,20 +315,24 @@ fn a_server_refusal_is_about_a_row_by_its_code_and_its_table() {
         ("22H02", None, Some(RowFault::ErrorCodeNotRegistered)),
         ("22021", None, content),
         ("22008", None, content),
-        ("23514", Some("horsies_task_run_ends_c1_20261222"), content),
         (
             "23514",
-            Some("horsies_task_run_superseded_attempts"),
+            Some("perennial_task_run_ends_c1_20261222"),
             content,
         ),
         (
             "23514",
-            Some("horsies_workflow_run_step_outcomes_c2"),
+            Some("perennial_task_run_superseded_attempts"),
             content,
         ),
-        ("23514", Some("horsies_queue_permits"), None),
+        (
+            "23514",
+            Some("perennial_workflow_run_step_outcomes_c2"),
+            content,
+        ),
+        ("23514", Some("perennial_queue_permits"), None),
         ("23514", None, None),
-        ("42501", Some("horsies_task_run_ends"), None),
+        ("42501", Some("perennial_task_run_ends"), None),
         ("40P01", None, None),
     ] {
         assert_eq!(
@@ -454,11 +458,11 @@ pub(in crate::worker) async fn begun_attempt(fx: &TaskSendFixture) -> AttemptFen
         panic!("expected a sent run, got {sent:?}");
     };
     let generation: i64 = sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = 3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), begun_at = perennial.perennial_now(), \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(task_run_id)
@@ -497,8 +501,8 @@ pub(in crate::worker) async fn stored_end(
 ) -> Option<StoredEnd> {
     sql::query_as(
         "SELECT e.outcome, c.code, e.error_message, e.result \
-         FROM horsies.horsies_task_run_ends e \
-         LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+         FROM perennial.perennial_task_run_ends e \
+         LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
     )
     .bind(task_run_id)

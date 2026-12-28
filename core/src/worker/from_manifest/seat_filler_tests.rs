@@ -52,11 +52,11 @@ const _: () = assert!(
 
 /// The attempts of `$1` that still have a queue entry: no end of theirs is
 /// written.
-const COUNT_WITHOUT_AN_END: &str = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+const COUNT_WITHOUT_AN_END: &str = "SELECT count(*) FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = ANY($1)";
 
 /// The claimed, not begun attempts of `$1`.
-const COUNT_CLAIMED: &str = "SELECT count(*) FROM horsies.horsies_attempt_queue \
+const COUNT_CLAIMED: &str = "SELECT count(*) FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = ANY($1) AND state = 2";
 
 /// One seat and 3 runs, two of them claimed ahead. While the end write of the
@@ -92,7 +92,7 @@ async fn a_seat_takes_its_next_run_while_the_end_write_of_the_last_one_waits() {
     let held = hold.reached(END_WAIT).await;
     let end_came_back: DateTime<Utc> = database
         .client()
-        .query_one("SELECT horsies.horsies_now()", &[])
+        .query_one("SELECT perennial.perennial_now()", &[])
         .await
         .expect("read the clock of the database")
         .get(0);

@@ -6,17 +6,17 @@ import { isMainThread } from "node:worker_threads";
 import pg from "pg";
 import postgres from "postgres";
 
-import { Duration, HeldCall, Horsies, Once, TaskRunId, TaskRunRef } from "../../../../clients/typescript/horsies/src/index.ts";
+import { Duration, HeldCall, Perennial, Once, TaskRunId, TaskRunRef } from "../../../../clients/typescript/perennial/src/index.ts";
 import type {
   Instant,
   AttemptFacts,
   CallerConnection,
-  Horsies as HorsiesApp,
+  Perennial as PerennialApp,
   TaskRunFacts,
   TaskRunState,
-} from "../../../../clients/typescript/horsies/src/index.ts";
-import { makeTaskRunIdFromUuid, taskRunIdToUuid } from "../../../../clients/typescript/horsies/src/engine/ids.ts";
-import { requireDevAddon } from "../../../../clients/typescript/horsies/src/native/dev-addon.ts";
+} from "../../../../clients/typescript/perennial/src/index.ts";
+import { makeTaskRunIdFromUuid, taskRunIdToUuid } from "../../../../clients/typescript/perennial/src/engine/ids.ts";
+import { requireDevAddon } from "../../../../clients/typescript/perennial/src/native/dev-addon.ts";
 import {
   buildApp,
   faultEcho,
@@ -112,7 +112,7 @@ function attemptOutcome(fact: AttemptFacts): string {
       return "FAILED";
     case "ATTEMPT_CANCELLED":
       return "CANCELLED";
-    case "ATTEMPT_ENDED_BY_HORSIES":
+    case "ATTEMPT_ENDED_BY_ENGINE":
       return "WORKER_FAILURE";
   }
 }
@@ -124,7 +124,7 @@ function attemptErrorCode(fact: AttemptFacts): string | null {
   switch (fact.end.kind) {
     case "ATTEMPT_FAILED":
       return fact.end.error.code;
-    case "ATTEMPT_ENDED_BY_HORSIES":
+    case "ATTEMPT_ENDED_BY_ENGINE":
       return fact.end.code;
     case "ATTEMPT_CANCELLED":
       return String(fact.end.cause);
@@ -134,7 +134,7 @@ function attemptErrorCode(fact: AttemptFacts): string | null {
 }
 
 function attemptRecordedByRecovery(fact: AttemptFacts): boolean {
-  return fact.kind === "ENDED" && fact.end.kind === "ATTEMPT_ENDED_BY_HORSIES" && fact.end.endedBy === "RECOVERY";
+  return fact.kind === "ENDED" && fact.end.kind === "ATTEMPT_ENDED_BY_ENGINE" && fact.end.endedBy === "RECOVERY";
 }
 
 function attemptEndedAt(fact: AttemptFacts): Instant | undefined {
@@ -213,7 +213,7 @@ function isAbsentReason(reason: { readonly code?: string }): boolean {
   );
 }
 
-async function readTaskDetail(app: HorsiesApp, rawId: string): Promise<Record<string, unknown> | null> {
+async function readTaskDetail(app: PerennialApp, rawId: string): Promise<Record<string, unknown> | null> {
   const ref = TaskRunRef.ofId(taskIdFromRaw(rawId));
   const stateRead = await app.state(ref as never);
   if (stateRead.kind === "NOT_READ") {
@@ -241,7 +241,7 @@ function sentRunId(outcome: object, label: string): string {
   throw new Error(`${label} failed: ${JSON.stringify(outcome)}`);
 }
 
-async function sendEchoParallel(app: HorsiesApp, prefix: string, count: number): Promise<string[]> {
+async function sendEchoParallel(app: PerennialApp, prefix: string, count: number): Promise<string[]> {
   const promises = Array.from({ length: count }, async (_, i) => {
     const sent = await app.send(faultEcho, { label: `${prefix}_${i}` });
     return sentRunId(sent, "send-echo");
@@ -250,7 +250,7 @@ async function sendEchoParallel(app: HorsiesApp, prefix: string, count: number):
 }
 
 async function sendL3StartParallel(
-  app: HorsiesApp,
+  app: PerennialApp,
   runId: string,
   prefix: string,
   count: number,
@@ -267,7 +267,7 @@ async function sendL3StartParallel(
   return Promise.all(promises);
 }
 
-async function pingDatabase(app: HorsiesApp): Promise<void> {
+async function pingDatabase(app: PerennialApp): Promise<void> {
   const ping = await app.ops.databaseTime();
   if (ping.kind !== "FOUND") {
     throw new Error(`pingDatabase failed: ${JSON.stringify(ping)}`);
@@ -290,7 +290,7 @@ function parseCount(raw: string): number {
   return count;
 }
 
-async function runCtl(app: HorsiesApp, args: readonly string[]): Promise<unknown> {
+async function runCtl(app: PerennialApp, args: readonly string[]): Promise<unknown> {
   const cmd = args[0];
 
   if (cmd === "healthcheck" && args.length === 2) {
@@ -471,13 +471,13 @@ async function runCtl(app: HorsiesApp, args: readonly string[]): Promise<unknown
     try {
       const res = await client.query(
         `SELECT t.id::text AS task_run_id
-         FROM horsies.horsies_task_runs t
-         JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id
+         FROM perennial.perennial_task_runs t
+         JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id
          WHERE n.name = $1
          UNION
          SELECT e.task_run_id::text AS task_run_id
-         FROM horsies.horsies_task_run_ends e
-         JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id
+         FROM perennial.perennial_task_run_ends e
+         JOIN perennial.perennial_task_names n ON n.task_name_id = e.task_name_id
          WHERE n.name = $1
          ORDER BY task_run_id`,
         [args[1]!],
@@ -543,7 +543,7 @@ function parseSendInContract(raw: string): SendInContract {
 }
 
 async function readTaskResult(
-  app: HorsiesApp,
+  app: PerennialApp,
   taskKind: string,
   rawId: string,
   waitRaw: string,
@@ -593,7 +593,7 @@ type CommandReadReply =
   | { readonly kind: "refused"; readonly detail: string };
 
 async function readCommand(
-  app: HorsiesApp,
+  app: PerennialApp,
   cmdKind: string,
   cmdText: string,
   waitApplied: boolean,
@@ -847,7 +847,7 @@ function phaseErrorFromReason(phase: TxPhase, reason: unknown): TxPhaseError {
   return { phase, kind: reasonKind(reason), sqlstate: null, detail };
 }
 
-async function runCallerTx(app: HorsiesApp, request: TxRequest): Promise<Record<string, unknown>> {
+async function runCallerTx(app: PerennialApp, request: TxRequest): Promise<Record<string, unknown>> {
   const dbUrl = withApplicationName(request.dbUrl, request.appName);
   let connection: CallerConnection;
   let closeConnection: () => Promise<void>;
@@ -1020,7 +1020,7 @@ async function runWorker(args: readonly string[]): Promise<number> {
     if (args[i] === "--profile" && i + 1 < args.length) {
       const raw = args[i + 1]!;
       if (raw !== "fault-worker" && raw !== "fault-reaper") {
-        process.stderr.write(`horsies-fault-ts: unknown worker profile ${raw}\n`);
+        process.stderr.write(`perennial-fault-ts: unknown worker profile ${raw}\n`);
         return 2;
       }
       profile = raw;
@@ -1029,7 +1029,7 @@ async function runWorker(args: readonly string[]): Promise<number> {
   }
   const built = buildApp(undefined, profile);
   if (!built.ok) {
-    process.stderr.write(`horsies-fault-ts: buildApp refused: ${built.message}\n`);
+    process.stderr.write(`perennial-fault-ts: buildApp refused: ${built.message}\n`);
     return 1;
   }
   const stopped = await built.app.serve();
@@ -1037,7 +1037,7 @@ async function runWorker(args: readonly string[]): Promise<number> {
   if (stopped.kind === "OK") {
     return 0;
   }
-  process.stderr.write(`horsies-fault-ts: serve refused [${stopped.error.code}]: ${stopped.error.detail}\n`);
+  process.stderr.write(`perennial-fault-ts: serve refused [${stopped.error.code}]: ${stopped.error.detail}\n`);
   return 1;
 }
 
@@ -1070,7 +1070,7 @@ function forwardHeaders(headers: ReadonlyMap<string, string>): Record<string, st
   return out;
 }
 
-async function runWebMount(app: HorsiesApp, args: readonly string[]): Promise<number> {
+async function runWebMount(app: PerennialApp, args: readonly string[]): Promise<number> {
   let host = "0.0.0.0";
   let port = 8082;
   for (let i = 0; i < args.length; i += 1) {
@@ -1081,7 +1081,7 @@ async function runWebMount(app: HorsiesApp, args: readonly string[]): Promise<nu
       port = Math.trunc(parseFiniteNumber(args[i + 1]!, "port"));
       i += 1;
     } else {
-      process.stderr.write(`horsies-fault-ts web-mount unknown arg: ${JSON.stringify(args[i])}\n`);
+      process.stderr.write(`perennial-fault-ts web-mount unknown arg: ${JSON.stringify(args[i])}\n`);
       return 2;
     }
   }
@@ -1117,7 +1117,7 @@ async function runWebMount(app: HorsiesApp, args: readonly string[]): Promise<nu
         outgoing.end(Buffer.from(response.body));
       } catch (cause) {
         const msg = cause instanceof Error ? cause.message : String(cause);
-        process.stderr.write(`horsies-fault-ts web-mount request error: ${msg}\n`);
+        process.stderr.write(`perennial-fault-ts web-mount request error: ${msg}\n`);
         if (!outgoing.headersSent) {
           outgoing.writeHead(500, { "content-type": "text/plain" });
         }
@@ -1148,14 +1148,14 @@ async function runWebMount(app: HorsiesApp, args: readonly string[]): Promise<nu
   return 0;
 }
 
-async function runMetricsServer(app: HorsiesApp, args: readonly string[]): Promise<number> {
+async function runMetricsServer(app: PerennialApp, args: readonly string[]): Promise<number> {
   let listen = "0.0.0.0:9103";
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === "--metrics-listen" && i + 1 < args.length) {
       listen = args[i + 1]!;
       i += 1;
     } else {
-      process.stderr.write(`horsies-fault-ts metrics unknown arg: ${JSON.stringify(args[i])}\n`);
+      process.stderr.write(`perennial-fault-ts metrics unknown arg: ${JSON.stringify(args[i])}\n`);
       return 2;
     }
   }
@@ -1174,7 +1174,7 @@ async function runMetricsServer(app: HorsiesApp, args: readonly string[]): Promi
         outgoing.end(Buffer.from(response.body));
       } catch (cause) {
         const msg = cause instanceof Error ? cause.message : String(cause);
-        process.stderr.write(`horsies-fault-ts metrics request error: ${msg}\n`);
+        process.stderr.write(`perennial-fault-ts metrics request error: ${msg}\n`);
         if (!outgoing.headersSent) {
           outgoing.writeHead(500, { "content-type": "text/plain" });
         }
@@ -1210,7 +1210,7 @@ async function main(): Promise<void> {
   if (argv[0] === "web-mount") {
     const built = buildApp();
     if (!built.ok) {
-      process.stderr.write(`horsies-fault-ts: buildApp refused: ${built.message}\n`);
+      process.stderr.write(`perennial-fault-ts: buildApp refused: ${built.message}\n`);
       process.exitCode = 1;
       return;
     }
@@ -1220,7 +1220,7 @@ async function main(): Promise<void> {
   if (argv[0] === "metrics") {
     const built = buildApp();
     if (!built.ok) {
-      process.stderr.write(`horsies-fault-ts: buildApp refused: ${built.message}\n`);
+      process.stderr.write(`perennial-fault-ts: buildApp refused: ${built.message}\n`);
       process.exitCode = 1;
       return;
     }
@@ -1235,7 +1235,7 @@ async function main(): Promise<void> {
     const directUrl = process.env["FAULT_DIRECT_DB_URL"] ?? "";
     const built = buildApp(directUrl.length > 0 ? directUrl : undefined);
     if (!built.ok) {
-      process.stderr.write(`horsies-fault-ts: buildApp refused: ${built.message}\n`);
+      process.stderr.write(`perennial-fault-ts: buildApp refused: ${built.message}\n`);
       process.exit(1);
     }
     try {
@@ -1244,14 +1244,14 @@ async function main(): Promise<void> {
       return;
     } catch (cause) {
       const msg = cause instanceof Error ? cause.message : String(cause);
-      process.stderr.write(`horsies-fault-ts ctl error: ${msg}\n`, () => process.exit(1));
+      process.stderr.write(`perennial-fault-ts ctl error: ${msg}\n`, () => process.exit(1));
       return;
     }
   }
 
   const built = buildApp();
   if (!built.ok) {
-    process.stderr.write(`horsies-fault-ts: buildApp refused: ${built.message}\n`);
+    process.stderr.write(`perennial-fault-ts: buildApp refused: ${built.message}\n`);
     process.exitCode = 1;
     return;
   }

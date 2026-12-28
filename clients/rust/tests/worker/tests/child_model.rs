@@ -5,22 +5,24 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use horsies::{BlockingTask, Task, sets::TaskRunEndFailure};
-use horsies_test_support::poll;
-use horsies_test_worker::harness::{Must, Suite, failed, succeeded, system_failure, wait_running};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::basic::{
+use perennial::{BlockingTask, Task, sets::TaskRunEndFailure};
+use perennial_test_support::poll;
+use perennial_test_worker::harness::{
+    Must, Suite, failed, succeeded, system_failure, wait_running,
+};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::basic::{
     CRASH_EVERY_ATTEMPT_ATTEMPTS, CrashEveryAttempt, CrashMidBody, DurationInput, Pid, PidInput,
     Slow, TokenInput,
 };
-use horsies_test_worker::tasks::classes::{
+use perennial_test_worker::tasks::classes::{
     MillisInput, SharedCooperative, SharedHang, SharedSleep, ThreadHang, ThreadNeighbour,
     ThreadSleep, ThreadTimeoutRetry,
 };
 use serial_test::serial;
 use uuid::Uuid;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
 /// How long the children of a killed worker parent may take to exit: its children watch the parent and leave within one
@@ -324,8 +326,8 @@ async fn a_drain_past_its_timeout_ends_the_task_and_the_worker() {
     assert!(
         matches!(
             stop_end,
-            horsies_test_support::process::StopEnd::Exited(_)
-                | horsies_test_support::process::StopEnd::AlreadyExited(_)
+            perennial_test_support::process::StopEnd::Exited(_)
+                | perennial_test_support::process::StopEnd::AlreadyExited(_)
         ),
         "expected worker to exit after drain timeout, got {stop_end:?}"
     );

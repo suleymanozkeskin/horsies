@@ -27,7 +27,7 @@ fn shell(script: &str) -> ChildCommand {
 
 /// A file path of one test in the temporary directory of the OS.
 fn test_file(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("horsies-{name}-{}", Uuid::new_v4().simple()))
+    std::env::temp_dir().join(format!("perennial-{name}-{}", Uuid::new_v4().simple()))
 }
 
 /// Python `TestExitDescription::test_returncode`: an exit status reads as

@@ -96,7 +96,7 @@ pub type MaxDrainTimeMicros = BoundedCount<1, { u64::MAX }>;
 /// worker manifest).
 pub type StartHookMicros = BoundedCount<1, { u64::MAX }>;
 /// The registered stored value limit of the cluster, in bytes: the bounds
-/// of `horsies_cluster_settings.stored_value_limit`.
+/// of `perennial_cluster_settings.stored_value_limit`.
 pub type StoredValueLimitBytes = BoundedCount<
     { crate::broker::registries::STORED_VALUE_MIN_BYTES.unsigned_abs() },
     { crate::core::defaults::STORED_VALUE_MAXIMUM as u64 },

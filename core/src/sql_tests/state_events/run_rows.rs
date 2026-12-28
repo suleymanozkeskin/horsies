@@ -25,14 +25,14 @@ use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 /// body of the walk makes one call at a time, so at most one step is open.
 const READ_RUN: &str = "\
 SELECT r.state, r.pause_reason, r.intended_end, r.ending_task_policy, \
-       r.deadline <= horsies.horsies_now() AS deadline_has_passed, \
-       r.end_window_ends_at <= horsies.horsies_now() AS end_window_has_closed, \
+       r.deadline <= perennial.perennial_now() AS deadline_has_passed, \
+       r.end_window_ends_at <= perennial.perennial_now() AS end_window_has_closed, \
        r.wake_up_state = 2 AS wake_up_runs, \
        coalesce(r.wake_up_began_at < r.ending_started_at, false) AS it_began_before_the_ending, \
        r.wake_up_generation IS NOT NULL AS had_a_wake_up, \
-       q.state AS entry_state, q.due_at <= horsies.horsies_now() AS entry_is_due, \
-       EXISTS (SELECT 1 FROM horsies.horsies_claim_routes c \
-               JOIN horsies.horsies_workflow_versions v \
+       q.state AS entry_state, q.due_at <= perennial.perennial_now() AS entry_is_due, \
+       EXISTS (SELECT 1 FROM perennial.perennial_claim_routes c \
+               JOIN perennial.perennial_workflow_versions v \
                  ON v.workflow_version_id = c.workflow_version_id \
                WHERE c.route_id = q.route_id AND c.kind = 2 \
                  AND c.workflow_version_id = \
@@ -40,47 +40,47 @@ SELECT r.state, r.pause_reason, r.intended_end, r.ending_task_policy, \
                  AND c.queue_id = v.wake_up_queue_id \
                  AND c.execution_mode = \
                      CASE WHEN r.state IN (3, 4, 5, 6) \
-                               OR EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
+                               OR EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_inbox i \
                                           WHERE i.workflow_run_id = r.id AND i.kind = 4 \
                                             AND i.command IN (3, 5)) THEN v.execution_mode \
                           WHEN r.wake_up_placement = 2 THEN 1 \
                           ELSE v.execution_mode END) AS on_its_route, \
        s.kind AS step_kind, a.state AS attempt_state, \
-       a.due_at <= horsies.horsies_now() AS attempt_is_due, \
-       s.due_at <= horsies.horsies_now() AS its_time_has_come, \
-       (SELECT max(u.retry_due_at) <= horsies.horsies_now() \
-        FROM horsies.horsies_task_run_superseded_attempts u \
+       a.due_at <= perennial.perennial_now() AS attempt_is_due, \
+       s.due_at <= perennial.perennial_now() AS its_time_has_come, \
+       (SELECT max(u.retry_due_at) <= perennial.perennial_now() \
+        FROM perennial.perennial_task_run_superseded_attempts u \
         WHERE u.task_run_id = s.task_run_id) AS its_retry_is_due, \
-       EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
-               JOIN horsies.horsies_workflow_run_signals g \
+       EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_inbox i \
+               JOIN perennial.perennial_workflow_run_signals g \
                  ON g.workflow_run_id = i.workflow_run_id AND g.signal_seq = i.signal_seq \
                WHERE i.workflow_run_id = r.id AND i.kind = 2 AND g.accept_answer = 1) \
            AS its_signal_has_come, \
-       EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
+       EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_inbox i \
                WHERE i.workflow_run_id = r.id AND i.kind = 4 AND i.command = 3 \
                  AND i.ending_task_policy = 2) AS told_to_cancel, \
-       (SELECT i.command FROM horsies.horsies_workflow_run_inbox i \
+       (SELECT i.command FROM perennial.perennial_workflow_run_inbox i \
         WHERE i.workflow_run_id = r.id AND i.kind = 4 AND i.command IN (7, 8) \
         ORDER BY i.seq DESC LIMIT 1) AS told_to_change \
-FROM horsies.horsies_workflow_runs r \
-LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
-LEFT JOIN horsies.horsies_workflow_run_steps s ON s.workflow_run_id = r.id AND s.state = 3 \
-LEFT JOIN horsies.horsies_attempt_queue a ON a.task_run_id = s.task_run_id \
+FROM perennial.perennial_workflow_runs r \
+LEFT JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id \
+LEFT JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id AND s.state = 3 \
+LEFT JOIN perennial.perennial_attempt_queue a ON a.task_run_id = s.task_run_id \
 WHERE r.id = $1";
 
 /// The tables whose rows belong to open work, with the column of the run. An
 /// ended run has no row in any of them.
 const OPEN_WORK: [(&str, &str); 10] = [
-    ("horsies_wake_up_queue", "workflow_run_id"),
-    ("horsies_attempt_queue", "workflow_run_id"),
-    ("horsies_workflow_run_inbox", "workflow_run_id"),
-    ("horsies_workflow_run_open_waits", "workflow_run_id"),
-    ("horsies_workflow_run_wait_answers", "workflow_run_id"),
-    ("horsies_workflow_run_ready_steps", "workflow_run_id"),
-    ("horsies_workflow_run_quarantines", "workflow_run_id"),
-    ("horsies_run_change_waiters", "waiter_run_id"),
-    ("horsies_run_limit_waiters", "subject_id"),
-    ("horsies_run_limit_places", "holder_id"),
+    ("perennial_wake_up_queue", "workflow_run_id"),
+    ("perennial_attempt_queue", "workflow_run_id"),
+    ("perennial_workflow_run_inbox", "workflow_run_id"),
+    ("perennial_workflow_run_open_waits", "workflow_run_id"),
+    ("perennial_workflow_run_wait_answers", "workflow_run_id"),
+    ("perennial_workflow_run_ready_steps", "workflow_run_id"),
+    ("perennial_workflow_run_quarantines", "workflow_run_id"),
+    ("perennial_run_change_waiters", "waiter_run_id"),
+    ("perennial_run_limit_waiters", "subject_id"),
+    ("perennial_run_limit_places", "holder_id"),
 ];
 
 impl RunWorld {
@@ -130,7 +130,7 @@ impl RunWorld {
             .db
             .client()
             .query_one(
-                "SELECT build_stage FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT build_stage FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -157,7 +157,7 @@ impl RunWorld {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -171,7 +171,7 @@ impl RunWorld {
             .db
             .client()
             .query_opt(
-                "SELECT task_run_id FROM horsies.horsies_workflow_run_steps \
+                "SELECT task_run_id FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1 AND state = 3 AND task_run_id IS NOT NULL",
                 &[&run],
             )
@@ -186,8 +186,8 @@ impl RunWorld {
             .db
             .client()
             .query_one(
-                "SELECT EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue \
-                 WHERE workflow_run_id = $1 AND state = 1 AND due_at <= horsies.horsies_now())",
+                "SELECT EXISTS (SELECT 1 FROM perennial.perennial_attempt_queue \
+                 WHERE workflow_run_id = $1 AND state = 1 AND due_at <= perennial.perennial_now())",
                 &[&run],
             )
             .await
@@ -204,7 +204,7 @@ impl RunWorld {
                 .db
                 .client()
                 .query_one(
-                    &format!("SELECT count(*) FROM horsies.{table} WHERE {column} = $1"),
+                    &format!("SELECT count(*) FROM perennial.{table} WHERE {column} = $1"),
                     &[&run],
                 )
                 .await
@@ -221,9 +221,10 @@ impl RunWorld {
     /// the run limit with them.
     pub(super) async fn delete_open_work(&self) {
         for (table, _) in OPEN_WORK {
-            self.execute(&format!("DELETE FROM horsies.{table}")).await;
+            self.execute(&format!("DELETE FROM perennial.{table}"))
+                .await;
         }
-        self.execute("DELETE FROM horsies.horsies_run_limit_keys")
+        self.execute("DELETE FROM perennial.perennial_run_limit_keys")
             .await;
     }
 }

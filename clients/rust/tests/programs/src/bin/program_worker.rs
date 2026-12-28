@@ -1,13 +1,13 @@
-//! The live worker of the standard programs: serves the program that `HORSIES_PROGRAM` names, on the database of
+//! The live worker of the standard programs: serves the program that `PERENNIAL_PROGRAM` names, on the database of
 //! `DATABASE_URL`. The program name is an environment variable, not an argument, because the child processes of the
 //! worker start this binary again with arguments of their own.
 
 use std::process::ExitCode;
 
-use horsies::Client;
+use perennial::Client;
 use standard_programs::{durable_order, graph_fanout, keyed_send, quick_start};
 
-const PROGRAM_VARIABLE: &str = "HORSIES_PROGRAM";
+const PROGRAM_VARIABLE: &str = "PERENNIAL_PROGRAM";
 const EXIT_STOPPED: u8 = 0;
 const EXIT_FAILED: u8 = 1;
 const EXIT_USAGE: u8 = 2;

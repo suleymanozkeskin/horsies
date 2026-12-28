@@ -9,43 +9,43 @@ fn shipped_versions() -> Vec<i64> {
     vec![BASELINE_MIGRATION_VERSION]
 }
 
-/// What a schema `horsies` that does not hold this build's chain holds.
+/// What a schema `perennial` that does not hold this build's chain holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SchemaContent {
-    /// No `horsies_migrations` table: the schema is empty or holds objects
+    /// No `perennial_migrations` table: the schema is empty or holds objects
     /// that no chain recorded.
     NoChainTable,
-    /// `horsies_migrations` holds `versions` (ascending; empty: no row),
+    /// `perennial_migrations` holds `versions` (ascending; empty: no row),
     /// which are not this build's chain: no row, a gap, or a version below
     /// this build's newest that this build does not ship.
     OtherVersions { versions: Vec<i64> },
-    /// The schema records no client family: `horsies_client_family` holds
+    /// The schema records no client family: `perennial_client_family` holds
     /// no row, or the schema has no such table. The install writes the
     /// family row in the transaction that writes the chain, so no install
-    /// of a horsies build made this schema.
+    /// of a Perennial build made this schema.
     NoClientFamily,
 }
 
 impl std::fmt::Display for SchemaContent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoChainTable => write!(f, "it holds no horsies_migrations table"),
+            Self::NoChainTable => write!(f, "it holds no perennial_migrations table"),
             Self::OtherVersions { versions } => write!(
                 f,
-                "horsies_migrations holds the versions {}; this build ships {}",
+                "perennial_migrations holds the versions {}; this build ships {}",
                 listed(versions),
                 listed(&shipped_versions())
             ),
             Self::NoClientFamily => write!(
                 f,
-                "it records no client family (no horsies_client_family row); an install writes \
+                "it records no client family (no perennial_client_family row); an install writes \
                  that row in the transaction that writes the chain"
             ),
         }
     }
 }
 
-/// A database whose schema `horsies` this build does not install into, or a
+/// A database whose schema `perennial` this build does not install into, or a
 /// PostgreSQL server below the supported floor. The install changes nothing.
 /// Not retryable: the same database or server is refused again.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -55,7 +55,7 @@ pub enum SchemaRefusal {
     /// server version before writing anything.
     #[error(
         "the PostgreSQL server version {found} is below the minimum supported version \
-         {minimum}; horsies supports PostgreSQL 16 to 18"
+         {minimum}; Perennial supports PostgreSQL 16 to 18"
     )]
     ServerVersionUnsupported { found: i32, minimum: i32 },
     /// The bookkeeping holds a version above the newest of this build, and
@@ -66,10 +66,10 @@ pub enum SchemaRefusal {
          database serves builds of schema version {minimum} and newer"
     )]
     SchemaNewer { stored: i64, own: i64, minimum: i64 },
-    /// The schema `horsies` exists, and it does not hold this build's chain:
+    /// The schema `perennial` exists, and it does not hold this build's chain:
     /// `content` says what it holds instead.
     #[error(
-        "the schema horsies exists and does not hold the migration chain of this build: {content}"
+        "the schema perennial exists and does not hold the migration chain of this build: {content}"
     )]
     NotOwnChain { content: SchemaContent },
     /// Migration `version` raises `min_compatible_version` to `minimum`, and

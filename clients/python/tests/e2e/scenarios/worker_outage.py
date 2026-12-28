@@ -95,7 +95,7 @@ class _WatchingConnection:
 
     def __init__(self, commit: WatchedCommit) -> None:
         self.commit = commit
-        self._requests = _TextsInOrder(f'horsies.{commit.function}('.encode())
+        self._requests = _TextsInOrder(f'perennial.{commit.function}('.encode())
         self._answers = _TextsInOrder(CALL_COMPLETE, READY_WITH_NO_TRANSACTION)
         self._is_called = False
 

@@ -9,7 +9,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -67,7 +67,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         await wait_fires(app, 'nightly', 2)
         paused = await app.schedules.pause('nightly', reason='scenario')
         # guarantee: SC11
-        assert isinstance(paused, horsies.Applied), paused
+        assert isinstance(paused, perennial.Applied), paused
         paused_at = await pass_database_time(app, SETTLE, 'the pause settled')
         before = await fires_of(app, 'nightly')
         last_before = before[-1].fire_time
@@ -76,7 +76,7 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         # guarantee: SC12
         assert [f.fire_time for f in during] == [f.fire_time for f in before], 'a fire while the schedule was paused'
         state = await app.schedules.state('nightly')
-        assert isinstance(state, horsies.Found) and state.value.state is horsies.ScheduleStateCode.PAUSED, state
+        assert isinstance(state, perennial.Found) and state.value.state is perennial.ScheduleStateCode.PAUSED, state
         # A restart of both schedulers keeps the paused state and fires nothing during the pause window.
         for worker in workers:
             worker.terminate()
@@ -92,15 +92,15 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         await pass_database_time(app, 3 * NIGHTLY_EVERY, 'paused schedule across scheduler restart')
         restarted_state = await app.schedules.state('nightly')
         # guarantee: SC11
-        assert isinstance(restarted_state, horsies.Found) and restarted_state.value.state is horsies.ScheduleStateCode.PAUSED, restarted_state
+        assert isinstance(restarted_state, perennial.Found) and restarted_state.value.state is perennial.ScheduleStateCode.PAUSED, restarted_state
         after_restart = await fires_of(app, 'nightly')
         # guarantee: SC11
         assert [f.fire_time for f in after_restart] == [f.fire_time for f in before], 'a fire after restart while paused'
         resumed = await app.schedules.resume('nightly', reason='scenario')
         # guarantee: SC3
-        assert isinstance(resumed, horsies.Applied), resumed
+        assert isinstance(resumed, perennial.Applied), resumed
 
-        async def caught_up() -> list[horsies.FiredRun] | None:
+        async def caught_up() -> list[perennial.FiredRun] | None:
             after = [f for f in await fires_of(app, 'nightly') if f.fire_time > last_before]
             return after if len(after) >= NIGHTLY_CATCH_UP + 1 else None
 
@@ -112,50 +112,50 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         # A fire by hand: Fired once, then AlreadyFired with the same run.
         by_hand = (last_before - timedelta(hours=1)).replace(microsecond=0)
         fired = await app.schedules.fire('tick', fire_time=by_hand, reason='scenario')
-        assert isinstance(fired, horsies.Fired), fired
+        assert isinstance(fired, perennial.Fired), fired
         run = fired.run
-        assert isinstance(run, horsies.TaskRunRef) and run.task_name == prog.tick.name, run
+        assert isinstance(run, perennial.TaskRunRef) and run.task_name == prog.tick.name, run
         again = await app.schedules.fire('tick', fire_time=by_hand, reason='scenario')
-        assert isinstance(again, horsies.AlreadyFired) and again.run == run and again.fire_time == fired.fire_time, again
-        assert isinstance(await app.wait(run, max_wait=STEP_BOUND), horsies.Completed)
+        assert isinstance(again, perennial.AlreadyFired) and again.run == run and again.fire_time == fired.fire_time, again
+        assert isinstance(await app.wait(run, max_wait=STEP_BOUND), perennial.Completed)
         listed = [f for f in await fires_of(app, 'tick') if f.fire_time == fired.fire_time]
         assert len(listed) == 1 and listed[0].run_id == run.id, listed
 
         # A data schedule: made, changed (its next fire is recomputed) and removed (no more fires).
         created = await app.schedules.create(
-            'audit', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+            'audit', prog.audit, Label(label='audit'), pattern=perennial.SchedulePattern.interval(AUDIT_FIRST_EVERY),
             timezone=UTC, catch_up=1, reason='scenario',
         )
-        assert isinstance(created, horsies.ScheduleCreated), created
+        assert isinstance(created, perennial.ScheduleCreated), created
         created_again = await app.schedules.create(
-            'audit', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+            'audit', prog.audit, Label(label='audit'), pattern=perennial.SchedulePattern.interval(AUDIT_FIRST_EVERY),
             timezone=UTC, catch_up=1, reason='scenario',
         )
-        assert isinstance(created_again, horsies.ScheduleAlreadyCreated) and created_again.name == 'audit', created_again
+        assert isinstance(created_again, perennial.ScheduleAlreadyCreated) and created_again.name == 'audit', created_again
         taken = await app.schedules.create(
-            'audit', prog.audit, Label(label='other'), pattern=horsies.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+            'audit', prog.audit, Label(label='other'), pattern=perennial.SchedulePattern.interval(AUDIT_FIRST_EVERY),
             timezone=UTC, catch_up=1, reason='scenario',
         )
-        assert isinstance(taken, horsies.ScheduleNameTaken), taken
+        assert isinstance(taken, perennial.ScheduleNameTaken), taken
         code_name = await app.schedules.create(
-            'tick', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_FIRST_EVERY),
+            'tick', prog.audit, Label(label='audit'), pattern=perennial.SchedulePattern.interval(AUDIT_FIRST_EVERY),
             timezone=UTC, catch_up=1, reason='scenario',
         )
-        assert isinstance(code_name, horsies.ScheduleNameTaken), code_name
+        assert isinstance(code_name, perennial.ScheduleNameTaken), code_name
         zero = await app.schedules.create(
-            'zero', prog.audit, Label(label='zero'), pattern=horsies.SchedulePattern.interval(timedelta(0)),
+            'zero', prog.audit, Label(label='zero'), pattern=perennial.SchedulePattern.interval(timedelta(0)),
             timezone=UTC, catch_up=1, reason='scenario',
         )
-        assert isinstance(zero, horsies.ScheduleNotCreated), zero
+        assert isinstance(zero, perennial.ScheduleNotCreated), zero
         await wait_fires(app, 'audit', 2)
         changed = await app.schedules.change(
-            'audit', prog.audit, Label(label='audit'), pattern=horsies.SchedulePattern.interval(AUDIT_CHANGED_EVERY),
+            'audit', prog.audit, Label(label='audit'), pattern=perennial.SchedulePattern.interval(AUDIT_CHANGED_EVERY),
             timezone=UTC, catch_up=1, reason='scenario',
         )
-        assert isinstance(changed, horsies.Applied), changed
+        assert isinstance(changed, perennial.Applied), changed
         changed_at = await database_time(app)
         audit_state = await app.schedules.state('audit')
-        assert isinstance(audit_state, horsies.Found), audit_state
+        assert isinstance(audit_state, perennial.Found), audit_state
         assert audit_state.value.next_fire_at is not None
         assert audit_state.value.next_fire_at >= changed_at + AUDIT_CHANGED_EVERY - SETTLE, audit_state.value
         assert audit_state.value.next_fire_at <= changed_at + AUDIT_CHANGED_EVERY + STEP_BOUND, audit_state.value
@@ -163,27 +163,27 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         audit_fires_after_change = len(await fires_of(app, 'audit'))
         audit_fires = await fires_of(app, 'audit')
         removed = await app.schedules.remove('audit', reason='scenario')
-        assert isinstance(removed, horsies.Applied), removed
+        assert isinstance(removed, perennial.Applied), removed
         gone = await app.schedules.state('audit')
-        assert isinstance(gone, horsies.NotRead) and isinstance(gone.reason, horsies.ScheduleWasRemoved), gone
+        assert isinstance(gone, perennial.NotRead) and isinstance(gone.reason, perennial.ScheduleWasRemoved), gone
 
         # Stop the code schedules, let the open runs end, and compare the runs with the fires.
         for name in ('tick', 'nightly'):
             stopped = await app.schedules.pause(name, reason='scenario end')
-            assert isinstance(stopped, horsies.Applied), stopped
+            assert isinstance(stopped, perennial.Applied), stopped
         await pass_database_time(app, SETTLE, 'the schedules stopped')
 
         async def runs_ended() -> bool | None:
-            live = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), page_size=inv.PAGE_SIZE)
-            assert isinstance(live, horsies.Found), live
+            live = await app.ops.list_runs(perennial.RunFilter.open_task_runs(states=frozenset({perennial.TaskRunStateCode.CLAIMED, perennial.TaskRunStateCode.RUNNING, perennial.TaskRunStateCode.CANCELLING})), page_size=inv.PAGE_SIZE)
+            assert isinstance(live, perennial.Found), live
             open_workflows = await app.ops.list_runs(
-                horsies.RunFilter.open_workflow_runs(states=frozenset({horsies.WorkflowRunStateCode.ACTIVE})), page_size=inv.PAGE_SIZE
+                perennial.RunFilter.open_workflow_runs(states=frozenset({perennial.WorkflowRunStateCode.ACTIVE})), page_size=inv.PAGE_SIZE
             )
-            assert isinstance(open_workflows, horsies.Found), open_workflows
+            assert isinstance(open_workflows, perennial.Found), open_workflows
             waiting = await app.ops.list_runs(
-                horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.WAITING})), page_size=inv.PAGE_SIZE
+                perennial.RunFilter.open_task_runs(states=frozenset({perennial.TaskRunStateCode.WAITING})), page_size=inv.PAGE_SIZE
             )
-            assert isinstance(waiting, horsies.Found), waiting
+            assert isinstance(waiting, perennial.Found), waiting
             return True if not (live.value.items or open_workflows.value.items or waiting.value.items) else None
 
         await wait_until(runs_ended, bound=STEP_BOUND, what='the fired runs ended')
@@ -198,32 +198,32 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
             assert len({f.fire_time for f in fires}) == len(fires), f'{name}: a fire time listed twice'
             assert len({f.run_id for f in fires}) == len(fires), f'{name}: one run for two fire times: {fires}'
             for fire in fires:
-                origin = horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time)
-                expected_end = horsies.Completed(Done(label=name))
-                if isinstance(target, horsies.Task):
-                    assert isinstance(fire.run_id, horsies.TaskRunId), fire
+                origin = perennial.ScheduledFire(schedule=name, fire_time=fire.fire_time)
+                expected_end = perennial.Completed(Done(label=name))
+                if isinstance(target, perennial.Task):
+                    assert isinstance(fire.run_id, perennial.TaskRunId), fire
                     task_ref = target.ref(fire.run_id)
                     await inv.check_origin(app, task_ref, origin)
                     # guarantee: T05p
                     assert await app.wait(task_ref, max_wait=timedelta(0)) == expected_end, (fire, expected_end)
                     state = await app.state(task_ref)
-                    assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(
-                        end=horsies.RunEndKind.COMPLETED
+                    assert isinstance(state, perennial.Found) and state.value.state == perennial.RunEnded(
+                        end=perennial.RunEndKind.COMPLETED
                     ), (fire, state)
                     # No task run is made before its fire time.
                     # guarantee: SC11
                     assert state.value.sent_at >= fire.fire_time, (name, fire, state.value.sent_at)
                     fresh_reads.append((task_ref, expected_end))
                 else:
-                    assert isinstance(fire.run_id, horsies.WorkflowRunId), fire
+                    assert isinstance(fire.run_id, perennial.WorkflowRunId), fire
                     workflow_ref = target.ref(fire.run_id)
                     wf_state = await app.state(workflow_ref)
-                    assert isinstance(wf_state, horsies.Found), (fire, wf_state)
+                    assert isinstance(wf_state, perennial.Found), (fire, wf_state)
                     # No workflow run is made before its fire time.
                     # guarantee: SC11
                     assert wf_state.value.started_at >= fire.fire_time, (name, fire, wf_state.value.started_at)
                     await inv.check_origin(app, workflow_ref, origin)
-                    await inv.check_workflow_end(app, workflow_ref, horsies.RunEndKind.COMPLETED, expected_end)
+                    await inv.check_workflow_end(app, workflow_ref, perennial.RunEndKind.COMPLETED, expected_end)
                     fresh_reads.append((workflow_ref, expected_end))
         await check_fresh_app_reads(prog.definitions, scenario.url, fresh_reads)
         audit_effects = {e.key for e in ledger.effects(scenario.url) if e.effect == 'audit'}

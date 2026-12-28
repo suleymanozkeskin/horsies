@@ -1,5 +1,5 @@
 // What the calls of a durable function send to the core: the place of another run, the time of a wait, the value limit of a
-// step, and the priority of a send. A scripted core keeps each call. Needs the addon for the ids: set HORSIES_NATIVE_ADDON_PATH.
+// step, and the priority of a send. A scripted core keeps each call. Needs the addon for the ids: set PERENNIAL_NATIVE_ADDON_PATH.
 //
 // A ref does not say where its run lives: a start or a send can name another retention than the definition, and a child run
 // lives in the retention of its root run. So a call names no retention, and the core finds the run by its id.
@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { ChangeOf } from "../../horsies/src/engine/context.ts";
+import { ChangeOf } from "../../perennial/src/engine/context.ts";
 import {
   defineDurableFunction,
   definePublishedValue,
@@ -16,11 +16,11 @@ import {
   Once,
   Queue,
   Retention,
-} from "../../horsies/src/engine/definitions.ts";
-import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import type { SendOptions, WorkflowContext } from "../../horsies/src/engine/types.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+} from "../../perennial/src/engine/definitions.ts";
+import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import type { SendOptions, WorkflowContext } from "../../perennial/src/engine/types.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { scriptedContext } from "../support/fake_durable_core.ts";
 import type { WireFields } from "../support/fake_durable_core.ts";
 

@@ -1,7 +1,7 @@
 //! Shipping tasks: the courier booking, the label and the tracking code.
 //! Each step reads the result of the step before it.
 
-use horsies::{Attempt, AttemptStop, Execution, NodeOutcome, NodeOutcomeValue, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, NodeOutcome, NodeOutcomeValue, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{AcmeCode, CourierBooking, ShippingLabel, TrackingSeed};
@@ -21,7 +21,7 @@ pub struct BookCourierInput {
 /// with `COURIER_UNAVAILABLE`, which the retry policy retries.
 pub struct BookCourier;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for BookCourier {
     const NAME: &'static str = "book_courier";
     type Input = BookCourierInput;
@@ -52,7 +52,7 @@ pub struct PrintLabelInput {
 /// Print the label of the booked shipment.
 pub struct PrintLabel;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for PrintLabel {
     const NAME: &'static str = "print_label";
     type Input = PrintLabelInput;
@@ -87,7 +87,7 @@ pub struct TrackingSeedInput {
 /// shipped.
 pub struct TrackingSeedTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for TrackingSeedTask {
     const NAME: &'static str = "tracking_seed";
     type Input = TrackingSeedInput;

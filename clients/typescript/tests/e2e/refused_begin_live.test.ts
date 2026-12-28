@@ -8,7 +8,7 @@ import path from "node:path";
 import { Client } from "pg";
 import { describe, test } from "bun:test";
 
-import { Definitions, Duration, Horsies, Retention, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
+import { Definitions, Duration, Perennial, Retention, defineTask, h, implement, ok } from "../../perennial/src/index.ts";
 import { endedWithin, spawnWorker, untilLive, WAIT_BOUND_MS, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -43,11 +43,11 @@ const OTHER_SEATS =
 async function refuseTheBeginsOf(connection: Client, taskName: string): Promise<void> {
   await connection.query(
     "CREATE FUNCTION public.refuse_the_begin() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
-      "IF EXISTS (SELECT 1 FROM horsies.horsies_task_names n WHERE n.task_name_id = NEW.task_name_id AND n.name = TG_ARGV[0]) THEN " +
+      "IF EXISTS (SELECT 1 FROM perennial.perennial_task_names n WHERE n.task_name_id = NEW.task_name_id AND n.name = TG_ARGV[0]) THEN " +
       "RAISE EXCEPTION 'the begin is refused' USING ERRCODE = '42501'; END IF; RETURN NEW; END $$",
   );
   await connection.query(
-    "CREATE TRIGGER refuse_the_begins BEFORE UPDATE ON horsies.horsies_attempt_queue FOR EACH ROW " +
+    "CREATE TRIGGER refuse_the_begins BEFORE UPDATE ON perennial.perennial_attempt_queue FOR EACH ROW " +
       `WHEN (OLD.state = 2 AND NEW.state = 3) EXECUTE FUNCTION public.refuse_the_begin(${connection.escapeLiteral(taskName)})`,
   );
 }
@@ -62,7 +62,7 @@ async function refuseTheBeginsWithTheMarkedPriority(connection: Client): Promise
       "RAISE EXCEPTION 'the row of the run is refused' USING ERRCODE = '23514'; END $$",
   );
   await connection.query(
-    "CREATE TRIGGER refuse_the_marked_run BEFORE UPDATE ON horsies.horsies_attempt_queue FOR EACH ROW " +
+    "CREATE TRIGGER refuse_the_marked_run BEFORE UPDATE ON perennial.perennial_attempt_queue FOR EACH ROW " +
       `WHEN (OLD.state = 2 AND NEW.state = 3 AND NEW.priority = ${REFUSED_PRIORITY}) EXECUTE FUNCTION public.refuse_the_marked_run()`,
   );
 }
@@ -77,7 +77,7 @@ interface QueuedAttempt {
 async function queuedAttempt(connection: Client, taskName: string): Promise<QueuedAttempt> {
   const read = await connection.query<QueuedAttempt>(
     "SELECT q.claims::int4 AS claims, q.attempt::int4 AS attempt, q.failed_begins::int4 AS failed_begins " +
-      "FROM horsies.horsies_attempt_queue q JOIN horsies.horsies_task_names n ON n.task_name_id = q.task_name_id WHERE n.name = $1",
+      "FROM perennial.perennial_attempt_queue q JOIN perennial.perennial_task_names n ON n.task_name_id = q.task_name_id WHERE n.name = $1",
     [taskName],
   );
 
@@ -103,7 +103,7 @@ async function untilClaimedAgain(connection: Client, taskName: string): Promise<
   throw new Error("the refused run got no second claim");
 }
 
-async function sentRun(app: Horsies, mode: Mode) {
+async function sentRun(app: Perennial, mode: Mode) {
   const sent = await app.send(TASKS[mode], 21);
 
   assert.ok(sent.kind === "SENT", JSON.stringify(sent));
@@ -111,8 +111,8 @@ async function sentRun(app: Horsies, mode: Mode) {
   return sent.run;
 }
 
-async function withWorker(label: string, body: (app: Horsies, connection: Client) => Promise<void>): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-refused-begin-"));
+async function withWorker(label: string, body: (app: Perennial, connection: Client) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-refused-begin-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -121,7 +121,7 @@ async function withWorker(label: string, body: (app: Horsies, connection: Client
       writeFileSync(scriptPath, workerScriptSource(WORKER_TASKS_SOURCE, OTHER_SEATS), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl);
-      const created = Horsies.create(SENDER, { database: { url: databaseUrl } });
+      const created = Perennial.create(SENDER, { database: { url: databaseUrl } });
       const connection = new Client({ connectionString: databaseUrl });
 
       try {
@@ -170,7 +170,7 @@ async function aRefusedBeginChargesNothing(refused: Mode): Promise<void> {
 
     // guarantee: R15
     assert.deepEqual({ attempt, failed_begins }, { attempt: 1, failed_begins: 0 }, "a refused begin charges nothing");
-    await connection.query("DROP TRIGGER refuse_the_begins ON horsies.horsies_attempt_queue");
+    await connection.query("DROP TRIGGER refuse_the_begins ON perennial.perennial_attempt_queue");
 
     const end = await app.wait(run, { maxWait: MAX_WAIT });
 

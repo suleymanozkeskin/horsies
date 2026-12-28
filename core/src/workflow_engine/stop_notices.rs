@@ -32,17 +32,17 @@ use crate::worker::cancel_router::CANCEL_CHANNEL;
 static REQUEST_STOPS: TypedStatement = TypedStatement::new(
     "stop_notices_request_stops",
     "WITH stopped AS ( \
-         UPDATE horsies.horsies_attempt_queue \
+         UPDATE perennial.perennial_attempt_queue \
          SET state = 5::smallint, \
              stop_cause = $2, \
              stop_requested_at = greatest( \
-                 coalesce($3, horsies.horsies_clock_timestamp()), begun_at) \
+                 coalesce($3, perennial.perennial_clock_timestamp()), begun_at) \
          WHERE task_run_id = ANY($1::uuid[]) \
            AND state = 3 \
          RETURNING task_run_id, worker_id, claim_generation, stop_requested_at \
      ) \
      SELECT worker_id, claim_generation, stop_requested_at, \
-            horsies.horsies_owe_notice( \
+            perennial.perennial_owe_notice( \
                 $4, \
                 task_run_id::text || ' ' || claim_generation::text || ' ' || $2::text) \
      FROM stopped",

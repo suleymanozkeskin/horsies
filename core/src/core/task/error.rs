@@ -18,7 +18,7 @@ use crate::core::workflow::summary::SubWorkflowSummary;
 ///
 /// Typical caller behavior: log, retry conditionally, inspect infra/runtime failure.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
+    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(module = "task_codes", values = "equal_text")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -48,7 +48,7 @@ impl OperationalCode {
 ///
 /// Typical caller behavior: fix code or type assumptions, do not blindly retry.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
+    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(module = "task_codes", values = "equal_text")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -70,7 +70,7 @@ impl ContractCode {
 ///
 /// Typical caller behavior: branch on outcome, continue control flow.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
+    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(module = "task_codes", values = "equal_text")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -1261,7 +1261,7 @@ mod tests {
                 json!({"a": [{"__builtin_task_code__": "X"}]}),
                 "StrictJsonError",
             ),
-            (json!({"__horsies_workflow_ctx__": {}}), "StrictJsonError"),
+            (json!({"__perennial_workflow_ctx__": {}}), "StrictJsonError"),
             (nested_list(MAX_VALUE_JSON_DEPTH), "ValueValidationError"),
             (nested_list(250), "ValueValidationError"),
         ] {
@@ -1502,7 +1502,7 @@ mod tests {
     #[test]
     fn names_that_python_does_not_have_are_not_built_in() {
         // The core's former names and members; Python's catalogs
-        // (`clients/python/horsies/core/models/tasks.py`) hold none of them.
+        // (`clients/python/perennial/core/models/tasks.py`) hold none of them.
         for text in [
             "UNHANDLED_ERROR",
             "TASK_ERROR",

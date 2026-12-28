@@ -4,10 +4,10 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Config, Database, Definitions, DurableFunction,
-    DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError,
-    IsolatedProcesses, NoError, RunStop, SharedAsyncProcesses, SharedProcessSpec, Task, TaskSpec,
+    DurableFunctionSpec, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, IsolatedProcesses,
+    NoError, PerennialError, RunStop, SharedAsyncProcesses, SharedProcessSpec, Task, TaskSpec,
     Telemetry, Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ const RUN_DEADLINE: Duration = Duration::from_secs(300);
 
 pub struct HoldUntilTimeout;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for HoldUntilTimeout {
     const NAME: &'static str = "span_hold_until_timeout";
     type Input = ();
@@ -52,7 +52,7 @@ impl Task for HoldUntilTimeout {
 /// An isolated task that completes.
 pub struct IsolatedValue;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for IsolatedValue {
     const NAME: &'static str = "span_isolated_value";
     type Input = u32;
@@ -71,7 +71,7 @@ impl Task for IsolatedValue {
 /// A shared task that completes.
 pub struct SharedValue;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SharedValue {
     const NAME: &'static str = "span_shared_value";
     type Input = u32;
@@ -88,16 +88,16 @@ impl Task for SharedValue {
 }
 
 /// The declared failure of [`IsolatedRejects`].
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum SpanError {
-    #[horsies(code = "SPAN_REJECTED")]
+    #[perennial(code = "SPAN_REJECTED")]
     Rejected { why: String },
 }
 
 /// An isolated task that fails with a declared error.
 pub struct IsolatedRejects;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for IsolatedRejects {
     const NAME: &'static str = "span_isolated_rejects";
     type Input = u32;
@@ -118,7 +118,7 @@ impl Task for IsolatedRejects {
 /// A shared task that outlives its timeout: its child ends the attempt at the deadline.
 pub struct SharedHolds;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SharedHolds {
     const NAME: &'static str = "span_shared_holds";
     type Input = u32;
@@ -141,7 +141,7 @@ pub const CHAIN_NODE_TASKS: [&str; 3] = [SharedValue::NAME, IsolatedValue::NAME,
 /// A graph of three nodes across the modes: a shared task, an isolated task, a shared task.
 pub struct SpanChain;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for SpanChain {
     const NAME: &'static str = "span_chain";
     const VERSION: u16 = 1;
@@ -171,7 +171,7 @@ impl Graph for SpanChain {
 /// A durable function that runs [`SpanChain`] as a child and returns its output.
 pub struct GraphUnderDurable;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for GraphUnderDurable {
     const NAME: &'static str = "span_graph_under_durable";
     const VERSION: u16 = 1;

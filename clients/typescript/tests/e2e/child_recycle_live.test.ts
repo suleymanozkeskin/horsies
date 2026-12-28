@@ -7,12 +7,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 180_000;
-const PROFILE_VAR = "HORSIES_RECYCLE_PROFILE";
+const PROFILE_VAR = "PERENNIAL_RECYCLE_PROFILE";
 const POLL_MS = 150;
 
 const PID_TASK = defineTask({
@@ -41,16 +41,16 @@ const SENDER_DEFINITIONS = Definitions({
 
 function workerSource(): string {
   return [
-    `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const pidTask = defineTask({ name: "ts_recycle_pid", input: h.int(), output: h.int(), execution: "ISOLATED", timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) });`,
     `const memoryTask = defineTask({ name: "ts_recycle_memory", input: h.int(), output: h.int(), execution: "ISOLATED", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
     `const definitions = Definitions({`,
     `  tasks: [`,
     `    implement(pidTask, async () => ok(process.pid)),`,
     `    implement(memoryTask, async (_a, megabytes) => {`,
-    `      const held = globalThis.__horsiesRecycleHeld ?? [];`,
+    `      const held = globalThis.__perennialRecycleHeld ?? [];`,
     `      held.push(Buffer.alloc(megabytes * 1024 * 1024, 1));`,
-    `      globalThis.__horsiesRecycleHeld = held;`,
+    `      globalThis.__perennialRecycleHeld = held;`,
     `      throw new Error("failed after using memory on purpose");`,
     `    }),`,
     `  ],`,
@@ -59,7 +59,7 @@ function workerSource(): string {
     `const isolated = profile === "memory"`,
     `  ? { count: 1, recycleAboveMemoryBytes: 150 * 1024 * 1024 }`,
     `  : { count: 1, recycleAfterCount: 2 };`,
-    `const created = Horsies.create(definitions, { database: { url: process.env.HORSIES_CLI_DB_URL ?? "" }, worker: { name: "ts-recycle-" + profile, isolated, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) } });`,
+    `const created = Perennial.create(definitions, { database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" }, worker: { name: "ts-recycle-" + profile, isolated, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) } });`,
     `if (created.kind !== "OK") { process.stderr.write(JSON.stringify(created.error.problems)); process.exit(2); }`,
     `const stopped = await created.value.serve();`,
     `await created.value.close();`,
@@ -90,7 +90,7 @@ async function sendReady<O extends { readonly kind: string; readonly reason?: { 
 
 type PidRun = ReturnType<typeof PID_TASK.ref>;
 
-async function completedNumber(client: Horsies, run: PidRun, maxWait: Duration): Promise<number> {
+async function completedNumber(client: Perennial, run: PidRun, maxWait: Duration): Promise<number> {
   const outcome = await client.wait(run, { maxWait });
 
   assert.equal(outcome.kind, "COMPLETED", JSON.stringify(outcome));
@@ -105,9 +105,9 @@ async function completedNumber(client: Horsies, run: PidRun, maxWait: Duration):
 async function withRecycleWorker(
   label: string,
   profile: "count" | "memory",
-  body: (client: Horsies) => Promise<void>,
+  body: (client: Perennial) => Promise<void>,
 ): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-recycle-live-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-recycle-live-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -116,7 +116,7 @@ async function withRecycleWorker(
       writeFileSync(scriptPath, workerSource(), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl, { [PROFILE_VAR]: profile });
-      const created = Horsies.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
+      const created = Perennial.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
 

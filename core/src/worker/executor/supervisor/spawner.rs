@@ -57,7 +57,7 @@ use oom_score::OomScoreRaises;
 pub use preload::{PreloadMode, PreloadPlan, PreloadStart, PreloadUnsupported};
 
 /// The name of the spawner thread.
-const SPAWNER_THREAD_NAME: &str = "horsies-spawner";
+const SPAWNER_THREAD_NAME: &str = "perennial-spawner";
 /// The longest wait of one loop pass when no child is polled. A wake or an
 /// exit ends it sooner; the bound keeps a lost wake from stalling requests.
 const IDLE_WAIT: Duration = Duration::from_secs(1);
@@ -1128,7 +1128,7 @@ mod tests {
         }
         assert_eq!(spawner.children.len(), MAX_LIVE_CHILDREN);
         let command = ChildCommand {
-            program: PathBuf::from("/nonexistent/horsies-test-child"),
+            program: PathBuf::from("/nonexistent/perennial-test-child"),
             args: Vec::new(),
         };
         let error = spawner

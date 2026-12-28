@@ -167,8 +167,8 @@ async fn the_end_of_a_limited_task_holds_the_lock_of_its_limit_key() {
     let fence = begun_with_a_limit(&fx).await;
     let key: i32 = client
         .query_one(
-            "SELECT horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest) \
-             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT perennial.perennial_run_limit_lock_key(run_limit_id, limit_key_digest) \
+             FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&fence.task_run_id],
         )
         .await
@@ -224,7 +224,10 @@ async fn the_end_of_a_step_holds_the_shared_lock_of_its_workflow_run() {
     let client = crate::test_support::connect(h.db.url()).await;
     let (run, item) = begun_steps(&mut h, 1).await.remove(0);
     let key: i32 = client
-        .query_one("SELECT horsies.horsies_workflow_run_lock_key($1)", &[&run])
+        .query_one(
+            "SELECT perennial.perennial_workflow_run_lock_key($1)",
+            &[&run],
+        )
         .await
         .expect("the key of the run")
         .get(0);
@@ -311,7 +314,7 @@ async fn hold(url: &str, lock: &str, run: Uuid) -> Client {
 }
 
 const LOCK_OF_THE_RUN: &str = "SELECT pg_advisory_xact_lock( \
-     1213354823, horsies.horsies_workflow_run_lock_key($1))";
+     1213354823, perennial.perennial_workflow_run_lock_key($1))";
 
 /// Three of the four runs of a batch are held for the whole test. The free end is written, the
 /// others come back as held, and all three together cost the wait of the batch once. When the
@@ -367,8 +370,8 @@ async fn an_end_does_not_wait_for_the_held_limit_key_of_another_end() {
     let limited = begun_with_a_limit(&fx).await;
     let free = send_and_begin(&fx, "free", 1, None, None).await;
     let lock = "SELECT pg_advisory_xact_lock( \
-         1213354828, horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest)) \
-         FROM horsies.horsies_attempt_queue WHERE task_run_id = $1";
+         1213354828, perennial.perennial_run_limit_lock_key(run_limit_id, limit_key_digest)) \
+         FROM perennial.perennial_attempt_queue WHERE task_run_id = $1";
     let holder = hold(fx.pool.url(), lock, limited.task_run_id).await;
     let batch = [limited, free].map(|fence| EndTaskRunItem::worker_completed(fence, class, None));
 
@@ -396,15 +399,15 @@ async fn a_retry_whose_superseded_leaf_is_missing_answers_the_leaf_and_moves_no_
     let client = crate::test_support::connect(fx.pool.url()).await;
     let leaf: String = client
         .query_one(
-            "SELECT horsies.horsies_task_fact_leaf_name(\
-                 'horsies_task_run_superseded_attempts', $1, $2)",
+            "SELECT perennial.perennial_task_fact_leaf_name(\
+                 'perennial_task_run_superseded_attempts', $1, $2)",
             &[&class, &fence.task_run_id],
         )
         .await
         .expect("the name of the leaf")
         .get(0);
     client
-        .batch_execute(&format!("DROP TABLE horsies.{leaf}"))
+        .batch_execute(&format!("DROP TABLE perennial.{leaf}"))
         .await
         .expect("drop the leaf");
     let ended = end_task_run_batch(
@@ -426,7 +429,7 @@ async fn a_retry_whose_superseded_leaf_is_missing_answers_the_leaf_and_moves_no_
     assert!(!ended.emitted_notices);
     let (state, attempt): (i16, i16) = client
         .query_one(
-            "SELECT state, attempt FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, attempt FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&fence.task_run_id],
         )
         .await
@@ -452,11 +455,11 @@ async fn a_retry_whose_superseded_leaf_is_missing_answers_the_leaf_and_moves_no_
     );
     assert!(!gone.emitted_notices);
 
-    // Single-item wrapper `horsies_end_task_run` raises `23514` (`check_violation`)
+    // Single-item wrapper `perennial_end_task_run` raises `23514` (`check_violation`)
     // for a missing leaf regardless of whether the batch answered LEAF_NOT_MADE or LEAF_GONE.
     let err = client
         .query_one(
-            "SELECT write_status FROM horsies.horsies_end_task_run( \
+            "SELECT write_status FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, \
                  p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, \
@@ -493,7 +496,7 @@ async fn only_a_repeated_end_waits_for_the_standbys() {
     client
         .batch_execute(
             "CREATE TABLE public.standby_waits (at timestamptz DEFAULT now()); \
-             CREATE OR REPLACE FUNCTION horsies.horsies_commit_waits_for_replication() \
+             CREATE OR REPLACE FUNCTION perennial.perennial_commit_waits_for_replication() \
              RETURNS void LANGUAGE sql VOLATILE \
              AS $$ INSERT INTO public.standby_waits DEFAULT VALUES $$",
         )
@@ -536,7 +539,7 @@ async fn an_end_at_another_level_writes_nothing_takes_no_lock_and_asks_for_a_tra
             .expect("begin");
         let status: String = client
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_task_run_batch( \
+                "SELECT write_status FROM perennial.perennial_end_task_run_batch( \
                      p_task_run_ids => ARRAY[$1::uuid], \
                      p_retention_class_ids => ARRAY[$2::smallint], \
                      p_ended_bys => ARRAY[1::smallint], \
@@ -609,7 +612,7 @@ async fn an_end_on_a_session_at_another_level_is_written_by_a_transaction() {
         connection.discard();
         let ends: i64 = client
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+                "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
                 &[&fence.task_run_id],
             )
             .await
@@ -628,7 +631,7 @@ async fn the_end_of_one_item_raises_for_a_missing_leaf_and_at_another_level() {
     let class = fx.period_30d_class;
     let fence = send_and_begin_in_class(&fx, class, "one", 1, None, None).await;
     let client = crate::test_support::connect(fx.pool.url()).await;
-    let end = "SELECT write_status FROM horsies.horsies_end_task_run( \
+    let end = "SELECT write_status FROM perennial.perennial_end_task_run( \
                    p_task_run_id => $1, p_retention_class_id => $2, \
                    p_ended_by => 1::smallint, p_outcome => 1::smallint, \
                    p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint)";
@@ -656,7 +659,7 @@ async fn the_end_of_one_item_raises_for_a_missing_leaf_and_at_another_level() {
     );
     let state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&fence.task_run_id],
         )
         .await

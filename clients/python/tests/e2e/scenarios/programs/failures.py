@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -58,11 +58,11 @@ ISOLATED_PROCESSES: Final = 2
 SEATS_PER_SHARED_PROCESS: Final = 4
 
 
-class Flaky(horsies.Error, code='DUR06_FLAKY'):
+class Flaky(perennial.Error, code='DUR06_FLAKY'):
     attempt: int
 
 
-class Late(horsies.Error, code='DUR06_LATE'):
+class Late(perennial.Error, code='DUR06_LATE'):
     attempt: int
 
 
@@ -91,8 +91,8 @@ class Catalogue:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    failure_catalogue: horsies.DurableFunction[CatalogueIn, Catalogue, Any]
+    definitions: perennial.Definitions
+    failure_catalogue: perennial.DurableFunction[CatalogueIn, Catalogue, Any]
     tasks: dict[str, Any]  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
 
@@ -103,90 +103,90 @@ def _start(facts: ledger.AttemptFacts, value: StepIn) -> None:
 def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The text of a step end: COMPLETED, the code of a declared error, or the code of the failed reason."""
     match outcome:
-        case horsies.Completed():
+        case perennial.Completed():
             return 'COMPLETED'
         case Flaky() | Late():
             return outcome.__class__.__name__.upper()
-        case horsies.NotCompleted(reason=horsies.BuiltInFailure(code=code)):
+        case perennial.NotCompleted(reason=perennial.BuiltInFailure(code=code)):
             return str(code.value)
-        case horsies.NotCompleted(reason=horsies.FailedOutcomeReturned() as returned):
+        case perennial.NotCompleted(reason=perennial.FailedOutcomeReturned() as returned):
             return str(returned.code.value)
-        case horsies.NotCompleted(reason=horsies.Cancelled(code=code)):
+        case perennial.NotCompleted(reason=perennial.Cancelled(code=code)):
             return f'CANCELLED {code.value}'
-        case horsies.NotCompleted(reason=horsies.DeadlinePassed(code=code)):
+        case perennial.NotCompleted(reason=perennial.DeadlinePassed(code=code)):
             return f'DEADLINE {code.value}'
         case _:
             return f'UNEXPECTED {type(outcome).__name__}'
 
 
-def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-    exhaust_retry = horsies.Retry.fixed(max_attempts=EXHAUST_ATTEMPTS, delay=RETRY_DELAY, on=(Flaky,))
-    blocked_retry = horsies.Retry.fixed(max_attempts=2, delay=BLOCKED_RETRY_DELAY, on=(Late,))
-    other_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(Flaky,))
+def _blocking_tasks(execution: perennial.Execution, noop: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+    exhaust_retry = perennial.Retry.fixed(max_attempts=EXHAUST_ATTEMPTS, delay=RETRY_DELAY, on=(Flaky,))
+    blocked_retry = perennial.Retry.fixed(max_attempts=2, delay=BLOCKED_RETRY_DELAY, on=(Late,))
+    other_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(Flaky,))
 
-    @horsies.task('dur06_raises', execution=execution, timeout=BODY_TIMEOUT)
-    def raises(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_raises', execution=execution, timeout=BODY_TIMEOUT)
+    def raises(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value]:
         _start(facts_of(attempt), value)
         raise ValueError('the body raised')
 
-    @horsies.task('dur06_wrong_type', execution=execution, timeout=BODY_TIMEOUT)
-    def wrong_type(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_wrong_type', execution=execution, timeout=BODY_TIMEOUT)
+    def wrong_type(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value]:
         _start(facts_of(attempt), value)
-        return horsies.Ok('text, not a Value')  # pyright: ignore[reportReturnType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
+        return perennial.Ok('text, not a Value')  # pyright: ignore[reportReturnType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
-    @horsies.task('dur06_unencodable', execution=execution, timeout=BODY_TIMEOUT)
-    def unencodable(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_unencodable', execution=execution, timeout=BODY_TIMEOUT)
+    def unencodable(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value]:
         _start(facts_of(attempt), value)
-        return horsies.Ok(lambda: 1)  # pyright: ignore[reportReturnType, reportArgumentType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
+        return perennial.Ok(lambda: 1)  # pyright: ignore[reportReturnType, reportArgumentType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
-    @horsies.task('dur06_returns_none', execution=execution, timeout=BODY_TIMEOUT)
-    def returns_none(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_returns_none', execution=execution, timeout=BODY_TIMEOUT)
+    def returns_none(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value]:
         _start(facts_of(attempt), value)
         return None  # pyright: ignore[reportReturnType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
-    @horsies.task('dur06_times_out', execution=execution, timeout=STEP_TIMEOUT, retry=other_retry)
-    def times_out(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value, Flaky]:
+    @perennial.task('dur06_times_out', execution=execution, timeout=STEP_TIMEOUT, retry=other_retry)
+    def times_out(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value, Flaky]:
         _start(facts_of(attempt), value)
         time.sleep(OVERRUN.total_seconds())
-        return horsies.Ok(Value(name=value.name))
+        return perennial.Ok(Value(name=value.name))
 
-    @horsies.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=other_retry)
-    def too_large(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[str, Flaky]:
+    @perennial.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=other_retry)
+    def too_large(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[str, Flaky]:
         _start(facts_of(attempt), value)
-        return horsies.Ok('x' * OVERSIZE_CHARS)
+        return perennial.Ok('x' * OVERSIZE_CHARS)
 
-    @horsies.task('dur06_drops_refusal', execution=execution, timeout=BODY_TIMEOUT)
-    def drops_refusal(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_drops_refusal', execution=execution, timeout=BODY_TIMEOUT)
+    def drops_refusal(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value]:
         _start(facts_of(attempt), value)
         attempt.app.send(noop, StepIn(name='noop'), priority=INVALID_PRIORITY)
-        return horsies.Ok(Value(name=value.name))
+        return perennial.Ok(Value(name=value.name))
 
-    @horsies.task('dur06_returns_refusal', execution=execution, timeout=BODY_TIMEOUT)
-    def returns_refusal(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_returns_refusal', execution=execution, timeout=BODY_TIMEOUT)
+    def returns_refusal(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value]:
         _start(facts_of(attempt), value)
         match attempt.app.send(noop, StepIn(name='noop'), priority=INVALID_PRIORITY):
-            case horsies.Sent():
-                return horsies.Ok(Value(name=value.name))
-            case horsies.NotSent() as refused:
+            case perennial.Sent():
+                return perennial.Ok(Value(name=value.name))
+            case perennial.NotSent() as refused:
                 return refused
             case other:
                 raise AssertionError(f'unexpected send outcome {other}')
 
-    @horsies.task('dur06_drops_maybe', execution=execution, timeout=BODY_TIMEOUT)
-    def drops_maybe(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_drops_maybe', execution=execution, timeout=BODY_TIMEOUT)
+    def drops_maybe(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value]:
         _start(facts_of(attempt), value)
         attempt.app.send(noop, StepIn(name='noop'))
-        return horsies.Ok(Value(name=value.name))
+        return perennial.Ok(Value(name=value.name))
 
-    @horsies.task('dur06_exhausts', execution=execution, timeout=BODY_TIMEOUT, retry=exhaust_retry)
-    def exhausts(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value, Flaky]:
+    @perennial.task('dur06_exhausts', execution=execution, timeout=BODY_TIMEOUT, retry=exhaust_retry)
+    def exhausts(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value, Flaky]:
         _start(facts_of(attempt), value)
-        return horsies.Err(Flaky(attempt=attempt.number))
+        return perennial.Err(Flaky(attempt=attempt.number))
 
-    @horsies.task('dur06_blocked', execution=execution, timeout=BODY_TIMEOUT, retry=blocked_retry)
-    def blocked(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value, Late]:
+    @perennial.task('dur06_blocked', execution=execution, timeout=BODY_TIMEOUT, retry=blocked_retry)
+    def blocked(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value, Late]:
         _start(facts_of(attempt), value)
-        return horsies.Err(Late(attempt=attempt.number))
+        return perennial.Err(Late(attempt=attempt.number))
 
     return {
         'raises': raises, 'wrong_type': wrong_type, 'unencodable': unencodable, 'returns_none': returns_none,
@@ -195,74 +195,74 @@ def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]: 
     }
 
 
-def _async_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-    exhaust_retry = horsies.Retry.fixed(max_attempts=EXHAUST_ATTEMPTS, delay=RETRY_DELAY, on=(Flaky,))
-    blocked_retry = horsies.Retry.fixed(max_attempts=2, delay=BLOCKED_RETRY_DELAY, on=(Late,))
-    other_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(Flaky,))
+def _async_tasks(execution: perennial.Execution, noop: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+    exhaust_retry = perennial.Retry.fixed(max_attempts=EXHAUST_ATTEMPTS, delay=RETRY_DELAY, on=(Flaky,))
+    blocked_retry = perennial.Retry.fixed(max_attempts=2, delay=BLOCKED_RETRY_DELAY, on=(Late,))
+    other_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(Flaky,))
 
-    @horsies.task('dur06_raises', execution=execution, timeout=BODY_TIMEOUT)
-    async def raises(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_raises', execution=execution, timeout=BODY_TIMEOUT)
+    async def raises(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
         raise ValueError('the body raised')
 
-    @horsies.task('dur06_wrong_type', execution=execution, timeout=BODY_TIMEOUT)
-    async def wrong_type(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_wrong_type', execution=execution, timeout=BODY_TIMEOUT)
+    async def wrong_type(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
-        return horsies.Ok('text, not a Value')  # pyright: ignore[reportReturnType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
+        return perennial.Ok('text, not a Value')  # pyright: ignore[reportReturnType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
-    @horsies.task('dur06_unencodable', execution=execution, timeout=BODY_TIMEOUT)
-    async def unencodable(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_unencodable', execution=execution, timeout=BODY_TIMEOUT)
+    async def unencodable(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
-        return horsies.Ok(lambda: 1)  # pyright: ignore[reportReturnType, reportArgumentType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
+        return perennial.Ok(lambda: 1)  # pyright: ignore[reportReturnType, reportArgumentType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
-    @horsies.task('dur06_returns_none', execution=execution, timeout=BODY_TIMEOUT)
-    async def returns_none(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_returns_none', execution=execution, timeout=BODY_TIMEOUT)
+    async def returns_none(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
         return None  # pyright: ignore[reportReturnType]  # SAFETY: the body returns a value that is no `TaskResult` on purpose: the scenario checks how the worker ends such a run
 
-    @horsies.task('dur06_times_out', execution=execution, timeout=STEP_TIMEOUT, retry=other_retry)
-    async def times_out(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value, Flaky]:
+    @perennial.task('dur06_times_out', execution=execution, timeout=STEP_TIMEOUT, retry=other_retry)
+    async def times_out(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value, Flaky]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
         await asyncio.sleep(OVERRUN.total_seconds())
-        return horsies.Ok(Value(name=value.name))
+        return perennial.Ok(Value(name=value.name))
 
-    @horsies.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=other_retry)
-    async def too_large(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[str, Flaky]:
+    @perennial.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=other_retry)
+    async def too_large(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[str, Flaky]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
-        return horsies.Ok('x' * OVERSIZE_CHARS)
+        return perennial.Ok('x' * OVERSIZE_CHARS)
 
-    @horsies.task('dur06_drops_refusal', execution=execution, timeout=BODY_TIMEOUT)
-    async def drops_refusal(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_drops_refusal', execution=execution, timeout=BODY_TIMEOUT)
+    async def drops_refusal(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
         await attempt.app.send(noop, StepIn(name='noop'), priority=INVALID_PRIORITY)
-        return horsies.Ok(Value(name=value.name))
+        return perennial.Ok(Value(name=value.name))
 
-    @horsies.task('dur06_returns_refusal', execution=execution, timeout=BODY_TIMEOUT)
-    async def returns_refusal(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_returns_refusal', execution=execution, timeout=BODY_TIMEOUT)
+    async def returns_refusal(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
         match await attempt.app.send(noop, StepIn(name='noop'), priority=INVALID_PRIORITY):
-            case horsies.Sent():
-                return horsies.Ok(Value(name=value.name))
-            case horsies.NotSent() as refused:
+            case perennial.Sent():
+                return perennial.Ok(Value(name=value.name))
+            case perennial.NotSent() as refused:
                 return refused
             case other:
                 raise AssertionError(f'unexpected send outcome {other}')
 
-    @horsies.task('dur06_drops_maybe', execution=execution, timeout=BODY_TIMEOUT)
-    async def drops_maybe(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
+    @perennial.task('dur06_drops_maybe', execution=execution, timeout=BODY_TIMEOUT)
+    async def drops_maybe(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
         await attempt.app.send(noop, StepIn(name='noop'))
-        return horsies.Ok(Value(name=value.name))
+        return perennial.Ok(Value(name=value.name))
 
-    @horsies.task('dur06_exhausts', execution=execution, timeout=BODY_TIMEOUT, retry=exhaust_retry)
-    async def exhausts(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value, Flaky]:
+    @perennial.task('dur06_exhausts', execution=execution, timeout=BODY_TIMEOUT, retry=exhaust_retry)
+    async def exhausts(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value, Flaky]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
-        return horsies.Err(Flaky(attempt=attempt.number))
+        return perennial.Err(Flaky(attempt=attempt.number))
 
-    @horsies.task('dur06_blocked', execution=execution, timeout=BODY_TIMEOUT, retry=blocked_retry)
-    async def blocked(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value, Late]:
+    @perennial.task('dur06_blocked', execution=execution, timeout=BODY_TIMEOUT, retry=blocked_retry)
+    async def blocked(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value, Late]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
-        return horsies.Err(Late(attempt=attempt.number))
+        return perennial.Err(Late(attempt=attempt.number))
 
     return {
         'raises': raises, 'wrong_type': wrong_type, 'unencodable': unencodable, 'returns_none': returns_none,
@@ -276,16 +276,16 @@ def program(mode: Mode) -> Program:
     execution = mode.execution
     if mode.blocking:
 
-        @horsies.task('dur06_noop', execution=execution, timeout=BODY_TIMEOUT)
-        def noop(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
-            return horsies.Ok(Value(name=value.name))
+        @perennial.task('dur06_noop', execution=execution, timeout=BODY_TIMEOUT)
+        def noop(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Value]:
+            return perennial.Ok(Value(name=value.name))
 
         tasks = _blocking_tasks(execution, noop)
     else:
 
-        @horsies.task('dur06_noop', execution=execution, timeout=BODY_TIMEOUT)
-        async def noop(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
-            return horsies.Ok(Value(name=value.name))
+        @perennial.task('dur06_noop', execution=execution, timeout=BODY_TIMEOUT)
+        async def noop(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Value]:
+            return perennial.Ok(Value(name=value.name))
 
         tasks = _async_tasks(execution, noop)
     raises, wrong_type, unencodable = tasks['raises'], tasks['wrong_type'], tasks['unencodable']
@@ -295,8 +295,8 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.durable_function('dur06_failure_catalogue', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        def failure_catalogue(ctx: horsies.WorkflowContext, value: CatalogueIn) -> horsies.WorkflowResult[Catalogue]:
+        @perennial.durable_function('dur06_failure_catalogue', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def failure_catalogue(ctx: perennial.WorkflowContext, value: CatalogueIn) -> perennial.WorkflowResult[Catalogue]:
             ends: list[str] = []
             for name in value.names:
                 match name:
@@ -325,20 +325,20 @@ def program(mode: Mode) -> Program:
                             describe(
                                 ctx.run_step(
                                     blocked, StepIn(name='blocked_by_deadline'),
-                                    start_by=horsies.EveryAttempt(BLOCKED_DEADLINE),
+                                    start_by=perennial.EveryAttempt(BLOCKED_DEADLINE),
                                 )
                             )
                         )
                     case unknown:
                         raise AssertionError(f'no such step {unknown}')
-            return horsies.Ok(Catalogue(ends=tuple(ends)))
+            return perennial.Ok(Catalogue(ends=tuple(ends)))
 
     else:
 
-        @horsies.durable_function('dur06_failure_catalogue', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        @perennial.durable_function('dur06_failure_catalogue', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
         async def failure_catalogue(
-            ctx: horsies.AsyncWorkflowContext, value: CatalogueIn
-        ) -> horsies.WorkflowResult[Catalogue]:
+            ctx: perennial.AsyncWorkflowContext, value: CatalogueIn
+        ) -> perennial.WorkflowResult[Catalogue]:
             ends: list[str] = []
             for name in value.names:
                 match name:
@@ -367,30 +367,30 @@ def program(mode: Mode) -> Program:
                             describe(
                                 await ctx.run_step(
                                     blocked, StepIn(name='blocked_by_deadline'),
-                                    start_by=horsies.EveryAttempt(BLOCKED_DEADLINE),
+                                    start_by=perennial.EveryAttempt(BLOCKED_DEADLINE),
                                 )
                             )
                         )
                     case unknown:
                         raise AssertionError(f'no such step {unknown}')
-            return horsies.Ok(Catalogue(ends=tuple(ends)))
+            return perennial.Ok(Catalogue(ends=tuple(ends)))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(noop, raises, wrong_type, unencodable, returns_none, times_out, too_large, drops_refusal,
                returns_refusal, drops_maybe, exhausts, blocked),
         workflows=(failure_catalogue,),
-        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
     )
     return Program(mode=mode, definitions=definitions, failure_catalogue=failure_catalogue, tasks=tasks)
 
 
-def _worker(name: str) -> horsies.Worker:
-    return horsies.Worker(
+def _worker(name: str) -> perennial.Worker:
+    return perennial.Worker(
         name,
-        isolated=horsies.IsolatedProcesses(count=ISOLATED_PROCESSES),
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
-        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        isolated=perennial.IsolatedProcesses(count=ISOLATED_PROCESSES),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
+        shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -399,11 +399,11 @@ def _worker(name: str) -> horsies.Worker:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     return worker_app(program(mode).definitions, _worker(f'dur06-{mode.value}'))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async, shared_thread)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

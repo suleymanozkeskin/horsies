@@ -1,4 +1,4 @@
-// The bun test entry of the generated-case runner: it selects the cases from the HORSIES_GEN_* options, runs each
+// The bun test entry of the generated-case runner: it selects the cases from the PERENNIAL_GEN_* options, runs each
 // case on the TypeScript test runtime, writes its observation, judges the batch once with the Python checker and fails
 // on any finding that no open corpus entry knows.
 
@@ -19,7 +19,7 @@ const plan = selectPlan(options);
 
 if (plan.items.length === 0) {
   test("generated cases: no case selected", () => {
-    console.log("no generated case selected: use HORSIES_GEN_SEED, HORSIES_GEN_CASE or HORSIES_GEN_SET");
+    console.log("no generated case selected: use PERENNIAL_GEN_SEED, PERENNIAL_GEN_CASE or PERENNIAL_GEN_SET");
   });
 } else {
   test(

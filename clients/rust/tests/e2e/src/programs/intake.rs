@@ -1,6 +1,6 @@
 //! Scenario TXN-01: order intake in the application's own transaction.
 //!
-//! One order brings four runs, all made in the caller's transaction on the horsies database: the task `confirm_email`
+//! One order brings four runs, all made in the caller's transaction on the Perennial database: the task `confirm_email`
 //! (an unkeyed send, written in the transaction), the durable function `fulfil` (a held start) that waits for a `Paid`
 //! signal (a held signal to the run that the same transaction starts) and then runs the step `ship`, the graph
 //! `invoice` (a held start, one task node), and the task `send_receipt` (a keyed send, held). Every body applies one
@@ -9,7 +9,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
     GraphCall, GraphEnd, GraphRunRef, GraphSpec, MatchKeyRequired, NoError, RunStop, Signal,
@@ -44,7 +44,7 @@ pub struct Paid {
 }
 
 pub struct ConfirmEmail;
-#[horsies::task]
+#[perennial::task]
 impl Task for ConfirmEmail {
     const NAME: &'static str = "txn01_confirm_email";
     type Input = OrderRef;
@@ -65,7 +65,7 @@ impl Task for ConfirmEmail {
 }
 
 pub struct SendReceipt;
-#[horsies::task]
+#[perennial::task]
 impl Task for SendReceipt {
     const NAME: &'static str = "txn01_send_receipt";
     type Input = OrderRef;
@@ -86,7 +86,7 @@ impl Task for SendReceipt {
 }
 
 pub struct Ship;
-#[horsies::task]
+#[perennial::task]
 impl Task for Ship {
     const NAME: &'static str = "txn01_ship";
     type Input = OrderRef;
@@ -107,7 +107,7 @@ impl Task for Ship {
 }
 
 pub struct InvoiceLine;
-#[horsies::task]
+#[perennial::task]
 impl Task for InvoiceLine {
     const NAME: &'static str = "txn01_invoice_line";
     type Input = OrderRef;
@@ -128,7 +128,7 @@ impl Task for InvoiceLine {
 }
 
 pub struct Fulfil;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Fulfil {
     const NAME: &'static str = "txn01_fulfil";
     const VERSION: u16 = 1;
@@ -159,7 +159,7 @@ impl DurableFunction for Fulfil {
 }
 
 pub struct Invoice;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for Invoice {
     const NAME: &'static str = "txn01_invoice";
     const VERSION: u16 = 1;
@@ -233,26 +233,26 @@ pub type InvoiceLineRef = TaskRunRef<OrderRef, Done, NoError>;
 pub type FulfilRef = DurableRunRef<OrderRef, Done, NoError>;
 pub type InvoiceRef = GraphRunRef<OrderRef, Done>;
 
-pub fn confirm_ref(id: horsies::TaskRunId) -> ConfirmRef {
+pub fn confirm_ref(id: perennial::TaskRunId) -> ConfirmRef {
     ConfirmEmail::ref_of(id)
 }
 
-pub fn send_receipt_ref(id: horsies::TaskRunId) -> ReceiptRef {
+pub fn send_receipt_ref(id: perennial::TaskRunId) -> ReceiptRef {
     SendReceipt::ref_of(id)
 }
 
-pub fn ship_ref(id: horsies::TaskRunId) -> ShipRef {
+pub fn ship_ref(id: perennial::TaskRunId) -> ShipRef {
     Ship::ref_of(id)
 }
 
-pub fn invoice_line_ref(id: horsies::TaskRunId) -> InvoiceLineRef {
+pub fn invoice_line_ref(id: perennial::TaskRunId) -> InvoiceLineRef {
     InvoiceLine::ref_of(id)
 }
 
-pub fn fulfil_ref(id: horsies::WorkflowRunId) -> FulfilRef {
+pub fn fulfil_ref(id: perennial::WorkflowRunId) -> FulfilRef {
     Fulfil::ref_of(id)
 }
 
-pub fn invoice_ref(id: horsies::WorkflowRunId) -> InvoiceRef {
+pub fn invoice_ref(id: perennial::WorkflowRunId) -> InvoiceRef {
     Invoice::ref_of(id)
 }

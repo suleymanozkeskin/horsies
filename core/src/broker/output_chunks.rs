@@ -1,8 +1,8 @@
 //! Fenced synchronous live output chunk appends and leaf-named reads for
-//! running task attempts (`horsies_task_run_output`).
+//! running task attempts (`perennial_task_run_output`).
 //!
 //! Each append runs in a single synchronous `READ COMMITTED` transaction:
-//! 1. Locks the live entry in `horsies_attempt_queue` `FOR KEY SHARE` under
+//! 1. Locks the live entry in `perennial_attempt_queue` `FOR KEY SHARE` under
 //!    `(task_run_id, retention_class_id, worker_id, claim_generation, attempt)`
 //!    in `state IN (3, 5)` so every committed chunk orders strictly before the
 //!    attempt's end while permitting concurrent stop requests (`state 3 -> 5`).
@@ -15,7 +15,7 @@
 //!    or take the last chunk number, is not stored: the same statement writes the end
 //!    marker (kind 2) in its place, and nothing follows it.
 //!
-//! Readers query the exact partition leaf (`horsies_task_run_output_c<class>_<YYYYMMDD>`)
+//! Readers query the exact partition leaf (`perennial_task_run_output_c<class>_<YYYYMMDD>`)
 //! naming both primary-key columns `(task_run_id, retention_class_id)` inside a
 //! single `REPEATABLE READ` snapshot paired with an end-existence check so
 //! `attempt_ended = true` never hides a late chunk. Missing leaves (`42P01`)
@@ -53,7 +53,7 @@ pub(crate) mod cut_outputs;
 static OUTPUT_CHECKOUT_TAG: TypedStatement =
     TypedStatement::new("output_chunks_checkout", "SELECT 1", &[]);
 
-/// Row kind in `horsies_task_run_output.kind`.
+/// Row kind in `perennial_task_run_output.kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OutputChunkKind {
     /// Kind 1: a data chunk carrying 1..=65,537 stored bytes (65,536 chunk bytes and the codec header).
@@ -110,7 +110,7 @@ pub enum AppendOutputOutcome {
     AttemptNotRunning,
     /// The output of the attempt was cut before: its last row is the end marker. Nothing was written.
     OutputEnded,
-    /// Target `horsies_task_run_output` leaf table does not exist (`42P01`).
+    /// Target `perennial_task_run_output` leaf table does not exist (`42P01`).
     MissingLeaf { leaf_name: String },
     /// The leaf table holds as many blocks as PostgreSQL allows (`54000`), so nothing was written,
     /// also no end marker.
@@ -165,7 +165,7 @@ pub enum OutputChunkData {
     EndMarker,
 }
 
-/// One output row read from `horsies_task_run_output`.
+/// One output row read from `perennial_task_run_output`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputChunkRow {
     pub seq: i32,
@@ -185,7 +185,7 @@ pub enum ReadOutputOutcome {
         has_more: bool,
         attempt_ended: bool,
     },
-    /// Target `horsies_task_run_output` leaf table does not exist (`42P01`).
+    /// Target `perennial_task_run_output` leaf table does not exist (`42P01`).
     MissingLeaf { leaf_name: String },
 }
 
@@ -296,7 +296,7 @@ fn append_sql(leaf_name: &str) -> String {
     format!(
         "WITH fence AS ( \
              SELECT 1 \
-             FROM horsies.horsies_attempt_queue \
+             FROM perennial.perennial_attempt_queue \
              WHERE task_run_id = $1 \
                AND retention_class_id = $5 \
                AND worker_id = $2 \
@@ -307,7 +307,7 @@ fn append_sql(leaf_name: &str) -> String {
          ), \
          last AS ( \
              SELECT seq, bytes_through, kind \
-             FROM horsies.{leaf_name} \
+             FROM perennial.{leaf_name} \
              WHERE task_run_id = $1 \
                AND retention_class_id = $5 \
                AND attempt = $4 \
@@ -324,13 +324,13 @@ fn append_sql(leaf_name: &str) -> String {
                   ) AS before \
          ), \
          ins AS ( \
-             INSERT INTO horsies.{leaf_name} ( \
+             INSERT INTO perennial.{leaf_name} ( \
                  task_run_id, written_at, bytes_through, seq, attempt, \
                  retention_class_id, kind, data \
              ) \
              SELECT \
                  $1, \
-                 horsies.horsies_now(), \
+                 perennial.perennial_now(), \
                  place.bytes_through + CASE WHEN place.fits THEN octet_length($6) ELSE 0 END, \
                  place.seq::integer, \
                  $4, \
@@ -401,7 +401,7 @@ async fn append_output_row(
     let leaf_name = resolve_leaf_on(
         &mut conn,
         log,
-        "horsies_task_run_output",
+        "perennial_task_run_output",
         row.fence.task_run_id,
         row.retention_class_id,
         deadline,
@@ -539,19 +539,19 @@ pub async fn read_output_chunks(
     )?;
 
     let output_leaf = retention_leaf_name(
-        "horsies_task_run_output",
+        "perennial_task_run_output",
         request.task_run_id,
         request.retention_class_id,
         meta,
     )?;
     let ends_leaf = retention_leaf_name(
-        "horsies_task_run_ends",
+        "perennial_task_run_ends",
         request.task_run_id,
         request.retention_class_id,
         meta,
     )?;
     let sup_leaf = retention_leaf_name(
-        "horsies_task_run_superseded_attempts",
+        "perennial_task_run_superseded_attempts",
         request.task_run_id,
         request.retention_class_id,
         meta,
@@ -564,12 +564,12 @@ pub async fn read_output_chunks(
     let end_probe_sql = format!(
         "SELECT \
              EXISTS ( \
-                 SELECT 1 FROM horsies.{ends_leaf} \
+                 SELECT 1 FROM perennial.{ends_leaf} \
                  WHERE task_run_id = $1 \
                    AND retention_class_id = $2 \
              ) \
              OR EXISTS ( \
-                 SELECT 1 FROM horsies.{sup_leaf} \
+                 SELECT 1 FROM perennial.{sup_leaf} \
                  WHERE task_run_id = $1 \
                    AND retention_class_id = $2 \
                    AND attempt = $3 \
@@ -612,7 +612,7 @@ pub async fn read_output_chunks(
     let upper_seq = request.after_seq.saturating_add(fetch_window);
     let read_sql = format!(
         "SELECT seq, written_at, bytes_through, kind, data \
-         FROM horsies.{output_leaf} \
+         FROM perennial.{output_leaf} \
          WHERE task_run_id = $1 \
            AND retention_class_id = $2 \
            AND attempt = $3 \
@@ -855,13 +855,13 @@ pub(crate) mod tests {
 
         let worker_id = fx.ids.worker_id;
         let gen: i64 = sql::query_scalar(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), \
-                 begun_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), \
+                 begun_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 AND state = 1 \
              RETURNING claim_generation",
@@ -1034,8 +1034,8 @@ pub(crate) mod tests {
 
         // Transition attempt to state 5 (stop requested): body may still flush trailing output.
         sql::query(
-            "UPDATE horsies.horsies_attempt_queue \
-             SET state = 5, stop_cause = 3, stop_requested_at = greatest(horsies.horsies_now(), begun_at) \
+            "UPDATE perennial.perennial_attempt_queue \
+             SET state = 5, stop_cause = 3, stop_requested_at = greatest(perennial.perennial_now(), begun_at) \
              WHERE task_run_id = $1 AND state = 3",
         )
         .bind(task_run_id)
@@ -1062,9 +1062,9 @@ pub(crate) mod tests {
             AppendOutputOutcome::Appended { seq: 1, .. }
         ));
 
-        // End the task run via horsies_end_task_run.
+        // End the task run via perennial_end_task_run.
         let end_status: String = sql::query_scalar(
-            "SELECT write_status FROM horsies.horsies_end_task_run( \
+            "SELECT write_status FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, \
                  p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, \

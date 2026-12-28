@@ -91,7 +91,7 @@ async fn an_unblock_writes_times_read_under_the_run_lock() {
     let observer = h.db.connect().await;
     let quarantine: i64 = observer
         .query_one(
-            "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await

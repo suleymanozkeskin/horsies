@@ -1,11 +1,11 @@
 //! The client family record: which client library installed a database.
 //!
-//! The install writes the one row of `horsies_client_family` in the
+//! The install writes the one row of `perennial_client_family` in the
 //! transaction that writes the chain; every handle checks it once before its
 //! first write. A handle writes only into a database of its own family; a
 //! database of another family is refused with
 //! [`BrokerError::ClientFamilyMismatch`], not retryable. A schema that holds
-//! objects and no family row was not made by an install of a horsies build:
+//! objects and no family row was not made by an install of a Perennial build:
 //! it is not this build's chain. A family row whose value the table CHECK
 //! refuses cannot be stored: a read of one is a defect, and it fails loud.
 //! Reads are not checked.
@@ -14,7 +14,7 @@
 //! the handle reads the family only after it holds the install lock in share
 //! mode ([`admit_family_on`]). An install holds that lock in exclusive mode
 //! until after its commit, so a concurrent install is waited out, and a
-//! database with no schema `horsies`, or an empty one, is a database that
+//! database with no schema `perennial`, or an empty one, is a database that
 //! was never installed. The operator installation reset runs the same
 //! admission before its statement.
 
@@ -33,11 +33,11 @@ use crate::broker::migrations::{
 use crate::broker::pools::PoolSettingsError;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, RollbackOutcome,
-    StatementFailure, Transaction, Transience, TypedStatement, WorkDeadline, HORSIES_SCHEMA,
+    StatementFailure, Transaction, Transience, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
 };
 
 /// The client library that installed a database.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::CodeCatalog)]
 #[code_catalog(module = "send_in", values = "equal_text")]
 pub enum ClientFamily {
     /// The Python client.
@@ -60,7 +60,7 @@ impl ClientFamily {
         }
     }
 
-    /// Parse a stored value. The CHECK `horsies_client_family_family_known`
+    /// Parse a stored value. The CHECK `perennial_client_family_family_known`
     /// holds the column to these three values; `None` for any other text,
     /// with no case folding.
     pub fn parse(stored: &str) -> Option<Self> {
@@ -79,7 +79,7 @@ pub enum RecordedFamily {
     /// The family row exists.
     Recorded(ClientFamily),
     /// The family table has no row. The install writes the row in the
-    /// transaction that writes the chain, so no install of a horsies build
+    /// transaction that writes the chain, so no install of a Perennial build
     /// made this schema.
     NotRecorded,
 }
@@ -153,18 +153,18 @@ impl From<FamilyCheckFailure> for BrokerError {
 }
 
 /// Why a handle may not write: the database is of another family, its
-/// schema records no family, the database holds no schema `horsies` (or an
+/// schema records no family, the database holds no schema `perennial` (or an
 /// empty one), an install held the install lock for the whole wait, or the
 /// family row could not be read. Nothing was written.
 #[derive(Debug)]
 pub(crate) enum FamilyCheckError {
     Mismatch(FamilyMismatch),
-    /// The schema `horsies` holds objects and records no client family: it
-    /// has no `horsies_client_family` table, or the table has no row. An
+    /// The schema `perennial` holds objects and records no client family: it
+    /// has no `perennial_client_family` table, or the table has no row. An
     /// install writes the row with the chain, so the schema is not this
     /// build's chain. Not retryable.
     NoClientFamily,
-    /// No schema `horsies`, or an empty one, once no install runs: the
+    /// No schema `perennial`, or an empty one, once no install runs: the
     /// database was never installed. Not retryable: an install must run
     /// first.
     SchemaMissing,
@@ -179,7 +179,7 @@ pub(crate) enum FamilyCheckError {
     ChainRefused(ChainRefusal),
 }
 
-pub(crate) const READ_FAMILY_SQL: &str = "SELECT family FROM horsies.horsies_client_family";
+pub(crate) const READ_FAMILY_SQL: &str = "SELECT family FROM perennial.perennial_client_family";
 
 /// The family row of the database ([`READ_FAMILY_SQL`]). No parameter; zero
 /// or one row (the table holds one row at most).
@@ -198,7 +198,7 @@ static WAIT_FOR_INSTALL_LOCK_SHARED: TypedStatement = TypedStatement::new(
 /// ([`CATALOG_ROW_LIMIT`]).
 static READ_CHAIN_FOR_ADMISSION: TypedStatement = TypedStatement::new(
     "read_chain_for_admission",
-    "SELECT version, checksum, min_compatible_version FROM horsies.horsies_migrations \
+    "SELECT version, checksum, min_compatible_version FROM perennial.perennial_migrations \
      ORDER BY version ASC LIMIT $1",
     &[ParameterType::Int8],
 );
@@ -207,7 +207,7 @@ static READ_CHAIN_FOR_ADMISSION: TypedStatement = TypedStatement::new(
 /// `_INSERT_FAMILY_SQL`). The schema install runs it.
 pub(crate) static RECORD_CLIENT_FAMILY: TypedStatement = TypedStatement::new(
     "record_client_family",
-    "INSERT INTO horsies.horsies_client_family (only_row, family, recorded_at)
+    "INSERT INTO perennial.perennial_client_family (only_row, family, recorded_at)
      VALUES (TRUE, $1, now())
      ON CONFLICT (only_row) DO NOTHING",
     &[ParameterType::Text],
@@ -218,17 +218,17 @@ pub(crate) static RECORD_CLIENT_FAMILY: TypedStatement = TypedStatement::new(
 /// # Panics
 ///
 /// For a stored value that is not `PYTHON`, `RUST` or `TYPESCRIPT`: the
-/// CHECK `horsies_client_family_family_known` refuses such a value, so the
-/// row or its CHECK was changed outside horsies (a defect, not a refusal).
+/// CHECK `perennial_client_family_family_known` refuses such a value, so the
+/// row or its CHECK was changed outside Perennial (a defect, not a refusal).
 pub(crate) fn recorded_family_from(stored: Option<String>) -> RecordedFamily {
     match stored {
         None => RecordedFamily::NotRecorded,
         Some(text) => match ClientFamily::parse(&text) {
             Some(family) => RecordedFamily::Recorded(family),
             None => panic!(
-                "horsies_client_family.family holds {text:?}, which its CHECK \
-                 horsies_client_family_family_known refuses: the row or the CHECK was changed \
-                 outside horsies"
+                "perennial_client_family.family holds {text:?}, which its CHECK \
+                 perennial_client_family_family_known refuses: the row or the CHECK was changed \
+                 outside Perennial"
             ),
         },
     }
@@ -247,7 +247,7 @@ pub(crate) fn admit_family(stored: ClientFamily, own: ClientFamily) -> Result<()
 /// a handle of family `own` that ships `shipped` ([`admit_family`],
 /// [`classify_chain`]). In one `READ COMMITTED` transaction: waits for the
 /// install lock in share mode (at most one unit of caller work,
-/// [`shared_install_lock_wait`]), reads the catalog of the schema `horsies`,
+/// [`shared_install_lock_wait`]), reads the catalog of the schema `perennial`,
 /// reads the family row and the bookkeeping rows, and rolls back (it writes
 /// nothing; the rollback releases the lock). Bounded by one unit of caller
 /// work after the lock wait ([`WorkDeadline::caller_work_after_lock_wait`]).
@@ -255,7 +255,7 @@ pub(crate) fn admit_family(stored: ClientFamily, own: ClientFamily) -> Result<()
 /// Errors: [`FamilyCheckError::Mismatch`] for a database of another family;
 /// [`FamilyCheckError::NoClientFamily`] for a schema that holds objects and
 /// records no family; [`FamilyCheckError::SchemaMissing`] for a database
-/// with no schema `horsies` or an empty one;
+/// with no schema `perennial` or an empty one;
 /// [`FamilyCheckError::InstallLockWaitExpired`] for an install that held
 /// the lock for the whole wait; [`FamilyCheckError::ReadFailed`] with
 /// [`FamilyCheckFailure::Statement`] or
@@ -315,7 +315,7 @@ enum AdmissionRead {
 /// The bookkeeping of the chain in the schema of a recorded family.
 #[derive(Debug)]
 enum ChainRead {
-    /// The schema has no `horsies_migrations` table.
+    /// The schema has no `perennial_migrations` table.
     NoChainTable,
     /// The bookkeeping rows, oldest first.
     Rows(Vec<StoredMigration>),
@@ -334,17 +334,17 @@ fn admit_chain(chain: ChainRead, shipped: &ShippedChain) -> Result<(), FamilyChe
     }
 }
 
-/// What the catalog of the schema `horsies` gives a handle that does not
+/// What the catalog of the schema `perennial` gives a handle that does not
 /// install, before it reads the family row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FamilyTarget {
-    /// No schema `horsies`, or an empty one: the database was never
+    /// No schema `perennial`, or an empty one: the database was never
     /// installed.
     NotInstalled,
-    /// The schema holds objects and no `horsies_client_family` table: it
+    /// The schema holds objects and no `perennial_client_family` table: it
     /// records no family.
     NoFamilyTable,
-    /// The schema holds `horsies_client_family`: its row is the family.
+    /// The schema holds `perennial_client_family`: its row is the family.
     FamilyTable,
 }
 
@@ -392,7 +392,7 @@ async fn read_family_after_installs(
     )
     .await
     .map_err(|failure| lock_wait_error(failure, lock_wait))?;
-    let schema = HORSIES_SCHEMA;
+    let schema = PERENNIAL_SCHEMA;
     let catalog_rows = query_in(
         transaction,
         log,
@@ -554,11 +554,11 @@ mod tests {
                 .cloned()
                 .expect("the panic message is a formatted string");
             assert!(
-                message.contains(&format!("horsies_client_family.family holds {stored:?}")),
+                message.contains(&format!("perennial_client_family.family holds {stored:?}")),
                 "{message}"
             );
             assert!(
-                message.contains("horsies_client_family_family_known"),
+                message.contains("perennial_client_family_family_known"),
                 "{message}"
             );
         }

@@ -50,7 +50,7 @@ def test_the_passed_tests_of_each_kind_of_program_are_counted(output: str, passe
 )
 def test_a_file_that_passed_no_test_is_red(tmp_path: Path, program: str, exit_code: int) -> None:
     file = run_scenarios.ScenarioFile('probe', (sys.executable, '-c', program), tmp_path)
-    ended = run_scenarios.run_file(file, 0, 'horsies_probe', tmp_path)
+    ended = run_scenarios.run_file(file, 0, 'perennial_probe', tmp_path)
     assert ended.exit_code == exit_code
     assert ('passed no test' in ended.log.read_text()) == (exit_code == run_scenarios.NO_TEST_PASSED)
 

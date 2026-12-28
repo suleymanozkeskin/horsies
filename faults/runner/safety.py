@@ -2,18 +2,18 @@
 
 Rules:
 - Executing any database/fault proof requires an explicit opt-in:
-  ``--i-understand-this-drops-databases`` or ``HORSIES_FAULTS_OPT_IN=1``.
+  ``--i-understand-this-drops-databases`` or ``PERENNIAL_FAULTS_OPT_IN=1``.
 - The disposable PostgreSQL server URL is read ONLY from
-  ``HORSIES_TEST_DATABASE_URL`` and the transaction pooler ONLY from
-  ``HORSIES_TEST_DATABASE_URL_TRANSACTION``.
+  ``PERENNIAL_TEST_DATABASE_URL`` and the transaction pooler ONLY from
+  ``PERENNIAL_TEST_DATABASE_URL_TRANSACTION``.
 - Before any database statement runs, ``probe_server_disposability`` connects
-  to ``HORSIES_TEST_DATABASE_URL``'s server and refuses (exit 2) when the
+  to ``PERENNIAL_TEST_DATABASE_URL``'s server and refuses (exit 2) when the
   server holds any database other than ``postgres``, ``template0``,
-  ``template1``, and ``<prefix>*`` (default ``horsies_test_``, configurable
-  only via ``HORSIES_TEST_DATABASE_PREFIX``).
+  ``template1``, and ``<prefix>*`` (default ``perennial_test_``, configurable
+  only via ``PERENNIAL_TEST_DATABASE_PREFIX``).
 - ``DATABASE_URL``, ``DB_PASSWORD``, ``HORSES_E2E_DB_URL``, ``.env`` files, and
   ``localhost`` defaults are NEVER read or synthesized.
-- ``HORSIES_PGBOUNCER_TEST`` and ``HORSIES_TEST_DATABASE_URL_TRANSACTION`` are
+- ``PERENNIAL_PGBOUNCER_TEST`` and ``PERENNIAL_TEST_DATABASE_URL_TRANSACTION`` are
   stripped from every child process unless that entry explicitly requires
   ``pgbouncer``.
 - ``--resolve-only`` executes nothing and needs neither opt-in nor database URLs.
@@ -36,15 +36,15 @@ from urllib.parse import urlsplit, urlunsplit
 from faults.runner.model import Err, ManifestEntry, Ok, Outcome, Requirement, RunnerKind
 
 OPT_IN_FLAG: Final = '--i-understand-this-drops-databases'
-OPT_IN_ENV: Final = 'HORSIES_FAULTS_OPT_IN'
+OPT_IN_ENV: Final = 'PERENNIAL_FAULTS_OPT_IN'
 OPT_IN_TRUE_VALUE: Final = '1'
 
-TEST_DB_URL_ENV: Final = 'HORSIES_TEST_DATABASE_URL'
-PGBOUNCER_TX_URL_ENV: Final = 'HORSIES_TEST_DATABASE_URL_TRANSACTION'
-PGBOUNCER_GATE_ENV: Final = 'HORSIES_PGBOUNCER_TEST'
-DATABASE_PREFIX_ENV: Final = 'HORSIES_TEST_DATABASE_PREFIX'
-DEFAULT_DATABASE_PREFIX: Final = 'horsies_test_'
-NATIVE_ADDON_PATH_ENV: Final = 'HORSIES_NATIVE_ADDON_PATH'
+TEST_DB_URL_ENV: Final = 'PERENNIAL_TEST_DATABASE_URL'
+PGBOUNCER_TX_URL_ENV: Final = 'PERENNIAL_TEST_DATABASE_URL_TRANSACTION'
+PGBOUNCER_GATE_ENV: Final = 'PERENNIAL_PGBOUNCER_TEST'
+DATABASE_PREFIX_ENV: Final = 'PERENNIAL_TEST_DATABASE_PREFIX'
+DEFAULT_DATABASE_PREFIX: Final = 'perennial_test_'
+NATIVE_ADDON_PATH_ENV: Final = 'PERENNIAL_NATIVE_ADDON_PATH'
 
 ALLOWED_SYSTEM_DATABASES: Final[frozenset[str]] = frozenset(
     {'postgres', 'template0', 'template1'},
@@ -56,9 +56,9 @@ FORBIDDEN_ENV_VARS: Final[tuple[str, ...]] = (
     'DATABASE_URL',
     'DB_PASSWORD',
     'HORSES_E2E_DB_URL',
-    'HORSIES_TEST_DATABASE_URL_DIRECT',
-    'HORSIES_STMT_PGBOUNCER_STATEMENT',
-    'HORSIES_STMT_PGBOUNCER_TRANSACTION',
+    'PERENNIAL_TEST_DATABASE_URL_DIRECT',
+    'PERENNIAL_STMT_PGBOUNCER_STATEMENT',
+    'PERENNIAL_STMT_PGBOUNCER_TRANSACTION',
     PGBOUNCER_GATE_ENV,
 )
 
@@ -128,7 +128,7 @@ def _non_blank(env: Mapping[str, str], name: str) -> str | None:
 def resolve_database_prefix(
     env: Mapping[str, str],
 ) -> Outcome[str, InvalidDatabasePrefixError]:
-    """Validate ``HORSIES_TEST_DATABASE_PREFIX`` (default ``horsies_test_``). Pure."""
+    """Validate ``PERENNIAL_TEST_DATABASE_PREFIX`` (default ``perennial_test_``). Pure."""
     raw = env.get(DATABASE_PREFIX_ENV, '')
     if raw == '':
         return Ok(DEFAULT_DATABASE_PREFIX)
@@ -384,10 +384,10 @@ def sanitized_subprocess_env(
 ) -> dict[str, str]:
     """Build a child-process environment stripped of forbidden fallback and pooler-leak variables. Pure.
 
-    ``HORSIES_PGBOUNCER_TEST`` and ``HORSIES_TEST_DATABASE_URL_TRANSACTION`` are
+    ``PERENNIAL_PGBOUNCER_TEST`` and ``PERENNIAL_TEST_DATABASE_URL_TRANSACTION`` are
     always stripped unless ``enable_pgbouncer_gate`` is ``True`` (set strictly
     for entries that declare ``requires = ["pgbouncer"]``). This prevents
-    Python's ``suite_database_url()`` from bypassing fresh ``horsies_test_*``
+    Python's ``suite_database_url()`` from bypassing fresh ``perennial_test_*``
     session databases for non-PgBouncer suites.
     """
     clean = {k: v for k, v in base_env.items() if k not in FORBIDDEN_ENV_VARS}

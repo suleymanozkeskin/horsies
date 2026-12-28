@@ -20,7 +20,7 @@ use crate::core::value_codec::CodecRoot;
 
 use crate::operations::{CallName, CallOrigin, QueuedAttempt};
 use crate::refusal::{
-    ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalKind, TaskRunId,
+    ContractDefect, DefectCause, DefectSubject, Failure, PerennialDefect, RefusalKind, TaskRunId,
 };
 
 /// What an attempt does that an inline step cannot.
@@ -45,7 +45,7 @@ impl QueuedOnly {
 }
 
 fn defect_of(call: CallName, cause: DefectCause) -> Failure {
-    Failure::Defect(HorsiesDefect {
+    Failure::Defect(PerennialDefect {
         subject: DefectSubject::Call(call),
         cause,
     })

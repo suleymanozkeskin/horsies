@@ -4,15 +4,15 @@
 //! function `cart_session` waits for one `GoSignal` of its cart and returns its note; the task `email` records the
 //! effect `email`. Every body writes its ledger effect under the cart id.
 //!
-//! The worker reads the app database URL from `HORSIES_APP_DATABASE_URL` and the relay wake from
-//! `HORSIES_E2E_STOREFRONT_WAKE`: `poll`, `listen` (on the database URL) or `listen_on_session_url` (on the URL in
-//! `HORSIES_APP_DATABASE_SESSION_URL`). The Python client selected the relay wake by the worker locator; the Rust
+//! The worker reads the app database URL from `PERENNIAL_APP_DATABASE_URL` and the relay wake from
+//! `PERENNIAL_E2E_STOREFRONT_WAKE`: `poll`, `listen` (on the database URL) or `listen_on_session_url` (on the URL in
+//! `PERENNIAL_APP_DATABASE_SESSION_URL`). The Python client selected the relay wake by the worker locator; the Rust
 //! selection has one program variant, so the environment names it.
 
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AppDatabase, Attempt, AttemptStop, BoundedWaitAnswer, Client, Config, Database, Definitions,
     DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution,
     InvalidConfig, MatchKeyRequired, NoError, RelayWake, RunStop, SharedAsyncProcesses,
@@ -30,9 +30,9 @@ use crate::selection::{Mode, Selection};
 
 pub const SALES_DATABASE: &str = "sales";
 pub const SESSION_WINDOW: Duration = Duration::from_secs(5 * 60);
-pub const APP_DATABASE_URL_VARIABLE: &str = "HORSIES_APP_DATABASE_URL";
-pub const WAKE_VARIABLE: &str = "HORSIES_E2E_STOREFRONT_WAKE";
-pub const SESSION_URL_VARIABLE: &str = "HORSIES_APP_DATABASE_SESSION_URL";
+pub const APP_DATABASE_URL_VARIABLE: &str = "PERENNIAL_APP_DATABASE_URL";
+pub const WAKE_VARIABLE: &str = "PERENNIAL_E2E_STOREFRONT_WAKE";
+pub const SESSION_URL_VARIABLE: &str = "PERENNIAL_APP_DATABASE_SESSION_URL";
 pub const POLL_EVERY: Duration = Duration::from_millis(200);
 
 /// The signal of a cart session: two signals may wait in the buffer of one cart.
@@ -56,7 +56,7 @@ pub struct GoSignal {
 }
 
 pub struct CheckoutStep;
-#[horsies::task]
+#[perennial::task]
 impl Task for CheckoutStep {
     const NAME: &'static str = "txn02_checkout_step";
     type Input = CartRef;
@@ -78,7 +78,7 @@ impl Task for CheckoutStep {
 }
 
 pub struct Email;
-#[horsies::task]
+#[perennial::task]
 impl Task for Email {
     const NAME: &'static str = "txn02_email";
     type Input = CartRef;
@@ -100,7 +100,7 @@ impl Task for Email {
 }
 
 pub struct Checkout;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Checkout {
     const NAME: &'static str = "txn02_checkout";
     const VERSION: u16 = 1;
@@ -122,7 +122,7 @@ impl DurableFunction for Checkout {
 }
 
 pub struct CartSession;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for CartSession {
     const NAME: &'static str = "txn02_cart_session";
     const VERSION: u16 = 1;
@@ -180,7 +180,7 @@ fn base_worker(name: &str) -> Worker {
         .shutdown_wait_limit(SHUTDOWN_WAIT_LIMIT)
 }
 
-/// The relay wake that `HORSIES_E2E_STOREFRONT_WAKE` names; a worker with no wake name polls.
+/// The relay wake that `PERENNIAL_E2E_STOREFRONT_WAKE` names; a worker with no wake name polls.
 fn relay_wake_from_env() -> RelayWake {
     match std::env::var(WAKE_VARIABLE).as_deref() {
         Ok("listen") => RelayWake::ListenOnDatabaseUrl,
@@ -217,7 +217,7 @@ pub fn worker(mode: Mode) -> Worker {
     }
 }
 
-/// The `sales` app database when its URL is in `HORSIES_APP_DATABASE_URL`.
+/// The `sales` app database when its URL is in `PERENNIAL_APP_DATABASE_URL`.
 pub fn app_databases_of_env(relay_wake: RelayWake) -> Vec<AppDatabase> {
     match std::env::var(APP_DATABASE_URL_VARIABLE) {
         Ok(url) if !url.is_empty() => vec![AppDatabase::new(SALES_DATABASE, url, relay_wake)],
@@ -290,18 +290,18 @@ pub type CartSessionRef = DurableRunRef<CartRef, String, NoError>;
 pub type CheckoutStepRef = TaskRunRef<CartRef, Done, NoError>;
 pub type EmailRef = TaskRunRef<CartRef, Done, NoError>;
 
-pub fn checkout_ref(id: horsies::WorkflowRunId) -> CheckoutRef {
+pub fn checkout_ref(id: perennial::WorkflowRunId) -> CheckoutRef {
     Checkout::ref_of(id)
 }
 
-pub fn cart_session_ref(id: horsies::WorkflowRunId) -> CartSessionRef {
+pub fn cart_session_ref(id: perennial::WorkflowRunId) -> CartSessionRef {
     CartSession::ref_of(id)
 }
 
-pub fn checkout_step_ref(id: horsies::TaskRunId) -> CheckoutStepRef {
+pub fn checkout_step_ref(id: perennial::TaskRunId) -> CheckoutStepRef {
     CheckoutStep::ref_of(id)
 }
 
-pub fn email_ref(id: horsies::TaskRunId) -> EmailRef {
+pub fn email_ref(id: perennial::TaskRunId) -> EmailRef {
     Email::ref_of(id)
 }

@@ -9,7 +9,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios import mix
@@ -65,19 +65,19 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.price_watch, WatchIn(sku=SKU, oversize=False)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
 
         # The feed publishes quote 1 at once; quotes 2 and 3 follow their gates, one change wait each.
         async def waits_ended(count: int) -> bool | None:
-            return True if await ended_steps_of_kind(app, run, horsies.StepKind.WAIT_FOR_FIRST) >= count else None
+            return True if await ended_steps_of_kind(app, run, perennial.StepKind.WAIT_FOR_FIRST) >= count else None
 
         await wait_until(lambda: waits_ended(1), bound=STEP_BOUND, what='the wait for quote 1 ended')
         progress = await app.wait_published(run, WATCH, max_wait=timedelta(0))
-        assert isinstance(progress, horsies.Seen) and progress.value == 1, progress
+        assert isinstance(progress, perennial.Seen) and progress.value == 1, progress
         for number in range(2, QUOTE_COUNT + 1):
             # The wait is open before its quote comes: a later wake-up ends it, and replays the body from its first line.
-            await wait_for_open_step(app, run, horsies.StepKind.WAIT_FOR_FIRST, what=f'the wait for quote {number} open')
+            await wait_for_open_step(app, run, perennial.StepKind.WAIT_FOR_FIRST, what=f'the wait for quote {number} open')
             ledger.open_gate(scenario.url, quote_gate(number))
             try:
                 await wait_until(lambda number=number: waits_ended(number), bound=STEP_BOUND, what=f'the wait for quote {number} ended')
@@ -94,14 +94,14 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
 
         # The wake-ups that ended the waits for quotes 2 and 3 replayed the record and the publish of the first wake-up.
         # The body stands in persist, before its second publish.
-        ended_wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        ended_wake_ups = inv.events_of(await inv.history(app, run), perennial.WakeUpEndedEvent)
         assert len(ended_wake_ups) >= QUOTE_COUNT - 1, ended_wake_ups
         band_calls = ledger.body_starts(scenario.url, 'band')
         # guarantee: D29p
         assert [call.key for call in band_calls] == [SKU], f'a replay called the recorded function: {band_calls}'
         after_replays = await app.wait_published(run, WATCH, after=progress.token, max_wait=timedelta(0))
         # guarantee: D28p
-        assert isinstance(after_replays, horsies.NoNewValueYet), f'a replay published again: {after_replays}'
+        assert isinstance(after_replays, perennial.NoNewValueYet), f'a replay published again: {after_replays}'
         first.kill_tree()
         second = scenario.workers.start(locator, name='w2')
         await live_worker_id(app, second.pid)
@@ -109,7 +109,7 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
 
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
         # guarantee: P8-5
-        assert isinstance(end, horsies.Completed), f'{end}: {await describe_run(app, run)}'
+        assert isinstance(end, perennial.Completed), f'{end}: {await describe_run(app, run)}'
         watch = end.value
         # guarantee: R17p
         assert isinstance(watch, Watch), watch
@@ -124,13 +124,13 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         assert watch.peer == PeerOut(sku=SKU), watch
         received = PersistIn(sku=SKU, t0=watch.t0, ref=watch.ref, band=watch.band)
         state = await app.state(run)
-        assert isinstance(state, horsies.Found), state
+        assert isinstance(state, perennial.Found), state
         end_at = mix.end_event_time(await inv.history(app, run))
         assert state.value.started_at <= watch.t0, (state.value.started_at, watch.t0)
         assert watch.t0 <= end_at, (watch.t0, end_at)
 
         # outcome_everywhere.
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
 
         # effects_once, bodies_bounded: persist started twice (one try lost), each try with the same recorded values; the
@@ -147,101 +147,101 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         # history_matches_effects: the steps in program order and the published values.
         kinds = await kinds_of_steps(app, run)
         assert kinds == {
-            horsies.StepKind.RECORDED_VALUE: 3, horsies.StepKind.PUBLISHED_VALUE: 2, horsies.StepKind.SEND: 1,
-            horsies.StepKind.WAIT_FOR_FIRST: QUOTE_COUNT + 2, horsies.StepKind.START: 1,
-            horsies.StepKind.INLINE_TASK: 2,
+            perennial.StepKind.RECORDED_VALUE: 3, perennial.StepKind.PUBLISHED_VALUE: 2, perennial.StepKind.SEND: 1,
+            perennial.StepKind.WAIT_FOR_FIRST: QUOTE_COUNT + 2, perennial.StepKind.START: 1,
+            perennial.StepKind.INLINE_TASK: 2,
         }, kinds
         all_steps = await inv.steps(app, run)
-        published_steps = [s for s in all_steps if s.kind is horsies.StepKind.PUBLISHED_VALUE]
+        published_steps = [s for s in all_steps if s.kind is perennial.StepKind.PUBLISHED_VALUE]
         assert [(s.number, s.kind) for s in published_steps] == [
-            (4, horsies.StepKind.PUBLISHED_VALUE), (14, horsies.StepKind.PUBLISHED_VALUE),
+            (4, perennial.StepKind.PUBLISHED_VALUE), (14, perennial.StepKind.PUBLISHED_VALUE),
         ], published_steps
         for step in published_steps:
-            assert isinstance(step, horsies.StepEnded) and step.end is horsies.RunEndKind.COMPLETED, step
-            assert isinstance(step.run, horsies.StepHasNoRun), step
+            assert isinstance(step, perennial.StepEnded) and step.end is perennial.RunEndKind.COMPLETED, step
+            assert isinstance(step.run, perennial.StepHasNoRun), step
         published = await app.published(run, WATCH)
-        assert published == horsies.Published(2), published
+        assert published == perennial.Published(2), published
         last_progress = await app.wait_published(run, WATCH, after=progress.token, max_wait=timedelta(0))
         # guarantee: D28p
-        assert isinstance(last_progress, horsies.Seen) and (last_progress.value, last_progress.skipped) == (2, 0), (
+        assert isinstance(last_progress, perennial.Seen) and (last_progress.value, last_progress.skipped) == (2, 0), (
             f'the second publish of the body is not the next one after the first: {last_progress}'
         )
-        inline_numbers = [s.number for s in await inv.steps(app, run) if s.kind is horsies.StepKind.INLINE_TASK]
+        inline_numbers = [s.number for s in await inv.steps(app, run) if s.kind is perennial.StepKind.INLINE_TASK]
         lost_step = await app.step(run, inline_numbers[0], prog.persist)
-        assert isinstance(lost_step, horsies.Found), lost_step
+        assert isinstance(lost_step, perennial.Found), lost_step
         lost = lost_step.value.outcome
-        assert isinstance(lost, horsies.NotCompleted) and isinstance(lost.reason, horsies.BuiltInFailure), lost
-        assert lost.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, lost
+        assert isinstance(lost, perennial.NotCompleted) and isinstance(lost.reason, perennial.BuiltInFailure), lost
+        assert lost.reason.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, lost
         done_step = await app.step(run, inline_numbers[1], prog.persist)
-        assert isinstance(done_step, horsies.Found) and isinstance(done_step.value.outcome, horsies.Completed), done_step
-        feed_steps = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.SEND]
+        assert isinstance(done_step, perennial.Found) and isinstance(done_step.value.outcome, perennial.Completed), done_step
+        feed_steps = [s for s in await inv.steps(app, run) if s.kind is perennial.StepKind.SEND]
         assert len(feed_steps) == 1
         feed = prog.quote_feed.ref(inv.task_run_id_of_step(feed_steps[0]))
         feed_end = await app.wait(feed, max_wait=timedelta(0))
-        assert feed_end == horsies.Completed(QuotesDone(sku=SKU)), feed_end
+        assert feed_end == perennial.Completed(QuotesDone(sku=SKU)), feed_end
         feed_state = await app.state(feed)
-        assert isinstance(feed_state, horsies.Found) and feed_state.value.state == horsies.RunEnded(
-            end=horsies.RunEndKind.COMPLETED
+        assert isinstance(feed_state, perennial.Found) and feed_state.value.state == perennial.RunEnded(
+            end=perennial.RunEndKind.COMPLETED
         ), feed_state
-        assert await app.published(feed, QUOTE) == horsies.Published(QUOTE_COUNT)
-        await inv.check_origin(app, feed, horsies.SentByRun(run_id=run.id, step=feed_steps[0].number))
+        assert await app.published(feed, QUOTE) == perennial.Published(QUOTE_COUNT)
+        await inv.check_origin(app, feed, perennial.SentByRun(run_id=run.id, step=feed_steps[0].number))
         feed_attempts = await inv.attempts(app, feed)
-        assert len(feed_attempts) == 1 and isinstance(feed_attempts[0], horsies.AttemptEnded), feed_attempts
-        assert isinstance(feed_attempts[0].end, horsies.AttemptCompleted), feed_attempts[0]
+        assert len(feed_attempts) == 1 and isinstance(feed_attempts[0], perennial.AttemptEnded), feed_attempts
+        assert isinstance(feed_attempts[0].end, perennial.AttemptCompleted), feed_attempts[0]
         peers = await inv.every_workflow_run(app, prog.peer)
         assert len(peers) == 1, peers
         peer_run = peers[0].run_id
-        assert isinstance(peer_run, horsies.WorkflowRunId), peers
+        assert isinstance(peer_run, perennial.WorkflowRunId), peers
         peer = prog.peer.ref(peer_run)
         peer_end = await app.wait(peer, max_wait=timedelta(0))
-        assert peer_end == horsies.Completed(PeerOut(sku=SKU)), peer_end
-        await inv.check_workflow_end(app, peer, horsies.RunEndKind.COMPLETED, peer_end)
-        await inv.check_origin(app, peer, horsies.SentByRun(run_id=run.id, step=9))
+        assert peer_end == perennial.Completed(PeerOut(sku=SKU)), peer_end
+        await inv.check_workflow_end(app, peer, perennial.RunEndKind.COMPLETED, peer_end)
+        await inv.check_origin(app, peer, perennial.SentByRun(run_id=run.id, step=9))
 
         # crash_traceable: the lost try names the killed worker; no wake-up end names another worker as lost.
         lost_ref = prog.persist.ref(inv.task_run_id_of_step(lost_step.value.facts))
         lost_attempts = await inv.attempts(app, lost_ref)
-        assert len(lost_attempts) == 1 and isinstance(lost_attempts[0], horsies.AttemptEnded), lost_attempts
+        assert len(lost_attempts) == 1 and isinstance(lost_attempts[0], perennial.AttemptEnded), lost_attempts
         lost_end = lost_attempts[0].end
-        assert isinstance(lost_end, horsies.AttemptEndedByHorsies), lost_attempts[0]
-        assert lost_end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, lost_attempts[0]
-        assert lost_end.ended_by is horsies.EndedBy.RECOVERY, lost_attempts[0]
+        assert isinstance(lost_end, perennial.AttemptEndedByEngine), lost_attempts[0]
+        assert lost_end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, lost_attempts[0]
+        assert lost_end.ended_by is perennial.EndedBy.RECOVERY, lost_attempts[0]
         assert lost_attempts[0].worker == killed_worker, lost_attempts
         done_run = prog.persist.ref(inv.task_run_id_of_step(done_step.value.facts))
         done_attempts = await inv.attempts(app, done_run)
-        assert len(done_attempts) == 1 and isinstance(done_attempts[0], horsies.AttemptEnded), done_attempts
-        assert isinstance(done_attempts[0].end, horsies.AttemptCompleted), done_attempts[0]
+        assert len(done_attempts) == 1 and isinstance(done_attempts[0], perennial.AttemptEnded), done_attempts
+        assert isinstance(done_attempts[0].end, perennial.AttemptCompleted), done_attempts[0]
         lost_wake_ups = await inv.check_lost_wake_ups(app, run, killed_worker)
         assert lost_wake_ups >= 1, f'the kill of the worker running the inline step lost {lost_wake_ups} wake-ups'
 
         # No quarantine: the replay after the crash read the recorded values and the recorded waits.
         causes = await inv.state_causes(app, run)
         assert not any('QUARANTINE' in cause.value for cause in causes), causes
-        await inv.check_origin(app, run, horsies.SentByCaller())
+        await inv.check_origin(app, run, perennial.SentByCaller())
 
         # The oversize run: the published value is over the stored-value limit, so the run is quarantined.
         big = await when_range_open(lambda: app.start(prog.price_watch, WatchIn(sku=OVERSIZE_SKU, oversize=True)))
-        assert isinstance(big, horsies.Started), big
+        assert isinstance(big, perennial.Started), big
 
-        async def quarantined() -> horsies.WorkflowRunQuarantined | None:
+        async def quarantined() -> perennial.WorkflowRunQuarantined | None:
             read = await app.state(big.run)
-            assert isinstance(read, horsies.Found), read
+            assert isinstance(read, perennial.Found), read
             status = read.value.state
-            return status if isinstance(status, horsies.WorkflowRunQuarantined) else None
+            return status if isinstance(status, perennial.WorkflowRunQuarantined) else None
 
         status = await wait_until(quarantined, bound=STEP_BOUND, what='the oversize run quarantined')
-        assert await app.published(big.run, BULK) == horsies.NotPublishedYet(), 'the oversize value was published'
-        assert await app.published(big.run, WATCH) == horsies.Published(1)
-        assert status.quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, status
+        assert await app.published(big.run, BULK) == perennial.NotPublishedYet(), 'the oversize value was published'
+        assert await app.published(big.run, WATCH) == perennial.Published(1)
+        assert status.quarantine.reason is perennial.QuarantineReason.WORKFLOW_CODE_RAISED, status
         detail = status.quarantine.detail
         assert 'VALUE_TOO_LARGE' in detail and f'limit of {STORED_VALUE_LIMIT_BYTES} bytes' in detail, detail
-        cancelled = await app.cancel(big.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
-        assert isinstance(cancelled, horsies.Applied), cancelled
+        cancelled = await app.cancel(big.run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
+        assert isinstance(cancelled, perennial.Applied), cancelled
         big_end = await wait_for_end(app, big.run, bound=STEP_BOUND)
-        assert isinstance(big_end, horsies.NotCompleted) and isinstance(big_end.reason, horsies.Cancelled), big_end
-        assert big_end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, big_end
-        await inv.check_workflow_end(app, big.run, horsies.RunEndKind.CANCELLED, big_end)
-        await inv.check_origin(app, big.run, horsies.SentByCaller())
+        assert isinstance(big_end, perennial.NotCompleted) and isinstance(big_end.reason, perennial.Cancelled), big_end
+        assert big_end.reason.code is perennial.CancelCause.CANCELLED_BY_OPERATOR, big_end
+        await inv.check_workflow_end(app, big.run, perennial.RunEndKind.CANCELLED, big_end)
+        await inv.check_origin(app, big.run, perennial.SentByCaller())
         await check_fresh_app_reads(
             prog.definitions, scenario.url,
             [(run, end), (feed, feed_end), (peer, peer_end), (big.run, big_end)],

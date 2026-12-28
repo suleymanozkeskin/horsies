@@ -17,7 +17,7 @@ import { type BlockProblem, pageLineOf, type ProgramFile, programFiles } from ".
 /** The `clients/typescript/` folder. */
 const WORKSPACE_DIR: string = fileURLToPath(new URL("../../", import.meta.url));
 
-/** The tests folder, whose `tsconfig.json` maps `horsies` to the client's source. */
+/** The tests folder, whose `tsconfig.json` maps `perennial` to the client's source. */
 const TESTS_DIR = `${WORKSPACE_DIR}tests/`;
 
 /** The project whose compiler options the blocks compile with. */
@@ -27,7 +27,7 @@ const BASE_PROJECT = `${TESTS_DIR}tsconfig.json`;
 const BLOCK_TYPES: readonly string[] = ["node", "bun"];
 
 /**
- * The packages that a block can import besides `horsies`: the optional peers of the package, the OpenTelemetry packages
+ * The packages that a block can import besides `perennial`: the optional peers of the package, the OpenTelemetry packages
  * that a tracing setup imports, and the types of `pg`, Node and Bun. Each is its folder name in `node_modules`; it is
  * looked up in the tests workspace first, then in the workspace root.
  */
@@ -248,7 +248,7 @@ export function checkPages(pages: readonly Page[], compilers: readonly LaneCompi
     return { ok: true, value: { extracted: extracted.value, state: "nothingToCompile" } };
   }
 
-  const workFolder = realpathSync(mkdtempSync(join(tmpdir(), "horsies-docs-check-")));
+  const workFolder = realpathSync(mkdtempSync(join(tmpdir(), "perennial-docs-check-")));
   const project = writeProject(workFolder, extracted.value.files);
 
   if (!project.ok) {

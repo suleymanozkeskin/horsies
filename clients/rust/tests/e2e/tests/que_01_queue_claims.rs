@@ -4,33 +4,33 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, NoError, SendOutcome, TaskRunFacts, TaskRunOpenCode,
     TaskRunRef, TaskRunState, WorkerId, WorkerStateCode,
 };
-use horsies_e2e::claim_writes::{
+use perennial_e2e::claim_writes::{
     AttemptClaim, ClaimState, WriteAnswer, attempt_claim, find_attempt_claim, release_attempt,
     release_function,
 };
-use horsies_e2e::flt_helpers::{
+use perennial_e2e::flt_helpers::{
     state_at_next_beat, task_status_within, wait_body_starts, worker_beat,
 };
-use horsies_e2e::function_calls::{count_calls_of_new_sessions, counted_calls};
-use horsies_e2e::harness::{
+use perennial_e2e::function_calls::{count_calls_of_new_sessions, counted_calls};
+use perennial_e2e::harness::{
     POLL, Scenario, Signal, WorkerExit, WorkerRef, live_worker_id, producer, wait_until,
     when_range_open,
 };
-use horsies_e2e::invariants::{self, body_key, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::send_task;
-use horsies_e2e::programs::queue_claims::{
+use perennial_e2e::invariants::{self, body_key, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::send_task;
+use perennial_e2e::programs::queue_claims::{
     self as program, ClaimIn, Claimed, HoldIn, RETRY_GATE, hold_gate, quick_gate,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::worker_outage::WorkerOutage;
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::worker_outage::WorkerOutage;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CLEAN_EXIT: i32 = 0;
@@ -58,7 +58,7 @@ async fn wait_task_code<E>(
     code: TaskRunOpenCode,
     what: &str,
 ) where
-    TaskRunRef<ClaimIn, Claimed, E>: horsies::RunRef<Facts = TaskRunFacts>,
+    TaskRunRef<ClaimIn, Claimed, E>: perennial::RunRef<Facts = TaskRunFacts>,
 {
     wait_until(
         async || match app.state(run).await {
@@ -135,7 +135,7 @@ async fn scenario_retry_order(mode: Mode) {
         .await
         .expect("the retry gate opens");
     match app.wait(&first, STEP_BOUND).await {
-        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(
+        Ok(perennial::WaitAnswer::Completed(value)) => assert_eq!(
             value,
             Claimed {
                 key: "a".to_owned()
@@ -144,7 +144,7 @@ async fn scenario_retry_order(mode: Mode) {
         other => panic!("first end: {other:?}"),
     }
     match app.wait(&second, STEP_BOUND).await {
-        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(
+        Ok(perennial::WaitAnswer::Completed(value)) => assert_eq!(
             value,
             Claimed {
                 key: "b".to_owned()
@@ -236,7 +236,7 @@ async fn scenario_claimed_child(mode: Mode) {
     };
     mix::kill_child(scenario.workers.get(worker), hold_starts[0].pid);
     match app.wait(&quick, STEP_BOUND).await {
-        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(
+        Ok(perennial::WaitAnswer::Completed(value)) => assert_eq!(
             value,
             Claimed {
                 key: "q".to_owned()
@@ -273,7 +273,7 @@ async fn scenario_claimed_child(mode: Mode) {
         .await
         .expect("the hold gate opens");
     match app.wait(&hold, STEP_BOUND).await {
-        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(
+        Ok(perennial::WaitAnswer::Completed(value)) => assert_eq!(
             value,
             program::Held {
                 key: "h".to_owned()
@@ -369,7 +369,7 @@ async fn check_completed_in_one_attempt(
         key: key.to_owned(),
     };
     match app.wait(run, RECOVERY_BOUND).await {
-        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(value, expected),
+        Ok(perennial::WaitAnswer::Completed(value)) => assert_eq!(value, expected),
         other => panic!("the end of {key}: {other:?}"),
     }
     let attempts = invariants::attempts(app, run).await;
@@ -605,7 +605,7 @@ async fn que_01_a_late_release_does_not_touch_a_row_that_another_worker_claimed(
     check_completed_in_one_attempt(&app, &begun, "begun", &w2_id).await;
     check_completed_in_one_attempt(&app, &claimed, "claimed", &w2_id).await;
     match app.wait(&hold, RECOVERY_BOUND).await {
-        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(
+        Ok(perennial::WaitAnswer::Completed(value)) => assert_eq!(
             value,
             program::Held {
                 key: "h".to_owned()
@@ -671,7 +671,7 @@ async fn check_value_of_claimed(
     key: &str,
 ) {
     match app.wait(run, STEP_BOUND).await {
-        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(value.key, key),
+        Ok(perennial::WaitAnswer::Completed(value)) => assert_eq!(value.key, key),
         other => panic!("the end of {key}: {other:?}"),
     }
 }
@@ -682,7 +682,7 @@ async fn check_value_of_held(
     key: &str,
 ) {
     match app.wait(run, STEP_BOUND).await {
-        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(value.key, key),
+        Ok(perennial::WaitAnswer::Completed(value)) => assert_eq!(value.key, key),
         other => panic!("the end of the hold {key}: {other:?}"),
     }
 }

@@ -10,7 +10,7 @@ import ast
 import builtins
 from typing import Final, TypeAliasType, get_args
 
-import horsies
+import perennial
 import pytest
 from source_scan_support import library_source_files, relative_name
 
@@ -95,10 +95,10 @@ def test_the_scan_names_an_import_for_the_type_checker_only() -> None:
 @pytest.mark.parametrize(
     'alias',
     [
-        horsies.TaskStepReadEnd,
-        horsies.DurableFunctionStepReadEnd,
-        horsies.GraphStepReadEnd,
-        horsies.SignalWaitStepReadEnd,
+        perennial.TaskStepReadEnd,
+        perennial.DurableFunctionStepReadEnd,
+        perennial.GraphStepReadEnd,
+        perennial.SignalWaitStepReadEnd,
     ],
     ids=lambda alias: alias.__name__,
 )

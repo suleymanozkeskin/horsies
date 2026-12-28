@@ -4,25 +4,25 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, CommandOutcome, Origin, RunEndKind, RunId,
     RunningSteps, StartOutcome, StepError, StepFacts, StepKind, WaitError, WorkflowRunId,
     WorkflowRunState,
     sets::{DurableRunEndReason, GraphRunEndReason},
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{child_run, suspended_in_step_of_kind, wait_body_keys, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{child_run, suspended_in_step_of_kind, wait_body_keys, wait_for_end};
+use perennial_e2e::invariants::{
     self, BodyKey, StepAddress, body_key, completed_text, effect_set, task_id, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::programs::settlement::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::programs::settlement::{
     self as program, ACCOUNTS, AccountFrozen, Accounts, BATCH_ID, Done, FROZEN_REASON, LEDGERS,
     Settled, Settlement,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(RECOVERY_BOUND.as_secs() + 60);
@@ -96,7 +96,7 @@ fn describe_durable_run(reason: DurableRunEndReason) -> String {
     match reason {
         DurableRunEndReason::BuiltInFailure(reason) => format!("FAILED {}", reason.code.text()),
         DurableRunEndReason::FailedOutcomeReturned(reason) => {
-            format!("FAILED {}", horsies::Reason::code(&reason).text())
+            format!("FAILED {}", perennial::Reason::code(&reason).text())
         }
         DurableRunEndReason::Cancelled(reason) => format!("CANCELLED {}", reason.code.text()),
         DurableRunEndReason::DeadlinePassed(reason) => {
@@ -110,7 +110,7 @@ fn describe_graph_run(reason: GraphRunEndReason) -> String {
         GraphRunEndReason::EndJoinNotMet(_) => "FAILED END_JOIN_NOT_MET".to_owned(),
         GraphRunEndReason::BuiltInFailure(reason) => format!("FAILED {}", reason.code.text()),
         GraphRunEndReason::FailedOutcomeReturned(reason) => {
-            format!("FAILED {}", horsies::Reason::code(&reason).text())
+            format!("FAILED {}", perennial::Reason::code(&reason).text())
         }
         GraphRunEndReason::Cancelled(reason) => format!("CANCELLED {}", reason.code.text()),
         GraphRunEndReason::DeadlinePassed(reason) => {
@@ -133,7 +133,7 @@ fn describe_durable_wait(
 }
 
 fn describe_graph_wait(
-    outcome: Result<Done, WaitError<horsies::NoError, GraphRunEndReason>>,
+    outcome: Result<Done, WaitError<perennial::NoError, GraphRunEndReason>>,
 ) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
@@ -144,7 +144,7 @@ fn describe_graph_wait(
 }
 
 fn describe_durable_step(
-    outcome: &Result<Settled, StepError<AccountFrozen, horsies::sets::ChildStepEndReason>>,
+    outcome: &Result<Settled, StepError<AccountFrozen, perennial::sets::ChildStepEndReason>>,
 ) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
@@ -152,48 +152,50 @@ fn describe_durable_step(
             format!("DECLARED ACCOUNT_FROZEN {reason}")
         }
         Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-            horsies::sets::ChildStepEndReason::BuiltInFailure(reason) => {
+            perennial::sets::ChildStepEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
-            horsies::sets::ChildStepEndReason::FailedOutcomeReturned(reason) => {
-                format!("FAILED {}", horsies::Reason::code(reason).text())
+            perennial::sets::ChildStepEndReason::FailedOutcomeReturned(reason) => {
+                format!("FAILED {}", perennial::Reason::code(reason).text())
             }
-            horsies::sets::ChildStepEndReason::Cancelled(reason) => {
+            perennial::sets::ChildStepEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
             }
-            horsies::sets::ChildStepEndReason::DeadlinePassed(reason) => {
+            perennial::sets::ChildStepEndReason::DeadlinePassed(reason) => {
                 format!("DEADLINE_PASSED {}", reason.code.text())
             }
-            horsies::sets::ChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
-            horsies::sets::ChildStepEndReason::ChildStepKeptRunning(_) => "KEPT_RUNNING".to_owned(),
+            perennial::sets::ChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
+            perennial::sets::ChildStepEndReason::ChildStepKeptRunning(_) => {
+                "KEPT_RUNNING".to_owned()
+            }
         },
     }
 }
 
 fn describe_graph_step(
-    outcome: &Result<Done, StepError<horsies::NoError, horsies::sets::GraphChildStepEndReason>>,
+    outcome: &Result<Done, StepError<perennial::NoError, perennial::sets::GraphChildStepEndReason>>,
 ) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
         Err(StepError::Failed(never)) => match *never {},
         Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
-            horsies::sets::GraphChildStepEndReason::EndJoinNotMet(_) => {
+            perennial::sets::GraphChildStepEndReason::EndJoinNotMet(_) => {
                 "FAILED END_JOIN_NOT_MET".to_owned()
             }
-            horsies::sets::GraphChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
-            horsies::sets::GraphChildStepEndReason::BuiltInFailure(reason) => {
+            perennial::sets::GraphChildStepEndReason::NodeSkipped(_) => "SKIPPED".to_owned(),
+            perennial::sets::GraphChildStepEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
-            horsies::sets::GraphChildStepEndReason::FailedOutcomeReturned(reason) => {
-                format!("FAILED {}", horsies::Reason::code(reason).text())
+            perennial::sets::GraphChildStepEndReason::FailedOutcomeReturned(reason) => {
+                format!("FAILED {}", perennial::Reason::code(reason).text())
             }
-            horsies::sets::GraphChildStepEndReason::Cancelled(reason) => {
+            perennial::sets::GraphChildStepEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
             }
-            horsies::sets::GraphChildStepEndReason::DeadlinePassed(reason) => {
+            perennial::sets::GraphChildStepEndReason::DeadlinePassed(reason) => {
                 format!("DEADLINE_PASSED {}", reason.code.text())
             }
-            horsies::sets::GraphChildStepEndReason::ChildStepKeptRunning(_) => {
+            perennial::sets::GraphChildStepEndReason::ChildStepKeptRunning(_) => {
                 "KEPT_RUNNING".to_owned()
             }
         },
@@ -249,7 +251,7 @@ impl Child {
         &self,
         app: &Client,
         reason: &str,
-    ) -> CommandOutcome<horsies::sets::WorkflowCommandReason> {
+    ) -> CommandOutcome<perennial::sets::WorkflowCommandReason> {
         match self {
             Child::Durable(run) => app.fail(run, RunningSteps::StopRunningSteps, reason).await,
             Child::Graph(run) => app.fail(run, RunningSteps::StopRunningSteps, reason).await,
@@ -260,7 +262,7 @@ impl Child {
         &self,
         app: &Client,
         reason: &str,
-    ) -> CommandOutcome<horsies::sets::WorkflowCommandReason> {
+    ) -> CommandOutcome<perennial::sets::WorkflowCommandReason> {
         match self {
             Child::Durable(run) => {
                 app.cancel(run, RunningSteps::StopRunningSteps, reason)
@@ -273,7 +275,7 @@ impl Child {
         }
     }
 
-    async fn check_lost_wake_ups(&self, app: &Client, worker: &horsies::WorkerId) {
+    async fn check_lost_wake_ups(&self, app: &Client, worker: &perennial::WorkerId) {
         match self {
             Child::Durable(run) => {
                 let _lost = invariants::check_lost_wake_ups_with(
@@ -416,8 +418,8 @@ async fn scenario(mode: Mode) {
             .any(|attempt| match attempt {
                 AttemptFacts::Ended(ended) => matches!(
                     &ended.end,
-                    AttemptEnd::EndedByHorsies { code, .. }
-                        if *code == horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException)
+                    AttemptEnd::EndedByEngine { code, .. }
+                        if *code == perennial::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException)
                 ),
                 _ => false,
             })
@@ -612,10 +614,10 @@ async fn scenario(mode: Mode) {
     for attempt in &flaky_attempts {
         match attempt {
             AttemptFacts::Ended(ended) => match &ended.end {
-                AttemptEnd::EndedByHorsies { code, .. } => {
+                AttemptEnd::EndedByEngine { code, .. } => {
                     assert_eq!(
                         *code,
-                        horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException),
+                        perennial::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException),
                         "{ended:?}"
                     )
                 }
@@ -641,8 +643,8 @@ async fn scenario(mode: Mode) {
         let node_task = program::ledger_task_ref(task_id(found, name));
         for attempt in invariants::attempts(&app, &node_task).await {
             if let AttemptFacts::Ended(ended) = &attempt
-                && let AttemptEnd::EndedByHorsies {
-                    code: horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+                && let AttemptEnd::EndedByEngine {
+                    code: perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                     ..
                 } = &ended.end
             {

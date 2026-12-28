@@ -167,7 +167,8 @@ fn the_bounded_arguments_of_a_read_are_refused_at_their_constructors() {
 
 #[test]
 fn a_json_text_that_is_no_user_value_is_refused_with_input_refused() {
-    let refused = UserJson::new(r#"{"__horsies_kind":1}"#.to_owned()).expect_err("a reserved key");
+    let refused =
+        UserJson::new(r#"{"__perennial_kind":1}"#.to_owned()).expect_err("a reserved key");
     assert!(matches!(refused, UserJsonRefused::NotUserValue(_)));
     assert_eq!(refused.invalid_call(), InvalidCallCode::InputRefused);
 }

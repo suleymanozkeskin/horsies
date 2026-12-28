@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
 
 SIGNAL_WINDOW: Final = timedelta(minutes=5)
@@ -25,9 +25,9 @@ SEATS_PER_SHARED_PROCESS: Final = 4
 """Room for the wake-ups of the one open run."""
 
 
-@horsies.signal('surface_fail', buffer_limit=1)
+@perennial.signal('surface_fail', buffer_limit=1)
 @dataclass(frozen=True)
-class Fail(horsies.Signal):
+class Fail(perennial.Signal):
     note: str
 
 
@@ -38,27 +38,27 @@ class Label:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    fault_on_signal: horsies.DurableFunction[Label, Label, Any]
+    definitions: perennial.Definitions
+    fault_on_signal: perennial.DurableFunction[Label, Label, Any]
 
 
 @functools.cache
 def program() -> Program:
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_fault_on_signal', version=1, execution=Mode.SHARED_ASYNC.execution, deadline=WORKFLOW_DEADLINE,
         signals=(Fail,),
     )
-    async def fault_on_signal(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Label]:
+    async def fault_on_signal(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Label]:
         match await ctx.wait(Fail.arrival(), until=SIGNAL_WINDOW):
-            case horsies.SignalReceived():
+            case perennial.SignalReceived():
                 raise RuntimeError(f'fault_on_signal {value.label}: deliberate fault')
-            case horsies.TimeReached():
-                return horsies.Ok(value)
+            case perennial.TimeReached():
+                return perennial.Ok(value)
 
-    return Program(definitions=horsies.Definitions(workflows=(fault_on_signal,)), fault_on_signal=fault_on_signal)
+    return Program(definitions=perennial.Definitions(workflows=(fault_on_signal,)), fault_on_signal=fault_on_signal)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == f'app_{Mode.SHARED_ASYNC.value}':
         worker = mixed_worker('surface-fault-on-signal', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
         return worker_app(program().definitions, worker)

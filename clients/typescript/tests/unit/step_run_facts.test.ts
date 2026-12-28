@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { ReadStepsAnsItemsItem } from "../../horsies/src/_catalog/wire_ops.ts";
-import type { RunEndKind, StepKind } from "../../horsies/src/api/types.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
-import { decodeStepFacts, stepRunRuleOf, type StepRunRule } from "../../horsies/src/engine/step_run.ts";
+import type { ReadStepsAnsItemsItem } from "../../perennial/src/_catalog/wire_ops.ts";
+import type { RunEndKind, StepKind } from "../../perennial/src/api/types.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
+import { decodeStepFacts, stepRunRuleOf, type StepRunRule } from "../../perennial/src/engine/step_run.ts";
 
 const RUN_UUID = "00000000-0000-0000-0000-0000000000aa";
 
@@ -111,7 +111,7 @@ describe("the run of a step read", () => {
   it("an ended step without an end time is a defect that names the step", () => {
     assert.throws(
       () => decodeStepFacts(row("TASK", "SUCCEEDED", { taskRunId: RUN_UUID, end: "COMPLETED", endedAt: null })),
-      (error: unknown) => error instanceof HorsiesDefect && /step 3 in SUCCEEDED and named no end time/.test(error.message),
+      (error: unknown) => error instanceof PerennialDefect && /step 3 in SUCCEEDED and named no end time/.test(error.message),
     );
   });
 
@@ -128,7 +128,7 @@ describe("the run of a step read", () => {
   it("a sleep step that names a run is a defect that names the step", () => {
     assert.throws(
       () => decodeStepFacts(row("SLEEP", "SUCCEEDED", { taskRunId: RUN_UUID, end: "COMPLETED" })),
-      (error: unknown) => error instanceof HorsiesDefect && /step 3 of kind SLEEP has no run/.test(error.message),
+      (error: unknown) => error instanceof PerennialDefect && /step 3 of kind SLEEP has no run/.test(error.message),
     );
   });
 

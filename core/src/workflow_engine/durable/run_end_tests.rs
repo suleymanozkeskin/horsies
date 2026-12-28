@@ -239,7 +239,7 @@ async fn wake_up_entry_state(h: &GraphTestHarness, run: Uuid) -> Option<i16> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_opt(
-            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -301,11 +301,11 @@ async fn source_snapshot(h: &GraphTestHarness, run: Uuid) -> (String, String, St
     let row = client
         .query_one(
             "SELECT \
-               (SELECT to_jsonb(r)::text FROM horsies.horsies_workflow_runs r WHERE r.id = $1), \
+               (SELECT to_jsonb(r)::text FROM perennial.perennial_workflow_runs r WHERE r.id = $1), \
                (SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.step_seq), '[]')::text \
-                  FROM horsies.horsies_workflow_run_steps s WHERE s.workflow_run_id = $1), \
+                  FROM perennial.perennial_workflow_run_steps s WHERE s.workflow_run_id = $1), \
                (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p.value_name_id), '[]')::text \
-                  FROM horsies.horsies_workflow_run_published_values p WHERE p.workflow_run_id = $1)",
+                  FROM perennial.perennial_workflow_run_published_values p WHERE p.workflow_run_id = $1)",
             &[&run],
         )
         .await
@@ -420,7 +420,7 @@ async fn a_return_with_a_running_step_requests_its_stop() {
     let client = crate::test_support::connect(h.db.url()).await;
     let entry = client
         .query_one(
-            "SELECT state, stop_cause FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, stop_cause FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&running.claimed.task_run_id],
         )
         .await
@@ -496,7 +496,7 @@ async fn a_return_leaves_a_sent_run_running() {
         .await
         .expect("the sent run keeps its entry");
     assert_eq!(entry.state, 1, "the sent run still waits to run");
-    let ends = "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1";
+    let ends = "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1";
     assert_eq!(
         scalar_i64(&h, ends, sent_run).await,
         0,
@@ -577,8 +577,8 @@ async fn limit_counts(h: &GraphTestHarness, limit_name: &str) -> (i32, i32) {
     let row = client
         .query_one(
             "SELECT coalesce(sum(k.holders), 0)::int, coalesce(sum(k.waiters), 0)::int \
-             FROM horsies.horsies_run_limit_keys k \
-             JOIN horsies.horsies_run_limits l ON l.run_limit_id = k.run_limit_id \
+             FROM perennial.perennial_run_limit_keys k \
+             JOIN perennial.perennial_run_limits l ON l.run_limit_id = k.run_limit_id \
              WHERE l.name = $1",
             &[&limit_name],
         )
@@ -801,11 +801,11 @@ async fn the_items_of_a_batch_that_a_full_limit_refuses_fail_alone_and_replay() 
         parked.outcome
     );
     assert_eq!(limit_counts(&h, "lim.refuse_task").await, (1, 0));
-    let hook_runs = "SELECT count(*) FROM horsies.horsies_task_runs \
+    let hook_runs = "SELECT count(*) FROM perennial.perennial_task_runs \
                      WHERE hook_index IS NOT NULL AND $1::uuid IS NOT NULL";
     assert_eq!(scalar_i64(&h, hook_runs, run).await, 2, "a hook of each");
     let ranks = format!(
-        "SELECT count(DISTINCT ended_rank) FROM horsies.horsies_workflow_run_steps \
+        "SELECT count(DISTINCT ended_rank) FROM perennial.perennial_workflow_run_steps \
          WHERE workflow_run_id = $1 AND state = {}",
         DurableStepState::Failed.to_db_code()
     );
@@ -826,7 +826,7 @@ async fn the_items_of_a_batch_that_a_full_limit_refuses_fail_alone_and_replay() 
         DurableStepOutcome::Failed { error_code, .. }
             if error_code == BuiltInCode::RunLimitFull.as_str()
     )));
-    let open = "SELECT count(*) FROM horsies.horsies_task_runs \
+    let open = "SELECT count(*) FROM perennial.perennial_task_runs \
                 WHERE workflow_run_id = $1 AND hook_index IS NULL";
     assert_eq!(scalar_i64(&h, open, run).await, 1, "one step has a run");
     h.teardown().await;
@@ -851,8 +851,8 @@ async fn the_items_of_a_batch_at_a_waiting_limit_take_its_places_in_item_order()
     let client = crate::test_support::connect(h.db.url()).await;
     let entries: Vec<(i32, i16)> = client
         .query(
-            "SELECT t.step_seq, q.state FROM horsies.horsies_attempt_queue q \
-             JOIN horsies.horsies_task_runs t ON t.id = q.task_run_id \
+            "SELECT t.step_seq, q.state FROM perennial.perennial_attempt_queue q \
+             JOIN perennial.perennial_task_runs t ON t.id = q.task_run_id \
              WHERE t.workflow_run_id = $1 AND t.step_seq IS NOT NULL \
              ORDER BY q.limit_wait_seq NULLS FIRST, t.step_seq",
             &[&run],
@@ -984,7 +984,10 @@ async fn a_per_key_limit_of_a_workflow_keeps_one_line_per_key_value() {
     );
     let client = crate::test_support::connect(h.db.url()).await;
     let keys: i64 = client
-        .query_one("SELECT count(*) FROM horsies.horsies_run_limit_keys", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_run_limit_keys",
+            &[],
+        )
         .await
         .expect("keys")
         .get(0);
@@ -1231,7 +1234,7 @@ async fn a_signal_to_a_paused_run_is_buffered() {
         }
     ));
     assert_eq!(state_of(&h, run).await, WorkflowRunState::Paused);
-    let buffered = "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
+    let buffered = "SELECT count(*) FROM perennial.perennial_workflow_run_signals \
                     WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NULL";
     assert_eq!(scalar_i64(&h, buffered, run).await, 1);
     h.teardown().await;
@@ -1290,7 +1293,7 @@ async fn a_signal_resolves_the_open_wait_of_a_paused_run() {
         seen.lock().expect("seen").is_empty(),
         "a paused run does not replay its code"
     );
-    let consumed = "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
+    let consumed = "SELECT count(*) FROM perennial.perennial_workflow_run_signals \
                     WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NOT NULL";
     assert_eq!(
         scalar_i64(&h, consumed, run).await,
@@ -1414,7 +1417,7 @@ async fn rerun_inline(h: &GraphTestHarness, source: Uuid) -> (Uuid, StartLimitDi
         .expect("begin");
     let database = AppDatabaseName::parse("main").expect("database name");
     let on = Connected::for_test_url(h.db.url(), 4).await;
-    let op = RerunWorkflowRunInCaller::new(request, CallerDatabase::Horsies, database);
+    let op = RerunWorkflowRunInCaller::new(request, CallerDatabase::Engine, database);
     let outcome = {
         let mut own = OwnTransaction::new(&mut tx, deadline);
         dispatch_caller(&on, op, &mut own, &FaultSeam::Production)

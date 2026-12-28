@@ -8,12 +8,12 @@ tags: [rust, monitoring, health, HealthReport, check_live, replay_test, drain_wo
 # Health Reads
 
 The reads and commands of the application layer are on `app.ops()`. Another read of a run is on
-`app.state(&run)` and `app.attempts(&run)`; see [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
+`app.state(&run)` and `app.attempts(&run)`; see [Monitoring and Operations](/perennial/rust/monitoring/monitoring-queries/).
 
 ## The Health Report
 
 ```rust
-use horsies::{Client, HealthReport};
+use perennial::{Client, HealthReport};
 
 pub async fn print_health(app: &Client) -> Result<HealthReport, String> {
     let report = app.ops().health().await.map_err(|reason| reason.to_string())?;
@@ -49,7 +49,7 @@ waits for both: the entry of the worker is `WorkerEntry::Reported`, and the chec
 
 ### Refused Held Calls
 
-`refused_held_calls` counts the calls of `tx.after_commit()`, and of an app outbox, that were refused at their apply. The transaction of the caller committed, and the run was not made. `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `by_code` has one entry for each refusal code, with `code` and `calls`, the most frequent first. It is a fact, and no check fails for it: a key conflict or a full run limit is a normal result of a call. A deploy code or an invalid call code needs a repair. The metric [`horsies.held_calls.refused`](/horsies/observability/metric-reference/#horsiesheld_callsrefused) counts the same refusals.
+`refused_held_calls` counts the calls of `tx.after_commit()`, and of an app outbox, that were refused at their apply. The transaction of the caller committed, and the run was not made. `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `by_code` has one entry for each refusal code, with `code` and `calls`, the most frequent first. It is a fact, and no check fails for it: a key conflict or a full run limit is a normal result of a call. A deploy code or an invalid call code needs a repair. The metric [`perennial.held_calls.refused`](/perennial/observability/metric-reference/#perennialheld_callsrefused) counts the same refusals.
 
 ## Database Time and Workers
 
@@ -60,7 +60,7 @@ waits for both: the entry of the worker is `WorkerEntry::Reported`, and the chec
   `WorkerDraining` stop request (`AttemptStop::Stopped`). The command gives `CommandOutcome`.
 - `app.ops().registered_workflow(name, None).await` lists every registered version of a workflow; `Some(version)` reads one.
 - `app.queues().state(name)`, `app.queues().pause(name, reason)` and `app.queues().resume(name, reason)` read and
-  control the claim state of a queue. See [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
+  control the claim state of a queue. See [Monitoring and Operations](/perennial/rust/monitoring/monitoring-queries/).
 
 ## Live Check and Replay
 
@@ -76,7 +76,7 @@ waits for both: the entry of the worker is `WorkerEntry::Reported`, and the chec
 
 `Client::create` does no I/O. The first worker (`serve`) installs the schema of the core, or validates the schema that is
 there. A client with no worker installs nothing. The live check runs against the installed schema. See
-[App Config](/horsies/rust/configuration/app-config/#install-at-startup).
+[App Config](/perennial/rust/configuration/app-config/#install-at-startup).
 
-The static check `horsies::check(&definitions)` needs no database. It gives `Result<CheckPassed, InvalidConfig>`.
-The shared behaviour and the meaning of each health problem are on [Worker & Database Health](/horsies/monitoring/worker-health/).
+The static check `perennial::check(&definitions)` needs no database. It gives `Result<CheckPassed, InvalidConfig>`.
+The shared behaviour and the meaning of each health problem are on [Worker & Database Health](/perennial/monitoring/worker-health/).

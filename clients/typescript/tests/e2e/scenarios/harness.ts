@@ -1,6 +1,6 @@
 // Live workers and bounded waits for the end-to-end scenarios.
 //
-// A worker is a real `horsies worker` process in a process group of its own. Its output goes to a log file, never to a
+// A worker is a real `perennial worker` process in a process group of its own. Its output goes to a log file, never to a
 // pipe: nothing reads a worker's pipe while a scenario runs, so a worker that logs enough would block on a full pipe
 // and wedge the scenario. Faults are signals to the worker's process tree.
 
@@ -15,14 +15,14 @@ import { performance } from "node:perf_hooks";
 
 import {
   Duration,
-  Horsies,
+  Perennial,
   type Definitions,
   type Found,
   type HealthReport,
   type PageCursor,
   type WorkerFacts,
   type WorkerId,
-} from "../../../horsies/src/index.ts";
+} from "../../../perennial/src/index.ts";
 
 import { BIN_PATH, TS_ROOT } from "../../support/cli_worker.ts";
 import { DEFAULT_GIVE_UP_SETTINGS } from "../../support/give_up_bounds.ts";
@@ -46,7 +46,7 @@ export const CHILD_EXIT_BOUND = Duration.seconds(10);
 export const CHILD_EXIT_BOUND_MS = CHILD_EXIT_BOUND.microseconds / 1000;
 /** How long the child processes of a killed or stopped worker may take to exit. */
 
-export const WORKER_MARK_VARIABLE = "HORSIES_E2E_WORKER_MARK";
+export const WORKER_MARK_VARIABLE = "PERENNIAL_E2E_WORKER_MARK";
 /** The environment variable that marks a worker process; its value is different for each worker. Every child process of
  * the worker inherits it. The process group does not name the children: each task child leads a session of its own (the
  * core calls setsid before the exec). */
@@ -86,7 +86,7 @@ export const LOG_TAIL_BYTES = 16_384;
 const PS_OUTPUT_BYTES = 64 * 1024 * 1024;
 /** The most output of `ps` with the environment of every process. A larger output fails the read. */
 
-/** The module of the scenario apps: the locator of `HORSIES_SCENARIO_APP` names the app. */
+/** The module of the scenario apps: the locator of `PERENNIAL_SCENARIO_APP` names the app. */
 export const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
 const SCENARIO_SERVE = path.resolve(import.meta.dirname, "scenario_serve.ts");
 
@@ -95,9 +95,9 @@ const SCENARIO_SERVE = path.resolve(import.meta.dirname, "scenario_serve.ts");
 export type WorkerEntry = "CLI" | "SERVE_ASYNC";
 
 /** The worker entry when a worker names none: the command entry, or `await app.serve()` when the run sets
- * `HORSIES_SCENARIO_WORKER_ENTRY=SERVE_ASYNC`. */
+ * `PERENNIAL_SCENARIO_WORKER_ENTRY=SERVE_ASYNC`. */
 function defaultWorkerEntry(): WorkerEntry {
-  return process.env["HORSIES_SCENARIO_WORKER_ENTRY"] === "SERVE_ASYNC" ? "SERVE_ASYNC" : "CLI";
+  return process.env["PERENNIAL_SCENARIO_WORKER_ENTRY"] === "SERVE_ASYNC" ? "SERVE_ASYNC" : "CLI";
 }
 
 function workerCommand(entry: WorkerEntry, interpreterOptions: readonly string[]): readonly string[] {
@@ -259,9 +259,9 @@ export function exitStatus(code: number | null, signal: NodeJS.Signals | null): 
 export type WorkerRuntime = "THIS_RUNTIME" | "NODE";
 
 /** The worker runtime when a worker names none: the runtime of this test process (Bun under `bun test`), or Node when
- * the run sets `HORSIES_SCENARIO_WORKER_RUNTIME=NODE` (so one scenario file can run on both workers). */
+ * the run sets `PERENNIAL_SCENARIO_WORKER_RUNTIME=NODE` (so one scenario file can run on both workers). */
 function defaultWorkerRuntime(): WorkerRuntime {
-  return process.env["HORSIES_SCENARIO_WORKER_RUNTIME"] === "NODE" ? "NODE" : "THIS_RUNTIME";
+  return process.env["PERENNIAL_SCENARIO_WORKER_RUNTIME"] === "NODE" ? "NODE" : "THIS_RUNTIME";
 }
 
 /** The path of the binary of `runtime`. Node is the `node` of the PATH; its child processes load the dev addon through
@@ -515,8 +515,8 @@ export class Workers {
         ...process.env,
         ...options.env,
         DATABASE_URL: databaseUrl,
-        HORSIES_CLI_DB_URL: databaseUrl,
-        HORSIES_SCENARIO_APP: locator,
+        PERENNIAL_CLI_DB_URL: databaseUrl,
+        PERENNIAL_SCENARIO_APP: locator,
       },
     });
   }
@@ -576,7 +576,7 @@ export async function withScenario<T>(label: string, body: (scenario: Scenario) 
   return await withTempDatabase(label, async (url) => {
     await ledger.install(url);
 
-    const logFolder = mkdtempSync(path.join(tmpdir(), `horsies-e2e-${label}-`));
+    const logFolder = mkdtempSync(path.join(tmpdir(), `perennial-e2e-${label}-`));
     const workers = new Workers(url, logFolder);
     let ended: { readonly kind: "returned"; readonly value: T } | { readonly kind: "threw"; readonly error: unknown };
 
@@ -640,7 +640,7 @@ export function liveWorkerFacts(report: HealthReport): WorkerFacts[] {
   return report.workers.filter((worker): worker is WorkerFacts => worker.kind === "WORKER_FACTS");
 }
 
-export async function waitForWorkers(app: Horsies, count: number): Promise<void> {
+export async function waitForWorkers(app: Perennial, count: number): Promise<void> {
   await waitUntil(
     async () => {
       const health = await app.ops.health();
@@ -661,13 +661,13 @@ export function producer(
   definitions: Definitions,
   databaseUrl: string,
   settings: GiveUpSettings = DEFAULT_GIVE_UP_SETTINGS,
-): Horsies {
-  const created = Horsies.create(definitions, { database: { url: databaseUrl }, ...settings });
+): Perennial {
+  const created = Perennial.create(definitions, { database: { url: databaseUrl }, ...settings });
 
-  assert.equal(created.kind, "OK", `Horsies.create refused: ${JSON.stringify(created)}`);
+  assert.equal(created.kind, "OK", `Perennial.create refused: ${JSON.stringify(created)}`);
 
   if (created.kind !== "OK") {
-    throw new Error(`Horsies.create refused: ${JSON.stringify(created)}`);
+    throw new Error(`Perennial.create refused: ${JSON.stringify(created)}`);
   }
 
   return created.value;
@@ -700,7 +700,7 @@ export async function whenRangeOpen<T extends { readonly kind: string }>(call: (
 export async function openApp<T>(
   definitions: Definitions,
   databaseUrl: string,
-  body: (app: Horsies) => Promise<T>,
+  body: (app: Perennial) => Promise<T>,
 ): Promise<T> {
   const app = producer(definitions, databaseUrl);
 
@@ -711,7 +711,7 @@ export async function openApp<T>(
   }
 }
 
-export async function liveWorkerId(app: Horsies, pid: number): Promise<WorkerId> {
+export async function liveWorkerId(app: Perennial, pid: number): Promise<WorkerId> {
   return await waitUntil(
     async () => {
       const health = await app.ops.health();
@@ -735,7 +735,7 @@ export async function liveWorkerId(app: Horsies, pid: number): Promise<WorkerId>
 /** The id of the live worker process `pid`, once its snapshot reports child processes. The first snapshot of a worker
  * follows its first coverage pass and declares no child process. A snapshot with child processes means that the worker has
  * started its children and is claiming, so a start-by time that follows is not spent on the boot. */
-export async function servingWorkerId(app: Horsies, pid: number): Promise<WorkerId> {
+export async function servingWorkerId(app: Perennial, pid: number): Promise<WorkerId> {
   return await waitUntil(
     async () => {
       const health = await app.ops.health();

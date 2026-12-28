@@ -10,13 +10,13 @@
 //!
 //! ```text
 //! docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
-//! cargo test -p horsies-core --features pgbouncer-fixture-tests --lib pgbouncer_contract_tests
+//! cargo test -p perennial-core --features pgbouncer-fixture-tests --lib pgbouncer_contract_tests
 //! ```
 //!
 //! The URLs come from the same variables as Python's
-//! `clients/python/tests/pgbouncer_utils.py` (`HORSIES_TEST_DATABASE_URL`,
-//! `HORSIES_TEST_DATABASE_URL_TRANSACTION`, `HORSIES_TEST_DATABASE_URL_SESSION`,
-//! `HORSIES_TEST_DATABASE_URL_STATEMENT`), with no local fallback.
+//! `clients/python/tests/pgbouncer_utils.py` (`PERENNIAL_TEST_DATABASE_URL`,
+//! `PERENNIAL_TEST_DATABASE_URL_TRANSACTION`, `PERENNIAL_TEST_DATABASE_URL_SESSION`,
+//! `PERENNIAL_TEST_DATABASE_URL_STATEMENT`), with no local fallback.
 //! Each test creates a database of its own through the direct URL, named
 //! like every core test database (`<prefix>rs_<32 hex>`,
 //! `src/test_support/database.rs`); every PgBouncer pool routes any database
@@ -123,13 +123,13 @@ struct PgbouncerUrls {
     statement: String,
 }
 
-const DIRECT_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL";
-const TRANSACTION_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_TRANSACTION";
-const SESSION_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_SESSION";
-const STATEMENT_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_STATEMENT";
+const DIRECT_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL";
+const TRANSACTION_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_TRANSACTION";
+const SESSION_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_SESSION";
+const STATEMENT_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL_STATEMENT";
 
 /// Resolves a required PgBouncer endpoint URL from `lookup`. Never falls back
-/// to `HORSIES_TEST_DATABASE_URL_DIRECT`, `DATABASE_URL`, `DB_PASSWORD`, or
+/// to `PERENNIAL_TEST_DATABASE_URL_DIRECT`, `DATABASE_URL`, `DB_PASSWORD`, or
 /// `localhost`. A driver suffix in the scheme (`postgresql+psycopg://`) is
 /// removed: the core takes `postgresql://` only.
 fn resolve_required_url(
@@ -142,7 +142,7 @@ fn resolve_required_url(
         }
         Some(_) | None => Err(format!(
             "{variable} is not set: set {variable} to the PgBouncer fixture endpoint URL; \
-             the tests never fall back to HORSIES_TEST_DATABASE_URL_DIRECT, DATABASE_URL, \
+             the tests never fall back to PERENNIAL_TEST_DATABASE_URL_DIRECT, DATABASE_URL, \
              DB_PASSWORD, or localhost"
         )),
     }
@@ -412,7 +412,7 @@ async fn session_lock_holds_one_backend(connection: &ProcessConnection) {
 }
 
 /// Python `test_pgbouncer_contract.py::test_transaction_pool_uses_pooled_runtime_and_direct_session`
-/// and `test_pgbouncer_prepared_statements.py::test_horsies_transaction_mode_disables_psycopg_prepared_statements`:
+/// and `test_pgbouncer_prepared_statements.py::test_perennial_transaction_mode_disables_psycopg_prepared_statements`:
 /// the worker connect with a transaction-pooled runtime URL and a direct
 /// session URL installs the schema and passes the session check; a session
 /// lock on the session pool keeps one backend; repeated sends go through a
@@ -440,7 +440,7 @@ async fn a_transaction_pool_with_a_direct_session_installs_checks_locks_and_send
 
     let direct = direct_pool(&urls.direct).await;
     let stored: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = ANY($1::uuid[])",
     )
     .bind(&task_run_ids)
     .fetch_one(&direct)
@@ -476,7 +476,7 @@ async fn a_send_of_one_item_through_the_transaction_pool_owes_its_notice() {
     let direct = direct_pool(&urls.direct).await;
     let owed_doorbells = || async {
         let owed: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE payload = $1",
+            "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE payload = $1",
         )
         .bind(SEND_DOORBELL_PAYLOAD)
         .fetch_one(&direct)
@@ -517,7 +517,7 @@ async fn a_send_of_one_item_through_the_transaction_pool_owes_its_notice() {
     // server gives one notice for the equal notices of one transaction.
     assert_eq!(doorbells.rung_with(SEND_DOORBELL_PAYLOAD).await, 1);
     let stored: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = ANY($1::uuid[])",
     )
     .bind(&task_run_ids)
     .fetch_one(&direct)
@@ -542,7 +542,7 @@ async fn a_session_url_on_the_transaction_pool_fails_the_worker_session_check() 
     let urls = PgbouncerUrls::create().await;
     let session_url = with_query_parameter(
         &urls.transaction,
-        "application_name=horsies_bad_session_probe",
+        "application_name=perennial_bad_session_probe",
     );
     let config = sized(PostgresConfig::from_pgbouncer_urls(
         urls.transaction.clone(),
@@ -589,7 +589,7 @@ async fn a_session_pooled_url_installs_delivers_a_notify_and_sends() {
 
     let direct = direct_pool(&urls.direct).await;
     let stored: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
             .bind(task_run_id)
             .fetch_one(&direct)
             .await
@@ -735,16 +735,16 @@ async fn a_statement_pooled_runtime_url_fails_the_connect_as_not_retryable() {
 #[test]
 fn pgbouncer_urls_require_explicit_variables_and_ignore_legacy_direct_name() {
     let only_legacy = |name: &str| match name {
-        "HORSIES_TEST_DATABASE_URL_DIRECT" => {
-            Some("postgresql://postgres:pw@localhost:15432/horsies".to_owned())
+        "PERENNIAL_TEST_DATABASE_URL_DIRECT" => {
+            Some("postgresql://postgres:pw@localhost:15432/perennial".to_owned())
         }
-        "HORSIES_STMT_PGBOUNCER_TRANSACTION_URL" => {
-            Some("postgresql://postgres:pw@localhost:16432/horsies".to_owned())
+        "PERENNIAL_STMT_PGBOUNCER_TRANSACTION_URL" => {
+            Some("postgresql://postgres:pw@localhost:16432/perennial".to_owned())
         }
-        "HORSIES_STMT_PGBOUNCER_STATEMENT_URL" => {
-            Some("postgresql://postgres:pw@localhost:16434/horsies".to_owned())
+        "PERENNIAL_STMT_PGBOUNCER_STATEMENT_URL" => {
+            Some("postgresql://postgres:pw@localhost:16434/perennial".to_owned())
         }
-        "DATABASE_URL" => Some("postgresql://postgres:pw@localhost:5432/horsies".to_owned()),
+        "DATABASE_URL" => Some("postgresql://postgres:pw@localhost:5432/perennial".to_owned()),
         "DB_PASSWORD" => Some("testpassword".to_owned()),
         _ => None,
     };
@@ -780,37 +780,37 @@ fn pgbouncer_urls_require_explicit_variables_and_ignore_legacy_direct_name() {
     }
 
     let configured = |name: &str| match name {
-        "HORSIES_TEST_DATABASE_URL" => {
-            Some("postgresql+psycopg://postgres:pw@pg:15432/horsies".to_owned())
+        "PERENNIAL_TEST_DATABASE_URL" => {
+            Some("postgresql+psycopg://postgres:pw@pg:15432/perennial".to_owned())
         }
-        "HORSIES_TEST_DATABASE_URL_DIRECT" => {
-            Some("postgresql://postgres:pw@legacy:15432/horsies".to_owned())
+        "PERENNIAL_TEST_DATABASE_URL_DIRECT" => {
+            Some("postgresql://postgres:pw@legacy:15432/perennial".to_owned())
         }
-        "HORSIES_TEST_DATABASE_URL_TRANSACTION" => {
-            Some("postgresql://postgres:pw@pg:16432/horsies".to_owned())
+        "PERENNIAL_TEST_DATABASE_URL_TRANSACTION" => {
+            Some("postgresql://postgres:pw@pg:16432/perennial".to_owned())
         }
-        "HORSIES_TEST_DATABASE_URL_SESSION" => {
-            Some("postgresql://postgres:pw@pg:16433/horsies".to_owned())
+        "PERENNIAL_TEST_DATABASE_URL_SESSION" => {
+            Some("postgresql://postgres:pw@pg:16433/perennial".to_owned())
         }
-        "HORSIES_TEST_DATABASE_URL_STATEMENT" => {
-            Some("postgresql://postgres:pw@pg:16434/horsies".to_owned())
+        "PERENNIAL_TEST_DATABASE_URL_STATEMENT" => {
+            Some("postgresql://postgres:pw@pg:16434/perennial".to_owned())
         }
         _ => None,
     };
     assert_eq!(
         resolve_required_url(DIRECT_URL_VARIABLE, configured),
-        Ok("postgresql://postgres:pw@pg:15432/horsies".to_owned())
+        Ok("postgresql://postgres:pw@pg:15432/perennial".to_owned())
     );
     assert_eq!(
         resolve_required_url(TRANSACTION_URL_VARIABLE, configured),
-        Ok("postgresql://postgres:pw@pg:16432/horsies".to_owned())
+        Ok("postgresql://postgres:pw@pg:16432/perennial".to_owned())
     );
     assert_eq!(
         resolve_required_url(SESSION_URL_VARIABLE, configured),
-        Ok("postgresql://postgres:pw@pg:16433/horsies".to_owned())
+        Ok("postgresql://postgres:pw@pg:16433/perennial".to_owned())
     );
     assert_eq!(
         resolve_required_url(STATEMENT_URL_VARIABLE, configured),
-        Ok("postgresql://postgres:pw@pg:16434/horsies".to_owned())
+        Ok("postgresql://postgres:pw@pg:16434/perennial".to_owned())
     );
 }

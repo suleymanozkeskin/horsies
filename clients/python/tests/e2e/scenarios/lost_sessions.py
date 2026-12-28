@@ -19,11 +19,11 @@ from tests.e2e.scenarios.helpers_a import STEP_BOUND
 
 @contextmanager
 def held_writes(url: str, table: str) -> Generator[int]:
-    """Each write of `horsies.<table>` waits while the context is open. Gives the backend pid that it waits for."""
+    """Each write of `perennial.<table>` waits while the context is open. Gives the backend pid that it waits for."""
     with psycopg.connect(url) as holder:
         # The scenario database ends a session that idles in a transaction (harness.py); this session does so on purpose.
         holder.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
-        holder.execute(sql.SQL('LOCK TABLE horsies.{} IN SHARE MODE').format(sql.Identifier(table)))
+        holder.execute(sql.SQL('LOCK TABLE perennial.{} IN SHARE MODE').format(sql.Identifier(table)))
         yield holder.info.backend_pid
 
 

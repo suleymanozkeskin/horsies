@@ -4,7 +4,7 @@
 //! Opaque text form wire layout:
 //! `<3-byte kind prefix><base64url_nopad(version_u8 || kind_u8 || payload || checksum4)>`
 //! where `checksum4` is the first 4 bytes of
-//! `SHA-256("horsies.text_form.v1\0" || version_u8 || kind_u8 || payload)`.
+//! `SHA-256("perennial.text_form.v1\0" || version_u8 || kind_u8 || payload)`.
 //!
 //! Every parser checks the UTF-8 byte cap for its [`TextFormKind`] BEFORE
 //! base64url decoding or allocating decode buffers.
@@ -79,7 +79,7 @@ pub const TEXT_FORM_FORMAT_VERSION: u8 = 1;
 /// workflow run left out were compared) are refused as malformed.
 pub const OUTCOME_UNKNOWN_FORMAT_VERSION: u8 = 4;
 
-const CHECKSUM_DOMAIN: &[u8] = b"horsies.text_form.v1\0";
+const CHECKSUM_DOMAIN: &[u8] = b"perennial.text_form.v1\0";
 const CHECKSUM_LEN: usize = 4;
 const ENVELOPE_HEADER_LEN: usize = 2; // version_u8 + kind_u8
 const PREFIX_LEN: usize = 3;
@@ -1863,7 +1863,7 @@ pub(crate) fn read_prepared_task_send(
 static LOAD_REPEAT_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "repeat_load_retention_classes",
     "SELECT retention_class_id, family, kind, leaf_days \
-     FROM horsies.horsies_retention_classes \
+     FROM perennial.perennial_retention_classes \
      WHERE retention_class_id = ANY($1::smallint[])",
     &[ParameterType::Int2Array],
 );
@@ -1873,7 +1873,7 @@ static PROBE_PARTITION_RANGES_FOR_REPEAT: TypedStatement = TypedStatement::new(
     concat!(
         "SELECT u.item_index, u.task_run_id AS run_id, p.range_id, p.state, p.purged_at, \
             p.run_rows_lost_at, \
-            (u.run_leaf IS NOT NULL AND to_regclass('horsies.' || u.run_leaf) IS NULL) \
+            (u.run_leaf IS NOT NULL AND to_regclass('perennial.' || u.run_leaf) IS NULL) \
                 AS run_leaf_missing \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[], $4::text[]) \
           AS u(item_index, retention_class_id, task_run_id, run_leaf) \
@@ -1960,14 +1960,14 @@ static LOOKUP_REPLAYED_KEYS: TypedStatement = TypedStatement::new(
                  THEN expires_at \
                  ELSE NULL \
             END AS expires_at \
-     FROM horsies.horsies_idempotency_keys \
+     FROM perennial.perennial_idempotency_keys \
      WHERE key_digest = ANY($1::uuid[])",
     &[ParameterType::UuidArray],
 );
 
 static REPEAT_COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "repeat_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
@@ -1977,7 +1977,7 @@ static REPEAT_COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new
 static WAIT_FOR_OPEN_STARTS: TypedStatement = TypedStatement::new(
     "repeat_wait_for_open_starts",
     "WITH sorted AS MATERIALIZED ( \
-         SELECT DISTINCT horsies.horsies_workflow_run_lock_key(u.id) AS k \
+         SELECT DISTINCT perennial.perennial_workflow_run_lock_key(u.id) AS k \
          FROM unnest($2::uuid[]) AS u(id) \
          ORDER BY k \
      ) \
@@ -2000,12 +2000,12 @@ static PROBE_OPERATOR_COMMAND_REPEAT: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 2",
+     LEFT JOIN perennial.perennial_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN perennial.perennial_sweep_marks m ON m.record_kind = 2",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
@@ -2197,13 +2197,13 @@ pub fn outcome_of_one_send(
 /// Repeats a prepared task send batch after an `OutcomeUnknown` failure.
 ///
 /// Protocol:
-/// 1. Leaf-named probe against `horsies_task_runs` leaves in autocommit
+/// 1. Leaf-named probe against `perennial_task_runs` leaves in autocommit
 ///    (handling SQLSTATE `42P01` cleanly without aborting any transaction).
 /// 2. If found: verifies `request_digest`, answers an item with no run of its
 ///    own from its key row, waits for synchronous replication, and returns
 ///    `Repaired { first_call_committed: true, answer }`; `OutcomeUnknowable`
 ///    when retention removed the record of an item.
-/// 3. If absent: probes `horsies_partition_ranges` for every period item.
+/// 3. If absent: probes `perennial_partition_ranges` for every period item.
 ///    Checks `Detaching (3)` / `Dropped (4)` / `Pinned (5)` / purged ranges
 ///    (`OutcomeUnknowable`) BEFORE `Closed (2)`, which looks for the runs
 ///    once more, then answers `RefusedFirstCallNotCommitted`.
@@ -2546,7 +2546,7 @@ async fn confirm_replication(
     Ok(())
 }
 
-/// Probes `horsies_operator_commands` and `horsies_sweep_marks (record_kind = 2)`
+/// Probes `perennial_operator_commands` and `perennial_sweep_marks (record_kind = 2)`
 /// for a repeated operator command.
 pub async fn probe_operator_command_repeat(
     pool: &CorePool,
@@ -2719,7 +2719,7 @@ async fn probe_task_runs_by_leaf(
         )?;
         let leaf_ident = match meta {
             ClassMeta::Forever => {
-                class_partition_name("horsies_task_runs", item.retention_class_id)?
+                class_partition_name("perennial_task_runs", item.retention_class_id)?
             }
             ClassMeta::Period { leaf_days } => {
                 let id_time = uuid7_birth_at(item.task_run_id).ok_or(
@@ -2728,7 +2728,7 @@ async fn probe_task_runs_by_leaf(
                     },
                 )?;
                 let (lower_date, _) = aligned_range_for_date(id_time.date_naive(), leaf_days);
-                period_leaf_name("horsies_task_runs", item.retention_class_id, lower_date)?
+                period_leaf_name("perennial_task_runs", item.retention_class_id, lower_date)?
             }
         };
         by_leaf
@@ -2750,7 +2750,7 @@ async fn probe_task_runs_by_leaf(
                  t.answer_limit_kind, \
                  t.answer_limit_wait_seq, \
                  t.answer_limit_arrives_at \
-             FROM horsies.{leaf_name} t \
+             FROM perennial.{leaf_name} t \
              WHERE t.id = ANY($1::uuid[]) \
                AND t.retention_class_id = $2"
         );
@@ -2769,7 +2769,7 @@ async fn probe_task_runs_by_leaf(
             Ok(rows) => rows,
             Err(failure) if is_undefined_table(&failure) => {
                 // Leaf relation was dropped (or not yet attached): fall through
-                // cleanly to horsies_partition_ranges without erroring.
+                // cleanly to perennial_partition_ranges without erroring.
                 continue;
             }
             Err(failure) => return Err(BrokerError::from(failure).into()),
@@ -2886,7 +2886,7 @@ async fn reconstruct_committed_batch(
                 request_digest: item.request_digest,
                 once: item.once.as_ref(),
                 run_leaf: period_run_leaf(
-                    "horsies_task_runs",
+                    "perennial_task_runs",
                     item.retention_class_id,
                     item.task_run_id,
                     class_meta.get(&item.retention_class_id),
@@ -3106,7 +3106,7 @@ async fn classify_absent_batch_ranges(
             period_ids.push(item.task_run_id);
             run_leaves.push(
                 period_run_leaf(
-                    "horsies_task_runs",
+                    "perennial_task_runs",
                     item.retention_class_id,
                     item.task_run_id,
                     class_meta.get(&item.retention_class_id),
@@ -3272,13 +3272,13 @@ pub fn outcome_of_one_start(
 /// Repeats a prepared root workflow start batch after an `OutcomeUnknown` failure.
 ///
 /// Protocol mirrors [`repeat_task_send_batch`]:
-/// 1. Leaf-named probe against `horsies_workflow_runs` leaves in autocommit
+/// 1. Leaf-named probe against `perennial_workflow_runs` leaves in autocommit
 ///    (handling SQLSTATE `42P01` cleanly without aborting any transaction).
 /// 2. If found: verifies `request_digest`, answers an item with no run of its
 ///    own from its key row, waits for synchronous replication, and returns
 ///    `Repaired { first_call_committed: true, answer }`; `OutcomeUnknowable`
 ///    when retention removed the record of an item.
-/// 3. If absent: inspects `horsies_partition_ranges` for period classes
+/// 3. If absent: inspects `perennial_partition_ranges` for period classes
 ///    (`Detaching/Dropped/Pinned/purged` -> `OutcomeUnknowable` before
 ///    `Closed`, which looks for the runs once more, then answers
 ///    `RefusedFirstCallNotCommitted`).
@@ -3667,7 +3667,7 @@ async fn probe_workflow_runs_by_leaf(
         )?;
         let leaf_ident = match meta {
             ClassMeta::Forever => {
-                class_partition_name("horsies_workflow_runs", item.retention_class_id)?
+                class_partition_name("perennial_workflow_runs", item.retention_class_id)?
             }
             ClassMeta::Period { leaf_days } => {
                 let id_time = uuid7_birth_at(item.workflow_run_id).ok_or(
@@ -3676,7 +3676,11 @@ async fn probe_workflow_runs_by_leaf(
                     },
                 )?;
                 let (lower_date, _) = aligned_range_for_date(id_time.date_naive(), leaf_days);
-                period_leaf_name("horsies_workflow_runs", item.retention_class_id, lower_date)?
+                period_leaf_name(
+                    "perennial_workflow_runs",
+                    item.retention_class_id,
+                    lower_date,
+                )?
             }
         };
         by_leaf
@@ -3701,8 +3705,8 @@ async fn probe_workflow_runs_by_leaf(
                  w.answer_limit_kind, \
                  w.answer_limit_wait_seq, \
                  w.answer_limit_arrives_at \
-             FROM horsies.{leaf_name} w \
-             JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+             FROM perennial.{leaf_name} w \
+             JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
              WHERE w.id = ANY($1::uuid[]) \
                AND w.retention_class_id = $2"
         );
@@ -3864,7 +3868,7 @@ async fn reconstruct_committed_workflow_batch(
                 request_digest: item.request_digest,
                 once: item.once.as_ref(),
                 run_leaf: period_run_leaf(
-                    "horsies_workflow_runs",
+                    "perennial_workflow_runs",
                     item.retention_class_id,
                     item.workflow_run_id,
                     class_meta.get(&item.retention_class_id),
@@ -3926,7 +3930,7 @@ async fn classify_absent_workflow_batch_ranges(
             period_ids.push(item.workflow_run_id);
             run_leaves.push(
                 period_run_leaf(
-                    "horsies_workflow_runs",
+                    "perennial_workflow_runs",
                     item.retention_class_id,
                     item.workflow_run_id,
                     class_meta.get(&item.retention_class_id),
@@ -4841,7 +4845,7 @@ mod tests {
         };
 
         // 4a. DETACHING range (state = 3) -> OutcomeUnknowable (NOT RefusedFirstCallNotCommitted)!
-        sql::query("UPDATE horsies.horsies_partition_ranges SET state = 3 WHERE range_id = $1")
+        sql::query("UPDATE perennial.perennial_partition_ranges SET state = 3 WHERE range_id = $1")
             .bind(closed_range_id)
             .execute(&fx.pool)
             .await
@@ -4866,7 +4870,7 @@ mod tests {
         );
 
         // 4b. DROPPED range (state = 4, physical leaf dropped -> SQLSTATE 42P01!) -> OutcomeUnknowable!
-        sql::query("UPDATE horsies.horsies_partition_ranges SET state = 2 WHERE range_id = $1")
+        sql::query("UPDATE perennial.perennial_partition_ranges SET state = 2 WHERE range_id = $1")
             .bind(closed_range_id)
             .execute(&fx.pool)
             .await
@@ -4888,9 +4892,9 @@ mod tests {
         // Confirm the physical leaf is genuinely gone (42P01 path exercised).
         let (lower_date, _) = aligned_range_for_date(t0.date_naive(), 1);
         let leaf_ident =
-            period_leaf_name("horsies_task_runs", fx.period_14d_class, lower_date).unwrap();
+            period_leaf_name("perennial_task_runs", fx.period_14d_class, lower_date).unwrap();
         let leaf_exists: bool =
-            sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
+            sql::query_scalar("SELECT to_regclass('perennial.' || $1) IS NOT NULL")
                 .bind(leaf_ident.as_str())
                 .fetch_one(&fx.pool)
                 .await
@@ -4962,8 +4966,8 @@ mod tests {
 
         // 3. Sweep mark past unseen command_id - 5 min -> LostToRetention.
         sql::query(
-            "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
-             VALUES (horsies.horsies_now() + interval '1 hour', 2) \
+            "INSERT INTO perennial.perennial_sweep_marks (deleted_below, record_kind) \
+             VALUES (perennial.perennial_now() + interval '1 hour', 2) \
              ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
         )
         .execute(&fx.pool)

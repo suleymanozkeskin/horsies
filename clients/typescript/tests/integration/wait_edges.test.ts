@@ -1,11 +1,11 @@
 // `create` on the programs of the wait edge tests: the registration reads the edges that the client sent and
-// answers the same code as `check`. Needs Postgres (HORSIES_TEST_DATABASE_URL) and the addon (HORSIES_NATIVE_ADDON_PATH).
+// answers the same code as `check`. Needs Postgres (PERENNIAL_TEST_DATABASE_URL) and the addon (PERENNIAL_NATIVE_ADDON_PATH).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { TestRuntime } from "../../horsies/src/index.ts";
-import type { Definitions } from "../../horsies/src/index.ts";
+import { TestRuntime } from "../../perennial/src/index.ts";
+import type { Definitions } from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { LIMIT_CYCLE, LIMIT_CYCLE_THROUGH_UNLIMITED, UNLIMITED_DURABLE_PARENT, UNLIMITED_GRAPH_PARENT } from "../support/wait_edge_programs.ts";
 

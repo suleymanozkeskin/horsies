@@ -20,7 +20,7 @@ import {
   type SignalAwaitingReply,
   type TaskRunRef,
   type WorkflowRunState,
-} from "horsies";
+} from "perennial-engine";
 
 import { createApiApp } from "./app";
 import { enableTenantReconcile } from "./schedules";
@@ -66,7 +66,7 @@ if (DATABASE_URL === undefined) {
 }
 const createdApp = createApiApp(DATABASE_URL);
 if (createdApp.kind !== "OK") {
-  console.error(`invalid horsies config of the HTTP app: ${JSON.stringify(createdApp.error.problems)}`);
+  console.error(`invalid Perennial config of the HTTP app: ${JSON.stringify(createdApp.error.problems)}`);
   process.exit(1);
 }
 const app = createdApp.value;
@@ -126,7 +126,7 @@ function invoiceRun(runId: string): Ok<InvoiceRun> | Err<InvalidCall> {
 
 /** The invoice row, its first email and its run commit together, or not at all. */
 export async function createInvoice(client: PoolClient, invoice: InvoiceInput): Promise<Reply> {
-  // horsies sends BEGIN and COMMIT. After a failed horsies call, PostgreSQL turns the COMMIT into a rollback.
+  // Perennial sends BEGIN and COMMIT. After a failed Perennial call, PostgreSQL turns the COMMIT into a rollback.
   const done = await app.inTransaction(client, (tx) => insertInvoiceAndStart(tx, invoice));
   switch (done.kind) {
     case "COMMITTED":

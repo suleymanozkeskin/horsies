@@ -1,5 +1,5 @@
 // The wait edges that the client sends for a program, and what `check` answers. Needs the addon for `check`:
-// set HORSIES_NATIVE_ADDON_PATH.
+// set PERENNIAL_NATIVE_ADDON_PATH.
 //
 // The edges are the same in every client for the same program: a durable function lists the targets of its call
 // sites and its `otherTargets`; a graph lists the targets of its nodes and its `otherTargets`.
@@ -7,10 +7,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
-import { check } from "../../horsies/src/engine/app.ts";
-import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
-import type { Definitions } from "../../horsies/src/index.ts";
+import { parseWithAcorn } from "../../perennial/src/check/acorn_parser.ts";
+import { check } from "../../perennial/src/engine/app.ts";
+import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
+import type { Definitions } from "../../perennial/src/index.ts";
 import { LIMIT_CYCLE, LIMIT_CYCLE_THROUGH_UNLIMITED, UNLIMITED_DURABLE_PARENT, UNLIMITED_GRAPH_PARENT } from "../support/wait_edge_programs.ts";
 
 interface SentEdges {

@@ -1,4 +1,4 @@
-"""Reading the program text of a run and turning case values into palette inputs (pure; no horsies call)."""
+"""Reading the program text of a run and turning case values into palette inputs (pure; no Perennial call)."""
 
 from __future__ import annotations
 

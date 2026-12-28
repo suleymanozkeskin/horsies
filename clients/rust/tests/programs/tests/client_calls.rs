@@ -1,15 +1,15 @@
 //! The calls of the client on the test runtime, on the quick_start program: batches, keys, queues, reads, commands.
-//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX`.
+//! Each test makes its own database named with the prefix of `PERENNIAL_TEST_DATABASE_PREFIX`.
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     BatchSendOutcome, CancelScope, CommandOutcome, DefinitionRef, KeyedBatchItemSent,
     KeyedBatchSendOutcome, KeyedRun, KeyedSendOutcome, Once, PageRequest, QueueStateCode,
     RunEndKind, RunFilter, RunForKeyAnswer, RunSummary, SendOutcome, Task, TaskRunState,
     TestRuntime, TestSettings, WaitAnswer, WaitError, sets::SendReason,
 };
-use horsies_program_test_support::database::ScratchDatabase;
+use perennial_program_test_support::database::ScratchDatabase;
 use standard_programs::quick_start::domain::WelcomeEmailInput;
 use standard_programs::quick_start::main::definitions;
 use standard_programs::quick_start::tasks::{EMAILS, SendWelcomeEmail};
@@ -173,7 +173,7 @@ async fn a_cancelled_waiting_run_ends_cancelled_a_second_cancel_is_refused_as_en
                 )
                 .await
             {
-                CommandOutcome::NotApplied(horsies::sets::TaskCancelReason::RunAlreadyEnded(
+                CommandOutcome::NotApplied(perennial::sets::TaskCancelReason::RunAlreadyEnded(
                     ended,
                 )) => {
                     assert_eq!(ended.end, RunEndKind::Cancelled);

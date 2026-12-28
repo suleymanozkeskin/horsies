@@ -223,7 +223,7 @@ catalog_code_value!(
 macro_rules! optional_value {
     ($name:ident, $inner:ty, $doc:literal, $absent_doc:literal) => {
         #[doc = $doc]
-        #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+        #[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
         pub enum $name {
             #[doc = $absent_doc]
             Absent,
@@ -266,7 +266,7 @@ optional_value!(
 );
 
 /// The reason of an end request.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum EndRequestReasonNotice {
     /// The reason that the request gave.
     Given { value: ReasonText },
@@ -275,7 +275,7 @@ pub enum EndRequestReasonNotice {
 }
 
 /// A typed run id: a task run or a workflow run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum RunRefNotice {
     /// A task run id.
     Task { id: Uuid },
@@ -284,7 +284,7 @@ pub enum RunRefNotice {
 }
 
 /// What made a run.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum OriginNotice {
     /// A caller outside every run sent or started it.
     SentByCaller,
@@ -305,7 +305,7 @@ pub enum OriginNotice {
 }
 
 /// The verb of a held call. A keyed call has the verb of its unkeyed form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum HeldCallVerbNotice {
     Send,
     SendBatch,
@@ -317,7 +317,7 @@ pub enum HeldCallVerbNotice {
 }
 
 /// The run of a held call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum HeldCallRunNotice {
     /// The run that the call would have made, or the run that a signal was sent
     /// to.
@@ -329,7 +329,7 @@ pub enum HeldCallRunNotice {
 }
 
 /// The definition that a held call names.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum HeldCallDefinitionNotice {
     /// A registered task.
     Task { name: NoticeName },
@@ -351,7 +351,7 @@ pub enum HeldCallDefinitionNotice {
 /// Why the apply refused a held call, for a refusal that is no deployment or
 /// invalid-call code. A value has the text of the reason that `call_answer`
 /// gives, except the last two: `call_answer` reports those as a defect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum HeldCallReasonNotice {
     KeyConflict,
     RunLimitFull,
@@ -379,7 +379,7 @@ pub enum HeldCallReasonNotice {
 }
 
 /// The refusal of a held call at its apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum HeldCallRefusalNotice {
     /// A refusal with a reason of its own.
     Reason { code: HeldCallReasonNotice },
@@ -390,20 +390,20 @@ pub enum HeldCallRefusalNotice {
 }
 
 /// The code of a declared error: the code only, never its data.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum FailureNotice {
-    /// A code that horsies wrote.
+    /// A code that Perennial wrote.
     BuiltIn { code: BuiltInCode },
     /// A code that the task declared.
     DeclaredError { code: DeclaredCodeText },
 }
 
 /// Why a task run ended, by its end kind.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum TaskEndCauseNotice {
     /// The run completed: no cause.
     NoCause,
-    /// A code that horsies wrote.
+    /// A code that Perennial wrote.
     BuiltIn { code: BuiltInCode },
     /// A cancel.
     Cancel { cause: CancelCause },
@@ -417,11 +417,11 @@ pub enum TaskEndCauseNotice {
 
 /// Why a workflow run ended. A failure with an error code of the run's code
 /// holds the code only, never its data or its message.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum WorkflowEndCauseNotice {
     /// The run completed: no cause.
     NoCause,
-    /// The run failed with a code that horsies wrote.
+    /// The run failed with a code that Perennial wrote.
     BuiltIn { code: BuiltInCode },
     /// The run failed with a code that its code declared.
     DeclaredError { code: DeclaredCodeText },
@@ -434,7 +434,7 @@ pub enum WorkflowEndCauseNotice {
 }
 
 /// How a signal was accepted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum SignalDeliveryNotice {
     /// A waiting step of the run took the signal.
     Delivered,
@@ -443,7 +443,7 @@ pub enum SignalDeliveryNotice {
 }
 
 /// The kind of an inbox item that was dropped as a duplicate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum InboxItemNotice {
     StepEnded,
     SignalArrived,
@@ -454,7 +454,7 @@ pub enum InboxItemNotice {
 }
 
 /// The state of a step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum StepStateNotice {
     Pending,
     Ready,
@@ -467,7 +467,7 @@ pub enum StepStateNotice {
 }
 
 /// The kind of a step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum StepKindNotice {
     QueuedTask,
     InlineTask,
@@ -491,7 +491,7 @@ pub enum StepKindNotice {
 }
 
 /// Why an end hook started no run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum HookNotStartedNotice {
     /// A workflow target whose run would be deeper than the tree depth bound.
     DepthLimitReached,
@@ -502,14 +502,14 @@ pub enum HookNotStartedNotice {
 }
 
 /// The mode of the shared child process that died.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum IncidentModeNotice {
     SharedAsync,
     SharedThread,
 }
 
 /// The suspects of one incident that share a definition.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum SuspectGroupNotice {
     /// The suspect task runs of one task name.
     TaskRuns {
@@ -542,7 +542,7 @@ pub enum SuspectGroupNotice {
 
 /// The suspects of an incident: the groups, or the named absence after the
 /// incident row was swept.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum IncidentSuspectsNotice {
     /// The groups of the suspects.
     Groups { groups: SuspectGroupList },
@@ -551,7 +551,7 @@ pub enum IncidentSuspectsNotice {
 }
 
 /// Why a fire time made no run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum FireRefusalNotice {
     IdRangeClosed,
     RunLimitFull,
@@ -564,7 +564,7 @@ pub enum FireRefusalNotice {
 }
 
 /// Who issued a command.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum CommandIssuerNotice {
     /// An operator.
     Operator,
@@ -575,7 +575,7 @@ pub enum CommandIssuerNotice {
 }
 
 /// The ids of a command event.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum CommandNotice {
     /// The event carries no command facts.
     NoCommand,
@@ -587,7 +587,7 @@ pub enum CommandNotice {
 }
 
 /// An event of a task run.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum TaskRunNotice {
     /// The run was sent.
     Sent {
@@ -611,7 +611,7 @@ pub enum TaskRunNotice {
 }
 
 /// An event of a workflow run.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum WorkflowRunNotice {
     /// The run started.
     Started {
@@ -738,7 +738,7 @@ pub enum WorkflowRunNotice {
 /// An event of the feed, in the forms of the event contract. A handler of
 /// the worker gets the event that a transaction of this worker committed;
 /// the feed read gives the same event.
-#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial_core_derive::EventSchema)]
 pub enum FeedEventNotice {
     /// An event of a task run.
     TaskRun { event: TaskRunNotice },

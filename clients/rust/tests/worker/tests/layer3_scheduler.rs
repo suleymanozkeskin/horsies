@@ -3,18 +3,18 @@
 
 use std::time::Duration;
 
-use horsies::{Fire, PageRequest, RunId, ScheduleStateCode, Task};
-use horsies_test_support::poll;
-use horsies_test_support::rows;
-use horsies_test_worker::harness::{Must, Suite, succeeded};
-use horsies_test_worker::instance::{
+use perennial::{Fire, PageRequest, RunId, ScheduleStateCode, Task};
+use perennial_test_support::poll;
+use perennial_test_support::rows;
+use perennial_test_worker::harness::{Must, Suite, succeeded};
+use perennial_test_worker::instance::{
     Instance, Profile, SCHEDULE_CRON_EVERY_MINUTE, SCHEDULE_SIMPLE_INTERVAL, SCHEDULE_WITH_ARGS,
     SCHEDULED_VALUE,
 };
-use horsies_test_worker::tasks::scheduled::ScheduledWithArgs;
+use perennial_test_worker::tasks::scheduled::ScheduledWithArgs;
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const FIRE_WAIT: Duration = Duration::from_secs(20);
 
 #[tokio::test]
@@ -78,7 +78,7 @@ async fn test_scheduler_fires_interval_and_args_schedules_and_supports_control()
         .database_time()
         .await
         .must("read database time");
-    let valid_fire = horsies::SchedulePattern::cron("* * * * *")
+    let valid_fire = perennial::SchedulePattern::cron("* * * * *")
         .fire_times(
             chrono_tz::Tz::UTC,
             now,

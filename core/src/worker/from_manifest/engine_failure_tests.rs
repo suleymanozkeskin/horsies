@@ -71,7 +71,7 @@ async fn refuse_every_end_but(database: &TestDatabase, spared: Uuid) {
                  RAISE EXCEPTION 'the test refuses this end' USING ERRCODE = '23514'; \
              END $$; \
              CREATE TRIGGER test_refuse_an_end \
-                 BEFORE INSERT ON horsies.horsies_workflow_run_wake_ups FOR EACH ROW \
+                 BEFORE INSERT ON perennial.perennial_workflow_run_wake_ups FOR EACH ROW \
                  WHEN (NEW.ended_how = 4 AND NEW.workflow_run_id <> '{spared}') \
                  EXECUTE FUNCTION public.test_refuse_an_end()"
         ))
@@ -85,7 +85,7 @@ async fn quarantine_of(database: &TestDatabase, run: Uuid) -> (i16, Option<i16>,
         .client()
         .query_one(
             "SELECT state, quarantine_reason, quarantine_detail \
-             FROM horsies.horsies_workflow_runs WHERE id = $1",
+             FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await

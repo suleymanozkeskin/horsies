@@ -1,6 +1,6 @@
 // On the test runtime: the body of an inline step makes calls on its app. It sends a task and reads the state of the new
-// run, and the run that it sent ends. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database
-// (HORSIES_TEST_DATABASE_URL).
+// run, and the run that it sent ends. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database
+// (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -17,7 +17,7 @@ import {
   h,
   implement,
   ok,
-} from "horsies";
+} from "perennial-engine";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";

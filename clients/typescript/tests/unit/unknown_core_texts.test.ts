@@ -4,11 +4,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { workerStopCauseOf } from "../../horsies/src/engine/app.ts";
-import { configProblemOf } from "../../horsies/src/engine/native_problems.ts";
-import { webVerdictsOf } from "../../horsies/src/engine/subsurfaces.ts";
+import { workerStopCauseOf } from "../../perennial/src/engine/app.ts";
+import { configProblemOf } from "../../perennial/src/engine/native_problems.ts";
+import { webVerdictsOf } from "../../perennial/src/engine/subsurfaces.ts";
 
-const DEFECT = { name: "HorsiesDefect" };
+const DEFECT = { name: "PerennialDefect" };
 
 describe("the cause that stopped a worker", () => {
   it("is the one that the core names", () => {

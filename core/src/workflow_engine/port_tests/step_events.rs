@@ -254,11 +254,11 @@ async fn an_inbox_item_for_a_step_that_already_ended_is_dropped_with_an_event() 
     let client = crate::test_support::connect(h.db.url()).await;
     let written = client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+            "INSERT INTO perennial.perennial_workflow_run_inbox ( \
                  workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
                  kind, outcome_kind, command, fact_kind, ending_task_policy \
              ) VALUES ( \
-                 $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, 1, \
+                 $1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, NULL, 1, \
                  1::smallint, 1::smallint, NULL, NULL, NULL \
              )",
             &[&run_id],
@@ -315,11 +315,11 @@ async fn an_inbox_item_of_either_end_kind_for_an_unknown_step_fails_loud() {
         let client = crate::test_support::connect(h.db.url()).await;
         client
             .execute(
-                "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+                "INSERT INTO perennial.perennial_workflow_run_inbox ( \
                      workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
                      kind, outcome_kind, command, fact_kind, ending_task_policy \
                  ) VALUES ( \
-                     $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, 999, \
+                     $1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, NULL, 999, \
                      $2::smallint, 1::smallint, NULL, NULL, NULL \
                  )",
                 &[&run_id, &kind],

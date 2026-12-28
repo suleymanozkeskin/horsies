@@ -12,7 +12,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError, RunStop, Signal,
     Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
@@ -136,7 +136,7 @@ macro_rules! async_program {
 
             pub struct PriceRun1;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for PriceRun1 {
                 const NAME: &'static str = PRICE_RUN_NAME;
                 const VERSION: u16 = 1;
@@ -170,7 +170,7 @@ macro_rules! async_program {
 
             pub struct PriceRun2;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for PriceRun2 {
                 const NAME: &'static str = PRICE_RUN_NAME;
                 const VERSION: u16 = 2;
@@ -205,7 +205,7 @@ macro_rules! async_program {
 
             pub struct PriceRun3;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for PriceRun3 {
                 const NAME: &'static str = PRICE_RUN_NAME;
                 const VERSION: u16 = 3;
@@ -240,7 +240,7 @@ macro_rules! async_program {
 
             pub struct PriceFamily1;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for PriceFamily1 {
                 const NAME: &'static str = PRICE_FAMILY_NAME;
                 const VERSION: u16 = 1;
@@ -276,7 +276,7 @@ macro_rules! async_program {
 
             pub struct PriceFamily12;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for PriceFamily12 {
                 const NAME: &'static str = PRICE_FAMILY_NAME;
                 const VERSION: u16 = 1;
@@ -312,7 +312,7 @@ macro_rules! async_program {
 
             pub struct PriceFamily123;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for PriceFamily123 {
                 const NAME: &'static str = PRICE_FAMILY_NAME;
                 const VERSION: u16 = 1;
@@ -390,7 +390,7 @@ macro_rules! async_program {
 
             pub fn price_run_ref(
                 version: u16,
-                id: horsies::WorkflowRunId,
+                id: perennial::WorkflowRunId,
             ) -> DurableRunRef<Label, Priced, NoError> {
                 match version {
                     1 => PriceRun1::ref_of(id),
@@ -401,7 +401,7 @@ macro_rules! async_program {
             }
 
             pub fn price_family_ref(
-                id: horsies::WorkflowRunId,
+                id: perennial::WorkflowRunId,
             ) -> DurableRunRef<Label, Priced, NoError> {
                 PriceFamily123::ref_of(id)
             }
@@ -467,7 +467,7 @@ pub type PriceRunRef = DurableRunRef<Label, Priced, NoError>;
 pub type PriceFamilyRef = DurableRunRef<Label, Priced, NoError>;
 pub type StepTaskRef = TaskRunRef<Label, Step, NoError>;
 
-pub fn price_run_ref(mode: Mode, version: u16, id: horsies::WorkflowRunId) -> PriceRunRef {
+pub fn price_run_ref(mode: Mode, version: u16, id: perennial::WorkflowRunId) -> PriceRunRef {
     match mode {
         Mode::Isolated => isolated::price_run_ref(version, id),
         Mode::SharedAsync => shared_async::price_run_ref(version, id),
@@ -475,31 +475,31 @@ pub fn price_run_ref(mode: Mode, version: u16, id: horsies::WorkflowRunId) -> Pr
     }
 }
 
-pub fn price_family_ref(id: horsies::WorkflowRunId) -> PriceFamilyRef {
+pub fn price_family_ref(id: perennial::WorkflowRunId) -> PriceFamilyRef {
     isolated::price_family_ref(id)
 }
 
-pub fn quote_definition() -> horsies::DefinitionRef<StepTaskRef> {
+pub fn quote_definition() -> perennial::DefinitionRef<StepTaskRef> {
     isolated::Quote::definition()
 }
 
-pub fn finalize_definition() -> horsies::DefinitionRef<StepTaskRef> {
+pub fn finalize_definition() -> perennial::DefinitionRef<StepTaskRef> {
     isolated::Finalize::definition()
 }
 
-pub fn audit_definition() -> horsies::DefinitionRef<StepTaskRef> {
+pub fn audit_definition() -> perennial::DefinitionRef<StepTaskRef> {
     isolated::Audit::definition()
 }
 
-pub fn quote_ref(id: horsies::TaskRunId) -> StepTaskRef {
+pub fn quote_ref(id: perennial::TaskRunId) -> StepTaskRef {
     isolated::Quote::ref_of(id)
 }
 
-pub fn finalize_ref(id: horsies::TaskRunId) -> StepTaskRef {
+pub fn finalize_ref(id: perennial::TaskRunId) -> StepTaskRef {
     isolated::Finalize::ref_of(id)
 }
 
-pub fn audit_ref(id: horsies::TaskRunId) -> StepTaskRef {
+pub fn audit_ref(id: perennial::TaskRunId) -> StepTaskRef {
     isolated::Audit::ref_of(id)
 }
 

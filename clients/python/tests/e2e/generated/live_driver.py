@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Literal
 
-import horsies
+import perennial
 import psycopg
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.generated.case import Case, Mode, RepeatStart
@@ -115,7 +115,7 @@ LiveResult = LiveObserved | LiveNotObserved
 class _Faults:
     """The live faults of a case: which are still held, which were killed. A fault fires when its body stands at its gate."""
 
-    def __init__(self, plan: LivePlan, url: str, workers: Workers, app: horsies.AsyncHorsies, worker_env: dict[str, str]) -> None:
+    def __init__(self, plan: LivePlan, url: str, workers: Workers, app: perennial.AsyncPerennial, worker_env: dict[str, str]) -> None:
         self.url = url
         self.workers = workers
         self.app = app
@@ -215,7 +215,7 @@ class _Faults:
 
 
 async def _wait_quiet(
-    app: horsies.AsyncHorsies, pal: Palette, faults: _Faults, window: int
+    app: perennial.AsyncPerennial, pal: Palette, faults: _Faults, window: int
 ) -> Quiet | LiveStuck | EngineFailure:
     """Waits for the quiet state; fires the faults whose bodies stand at their gates meanwhile."""
     deadline = time.monotonic() + QUIET_BOUND.total_seconds()
@@ -252,16 +252,16 @@ def _panic_lines(workers: Workers) -> list[JsonObject]:
     return found
 
 
-async def _start_root(plan: LivePlan, pal: Palette, app: horsies.AsyncHorsies) -> horsies.Started | EngineFailure:
+async def _start_root(plan: LivePlan, pal: Palette, app: perennial.AsyncPerennial) -> perennial.Started | EngineFailure:
     """Starts the root run; waits while a fresh database has no id range open yet."""
     case = plan.case
     started = await when_range_open(lambda: call_root_start(app, pal, case))
-    if not isinstance(started, horsies.Started):
+    if not isinstance(started, perennial.Started):
         return EngineFailure('app.start', repr(started))
     return started
 
 
-async def _send_window(app: horsies.AsyncHorsies, pal: Palette, case: Case, window: int) -> list[EventReport] | EngineFailure:
+async def _send_window(app: perennial.AsyncPerennial, pal: Palette, case: Case, window: int) -> list[EventReport] | EngineFailure:
     """Sends the outside events of `window` in case order."""
     sent: list[EventReport] = []
     for index, event in enumerate(case.events):
@@ -280,9 +280,9 @@ async def _send_window(app: horsies.AsyncHorsies, pal: Palette, case: Case, wind
 async def _drive(
     plan: LivePlan,
     pal: Palette,
-    app: horsies.AsyncHorsies,
+    app: perennial.AsyncPerennial,
     faults: _Faults,
-    started: horsies.Started,
+    started: perennial.Started,
     window_zero: list[EventReport],
 ) -> Driven | LiveStuck | EngineFailure:
     """Walks the windows after the root started. `window_zero`: the events of window 0, which `drive_live` sent before the
@@ -331,8 +331,8 @@ async def _drive(
 
 
 async def _boot_and_start(
-    plan: LivePlan, pal: Palette, app: horsies.AsyncHorsies, workers: Workers, worker_env: dict[str, str]
-) -> tuple[horsies.Started, list[EventReport]] | EngineFailure:
+    plan: LivePlan, pal: Palette, app: perennial.AsyncPerennial, workers: Workers, worker_env: dict[str, str]
+) -> tuple[perennial.Started, list[EventReport]] | EngineFailure:
     """Boots the first worker, starts the root and sends the events of window 0. Gives the started root and the reports of
     the window-0 events.
 
@@ -408,7 +408,7 @@ async def run_live_case(plan: LivePlan, planted: PlantedBug = PlantedBug.NONE) -
     admin_url, name, url = create_temp_database()
     try:
         ledger.install(url)
-        with tempfile.TemporaryDirectory(prefix='horsies-genlive-') as folder:
+        with tempfile.TemporaryDirectory(prefix='perennial-genlive-') as folder:
             workers = Workers(url, pathlib.Path(folder), extra_env={})
             result: LiveResult | None = None
             try:

@@ -277,7 +277,7 @@ mod tests {
     fn the_message_is_the_text_alone_and_each_other_field_keeps_its_type() {
         let record = record_of(|| {
             tracing::warn!(
-                target: "horsies.monitoring",
+                target: "perennial.monitoring",
                 read = "schedule state",
                 bound = 10_000_usize,
                 signed = -3_i64,
@@ -328,7 +328,7 @@ mod tests {
         let workflow_run = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001);
         let record = record_of(|| {
             tracing::warn!(
-                target: "horsies.worker",
+                target: "perennial.worker",
                 workflow_run_id = %workflow_run,
                 task_run_id = %task_run,
                 attempt = 2_i64,
@@ -338,7 +338,7 @@ mod tests {
             );
         });
 
-        let text_of = |value: Result<String, horsies_core::text_forms::TextFormError>| {
+        let text_of = |value: Result<String, perennial_core::text_forms::TextFormError>| {
             value.expect("an id has a text form")
         };
         assert_eq!(
@@ -346,11 +346,11 @@ mod tests {
             vec![
                 text_field(
                     "workflow_run_id",
-                    &text_of(horsies_core::text_forms::WorkflowRunIdText(workflow_run).to_text()),
+                    &text_of(perennial_core::text_forms::WorkflowRunIdText(workflow_run).to_text()),
                 ),
                 text_field(
                     "task_run_id",
-                    &text_of(horsies_core::text_forms::TaskRunIdText(task_run).to_text()),
+                    &text_of(perennial_core::text_forms::TaskRunIdText(task_run).to_text()),
                 ),
                 RecordField {
                     name: "attempt",
@@ -358,7 +358,7 @@ mod tests {
                 },
                 text_field(
                     "worker_id",
-                    &text_of(horsies_core::text_forms::WorkerIdText(3).to_text()),
+                    &text_of(perennial_core::text_forms::WorkerIdText(3).to_text()),
                 ),
                 text_field("cause", "closed"),
             ]
@@ -369,7 +369,7 @@ mod tests {
     fn an_id_field_that_names_no_id_keeps_its_value() {
         let record = record_of(|| {
             tracing::warn!(
-                target: "horsies.worker",
+                target: "perennial.worker",
                 task_run_id = "not-an-id",
                 worker_id = 4_294_967_296_i64,
                 "a write failed"
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn an_event_with_no_other_field_has_no_fields() {
         let record = record_of(|| {
-            tracing::warn!(target: "horsies.monitoring", "the listener reconnected");
+            tracing::warn!(target: "perennial.monitoring", "the listener reconnected");
         });
 
         assert_eq!(record.message, "the listener reconnected");
@@ -404,7 +404,7 @@ mod tests {
         // falls inside a character.
         let long = "€".repeat(MAX_RECORD_TEXT_BYTES);
         let record = record_of(|| {
-            tracing::warn!(target: "horsies.monitoring", detail = "late", "{long}");
+            tracing::warn!(target: "perennial.monitoring", detail = "late", "{long}");
         });
 
         assert_eq!(
@@ -423,7 +423,7 @@ mod tests {
         let message = "m".repeat(MAX_RECORD_TEXT_BYTES - 4);
         let record = record_of(|| {
             tracing::warn!(
-                target: "horsies.monitoring",
+                target: "perennial.monitoring",
                 detail = "abcdefgh",
                 count = 3_u64,
                 "{message}"
@@ -447,7 +447,7 @@ mod tests {
     fn fields_past_the_field_bound_are_left_out() {
         let record = record_of(|| {
             tracing::warn!(
-                target: "horsies.monitoring",
+                target: "perennial.monitoring",
                 f00 = 0_u64, f01 = 1_u64, f02 = 2_u64, f03 = 3_u64, f04 = 4_u64,
                 f05 = 5_u64, f06 = 6_u64, f07 = 7_u64, f08 = 8_u64, f09 = 9_u64,
                 f10 = 10_u64, f11 = 11_u64, f12 = 12_u64, f13 = 13_u64, f14 = 14_u64,
@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn a_typed_message_field_is_the_text_of_its_value() {
         let record = record_of(|| {
-            tracing::warn!(target: "horsies.monitoring", message = 42_u64);
+            tracing::warn!(target: "perennial.monitoring", message = 42_u64);
         });
 
         assert_eq!(record.message, "42");

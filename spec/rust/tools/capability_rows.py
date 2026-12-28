@@ -34,7 +34,7 @@ def crate_names() -> set[str]:
             names |= set(item.methods) | set(item.fields) | {v.name for v in item.variants}
     for impl in crate.impls:
         names |= set(impl.methods)
-    names |= {"HorsiesError", "workflow"}
+    names |= {"PerennialError", "workflow"}
     return names
 
 
@@ -49,7 +49,7 @@ def rust_forms(model: parity_facts.model_module.Model) -> dict[str, list[str]]:
     by_call: dict[str, list[str]] = {}
     for form in parity_facts.facts(model)["forms"]:
         owner = form["owner"]
-        text = f"{owner}::{form['member']}" if owner != "<module>" else f"horsies::{form['member']}"
+        text = f"{owner}::{form['member']}" if owner != "<module>" else f"perennial::{form['member']}"
         entry = by_call.setdefault(form["call"], [])
         if text not in entry and not owner.startswith("blocking::"):
             entry.append(text)

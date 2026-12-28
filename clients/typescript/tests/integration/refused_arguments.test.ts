@@ -29,7 +29,7 @@ import {
   implement,
   ok,
   ignore,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -417,8 +417,8 @@ describe("an argument that the wire cannot carry", () => {
       // The options of a program with no type check: `JSON.parse` gives them with no type.
       const noOption = JSON.parse('{"reason": "r"}');
 
-      await assert.rejects(async () => app.cancel(task, noOption), { name: "HorsiesDefect", message: /must name its scope/ });
-      await assert.rejects(async () => app.cancel(run, noOption), { name: "HorsiesDefect", message: /must name its runningSteps/ });
+      await assert.rejects(async () => app.cancel(task, noOption), { name: "PerennialDefect", message: /must name its scope/ });
+      await assert.rejects(async () => app.cancel(run, noOption), { name: "PerennialDefect", message: /must name its runningSteps/ });
       assert.equal(assertKind(await app.state(task), "FOUND").value.state.kind, "OPEN");
       assert.equal(assertKind(await app.state(run), "FOUND").value.state.kind, "OPEN");
     });

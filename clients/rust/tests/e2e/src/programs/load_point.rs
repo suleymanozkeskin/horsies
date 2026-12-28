@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, NoError, Retry, RunStop, SharedAsyncProcesses, SharedProcessSpec,
     Task, TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy, WorkflowRunId,
@@ -140,7 +140,7 @@ async fn acquire_db_slot() -> tokio::sync::SemaphorePermit<'static> {
 
 pub struct MemberTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for MemberTask {
     const NAME: &'static str = "dur07_member";
     type Input = MemberIn;
@@ -177,7 +177,7 @@ impl Task for MemberTask {
 
 pub struct LoadPoint;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for LoadPoint {
     const NAME: &'static str = "dur07_load_point";
     const VERSION: u16 = 1;

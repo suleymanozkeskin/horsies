@@ -1,11 +1,11 @@
-# horsies API v10: caller transactions (capability rows CTX-*).
+# Perennial API v10: caller transactions (capability rows CTX-*).
 # A failed call leaves the caller transaction able only to roll back, so a call here has no Maybe: the commit of the
 # caller decides. The transaction has no verb of its own. Its two objects say when a call takes effect:
-# - `now` (the horsies database only): a new run with no key: an unkeyed send, start, send batch, start batch and rerun.
+# - `now` (the Perennial database only): a new run with no key: an unkeyed send, start, send batch, start batch and rerun.
 #   The call is written in the caller transaction and gives ...OnCommit: the run exists if and only if the caller
 #   transaction commits, and a refusal comes before the commit. Nothing of the run executes at the call: a worker takes
 #   it after the commit.
-# - `after_commit`: every other call, and every call on an app database. The call gives ...Held: horsies applies it
+# - `after_commit`: every other call, and every call on an app database. The call gives ...Held: Perennial applies it
 #   after the commit, and app.held_answer(call) reads the answer of the apply ([[held_answer]] below). The apply can
 #   refuse the call.
 # A held call names the held fact per verb and carries the pre-assigned run, so a handler can answer with the run id
@@ -44,7 +44,7 @@ languages = ["python", "rust"]
 note = "Python and Rust take the caller transaction inside the driver's own scope; TypeScript has app.in_transaction (below), the projection of the same concept."
 inputs = [
   { name = "connection", type = "a driver connection in an open transaction" },
-  { name = "database", type = "text", default = "none (the horsies database)", bound = "the name of a configured AppDatabase" },
+  { name = "database", type = "text", default = "none (the Perennial database)", bound = "the name of a configured AppDatabase" },
 ]
 returns = "CallerTransaction (no database) or OutboxTransaction (database); no I/O"
 
@@ -57,13 +57,13 @@ family = "write"
 languages = ["typescript"]
 inputs = [
   { name = "connection", type = "a driver connection" },
-  { name = "database", type = "text", default = "none (the horsies database)" },
+  { name = "database", type = "text", default = "none (the Perennial database)" },
   { name = "body", type = "a function of the caller transaction that gives T" },
 ]
 outcomes = ["Committed", "RolledBack", { name = "NotCommitted", reasons = ["TransientError"] }, { name = "MaybeCommitted", reasons = ["OutcomeUnknowable"] }]
 answer_type = "TransactionOutcome"
 codes = ["tx_begin_commit"]
-note = "The TypeScript projection of the caller transaction; horsies owns BEGIN and COMMIT there because node-pg has no transaction scope. Python and Rust use app.transaction(connection) inside the driver's own scope. A body that throws rolls back and the throw passes on."
+note = "The TypeScript projection of the caller transaction; Perennial owns BEGIN and COMMIT there because node-pg has no transaction scope. Python and Rust use app.transaction(connection) inside the driver's own scope. A body that throws rolls back and the throw passes on."
 
 [[call]]
 id = "caller_transaction.connection"
@@ -90,7 +90,7 @@ surfaces = ["caller_transaction"]
 name = "after_commit"
 family = "value"
 blocking = true
-returns = "CallsAfterCommit: the held calls, which horsies applies after the commit"
+returns = "CallsAfterCommit: the held calls, which Perennial applies after the commit"
 
 [[call]]
 id = "outbox_transaction.after_commit"
@@ -99,7 +99,7 @@ surfaces = ["outbox_transaction"]
 name = "after_commit"
 family = "value"
 blocking = true
-returns = "OutboxCallsAfterCommit: every call of an app database, which horsies applies after the commit"
+returns = "OutboxCallsAfterCommit: every call of an app database, which Perennial applies after the commit"
 
 [[call]]
 id = "calls_now.send"

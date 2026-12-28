@@ -9,12 +9,12 @@ from typing import Any, get_args
 
 
 type _HistoryEvent = (
-    horsies.WakeUpEndedEvent | horsies.WorkflowRunStartedEvent | horsies.WorkflowRunEndedEvent | horsies.SignalAcceptedEvent
+    perennial.WakeUpEndedEvent | perennial.WorkflowRunStartedEvent | perennial.WorkflowRunEndedEvent | perennial.SignalAcceptedEvent
 )
 
 import uuid
 
-import horsies
+import perennial
 import pytest
 from tests.e2e.generated.case import Mode
 from tests.e2e.generated.live_app import live_app, locator_of
@@ -129,21 +129,21 @@ def test_an_unknown_app_name_is_an_attribute_error() -> None:
 # --- The quiet judge --------------------------------------------------------------------------------------------------
 
 
-def wake_up(began: int, ended_how: horsies.WakeUpEndCode = horsies.WakeUpEndCode.SUSPENDED) -> tuple[datetime, _HistoryEvent]:
-    event = horsies.WakeUpEndedEvent(None, None, 1, at(began), at(began + 1), 0, ended_how, None, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
+def wake_up(began: int, ended_how: perennial.WakeUpEndCode = perennial.WakeUpEndCode.SUSPENDED) -> tuple[datetime, _HistoryEvent]:
+    event = perennial.WakeUpEndedEvent(None, None, 1, at(began), at(began + 1), 0, ended_how, None, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
     return at(began + 1), event
 
 
 def started() -> tuple[datetime, _HistoryEvent]:
-    return at(0), horsies.WorkflowRunStartedEvent(None, 'gen_durable', 1, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
+    return at(0), perennial.WorkflowRunStartedEvent(None, 'gen_durable', 1, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def ended() -> tuple[datetime, _HistoryEvent]:
-    return at(30), horsies.WorkflowRunEndedEvent(None, horsies.RunEndKind.COMPLETED, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
+    return at(30), perennial.WorkflowRunEndedEvent(None, perennial.RunEndKind.COMPLETED, None)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def accepted(second: int) -> tuple[datetime, _HistoryEvent]:
-    return at(second), horsies.SignalAcceptedEvent(None, 'gen_note', horsies.SignalDelivery.BUFFERED)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
+    return at(second), perennial.SignalAcceptedEvent(None, 'gen_note', perennial.SignalDelivery.BUFFERED)  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
 
 
 def sweep(
@@ -172,22 +172,22 @@ def test_a_run_with_no_wake_up_yet_is_not_quiet() -> None:
 
 
 def test_a_wake_up_that_ended_by_re_arming_for_a_later_timer_is_quiet() -> None:
-    result = judge_sweep(sweep({'r': [started(), wake_up(5, horsies.WakeUpEndCode.RE_ARMED)]}))
+    result = judge_sweep(sweep({'r': [started(), wake_up(5, perennial.WakeUpEndCode.RE_ARMED)]}))
     assert result == Quiet(frozenset({'r'}))
 
 
 def test_a_wake_up_that_quarantined_the_run_is_quiet_because_the_run_waits_for_an_outside_cancel() -> None:
-    result = judge_sweep(sweep({'r': [started(), wake_up(5, horsies.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN)]}))
+    result = judge_sweep(sweep({'r': [started(), wake_up(5, perennial.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN)]}))
     assert result == Quiet(frozenset({'r'}))
 
 
 def test_a_wake_up_that_yielded_has_more_work_now_and_is_not_quiet() -> None:
-    result = judge_sweep(sweep({'r': [started(), wake_up(5, horsies.WakeUpEndCode.YIELDED)]}))
+    result = judge_sweep(sweep({'r': [started(), wake_up(5, perennial.WakeUpEndCode.YIELDED)]}))
     assert result == Busy('r', 'the last wake-up ended YIELDED')
 
 
 def test_a_wake_up_that_a_worker_loss_ended_is_not_quiet() -> None:
-    result = judge_sweep(sweep({'r': [started(), wake_up(5, horsies.WakeUpEndCode.WORKER_LOST)]}))
+    result = judge_sweep(sweep({'r': [started(), wake_up(5, perennial.WakeUpEndCode.WORKER_LOST)]}))
     assert result == Busy('r', 'the last wake-up ended WORKER_LOST')
 
 
@@ -201,7 +201,7 @@ def test_a_task_that_ended_after_the_last_wake_up_began_is_not_quiet() -> None:
 def test_a_task_that_ended_after_a_quarantining_wake_up_began_is_quiet_because_a_blocked_run_takes_no_wake_up_for_it() -> None:
     result = judge_sweep(
         sweep(
-            {'r': [started(), wake_up(5, horsies.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN)]},
+            {'r': [started(), wake_up(5, perennial.WakeUpEndCode.QUARANTINED_WORKFLOW_RUN)]},
             task_ends={'r.s0': at(6)},
             makers={'r': None, 'r.s0': 'r'},
         )
@@ -250,16 +250,16 @@ def test_an_ended_run_is_no_waiting_run_and_needs_no_wake_up() -> None:
     assert result == Quiet(frozenset())
 
 
-def _task_run_in(state: horsies.TaskRunStateCode) -> horsies.TaskRunSummary:
-    return horsies.TaskRunSummary(
-        horsies.TaskRunId(uuid.UUID(int=1)), horsies.RunForm.TASK, 'gen_task_none', horsies.TaskRunOpen(state), T0  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
+def _task_run_in(state: perennial.TaskRunStateCode) -> perennial.TaskRunSummary:
+    return perennial.TaskRunSummary(
+        perennial.TaskRunId(uuid.UUID(int=1)), perennial.RunForm.TASK, 'gen_task_none', perennial.TaskRunOpen(state), T0  # type: ignore[arg-type]  # SAFETY: the test builds the case from plain values; the checker cannot match them to the closed types of the case
     )
 
 
 def test_a_task_run_that_waits_for_its_workflow_run_is_not_one_that_a_worker_or_a_timer_will_move() -> None:
-    assert waits_for_its_workflow_run(_task_run_in(horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN))
+    assert waits_for_its_workflow_run(_task_run_in(perennial.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN))
 
 
-@pytest.mark.parametrize('code', [horsies.TaskRunStateCode.WAITING, horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING])
-def test_a_task_run_in_another_open_state_is_still_work(code: horsies.TaskRunStateCode) -> None:
+@pytest.mark.parametrize('code', [perennial.TaskRunStateCode.WAITING, perennial.TaskRunStateCode.CLAIMED, perennial.TaskRunStateCode.RUNNING])
+def test_a_task_run_in_another_open_state_is_still_work(code: perennial.TaskRunStateCode) -> None:
     assert not waits_for_its_workflow_run(_task_run_in(code))

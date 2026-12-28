@@ -54,11 +54,11 @@ async fn a_tick_fails_only_the_schedule_broken_by(broken: &str, text: &str) {
     create_schedule(&fx, "broken").await;
     create_schedule(&fx, "healthy").await;
     let client = crate::test_support::connect(fx.pool.url()).await;
-    let checks = ["horsies_schedule_definitions_shape"];
-    lift_checks(&client, "horsies_schedule_definitions", &checks).await;
+    let checks = ["perennial_schedule_definitions_shape"];
+    lift_checks(&client, "perennial_schedule_definitions", &checks).await;
     let update = format!(
-        "UPDATE horsies.horsies_schedule_definitions SET {broken} WHERE schedule_name_id = \
-         (SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = 'broken')"
+        "UPDATE perennial.perennial_schedule_definitions SET {broken} WHERE schedule_name_id = \
+         (SELECT schedule_name_id FROM perennial.perennial_schedule_names WHERE name = 'broken')"
     );
     change_one_row(&client, &update, &[]).await;
     let _now = fx.advance_clock(Duration::from_secs(65)).await;
@@ -95,14 +95,14 @@ async fn a_refused_fire_with_a_broken_cause_is_an_error_of_the_list() {
     let fx = TaskSendFixture::new().await;
     create_schedule(&fx, "broken").await;
     let client = crate::test_support::connect(fx.pool.url()).await;
-    let checks = ["horsies_schedule_fire_refusals_shape"];
-    lift_checks(&client, "horsies_schedule_fire_refusals", &checks).await;
+    let checks = ["perennial_schedule_fire_refusals_shape"];
+    lift_checks(&client, "perennial_schedule_fire_refusals", &checks).await;
     change_one_row(
         &client,
-        "INSERT INTO horsies.horsies_schedule_fire_refusals \
+        "INSERT INTO perennial.perennial_schedule_fire_refusals \
              (fire_time, refused_at, schedule_name_id, skipped_before, refusal_cause) \
          SELECT '2026-06-01 12:00:00+00', '2026-06-01 12:00:01+00', schedule_name_id, 0, 99 \
-         FROM horsies.horsies_schedule_names WHERE name = 'broken'",
+         FROM perennial.perennial_schedule_names WHERE name = 'broken'",
         &[],
     )
     .await;

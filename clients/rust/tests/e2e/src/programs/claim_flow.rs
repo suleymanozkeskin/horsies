@@ -13,7 +13,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError, Queue, RunStop,
     Signal, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
@@ -218,7 +218,7 @@ macro_rules! async_program {
 
             pub struct ClaimFlowCompatibleOutput;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ClaimFlowCompatibleOutput {
                 const NAME: &'static str = WORKFLOW_NAME;
                 const VERSION: u16 = 1;
@@ -265,7 +265,7 @@ macro_rules! async_program {
 
             pub struct ClaimFlowFirst;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ClaimFlowFirst {
                 const NAME: &'static str = WORKFLOW_NAME;
                 const VERSION: u16 = 1;
@@ -306,7 +306,7 @@ macro_rules! async_program {
 
             pub struct ClaimFlowReordered;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ClaimFlowReordered {
                 const NAME: &'static str = WORKFLOW_NAME;
                 const VERSION: u16 = 1;
@@ -347,7 +347,7 @@ macro_rules! async_program {
 
             pub struct ClaimFlowFixed;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ClaimFlowFixed {
                 const NAME: &'static str = WORKFLOW_NAME;
                 const VERSION: u16 = 1;
@@ -388,7 +388,7 @@ macro_rules! async_program {
 
             pub struct ClaimFlowChangedInput;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ClaimFlowChangedInput {
                 const NAME: &'static str = WORKFLOW_NAME;
                 const VERSION: u16 = 1;
@@ -429,7 +429,7 @@ macro_rules! async_program {
 
             pub struct ClaimFlowChangedOutput;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ClaimFlowChangedOutput {
                 const NAME: &'static str = WORKFLOW_NAME;
                 const VERSION: u16 = 1;
@@ -470,7 +470,7 @@ macro_rules! async_program {
 
             pub struct ClaimFlowEarlyReturn;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ClaimFlowEarlyReturn {
                 const NAME: &'static str = WORKFLOW_NAME;
                 const VERSION: u16 = 1;
@@ -511,7 +511,7 @@ macro_rules! async_program {
 
             pub struct ClaimFlowIntInput;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ClaimFlowIntInput {
                 const NAME: &'static str = WORKFLOW_NAME;
                 const VERSION: u16 = 1;
@@ -653,42 +653,42 @@ pub type AssessTaskRef = TaskRunRef<Assessment, Done, NoError>;
 pub type ReviewTaskRef = TaskRunRef<Claim, Done, NoError>;
 pub type PayTaskRef = TaskRunRef<PayIn, Paid, NoError>;
 
-pub fn claim_flow_ref(id: horsies::WorkflowRunId) -> ClaimRunRef {
+pub fn claim_flow_ref(id: perennial::WorkflowRunId) -> ClaimRunRef {
     isolated::ClaimFlowFirst::ref_of(id)
 }
 
-pub fn claim_flow_definition() -> horsies::DefinitionRef<ClaimRunRef> {
+pub fn claim_flow_definition() -> perennial::DefinitionRef<ClaimRunRef> {
     isolated::ClaimFlowFirst::definition()
 }
 
-pub fn intake_ref(id: horsies::TaskRunId) -> IntakeTaskRef {
+pub fn intake_ref(id: perennial::TaskRunId) -> IntakeTaskRef {
     isolated::Intake::ref_of(id)
 }
 
-pub fn intake_definition() -> horsies::DefinitionRef<IntakeTaskRef> {
+pub fn intake_definition() -> perennial::DefinitionRef<IntakeTaskRef> {
     isolated::Intake::definition()
 }
 
-pub fn assess_ref(id: horsies::TaskRunId) -> AssessTaskRef {
+pub fn assess_ref(id: perennial::TaskRunId) -> AssessTaskRef {
     isolated::Assess::ref_of(id)
 }
 
-pub fn assess_definition() -> horsies::DefinitionRef<AssessTaskRef> {
+pub fn assess_definition() -> perennial::DefinitionRef<AssessTaskRef> {
     isolated::Assess::definition()
 }
 
-pub fn review_ref(id: horsies::TaskRunId) -> ReviewTaskRef {
+pub fn review_ref(id: perennial::TaskRunId) -> ReviewTaskRef {
     isolated::Review::ref_of(id)
 }
 
-pub fn review_definition() -> horsies::DefinitionRef<ReviewTaskRef> {
+pub fn review_definition() -> perennial::DefinitionRef<ReviewTaskRef> {
     isolated::Review::definition()
 }
 
-pub fn pay_ref(id: horsies::TaskRunId) -> PayTaskRef {
+pub fn pay_ref(id: perennial::TaskRunId) -> PayTaskRef {
     isolated::Pay::ref_of(id)
 }
 
-pub fn pay_definition() -> horsies::DefinitionRef<PayTaskRef> {
+pub fn pay_definition() -> perennial::DefinitionRef<PayTaskRef> {
     isolated::Pay::definition()
 }

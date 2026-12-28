@@ -3,35 +3,35 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use horsies::{
+use perennial::{
     AttemptFacts, CommandOutcome, KeyedSignalOutcome, Reason, RunEndKind, RunningSteps,
     SendOutcome, SignalDelivery, SignalOutcome, StartOutcome, StepError, StepFacts, StepKind,
     StepStateCode, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent, sets::SignalReason,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::{step_record_times, wait_body_keys, wait_for_end};
-use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::mix;
-use horsies_e2e::programs::approvals::{
+use perennial_e2e::helpers::{step_record_times, wait_body_keys, wait_for_end};
+use perennial_e2e::invariants::{self, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::mix;
+use perennial_e2e::programs::approvals::{
     self as program, COOL_OFF, Expense, FINANCE_APPROVAL, FinanceApproval, MANAGER_APPROVAL,
     ManagerApproval, Payment,
 };
-use horsies_e2e::programs::approvals::{RACE_SIGNAL, RaceDone, RaceIn, RaceSignal};
-use horsies_e2e::run_lock::{HeldRunLock, run_uuid, wait_for_step_at_rest};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::sch_helpers::database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::programs::approvals::{RACE_SIGNAL, RaceDone, RaceIn, RaceSignal};
+use perennial_e2e::run_lock::{HeldRunLock, run_uuid, wait_for_step_at_rest};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::sch_helpers::database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const FIRST_EXPENSE: &str = "E1";
 const SECOND_EXPENSE: &str = "E2";
 const EB: &str = "EB";
 
-async fn node_facts<W: WorkflowRef>(app: &horsies::Client, run: &W, node: &str) -> StepFacts {
+async fn node_facts<W: WorkflowRef>(app: &perennial::Client, run: &W, node: &str) -> StepFacts {
     let facts: Vec<StepFacts> = invariants::steps(app, run)
         .await
         .into_iter()
@@ -54,7 +54,7 @@ async fn scenario(mode: Mode) {
         .expect("the worker starts");
     let pid = scenario.workers.pid(worker);
     let app = producer(program::definitions(mode), &url).expect("the app");
-    let _id = horsies_e2e::harness::live_worker_id(&app, pid).await;
+    let _id = perennial_e2e::harness::live_worker_id(&app, pid).await;
     wait_for_workers(&app, 1).await;
     let run = mix::start_run(&app, || {
         program::expense_call(
@@ -338,7 +338,7 @@ async fn signal_wait_due(
         .expect("connect for signal_wait due");
     let rows = client
         .query(
-            "SELECT workflow_run_id, due_at FROM horsies.horsies_workflow_run_steps \
+            "SELECT workflow_run_id, due_at FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = ANY($1::uuid[]) AND kind = 6",
             &[&ids],
         )
@@ -362,8 +362,8 @@ async fn wait_step_error(url: &str, run: &program::RaceRef, step: u32) -> (i32, 
     let rows = client
         .query(
             "SELECT o.outcome_kind::int, ec.code \
-             FROM horsies.horsies_workflow_run_step_outcomes o \
-             JOIN horsies.horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
+             FROM perennial.perennial_workflow_run_step_outcomes o \
+             JOIN perennial.perennial_error_codes ec ON ec.error_code_id = o.error_code_id \
              WHERE o.workflow_run_id = $1 AND o.step_seq = $2::int",
             &[
                 &run_uuid,
@@ -706,12 +706,12 @@ scenario_per_mode!(
     ]
 );
 
-type SleepRef = horsies::GraphRunRef<RaceDone, RaceDone>;
+type SleepRef = perennial::GraphRunRef<RaceDone, RaceDone>;
 
 /// Start a graph whose first node is the sleep node `nap`; give the run and the time at which the sleep is due, once
 /// the node sleeps.
 async fn start_asleep(
-    app: &horsies::Client,
+    app: &perennial::Client,
     url: &str,
     label: &str,
 ) -> (SleepRef, chrono::DateTime<chrono::Utc>) {
@@ -726,7 +726,7 @@ async fn start_asleep(
         .await
         .expect("a session for the sleep step")
         .query_one(
-            "SELECT due_at FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 5",
+            "SELECT due_at FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 5",
             &[&run_uuid(&run)],
         )
         .await
@@ -736,7 +736,7 @@ async fn start_asleep(
 }
 
 /// The states that the sleep node of `run` was recorded in, in order.
-async fn nap_records(app: &horsies::Client, run: &SleepRef) -> Vec<StepStateCode> {
+async fn nap_records(app: &perennial::Client, run: &SleepRef) -> Vec<StepStateCode> {
     step_record_times(app, run, StepKind::Sleep)
         .await
         .into_iter()
@@ -745,7 +745,7 @@ async fn nap_records(app: &horsies::Client, run: &SleepRef) -> Vec<StepStateCode
 }
 
 /// Send one `observe` task run and wait for its completed end; give the time at which its one attempt began.
-async fn observe_beside(app: &horsies::Client, label: &str) -> chrono::DateTime<chrono::Utc> {
+async fn observe_beside(app: &perennial::Client, label: &str) -> chrono::DateTime<chrono::Utc> {
     let sent = app
         .send(program::observe_call(RaceDone {
             label: label.to_owned(),
@@ -776,7 +776,7 @@ async fn queued_work_of(url: &str, run: &SleepRef) -> (Vec<QueuedWakeUp>, i64) {
         .expect("a session for the queues");
     let wake_ups = session
         .query(
-            "SELECT state, worker_id, due_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state, worker_id, due_at FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run_uuid(run)],
         )
         .await
@@ -786,7 +786,7 @@ async fn queued_work_of(url: &str, run: &SleepRef) -> (Vec<QueuedWakeUp>, i64) {
         .collect();
     let attempts = session
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1",
             &[&run_uuid(run)],
         )
         .await
@@ -883,7 +883,7 @@ async fn sig_03_a_sleep_node_that_fired_in_a_lost_wake_up_does_not_fire_again() 
         .await
         .expect("a session for the wake-up")
         .query_one(
-            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run_uuid(&run)],
         )
         .await

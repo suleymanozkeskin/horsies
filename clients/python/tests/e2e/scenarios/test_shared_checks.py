@@ -4,20 +4,20 @@ from __future__ import annotations
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 
 
 def test_check_recorded_origin_fails_on_a_wrong_root_origin() -> None:
-    good = f'G:0:{horsies.SentByCaller()!r}|{horsies.SentByCaller()!r}'
+    good = f'G:0:{perennial.SentByCaller()!r}|{perennial.SentByCaller()!r}'
     inv.check_recorded_origin(
-        good, origin=horsies.SentByCaller(), root_origin=horsies.SentByCaller(), subject='planted good'
+        good, origin=perennial.SentByCaller(), root_origin=perennial.SentByCaller(), subject='planted good'
     )
-    wrong = f'G:0:{horsies.SentByCaller()!r}|RerunOf(source=tr_planted)'
+    wrong = f'G:0:{perennial.SentByCaller()!r}|RerunOf(source=tr_planted)'
     with pytest.raises(AssertionError, match='recorded origin'):
         inv.check_recorded_origin(
-            wrong, origin=horsies.SentByCaller(), root_origin=horsies.SentByCaller(), subject='planted wrong'
+            wrong, origin=perennial.SentByCaller(), root_origin=perennial.SentByCaller(), subject='planted wrong'
         )
 
 

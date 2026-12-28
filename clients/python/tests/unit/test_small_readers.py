@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import pytest
 
-from horsies._class_markers import ErrorCodeMark, error_code_mark_of
-from horsies._reasons import BuiltInCode, DeadlineCause, TransientCode
-from horsies.core.client_checks.bounds import is_unencodable_text
+from perennial._class_markers import ErrorCodeMark, error_code_mark_of
+from perennial._reasons import BuiltInCode, DeadlineCause, TransientCode
+from perennial.core.client_checks.bounds import is_unencodable_text
 # SAFETY: the tests pin the result of this private reader; no public name exposes it
-from horsies.core.codec import _reason_code_of_text  # pyright: ignore[reportPrivateUsage]
+from perennial.core.codec import _reason_code_of_text  # pyright: ignore[reportPrivateUsage]
 
 
 class _TextCode:
     """A class whose author set a non-text error code."""
 
-    __horsies_error_code__ = 7
+    __perennial_error_code__ = 7
 
 
 class _NoCode:

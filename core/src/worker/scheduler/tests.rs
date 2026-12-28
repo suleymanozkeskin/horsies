@@ -171,7 +171,7 @@ async fn two_concurrent_scheduler_ticks_produce_zero_duplicate_task_runs() {
     );
 
     let db_runs: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 2")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE origin = 2")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
@@ -422,18 +422,18 @@ async fn large_catch_up_drains_cleanly_across_bounded_ticks_and_service_loop_sto
 /// targets it is refused.
 pub(super) async fn register_unserved_mode_task(fx: &TaskSendFixture) {
     let options_id: i32 =
-        sql::query_scalar("SELECT MIN(options_id) FROM horsies.horsies_task_options")
+        sql::query_scalar("SELECT MIN(options_id) FROM perennial.perennial_task_options")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
     let task_name_id: i32 = sql::query_scalar(
-        "SELECT COALESCE(MAX(task_name_id), 0) + 1 FROM horsies.horsies_task_names",
+        "SELECT COALESCE(MAX(task_name_id), 0) + 1 FROM perennial.perennial_task_names",
     )
     .fetch_one(&fx.pool)
     .await
     .unwrap();
     sql::query(
-        "INSERT INTO horsies.horsies_task_names ( \
+        "INSERT INTO perennial.perennial_task_names ( \
              task_name_id, options_id, registered_by, queue_id, kind, execution_mode, \
              name, run_limit_id, run_limit_scope, retention_class_id \
          ) VALUES ($1, $2, $3, $4, 1, 2, 'unserved_mode_task', NULL, NULL, $5)",
@@ -594,14 +594,14 @@ async fn a_failing_schedule_fire_is_isolated_in_failures_while_other_due_schedul
         .expect("sync");
 
     let broken_id: i32 = sql::query_scalar(
-        "SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = 'iso.broken'",
+        "SELECT schedule_name_id FROM perennial.perennial_schedule_names WHERE name = 'iso.broken'",
     )
     .fetch_one(&fx.pool)
     .await
     .expect("broken id");
     // Corrupt the stored time_zone of iso.broken so fire_schedule_slot returns Err(InvalidTimezone).
     sql::query(
-        "UPDATE horsies.horsies_schedule_definitions SET time_zone = 'Not/A_Zone' \
+        "UPDATE perennial.perennial_schedule_definitions SET time_zone = 'Not/A_Zone' \
          WHERE schedule_name_id = $1",
     )
     .bind(broken_id)
@@ -648,7 +648,7 @@ async fn a_scheduled_run_stores_max_attempts_and_links_the_tasks_options() {
     let options_json = r#"{"timeout_micros":5000000,"retry_policy":{"max_retries":2,"intervals_micros":[60000000,120000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["UNHANDLED_EXCEPTION"]}}"#;
     let options_id: i32 = 9101;
     sql::query(
-        "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
+        "INSERT INTO perennial.perennial_task_options (options_id, options_digest, options) \
          VALUES ($1, $2, $3)",
     )
     .bind(options_id)
@@ -657,11 +657,13 @@ async fn a_scheduled_run_stores_max_attempts_and_links_the_tasks_options() {
     .execute(&fx.pool)
     .await
     .expect("insert task options");
-    sql::query("UPDATE horsies.horsies_task_names SET options_id = $1 WHERE name = 'plain_task'")
-        .bind(options_id)
-        .execute(&fx.pool)
-        .await
-        .expect("link task options");
+    sql::query(
+        "UPDATE perennial.perennial_task_names SET options_id = $1 WHERE name = 'plain_task'",
+    )
+    .bind(options_id)
+    .execute(&fx.pool)
+    .await
+    .expect("link task options");
 
     let svc = SchedulerService::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2)),
@@ -686,9 +688,9 @@ async fn a_scheduled_run_stores_max_attempts_and_links_the_tasks_options() {
 
     let (max_attempts, run_options_id, stored_options): (i16, i32, Vec<u8>) = sql::query_as(
         "SELECT r.max_attempts, r.options_id, o.options \
-         FROM horsies.horsies_task_runs r \
-         JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id \
-         JOIN horsies.horsies_task_options o ON o.options_id = r.options_id \
+         FROM perennial.perennial_task_runs r \
+         JOIN perennial.perennial_task_names n ON n.task_name_id = r.task_name_id \
+         JOIN perennial.perennial_task_options o ON o.options_id = r.options_id \
          WHERE n.name = 'plain_task'",
     )
     .fetch_one(&fx.pool)
@@ -876,16 +878,18 @@ async fn a_scheduler_service_with_a_codec_fires_a_task_with_an_input_field_run_l
     let report = service.tick().await.expect("tick");
     assert_eq!(report.slots_fired, 1);
     assert!(report.failures.is_empty(), "{:?}", report.failures);
-    let run_id: uuid::Uuid = sql::query_scalar("SELECT id FROM horsies.horsies_task_runs LIMIT 1")
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-    let stored: Option<uuid::Uuid> =
-        sql::query_scalar("SELECT limit_key_digest FROM horsies.horsies_task_runs WHERE id = $1")
-            .bind(run_id)
+    let run_id: uuid::Uuid =
+        sql::query_scalar("SELECT id FROM perennial.perennial_task_runs LIMIT 1")
             .fetch_one(&fx.pool)
             .await
             .unwrap();
+    let stored: Option<uuid::Uuid> = sql::query_scalar(
+        "SELECT limit_key_digest FROM perennial.perennial_task_runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
     assert_eq!(
         stored,
         Some(

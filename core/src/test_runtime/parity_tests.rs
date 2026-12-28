@@ -670,7 +670,7 @@ impl Side {
                 .database
                 .client()
                 .query_one(
-                    "SELECT EXISTS (SELECT FROM horsies.horsies_workflow_run_open_waits \
+                    "SELECT EXISTS (SELECT FROM perennial.perennial_workflow_run_open_waits \
                                     WHERE workflow_run_id = $1 AND kind = 13)",
                     &[&run],
                 )
@@ -694,7 +694,7 @@ impl Side {
                      RAISE EXCEPTION 'the test refuses this end' USING ERRCODE = '23514'; \
                  END $$; \
                  CREATE TRIGGER test_refuse_the_end \
-                     BEFORE INSERT ON horsies.horsies_workflow_run_wake_ups FOR EACH ROW \
+                     BEFORE INSERT ON perennial.perennial_workflow_run_wake_ups FOR EACH ROW \
                      WHEN (NEW.ended_how = 4 AND NEW.workflow_run_id = '{run}') \
                      EXECUTE FUNCTION public.test_refuse_the_end()"
             ))

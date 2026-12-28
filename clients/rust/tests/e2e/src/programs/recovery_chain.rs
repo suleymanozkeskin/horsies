@@ -7,7 +7,7 @@
 //!   (`Cap::AtMost(1)`).
 //! - The end: output F, completes_when AllOf(F, C.ended(), D.ended()): the end join tolerates the lost nodes.
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Cap, Definitions, Execution, Graph, GraphBuilder, GraphCall,
     GraphEnd, GraphRunRef, GraphSpec, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, Queue,
     Reason, Task, TaskRunRef, TaskSpec, Worker, sets::NodeEndReason,
@@ -132,7 +132,7 @@ macro_rules! async_program {
 
             pub struct Slow;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Slow {
                 const NAME: &'static str = "flt01_slow";
                 type Input = Label;
@@ -155,7 +155,7 @@ macro_rules! async_program {
 
             pub struct AfterTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for AfterTask {
                 const NAME: &'static str = "flt01_after";
                 type Input = AfterIn;
@@ -182,7 +182,7 @@ macro_rules! async_program {
 
             pub struct Finish;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Finish {
                 const NAME: &'static str = "flt01_finish";
                 type Input = FinalIn;
@@ -208,7 +208,7 @@ macro_rules! async_program {
 
             pub struct RecoveryChain;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for RecoveryChain {
                 const NAME: &'static str = "flt01_recovery_chain";
                 const VERSION: u16 = 1;
@@ -321,36 +321,36 @@ pub type SlowTaskRef = TaskRunRef<Label, Done, NoError>;
 pub type AfterTaskRef = TaskRunRef<AfterIn, AfterOut, NoError>;
 pub type FinishTaskRef = TaskRunRef<FinalIn, Finished, NoError>;
 
-pub fn chain_ref(id: horsies::WorkflowRunId) -> ChainRef {
+pub fn chain_ref(id: perennial::WorkflowRunId) -> ChainRef {
     isolated::RecoveryChain::ref_of(id)
 }
-pub fn first_definition() -> horsies::DefinitionRef<FirstTaskRef> {
+pub fn first_definition() -> perennial::DefinitionRef<FirstTaskRef> {
     isolated::First::definition()
 }
-pub fn second_definition() -> horsies::DefinitionRef<SecondTaskRef> {
+pub fn second_definition() -> perennial::DefinitionRef<SecondTaskRef> {
     isolated::Second::definition()
 }
-pub fn slow_definition() -> horsies::DefinitionRef<SlowTaskRef> {
+pub fn slow_definition() -> perennial::DefinitionRef<SlowTaskRef> {
     isolated::Slow::definition()
 }
-pub fn after_definition() -> horsies::DefinitionRef<AfterTaskRef> {
+pub fn after_definition() -> perennial::DefinitionRef<AfterTaskRef> {
     isolated::AfterTask::definition()
 }
-pub fn finish_definition() -> horsies::DefinitionRef<FinishTaskRef> {
+pub fn finish_definition() -> perennial::DefinitionRef<FinishTaskRef> {
     isolated::Finish::definition()
 }
-pub fn first_ref(id: horsies::TaskRunId) -> FirstTaskRef {
+pub fn first_ref(id: perennial::TaskRunId) -> FirstTaskRef {
     isolated::First::ref_of(id)
 }
-pub fn second_ref(id: horsies::TaskRunId) -> SecondTaskRef {
+pub fn second_ref(id: perennial::TaskRunId) -> SecondTaskRef {
     isolated::Second::ref_of(id)
 }
-pub fn slow_ref(id: horsies::TaskRunId) -> SlowTaskRef {
+pub fn slow_ref(id: perennial::TaskRunId) -> SlowTaskRef {
     isolated::Slow::ref_of(id)
 }
-pub fn after_ref(id: horsies::TaskRunId) -> AfterTaskRef {
+pub fn after_ref(id: perennial::TaskRunId) -> AfterTaskRef {
     isolated::AfterTask::ref_of(id)
 }
-pub fn finish_ref(id: horsies::TaskRunId) -> FinishTaskRef {
+pub fn finish_ref(id: perennial::TaskRunId) -> FinishTaskRef {
     isolated::Finish::ref_of(id)
 }

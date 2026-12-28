@@ -31,7 +31,7 @@ use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::database::defect;
 use crate::refusal::RefusalKind;
 use crate::refusal::{
-    CallField, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalOf,
+    CallField, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect, RefusalOf,
 };
 
 /// The pools and the statement log that one call reads on.
@@ -102,7 +102,7 @@ pub(super) async fn until_closed<A>(
 ) -> Result<A, Failure> {
     tokio::select! {
         biased;
-        () = on.calls().cancelled() => Err(Failure::Defect(HorsiesDefect {
+        () = on.calls().cancelled() => Err(Failure::Defect(PerennialDefect {
             subject: DefectSubject::Call(call),
             cause: DefectCause::ClientClosedDuringCall,
         })),

@@ -59,7 +59,7 @@ fn init_of(child_kind: ChildKind, endpoint: &str) -> InitFrame {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
         database: None,
-        process_name: "horsies-child".to_owned(),
+        process_name: "perennial-child".to_owned(),
         start_hook: StartHookLimit::NoStartHook,
         stored_value_limit: StoredValueLimitBytes::new(1_048_576)
             .expect("1 MiB is a stored value limit"),

@@ -11,9 +11,9 @@ from typing import cast
 import pydantic
 import pytest
 
-from horsies import Err, Ok
-from horsies.core.codec import decode_parsed, encode_value
-from horsies.core.codec_failures import MemberNotInType
+from perennial import Err, Ok
+from perennial.core.codec import decode_parsed, encode_value
+from perennial.core.codec_failures import MemberNotInType
 
 
 @dataclass

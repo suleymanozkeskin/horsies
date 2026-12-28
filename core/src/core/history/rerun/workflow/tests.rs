@@ -103,7 +103,7 @@ async fn lineage_of(h: &GraphTestHarness, run: Uuid) -> (i16, Option<Uuid>, Opti
     let row = client
         .query_one(
             "SELECT origin, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
-                    workflow_version_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                    workflow_version_id FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -135,7 +135,7 @@ async fn a_rerun_of_a_failed_root_starts_a_root_run_of_its_version_and_input_on_
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT kind, answer, subject_id FROM horsies.horsies_operator_commands WHERE command_id = $1",
+            "SELECT kind, answer, subject_id FROM perennial.perennial_operator_commands WHERE command_id = $1",
             &[&first_run],
         )
         .await
@@ -180,7 +180,7 @@ async fn trace_of(h: &GraphTestHarness, run: Uuid) -> (Option<Uuid>, Option<Stri
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT trace_id, trace_carrier FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT trace_id, trace_carrier FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -193,7 +193,7 @@ async fn run_span_of(h: &GraphTestHarness, run: Uuid) -> (Uuid, i64) {
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT run_trace_id, run_span_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT run_trace_id, run_span_id FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -209,7 +209,7 @@ async fn a_rerun_takes_the_span_of_its_caller_and_never_the_trace_of_its_source(
     let client = crate::test_support::connect(h.db.url()).await;
     let marked = client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs \
+            "UPDATE perennial.perennial_workflow_runs \
              SET trace_id = $2, trace_carrier = '{\"traceparent\":\"source-span\"}', \
                  run_trace_id = $2, run_span_id = 424242 WHERE id = $1",
             &[&source, &source_trace],
@@ -281,7 +281,7 @@ async fn child_of(h: &GraphTestHarness, parent: Uuid) -> Uuid {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1",
             &[&parent],
         )
         .await
@@ -330,7 +330,7 @@ async fn a_rerun_refuses_a_completed_an_open_a_child_and_an_absent_source_and_wr
     let client = crate::test_support::connect(h.db.url()).await;
     let reruns: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE origin = 4",
+            "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE origin = 4",
             &[],
         )
         .await
@@ -395,18 +395,18 @@ async fn a_source_whose_stored_facts_are_broken_refuses_its_rerun_with_the_run()
     let version = h.ids.workflow_versions[&("dur.rr".to_owned(), 1)];
     let client = h.db.client();
     let of_a_run = [
-        "horsies_workflow_runs_origin_shape",
-        "horsies_workflow_runs_state_known",
-        "horsies_workflow_runs_end_time_by_state",
-        "horsies_workflow_runs_outcome_by_state",
+        "perennial_workflow_runs_origin_shape",
+        "perennial_workflow_runs_state_known",
+        "perennial_workflow_runs_end_time_by_state",
+        "perennial_workflow_runs_outcome_by_state",
     ];
-    lift_checks(client, "horsies_workflow_runs", &of_a_run).await;
-    let of_a_version = ["horsies_workflow_versions_run_limit_shape"];
-    lift_checks(client, "horsies_workflow_versions", &of_a_version).await;
-    let limit = "UPDATE horsies.horsies_workflow_versions SET run_limit_scope = 1 \
+    lift_checks(client, "perennial_workflow_runs", &of_a_run).await;
+    let of_a_version = ["perennial_workflow_versions_run_limit_shape"];
+    lift_checks(client, "perennial_workflow_versions", &of_a_version).await;
+    let limit = "UPDATE perennial.perennial_workflow_versions SET run_limit_scope = 1 \
                  WHERE workflow_version_id = $1";
-    let state = "UPDATE horsies.horsies_workflow_runs SET state = 99 WHERE id = $1";
-    let origin = "UPDATE horsies.horsies_workflow_runs SET origin = 99 WHERE id = $1";
+    let state = "UPDATE perennial.perennial_workflow_runs SET state = 99 WHERE id = $1";
+    let origin = "UPDATE perennial.perennial_workflow_runs SET origin = 99 WHERE id = $1";
 
     // The decode reads the run limit first, then the origin, then the state: each
     // break hides the ones that it follows.

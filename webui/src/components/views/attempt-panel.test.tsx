@@ -59,11 +59,11 @@ describe('the attempts of a task run', () => {
   });
 
   it('stay on the page when the partition of the output is gone, with one line that names no cause', () => {
-    show({ ...failedTask, output: { kind: 'gone', partition: 'horsies_task_run_output_c1_20261223' } });
+    show({ ...failedTask, output: { kind: 'gone', partition: 'perennial_task_run_output_c1_20261223' } });
     expect(rows()).toHaveLength(failedTask.attempts.length);
     expect(screen.getAllByText('the live output of this run is gone')).toHaveLength(1);
-    const hint = outputGoneHint('horsies_task_run_output_c1_20261223');
-    expect(hint).toContain('horsies_task_run_output_c1_20261223');
+    const hint = outputGoneHint('perennial_task_run_output_c1_20261223');
+    expect(hint).toContain('perennial_task_run_output_c1_20261223');
     expect(hint).not.toMatch(/retention/);
   });
 

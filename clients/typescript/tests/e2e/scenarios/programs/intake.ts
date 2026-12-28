@@ -1,6 +1,6 @@
 // Scenario TXN-01: order intake in the application's own transaction.
 //
-// One order brings four runs, all made in the caller's transaction on the horsies database: the task `confirm_email`
+// One order brings four runs, all made in the caller's transaction on the Perennial database: the task `confirm_email`
 // (an unkeyed send, written in the transaction), the durable function `fulfil` (a held start) that waits for a `Paid`
 // signal (a held signal to the run that the same transaction starts) and then runs the step `ship`, the graph `invoice`
 // (a held start, one task node), and the task `send_receipt` (a keyed send, held). Every body applies one effect under
@@ -23,7 +23,7 @@ import {
   type GraphDefinition,
   type TaskDefinition,
   type TaskImplementation,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {

@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd
+import perennial
+from perennial import AllOf, Execution, GraphBuilder, GraphEnd
 
 from ..domain import TrackingSeed
 from ..tasks.shipping import (
@@ -37,7 +37,7 @@ _CHECK_PARAMS: Final[ShippingParams] = ShippingParams(
 )
 
 
-@horsies.graph(
+@perennial.graph(
     'shipping',
     version=1,
     execution=Execution.SHARED,

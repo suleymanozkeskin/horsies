@@ -39,7 +39,7 @@ async fn append(
 async fn rows(fx: &TaskSendFixture, run: Uuid) -> Vec<(i32, i16, Option<i32>, i64)> {
     sql::query_as(
         "SELECT seq, kind, octet_length(data), bytes_through \
-         FROM horsies.horsies_task_run_output WHERE task_run_id = $1 ORDER BY seq",
+         FROM perennial.perennial_task_run_output WHERE task_run_id = $1 ORDER BY seq",
     )
     .bind(run)
     .fetch_all(&fx.pool)
@@ -105,13 +105,14 @@ async fn an_output_with_no_limit_is_cut_before_the_chunk_number_runs_out() {
         first,
         AppendOutputOutcome::Appended { seq: 1, .. }
     ));
-    let _moved =
-        sql::query("UPDATE horsies.horsies_task_run_output SET seq = $2 WHERE task_run_id = $1")
-            .bind(run)
-            .bind(i32::MAX - 2)
-            .execute(&fx.pool)
-            .await
-            .expect("move the first chunk near the last number");
+    let _moved = sql::query(
+        "UPDATE perennial.perennial_task_run_output SET seq = $2 WHERE task_run_id = $1",
+    )
+    .bind(run)
+    .bind(i32::MAX - 2)
+    .execute(&fx.pool)
+    .await
+    .expect("move the first chunk near the last number");
 
     let last = append(&fx, fence, b"b", OutputLimit::Unlimited).await;
     assert!(

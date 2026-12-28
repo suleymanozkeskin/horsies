@@ -9,8 +9,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, NoError, Retry, RunLimit, RunStop,
@@ -96,7 +96,7 @@ fn ended_while_held<T: std::fmt::Debug>(outcome: T) {
 }
 
 fn assert_completed(
-    outcome: Result<Probe, horsies::StepError<NoError, horsies::sets::StepEndReason>>,
+    outcome: Result<Probe, perennial::StepError<NoError, perennial::sets::StepEndReason>>,
     region: &str,
 ) {
     match outcome {
@@ -112,7 +112,7 @@ macro_rules! async_program {
 
             pub struct PriceSku;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for PriceSku {
                 const NAME: &'static str = "dur03_price_sku";
                 type Input = PriceIn;
@@ -141,7 +141,7 @@ macro_rules! async_program {
 
             pub struct ProbeTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for ProbeTask {
                 const NAME: &'static str = "dur03_probe";
                 type Input = ProbeIn;
@@ -182,7 +182,7 @@ macro_rules! async_program {
 
             pub struct Reprice;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Reprice {
                 const NAME: &'static str = "dur03_reprice";
                 const VERSION: u16 = 1;
@@ -303,7 +303,7 @@ pub mod shared_thread {
 
     pub struct PriceSku;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for PriceSku {
         const NAME: &'static str = "dur03_price_sku";
         type Input = PriceIn;
@@ -329,7 +329,7 @@ pub mod shared_thread {
 
     pub struct ProbeTask;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for ProbeTask {
         const NAME: &'static str = "dur03_probe";
         type Input = ProbeIn;
@@ -368,7 +368,7 @@ pub mod shared_thread {
 
     pub struct Reprice;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Reprice {
         const NAME: &'static str = "dur03_reprice";
         const VERSION: u16 = 1;

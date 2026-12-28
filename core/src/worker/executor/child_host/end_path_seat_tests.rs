@@ -4,8 +4,8 @@
 //! step as the end path of a client does; the cancel tests of the child host
 //! hold the other seat paths.
 //!
-//! The test database comes from `HORSIES_TEST_DATABASE_URL`, with the prefix
-//! `HORSIES_TEST_DATABASE_PREFIX` = `horsies_test_childend_`.
+//! The test database comes from `PERENNIAL_TEST_DATABASE_URL`, with the prefix
+//! `PERENNIAL_TEST_DATABASE_PREFIX` = `perennial_test_childend_`.
 //!
 //! A test never waits for a time to pass: the body holds at a point until
 //! the test, which reads the frames of the child in order, lets it go. The

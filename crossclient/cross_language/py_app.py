@@ -1,6 +1,6 @@
 """The Python side of the cross-language boundary tests.
 
-Commands (the database URL comes from ``HORSIES_XLANG_DATABASE_URL``):
+Commands (the database URL comes from ``PERENNIAL_XLANG_DATABASE_URL``):
 
 - ``worker``: serve the worker and scheduler until a stop signal. A refusal exits 3 and prints
   ``REFUSAL <code> <detail>``.
@@ -20,7 +20,7 @@ from datetime import timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import horsies
+import perennial
 
 
 @dataclass(frozen=True)
@@ -29,52 +29,52 @@ class XlangValue:
 
 
 def _definitions() -> Any:
-    import horsies
+    import perennial
 
-    @horsies.task(
+    @perennial.task(
         'xlang_task',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timedelta(seconds=30),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(1),
+        retry=perennial.Retry.none(),
+        retention=perennial.Retention.days(1),
     )
     async def task(
-        attempt: horsies.AsyncAttempt, value: XlangValue
-    ) -> horsies.TaskResult[XlangValue]:
+        attempt: perennial.AsyncAttempt, value: XlangValue
+    ) -> perennial.TaskResult[XlangValue]:
         _ = attempt
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'xlang_workflow',
         version=1,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         deadline=timedelta(minutes=5),
-        retention=horsies.Retention.days(1),
+        retention=perennial.Retention.days(1),
     )
     async def workflow(
-        ctx: horsies.AsyncWorkflowContext, value: XlangValue
-    ) -> horsies.WorkflowResult[XlangValue]:
+        ctx: perennial.AsyncWorkflowContext, value: XlangValue
+    ) -> perennial.WorkflowResult[XlangValue]:
         _ = ctx
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
-    schedule = horsies.Schedule(
+    schedule = perennial.Schedule(
         'xlang_schedule',
         task,
         XlangValue(10),
-        pattern=horsies.SchedulePattern.interval(timedelta(hours=1)),
+        pattern=perennial.SchedulePattern.interval(timedelta(hours=1)),
         timezone=ZoneInfo('UTC'),
         catch_up=1,
     )
-    definitions = horsies.Definitions(
-        tasks=(task,), workflows=(workflow,), schedules=horsies.ScheduleSet('test', (schedule,))
+    definitions = perennial.Definitions(
+        tasks=(task,), workflows=(workflow,), schedules=perennial.ScheduleSet('test', (schedule,))
     )
     return definitions, task, workflow, XlangValue
 
 
 def _database_url() -> str:
-    value = os.environ.get('HORSIES_XLANG_DATABASE_URL', '')
+    value = os.environ.get('PERENNIAL_XLANG_DATABASE_URL', '')
     if not value:
-        raise SystemExit('HORSIES_XLANG_DATABASE_URL is not set')
+        raise SystemExit('PERENNIAL_XLANG_DATABASE_URL is not set')
     return value
 
 
@@ -100,33 +100,33 @@ def _print_refusal(outcome: Any) -> None:
 
 
 def _worker_app() -> Any:
-    import horsies
+    import perennial
 
     definitions, _, _, _ = _definitions()
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         definitions,
-        database=horsies.Database(url=_database_url()),
-        worker=horsies.Worker(
+        database=perennial.Database(url=_database_url()),
+        worker=perennial.Worker(
             'xlang-worker',
-            shared_async=horsies.SharedAsyncProcesses(
+            shared_async=perennial.SharedAsyncProcesses(
                 count=1, seats_per_process=1, max_drain_time=timedelta(seconds=5)
             ),
-            workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
+            workflows=perennial.WorkflowPolicy(wake_up_crash_limit=3),
             shutdown_wait_limit=timedelta(seconds=10),
         ),
-        scheduler=horsies.Scheduler(check_interval=timedelta(seconds=1)),
+        scheduler=perennial.Scheduler(check_interval=timedelta(seconds=1)),
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise SystemExit(f'create refused: {created!r}')
     return created.value
 
 
 async def _worker() -> int:
-    import horsies
+    import perennial
 
     async with _worker_app() as app:
         stopped = await app.serve()
-    if isinstance(stopped, horsies.Ok):
+    if isinstance(stopped, perennial.Ok):
         print('SERVE_OK', flush=True)
         return 0
     _print_refusal(stopped)
@@ -134,24 +134,24 @@ async def _worker() -> int:
 
 
 def _sender_app() -> Any:
-    import horsies
+    import perennial
 
     definitions, _, _, _ = _definitions()
-    created = horsies.AsyncHorsies.create(
-        definitions, database=horsies.Database(url=_database_url())
+    created = perennial.AsyncPerennial.create(
+        definitions, database=perennial.Database(url=_database_url())
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise SystemExit(f'create refused: {created!r}')
     return created.value
 
 
 async def _send() -> int:
-    import horsies
+    import perennial
 
     _, task, _, value_type = _definitions()
     async with _sender_app() as app:
         outcome = await app.send(task, value_type(10))
-    if isinstance(outcome, horsies.Sent):
+    if isinstance(outcome, perennial.Sent):
         print(f'RUN_ID {outcome.run.id.to_text()}', flush=True)
         return 0
     _print_refusal(outcome)
@@ -159,12 +159,12 @@ async def _send() -> int:
 
 
 async def _start() -> int:
-    import horsies
+    import perennial
 
     _, _, workflow, value_type = _definitions()
     async with _sender_app() as app:
         outcome = await app.start(workflow, value_type(10))
-    if isinstance(outcome, horsies.Started):
+    if isinstance(outcome, perennial.Started):
         print(f'RUN_ID {outcome.run.id.to_text()}', flush=True)
         return 0
     _print_refusal(outcome)
@@ -180,11 +180,11 @@ def _outcome_line(label: str, outcome: Any, success: str) -> None:
 
 
 async def _read(run_text: str) -> int:
-    import horsies
+    import perennial
 
     _, task, _, _ = _definitions()
-    parsed = horsies.TaskRunId.parse(run_text)
-    if not isinstance(parsed, horsies.Ok):
+    parsed = perennial.TaskRunId.parse(run_text)
+    if not isinstance(parsed, perennial.Ok):
         raise SystemExit(f'run id refused: {parsed!r}')
     ref = task.ref(parsed.value)
     async with _sender_app() as app:

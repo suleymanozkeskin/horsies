@@ -1,6 +1,6 @@
-// The frozen v10 standard programs against a LIVE worker: each program's own `buildApp()` (its `Horsies.create` with
+// The frozen v10 standard programs against a LIVE worker: each program's own `buildApp()` (its `Perennial.create` with
 // its `WORKER` settings) runs in a child process and serves; the test sends and waits through a client app of its
-// own. The outside-service stand-ins and the `horsies` resolution come from `tests/support/spec_programs_preload.ts`,
+// own. The outside-service stand-ins and the `perennial` resolution come from `tests/support/spec_programs_preload.ts`,
 // which the worker script imports first. Nothing under `spec/` is edited.
 
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url";
 
 import {
   Duration,
-  Horsies,
+  Perennial,
   DurableRunRef,
   Once,
   RunFilter,
@@ -25,7 +25,7 @@ import {
   type QuarantineId,
   type RunSummary,
   type SignalDefinition,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { quarantineOf, requireQuarantine } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -115,7 +115,7 @@ process.exit(stopped.kind === "OK" ? 0 : 3);
   };
 }
 
-async function liveWorkerId(client: Horsies, worker: LiveWorker): Promise<WorkerId> {
+async function liveWorkerId(client: Perennial, worker: LiveWorker): Promise<WorkerId> {
   let lastHealth = "";
   const deadline = Date.now() + 30_000;
 
@@ -147,14 +147,14 @@ async function withLiveProgram(
   label: string,
   mainPath: string,
   definitionsOf: (mainMod: { readonly DEFINITIONS: never }) => never,
-  body: (client: Horsies) => Promise<void>,
+  body: (client: Perennial) => Promise<void>,
 ): Promise<void> {
   await withTempDatabase(label, async (dbUrl) => {
-    const scratch = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-live-"));
+    const scratch = mkdtempSync(path.join(os.tmpdir(), "perennial-v10-live-"));
     const mainMod = await loadModule<{ readonly DEFINITIONS: never }>(pathToFileURL(mainPath).href);
-    const created = Horsies.create(definitionsOf(mainMod), { database: { url: dbUrl } });
+    const created = Perennial.create(definitionsOf(mainMod), { database: { url: dbUrl } });
 
-    assert.equal(created.kind, "OK", `Horsies.create failed: ${JSON.stringify(created)}`);
+    assert.equal(created.kind, "OK", `Perennial.create failed: ${JSON.stringify(created)}`);
 
     if (created.kind !== "OK") {
       return;
@@ -278,7 +278,7 @@ describe("frozen v10 standard programs against a live worker", () => {
   });
 
   it("durable_order: the live worker takes the order to the payment wait, takes the signal and replies",{ timeout: TEST_TIMEOUT_MS }, async () => {
-    const root = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-live-ported-"));
+    const root = mkdtempSync(path.join(os.tmpdir(), "perennial-v10-live-ported-"));
     const dir = path.join(root, "programs", "durable_order");
 
     try {
@@ -337,14 +337,14 @@ describe("frozen v10 standard programs against a live worker", () => {
   });
 
   it("attempt.app: a task body on the live worker sends a run through the attempt's own wire", { timeout: TEST_TIMEOUT_MS }, async () => {
-    const root = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-live-attempt-app-"));
+    const root = mkdtempSync(path.join(os.tmpdir(), "perennial-v10-live-attempt-app-"));
     const dir = path.join(root, "programs", "attempt_app");
 
     try {
       mkdirSync(dir, { recursive: true });
       writeFileSync(
         path.join(dir, "main.ts"),
-        `import { Definitions, defineTask, Duration, Horsies, h, implement, ok } from "horsies";
+        `import { Definitions, defineTask, Duration, Perennial, h, implement, ok } from "perennial-engine";
 export const inner = defineTask({
   name: "attempt_app_inner",
   input: h.object({ n: h.int() }),
@@ -372,7 +372,7 @@ export const DEFINITIONS = Definitions({
   ],
 });
 export function buildApp() {
-  const created = Horsies.create(DEFINITIONS, {
+  const created = Perennial.create(DEFINITIONS, {
     database: { url: process.env.DATABASE_URL ?? "" },
     worker: { name: "attempt-app-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) } },
   });
@@ -529,7 +529,7 @@ export function buildApp() {
   });
 
   it("operator_repair: the program's unblockRun and moveRunToVersion repair quarantined runs of a live worker", { timeout: TEST_TIMEOUT_MS }, async () => {
-    const root = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-live-repair-"));
+    const root = mkdtempSync(path.join(os.tmpdir(), "perennial-v10-live-repair-"));
     const dir = path.join(root, "programs", "repairable");
     const flag = path.join(root, "v1-fails");
 
@@ -539,7 +539,7 @@ export function buildApp() {
       writeFileSync(
         path.join(dir, "main.ts"),
         `import { existsSync } from "node:fs";
-import { Definitions, defineDurableFunction, Duration, Horsies, h, implement, ok, Queue, Retention } from "horsies";
+import { Definitions, defineDurableFunction, Duration, Perennial, h, implement, ok, Queue, Retention } from "perennial-engine";
 
 const queue = Queue("repair_workflows", { priority: 1 });
 const input = h.object({ tag: h.string() });
@@ -560,7 +560,7 @@ export const DEFINITIONS = Definitions({
   ],
 });
 export function buildApp() {
-  const created = Horsies.create(DEFINITIONS, {
+  const created = Perennial.create(DEFINITIONS, {
     database: { url: process.env.DATABASE_URL ?? "" },
     worker: { name: "repair-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) }, workflows: { wakeUpCrashLimit: 3 } },
   });
@@ -577,8 +577,8 @@ export function buildApp() {
       }>(path.join(dir, "main.ts"));
 
       const repairMod = await loadModule<{
-        readonly unblockRun: (app: Horsies, ref: OperatorRun, quarantine: QuarantineId, reason: string) => Promise<string>;
-        readonly moveRunToVersion: (app: Horsies, ref: OperatorRun, version: number, reason: string) => Promise<string>;
+        readonly unblockRun: (app: Perennial, ref: OperatorRun, quarantine: QuarantineId, reason: string) => Promise<string>;
+        readonly moveRunToVersion: (app: Perennial, ref: OperatorRun, version: number, reason: string) => Promise<string>;
       }>(path.join(PROGRAMS_ROOT, "operator_repair/repair.ts"));
 
       const domainMod = await loadModule<{

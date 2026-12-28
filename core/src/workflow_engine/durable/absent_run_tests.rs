@@ -50,7 +50,7 @@ async fn an_inline_step_call_of_a_run_whose_leaf_is_gone_answers_that_the_run_is
     let _turn = turn(&fx, &long_wake_up(&fx), move |ctx| {
         Box::pin(async move {
             dropper
-                .batch_execute(&format!("DROP TABLE horsies.{leaf} CASCADE"))
+                .batch_execute(&format!("DROP TABLE perennial.{leaf} CASCADE"))
                 .await
                 .expect("drop the leaf of the run");
             let config = InlineStepConfig::default();
@@ -76,13 +76,13 @@ async fn an_inline_step_call_of_a_run_whose_leaf_is_gone_answers_that_the_run_is
     );
 }
 
-/// The leaf of `horsies_task_run_superseded_attempts` that holds the superseded
+/// The leaf of `perennial_task_run_superseded_attempts` that holds the superseded
 /// attempt of the one step of `run`.
 async fn superseded_leaf_of(client: &Client, run: Uuid) -> String {
     client
         .query_one(
-            "SELECT c.relname::text FROM horsies.horsies_task_run_superseded_attempts a \
-             JOIN horsies.horsies_task_runs t \
+            "SELECT c.relname::text FROM perennial.perennial_task_run_superseded_attempts a \
+             JOIN perennial.perennial_task_runs t \
                ON t.id = a.task_run_id AND t.retention_class_id = a.retention_class_id \
              JOIN pg_class c ON c.oid = a.tableoid WHERE t.workflow_run_id = $1",
             &[&run],
@@ -170,7 +170,7 @@ async fn next_attempt_with_no_attempts_leaf(
                 }
             }
             dropper
-                .batch_execute(&format!("DROP TABLE horsies.{leaf} CASCADE"))
+                .batch_execute(&format!("DROP TABLE perennial.{leaf} CASCADE"))
                 .await
                 .expect("drop the leaf of the superseded attempts");
             let called = ctx

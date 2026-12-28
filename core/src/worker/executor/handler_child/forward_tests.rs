@@ -64,7 +64,7 @@ fn telemetry_with_queue_and_registry() -> (
     (WorkerTelemetry::On(Arc::new(on)), queue, registry)
 }
 
-/// The series of `horsies.telemetry.events.dropped` that counted a drop: each
+/// The series of `perennial.telemetry.events.dropped` that counted a drop: each
 /// cause with its count.
 fn dropped_by_cause(registry: &Registry) -> Vec<(String, u64)> {
     let mut series: Vec<(String, u64)> = counted_series_of(registry, MetricId::EventsDropped)
@@ -240,7 +240,7 @@ async fn a_group_whose_names_are_not_read_counts_its_events_as_name_read_failed(
     let events = usize::try_from(group.event_count).unwrap();
     let batch = NoticeBatch::new(events, group.packed).unwrap();
     let (telemetry, mut queue, registry) = telemetry_with_queue_and_registry();
-    let unreachable = "postgresql://postgres@127.0.0.1:1/horsies_p3_gfin_unreachable";
+    let unreachable = "postgresql://postgres@127.0.0.1:1/perennial_p3_gfin_unreachable";
     let pool = Arc::new(session_core_pool_for_test_url(unreachable, 1));
     let (forwarder, _decoder) = start_notice_forwarder(pool, StatementLog::Off, telemetry);
 

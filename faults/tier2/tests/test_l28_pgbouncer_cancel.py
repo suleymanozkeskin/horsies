@@ -4,7 +4,7 @@ Proves ``pooler-support/cancel`` as two independent row verdicts so neither sub-
 - ``L28-peered``: runs two transaction-mode PgBouncer v1.24.1 instances with ``[peers]`` configured
   (``pgbouncer-peer-1`` / ``pgbouncer-peer-2``, proven via ``SHOW CONFIG`` / ``SHOW PEERS``) behind a
   deterministic wire-level ``PgBouncerCancelRouter`` routing 100% of query connections to peer 1 and
-  100% of ``CancelRequest`` packets to peer 2. Holds ``LOCK TABLE horsies.horsies_task_runs IN ACCESS
+  100% of ``CancelRequest`` packets to peer 2. Holds ``LOCK TABLE perennial.perennial_task_runs IN ACCESS
   EXCLUSIVE MODE``, verifies the blocked send reuses the warmed connection
   (``blocked_send_new_connections == 0``), routes ``CancelRequest`` to peer 2, clears the backend
   waiter from ``pg_locks`` while the table lock is still held, ends strictly within
@@ -34,7 +34,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance as tier1_instance
 from faults.tier1.app.instance import app, fault_echo
@@ -108,7 +108,7 @@ class _PreFaultSetupError(RuntimeError):
 
 
 def _acquire_tasks_exclusive_lock(db_url: str) -> psycopg.Connection[Any]:
-    """Open a dedicated transaction holding ``ACCESS EXCLUSIVE`` on ``horsies.horsies_task_runs``.
+    """Open a dedicated transaction holding ``ACCESS EXCLUSIVE`` on ``perennial.perennial_task_runs``.
 
     The transaction stays idle for longer than the deadline of a send, so it turns off the
     ``idle_in_transaction_session_timeout`` that the fault database sets for every session.
@@ -117,7 +117,7 @@ def _acquire_tasks_exclusive_lock(db_url: str) -> psycopg.Connection[Any]:
     try:
         with conn.cursor() as cur:
             cur.execute('SET LOCAL idle_in_transaction_session_timeout = 0')
-            cur.execute('LOCK TABLE horsies.horsies_task_runs IN ACCESS EXCLUSIVE MODE')
+            cur.execute('LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE')
     except BaseException:
         conn.close()
         raise
@@ -142,7 +142,7 @@ def _release_lock_connection(
 
 
 def _count_tasks_lock_waiters(db_url: str) -> int:
-    """Count non-self PostgreSQL sessions currently waiting (``NOT granted``) on ``horsies.horsies_task_runs``."""
+    """Count non-self PostgreSQL sessions currently waiting (``NOT granted``) on ``perennial.perennial_task_runs``."""
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -150,7 +150,7 @@ def _count_tasks_lock_waiters(db_url: str) -> int:
                 SELECT count(*)
                 FROM pg_locks l
                 JOIN pg_stat_activity a ON a.pid = l.pid
-                WHERE l.relation = 'horsies.horsies_task_runs'::regclass
+                WHERE l.relation = 'perennial.perennial_task_runs'::regclass
                   AND NOT l.granted
                   AND a.pid <> pg_backend_pid()
                 """,
@@ -160,10 +160,10 @@ def _count_tasks_lock_waiters(db_url: str) -> int:
 
 
 def _count_task_rows_by_id(db_url: str, task_id: UUID) -> int:
-    """Count live rows for ``task_id`` in ``horsies.horsies_task_runs`` (read-only)."""
+    """Count live rows for ``task_id`` in ``perennial.perennial_task_runs`` (read-only)."""
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
-            cur.execute('SELECT count(*) FROM horsies.horsies_task_runs WHERE id = %s', (task_id,))
+            cur.execute('SELECT count(*) FROM perennial.perennial_task_runs WHERE id = %s', (task_id,))
             row = cur.fetchone()
     return int(row[0]) if row is not None and row[0] is not None else 0
 
@@ -174,15 +174,15 @@ def _build_pgbouncer_probe_app(
     session_db_url: str,
     pool_timeout_seconds: int,
     application_name: str,
-) -> horsies.AsyncHorsies:
+) -> perennial.AsyncPerennial:
     """Build a single-connection transaction-mode PgBouncer producer app with ``give_up_after=0``."""
     db_url = (
-        f'postgresql://horsies:horsies@127.0.0.1:{router_port}/horsies_faults'
+        f'postgresql://perennial:perennial-engine@127.0.0.1:{router_port}/perennial_faults'
         f'?sslmode=disable&application_name={application_name}'
     )
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         tier1_instance.definitions,
-        database=horsies.Database(
+        database=perennial.Database(
             url=db_url,
             pool_size=1,
             acquire_timeout=timedelta(seconds=pool_timeout_seconds),
@@ -190,7 +190,7 @@ def _build_pgbouncer_probe_app(
         ),
         give_up_after=timedelta(0),
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'l28 probe_app create refused: {created.error}')
     return created.value
 
@@ -376,7 +376,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
         cancel_host='pgbouncer-peer-2',
         cancel_port=PGBOUNCER_PORT,
     )
-    probe_app: horsies.AsyncHorsies | None = None
+    probe_app: perennial.AsyncPerennial | None = None
     lock_conn: psycopg.Connection[Any] | None = None
 
     try:
@@ -416,7 +416,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
 
             warmup_label = f'{run_id}_warmup'
             warmup_res = await probe_app.send(fault_echo, {'label': warmup_label})
-            if isinstance(warmup_res, horsies.Sent):
+            if isinstance(warmup_res, perennial.Sent):
                 warmup_send_ok = True
                 committed_tasks.append((UUID(db_uuid_of(warmup_res.run)), warmup_res.run, warmup_label))
             conns_after_warmup = router.query_connections_opened
@@ -473,17 +473,17 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
 
         cancelled_task_id: UUID | None = None
         if not send_timed_out_past_safety:
-            if isinstance(send_result, (horsies.NotSent, horsies.MaybeSent)):
+            if isinstance(send_result, (perennial.NotSent, perennial.MaybeSent)):
                 send_returned_error = True
                 error_message_sample = getattr(send_result.reason, 'detail', repr(send_result.reason))
-                if isinstance(send_result, horsies.MaybeSent):
+                if isinstance(send_result, perennial.MaybeSent):
                     cancelled_task_id = UUID(db_uuid_of(send_result.run))
                 classified = classify_l28_send_outcome(send_result)
                 send_error_kind = classified.kind
                 error_retryable = classified.retryable
                 cause_class = classified.cause_class
                 cause_sqlstate = classified.cause_sqlstate
-            elif isinstance(send_result, horsies.Sent):
+            elif isinstance(send_result, perennial.Sent):
                 cancelled_task_id = UUID(db_uuid_of(send_result.run))
                 committed_tasks.append((cancelled_task_id, send_result.run, f'{run_id}_cancelled'))
 
@@ -502,7 +502,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
             # Follow-up send on the exact same pool_size=1 client must open a fresh connection (discard proof).
             followup_label = f'{run_id}_followup'
             followup_res = await probe_app.send(fault_echo, {'label': followup_label})
-            if isinstance(followup_res, horsies.Sent):
+            if isinstance(followup_res, perennial.Sent):
                 followup_send_ok = True
                 committed_tasks.append((UUID(db_uuid_of(followup_res.run)), followup_res.run, followup_label))
             followup_new_connections = router.query_connections_opened - conns_during_blocked
@@ -718,7 +718,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
         cancel_host='pgbouncer-nopeer-2',
         cancel_port=PGBOUNCER_PORT,
     )
-    probe_app: horsies.AsyncHorsies | None = None
+    probe_app: perennial.AsyncPerennial | None = None
     lock_conn: psycopg.Connection[Any] | None = None
 
     try:
@@ -758,7 +758,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
 
             warmup_label = f'{run_id}_warmup'
             warmup_res = await probe_app.send(fault_echo, {'label': warmup_label})
-            if isinstance(warmup_res, horsies.Sent):
+            if isinstance(warmup_res, perennial.Sent):
                 warmup_send_ok = True
                 committed_tasks.append((UUID(db_uuid_of(warmup_res.run)), warmup_res.run, warmup_label))
             conns_after_warmup = router.query_connections_opened
@@ -821,24 +821,24 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
 
         unknown_task_id: UUID | None = None
         if not send_timed_out_past_safety:
-            if isinstance(send_result, (horsies.NotSent, horsies.MaybeSent)):
+            if isinstance(send_result, (perennial.NotSent, perennial.MaybeSent)):
                 send_returned_error = True
                 error_message_sample = getattr(send_result.reason, 'detail', repr(send_result.reason))
-                if isinstance(send_result, horsies.MaybeSent):
+                if isinstance(send_result, perennial.MaybeSent):
                     unknown_task_id = UUID(db_uuid_of(send_result.run))
                 classified = classify_l28_send_outcome(send_result)
                 send_error_kind = classified.kind
                 error_retryable = classified.retryable
                 cause_class = classified.cause_class
                 cause_sqlstate = classified.cause_sqlstate
-            elif isinstance(send_result, horsies.Sent):
+            elif isinstance(send_result, perennial.Sent):
                 unknown_task_id = UUID(db_uuid_of(send_result.run))
                 committed_tasks.append((unknown_task_id, send_result.run, f'{run_id}_unknown'))
 
             # Follow-up on the exact same pool_size=1 client must discard & open a fresh TCP connection.
             followup_label = f'{run_id}_followup'
             followup_res = await probe_app.send(fault_echo, {'label': followup_label})
-            if isinstance(followup_res, horsies.Sent):
+            if isinstance(followup_res, perennial.Sent):
                 followup_send_ok = True
                 committed_tasks.append((UUID(db_uuid_of(followup_res.run)), followup_res.run, followup_label))
             followup_new_connections = router.query_connections_opened - conns_during_blocked

@@ -257,11 +257,11 @@ fn refused(answer: Result<CommandAnswer, CommandError>) -> CommandRefusal {
 }
 
 const ATTEMPT_STATE: &str =
-    "SELECT state::int8 FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1";
+    "SELECT state::int8 FROM perennial.perennial_attempt_queue WHERE workflow_run_id = $1";
 const COMMAND_ROWS: &str =
-    "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1";
+    "SELECT count(*) FROM perennial.perennial_operator_commands WHERE subject_id = $1";
 const QUARANTINE_ROWS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_quarantines WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_run_quarantines WHERE workflow_run_id = $1";
 
 #[tokio::test]
 async fn a_pause_writes_its_typed_event_and_command_row_and_a_repeat_or_a_second_pause_writes_nothing(
@@ -666,7 +666,7 @@ async fn a_cancel_widens_the_policy_of_an_ending_once_and_otherwise_finds_the_ru
     let client = crate::test_support::connect(h.db.url()).await;
     let stop: (i16, Option<i16>) = client
         .query_one(
-            "SELECT state, stop_cause FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, stop_cause FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&running.claimed.task_run_id],
         )
         .await
@@ -715,7 +715,8 @@ async fn ends_out_of_the_wait_line(action: WorkflowRunCommandAction, end: Workfl
     let h = harness().await;
     let holder = start_limited(&h).await;
     let waiter = start_limited(&h).await;
-    let waiters = "SELECT count(*) FROM horsies.horsies_run_limit_waiters WHERE subject_id = $1";
+    let waiters =
+        "SELECT count(*) FROM perennial.perennial_run_limit_waiters WHERE subject_id = $1";
     assert_eq!(
         count(&h, waiters, waiter).await,
         1,
@@ -723,7 +724,8 @@ async fn ends_out_of_the_wait_line(action: WorkflowRunCommandAction, end: Workfl
     );
     h.command_applies(waiter, action).await;
     assert_eq!(count(&h, waiters, waiter).await, 0);
-    let entry = "SELECT state::int8 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1";
+    let entry =
+        "SELECT state::int8 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1";
     assert_eq!(
         count(&h, entry, waiter).await,
         1,
@@ -749,7 +751,8 @@ async fn a_cancel_and_a_fail_of_a_delayed_limited_run_end_it_before_it_is_due() 
     let fail = WorkflowRunCommandAction::Fail {
         running_steps: STOP,
     };
-    let entry = "SELECT state::int8 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1";
+    let entry =
+        "SELECT state::int8 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1";
     for (action, end) in [
         (cancel, WorkflowRunState::Cancelled),
         (fail, WorkflowRunState::Failed),
@@ -790,7 +793,7 @@ async fn a_command_from_a_run_takes_the_run_cause_and_a_run_cannot_command_itsel
             .issuer,
         CommandIssuer::TaskRun { task_run_id }
     );
-    let issuer_of_row = "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1 AND issued_by_run_id IS NOT NULL AND issued_by_step_seq IS NULL";
+    let issuer_of_row = "SELECT count(*) FROM perennial.perennial_operator_commands WHERE subject_id = $1 AND issued_by_run_id IS NOT NULL AND issued_by_step_seq IS NULL";
     assert_eq!(count(&h, issuer_of_row, run).await, 1);
 
     let other_run = mint_workflow_id().unwrap();
@@ -837,7 +840,7 @@ async fn a_repeat_whose_row_the_sweep_may_have_deleted_answers_that_the_record_i
     let client = crate::test_support::connect(h.db.url()).await;
     let _marked = client
         .execute(
-            "UPDATE horsies.horsies_sweep_marks SET deleted_below = now() - interval '1 hour' WHERE record_kind = 2",
+            "UPDATE perennial.perennial_sweep_marks SET deleted_below = now() - interval '1 hour' WHERE record_kind = 2",
             &[],
         )
         .await
@@ -904,7 +907,7 @@ async fn a_command_on_an_absent_run_answers_its_absence() {
 /// The crash limit of the begins of these tests.
 pub(crate) const CRASH_LIMIT: i16 = 3;
 const CRASH_COUNT: &str =
-    "SELECT wake_up_crash_count::int8 FROM horsies.horsies_workflow_runs WHERE id = $1";
+    "SELECT wake_up_crash_count::int8 FROM perennial.perennial_workflow_runs WHERE id = $1";
 
 /// Puts the crash count of `run` at the limit, then begins its due wake-up
 /// under the limit: the begin quarantines the run and runs nothing.
@@ -912,7 +915,7 @@ pub(crate) async fn stop_at_the_crash_limit(h: &GraphTestHarness, run: Uuid) {
     let client = crate::test_support::connect(h.db.url()).await;
     let _updated = client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET wake_up_crash_count = $2, wake_up_placement = 2 \
+            "UPDATE perennial.perennial_workflow_runs SET wake_up_crash_count = $2, wake_up_placement = 2 \
              WHERE id = $1",
             &[&run, &CRASH_LIMIT],
         )
@@ -1097,9 +1100,9 @@ async fn a_fail_ends_an_active_a_paused_and_a_quarantined_while_paused_run_with_
 }
 
 const PLACE_HOLDER: &str =
-    "SELECT count(*) FROM horsies.horsies_run_limit_places WHERE holder_id = $1";
+    "SELECT count(*) FROM perennial.perennial_run_limit_places WHERE holder_id = $1";
 const LIMIT_WAITERS: &str =
-    "SELECT count(*) FROM horsies.horsies_run_limit_waiters WHERE subject_id = $1";
+    "SELECT count(*) FROM perennial.perennial_run_limit_waiters WHERE subject_id = $1";
 
 #[tokio::test]
 async fn a_paused_or_quarantined_limited_run_keeps_its_place_and_the_waiting_run_takes_it_at_its_end(
@@ -1184,7 +1187,7 @@ async fn stored_ending_cause_of(h: &GraphTestHarness, run: Uuid) -> Option<i16> 
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT ending_cause FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT ending_cause FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await

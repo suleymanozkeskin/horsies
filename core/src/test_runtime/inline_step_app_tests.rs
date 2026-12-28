@@ -97,8 +97,8 @@ async fn runs_of_the_blocking_task(database: &TestDatabase) -> i64 {
     database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs r \
-             JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id \
+            "SELECT count(*) FROM perennial.perennial_task_runs r \
+             JOIN perennial.perennial_task_names n ON n.task_name_id = r.task_name_id \
              WHERE n.name = $1",
             &[&BLOCKING],
         )

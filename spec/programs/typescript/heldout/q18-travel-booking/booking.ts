@@ -2,7 +2,7 @@ import {
   Definitions,
   Duration,
   EndHook,
-  Horsies,
+  Perennial,
   Once,
   PROCESS_LOSS_CODES,
   Queue,
@@ -17,9 +17,9 @@ import {
   h,
   implement,
   ok,
-} from "horsies";
-import type { Attempt, Once as OnceKey, Pending, Reason, TaskResult, WorkflowResult, RunRefOf } from "horsies";
-import type { KeyedStartOutcome, StepEndReason, StepOutcome, WorkflowRunEndReason } from "horsies/sets";
+} from "perennial-engine";
+import type { Attempt, Once as OnceKey, Pending, Reason, TaskResult, WorkflowResult, RunRefOf } from "perennial-engine";
+import type { KeyedStartOutcome, StepEndReason, StepOutcome, WorkflowRunEndReason } from "perennial-engine/sets";
 import type { AirlineClient, HotelClient } from "./clients.js";
 import {
   AIRLINES,
@@ -553,14 +553,14 @@ export function createTravelApp(
   databaseUrl: string,
   airlines: AirlineClient,
   hotels: HotelClient,
-): Horsies {
+): Perennial {
   const defs = buildTravelDefinitions(airlines, hotels);
   const checked = check(defs);
   if (checked.kind !== "OK") {
     throw new Error(`Invalid travel config: ${checked.error.problems[0].code}`);
   }
 
-  const created = Horsies.create(defs, {
+  const created = Perennial.create(defs, {
     database: { url: databaseUrl },
     worker: {
       name: "travel-booking-worker",
@@ -581,7 +581,7 @@ function formatReason(reason: Reason): string {
 
 /** Starts the booking; a lost reply is answered by the same keyed call again, at most `SAME_CALL_ATTEMPTS` times. */
 async function startBookingUntilKnown(
-  app: Horsies,
+  app: Perennial,
   request: TravelBookingRequest,
   key: OnceKey,
 ): Promise<KeyedStartOutcome<BookingRun>> {
@@ -593,7 +593,7 @@ async function startBookingUntilKnown(
 }
 
 export async function bookTravelAndWait(
-  app: Horsies,
+  app: Perennial,
   request: TravelBookingRequest,
 ): Promise<BookTravelOutcome> {
   const key = Once(`travel-booking:${request.bookingId}`, { keep: Duration.days(7) });

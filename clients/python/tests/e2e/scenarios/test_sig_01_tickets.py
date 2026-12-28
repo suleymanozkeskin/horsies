@@ -9,7 +9,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -59,23 +59,23 @@ def wait_step_number(consumed: int) -> int:
     return WAIT_STEP_FIRST + 2 * consumed
 
 
-async def parked_in_wait(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, consumed: int) -> bool:
+async def parked_in_wait(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, consumed: int) -> bool:
     """The run took `consumed` replies, opened its next wait, and its wake-up then ended RE_ARMED: it holds no seat."""
     number = wait_step_number(consumed)
     events = [event for _, event in await inv.history(app, run)]
     opened = [
         i for i, event in enumerate(events)
-        if isinstance(event, horsies.StepRecordedEvent) and event.step == number and event.kind is horsies.StepKind.WAIT_FOR_FIRST
+        if isinstance(event, perennial.StepRecordedEvent) and event.step == number and event.kind is perennial.StepKind.WAIT_FOR_FIRST
     ]
     if not opened:
         return False
     return any(
-        isinstance(event, horsies.WakeUpEndedEvent) and event.ended_how is horsies.WakeUpEndCode.RE_ARMED
+        isinstance(event, perennial.WakeUpEndedEvent) and event.ended_how is perennial.WakeUpEndCode.RE_ARMED
         for event in events[opened[0] :]
     )
 
 
-async def wait_parked(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, consumed: int, *, what: str) -> None:
+async def wait_parked(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, consumed: int, *, what: str) -> None:
     async def read() -> bool | None:
         return True if await parked_in_wait(app, run, consumed) else None
 
@@ -83,12 +83,12 @@ async def wait_parked(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef,
 
 
 async def send_reply(
-    app: horsies.AsyncHorsies, run: horsies.AnyDurableRunRef, text: str, *, match_key: str, delivery: horsies.SignalDelivery,
+    app: perennial.AsyncPerennial, run: perennial.AnyDurableRunRef, text: str, *, match_key: str, delivery: perennial.SignalDelivery,
     dedup_key: str | None = None,
 ) -> None:
     sent = await app.signal(run, CustomerReply(text=text), match_key=match_key, dedup_key=dedup_key)
     # guarantee: R14p
-    assert isinstance(sent, horsies.Signaled), f'reply {text}: {sent}'
+    assert isinstance(sent, perennial.Signaled), f'reply {text}: {sent}'
     # guarantee: R15p
     assert sent.sent.delivery is delivery, f'reply {text}: delivery {sent.sent.delivery}, expected {delivery}'
 
@@ -109,14 +109,14 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
     prog = program(mode)
     locator = f'tests.e2e.scenarios.programs.tickets:app_{mode.value}'
     first = scenario.workers.start(locator, name='w1')
-    delivered, buffered = horsies.SignalDelivery.DELIVERED, horsies.SignalDelivery.BUFFERED
+    delivered, buffered = perennial.SignalDelivery.DELIVERED, perennial.SignalDelivery.BUFFERED
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
         runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for ticket_id in (T1, T2):
             started = await when_range_open(lambda t=ticket_id: app.start(prog.ticket, TicketIn(ticket_id=t)))
             # guarantee: D24p
-            assert isinstance(started, horsies.Started), started
+            assert isinstance(started, perennial.Started), started
             runs[ticket_id] = started.run
         for ticket_id in (T1, T2):
             await wait_for_body(scenario.url, 'open', ticket_id, what=f'the ticket {ticket_id} standing at its open gate')
@@ -126,7 +126,7 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         # of T1: no wait of T1 asks for that key).
         for note, reply in zip(('note-1', 'note-2'), TEXTS[T1][:2], strict=True):
             sent = await app.signal(runs[T1], KeyedCustomerNote(text=note), match_key=T1)
-            assert isinstance(sent, horsies.Signaled) and sent.sent.delivery is buffered, sent
+            assert isinstance(sent, perennial.Signaled) and sent.sent.delivery is buffered, sent
             await send_reply(app, runs[T1], reply, match_key=T1, delivery=buffered)
         await send_reply(app, runs[T1], 'for-t2', match_key=T2, delivery=buffered)
         for ticket_id in (T1, T2):
@@ -137,17 +137,17 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         await wait_parked(app, runs[T2], 0, what='T2 waiting for its first reply')
         await send_reply(app, runs[T2], TEXTS[T2][0], match_key=T2, delivery=delivered)
         await send_reply(app, runs[T1], TEXTS[T1][2], match_key=T1, delivery=delivered, dedup_key='dup-c')
-        await send_reply(app, runs[T1], TEXTS[T1][2], match_key=T1, delivery=horsies.SignalDelivery.DUPLICATE, dedup_key='dup-c')
+        await send_reply(app, runs[T1], TEXTS[T1][2], match_key=T1, delivery=perennial.SignalDelivery.DUPLICATE, dedup_key='dup-c')
         open_conflict = await app.signal(runs[T1], CustomerReply(text='other'), match_key=T1, dedup_key='dup-c')
         # guarantee: R14p
-        assert isinstance(open_conflict, horsies.NotSignaled) and isinstance(
-            open_conflict.reason, horsies.SignalDedupKeyConflict
+        assert isinstance(open_conflict, perennial.NotSignaled) and isinstance(
+            open_conflict.reason, perennial.SignalDedupKeyConflict
         ), open_conflict
         absent_ref = unknown_workflow_run_ref()
         not_found = await app.signal(absent_ref, CustomerReply(text='ghost'), match_key='ghost')
         # guarantee: R14p
-        assert isinstance(not_found, horsies.NotSignaled) and isinstance(
-            not_found.reason, horsies.RunNotFound
+        assert isinstance(not_found, perennial.NotSignaled) and isinstance(
+            not_found.reason, perennial.RunNotFound
         ), not_found
 
         # Both tickets wait with no seat (T1 for its fourth reply, T2 for its second): kill the worker tree, and send
@@ -178,25 +178,25 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
 
         ends = {t: await wait_for_end(app, run, bound=RECOVERY_BOUND) for t, run in runs.items()}
         for ticket_id in (T1, T2):
-            expected = horsies.Completed(Transcript(ticket_id=ticket_id, texts=TEXTS[ticket_id]))
+            expected = perennial.Completed(Transcript(ticket_id=ticket_id, texts=TEXTS[ticket_id]))
             # guarantee: D01p
             assert ends[ticket_id] == expected, f'{ticket_id}: {ends[ticket_id]}'
-            await inv.check_workflow_end(app, runs[ticket_id], horsies.RunEndKind.COMPLETED, ends[ticket_id])
+            await inv.check_workflow_end(app, runs[ticket_id], perennial.RunEndKind.COMPLETED, ends[ticket_id])
         await check_fresh_app_reads(prog.definitions, scenario.url, [(runs[t], ends[t]) for t in runs])
 
         # Known dedup keys are checked before RunAlreadyEnded; a new key sees RunAlreadyEnded.
         ended_dup = await app.signal(runs[T1], CustomerReply(text=TEXTS[T1][2]), match_key=T1, dedup_key='dup-c')
         # guarantee: R14p
-        assert isinstance(ended_dup, horsies.Signaled) and ended_dup.sent.delivery is horsies.SignalDelivery.DUPLICATE, ended_dup
+        assert isinstance(ended_dup, perennial.Signaled) and ended_dup.sent.delivery is perennial.SignalDelivery.DUPLICATE, ended_dup
         ended_conflict = await app.signal(runs[T1], CustomerReply(text='other'), match_key=T1, dedup_key='dup-c')
         # guarantee: R14p
-        assert isinstance(ended_conflict, horsies.NotSignaled) and isinstance(
-            ended_conflict.reason, horsies.SignalDedupKeyConflict
+        assert isinstance(ended_conflict, perennial.NotSignaled) and isinstance(
+            ended_conflict.reason, perennial.SignalDedupKeyConflict
         ), ended_conflict
         ended_new = await app.signal(runs[T1], CustomerReply(text='late'), match_key=T1, dedup_key='after-end')
         # guarantee: R14p
-        assert isinstance(ended_new, horsies.NotSignaled) and isinstance(
-            ended_new.reason, horsies.RunAlreadyEnded
+        assert isinstance(ended_new, perennial.NotSignaled) and isinstance(
+            ended_new.reason, perennial.RunAlreadyEnded
         ), ended_new
 
         # signals_once: the accepted signals of each ticket in order; the duplicate wrote no event; the two notes, the
@@ -222,11 +222,11 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
             (T2, 2, {'sig01_customer_reply'}),
         ):
             events = await inv.history(app, runs[ticket_id])
-            consumed_events = inv.events_of(events, horsies.SignalConsumedEvent)
-            left_events = inv.events_of(events, horsies.SignalNotConsumedAtEndEvent)
+            consumed_events = inv.events_of(events, perennial.SignalConsumedEvent)
+            left_events = inv.events_of(events, perennial.SignalNotConsumedAtEndEvent)
             assert len(consumed_events) == REPLIES_PER_TICKET, ticket_id
             assert len(left_events) == left_count, ticket_id
-            accepted_names = {e.signal for e in inv.events_of(events, horsies.SignalAcceptedEvent)}
+            accepted_names = {e.signal for e in inv.events_of(events, perennial.SignalAcceptedEvent)}
             assert accepted_names == accepted, ticket_id
             assert {e.signal for e in consumed_events} == {'sig01_customer_reply'}, ticket_id
             assert {e.signal for e in left_events} == accepted, ticket_id
@@ -251,16 +251,16 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         # crash_traceable: both tickets waited with no seat at the kill, so no wake-up and no attempt was lost.
         for run in runs.values():
             await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
-            for event in inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent):
-                assert event.ended_how is not horsies.WakeUpEndCode.WORKER_LOST, f'a ticket held a seat at the kill: {event}'
+            for event in inv.events_of(await inv.history(app, run), perennial.WakeUpEndedEvent):
+                assert event.ended_how is not perennial.WakeUpEndCode.WORKER_LOST, f'a ticket held a seat at the kill: {event}'
         for (body, key), run in task_runs.items():
             attempts = await inv.attempts(app, run)
             expected_starts = EXPECTED_BODY_STARTS[(body, key)]
             assert len(attempts) == expected_starts, (body, key, attempts)
             for attempt in attempts:
-                assert isinstance(attempt, horsies.AttemptEnded) and isinstance(attempt.end, horsies.AttemptCompleted), attempt
-        await inv.check_origin(app, runs[T1], horsies.SentByCaller())
-        await inv.check_origin(app, runs[T2], horsies.SentByCaller())
+                assert isinstance(attempt, perennial.AttemptEnded) and isinstance(attempt.end, perennial.AttemptCompleted), attempt
+        await inv.check_origin(app, runs[T1], perennial.SentByCaller())
+        await inv.check_origin(app, runs[T2], perennial.SentByCaller())
         await inv.check_no_stuck_run(app)
 
 
@@ -306,22 +306,22 @@ async def test_sig_01_a_wait_takes_the_oldest_signal_of_its_own_name_and_match_k
     mode = Mode.SHARED_ASYNC
     prog = program(mode)
     worker = scenario.workers.start(f'tests.e2e.scenarios.programs.tickets:app_{mode.value}', name='w1')
-    buffered = horsies.SignalDelivery.BUFFERED
+    buffered = perennial.SignalDelivery.BUFFERED
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         for label, case in NOTE_CASES.items():
             notes = NotesIn(ticket_id=label, match_keys=case.waits)
             started = await when_range_open(lambda n=notes: app.start(prog.take_notes, n))
-            assert isinstance(started, horsies.Started), started
+            assert isinstance(started, perennial.Started), started
             await wait_for_body(scenario.url, 'open', label, what=f'{label}: the ticket standing at its open gate')
             for payload, match_key in zip(case.sends, case.match_keys_of_sends, strict=True):
                 sent = await app.signal(started.run, payload, match_key=match_key)
-                assert isinstance(sent, horsies.Signaled) and sent.sent.delivery is buffered, f'{payload}: {sent}'
+                assert isinstance(sent, perennial.Signaled) and sent.sent.delivery is buffered, f'{payload}: {sent}'
             ledger.open_gate(scenario.url, open_gate(label))
             end = await wait_for_end(app, started.run, bound=RECOVERY_BOUND)
             # guarantee: D24p
             # guarantee: R15p
-            assert end == horsies.Completed(Notes(texts=case.taken)), f'{label}: {end}'
+            assert end == perennial.Completed(Notes(texts=case.taken)), f'{label}: {end}'
             await inv.check_signals_once(
                 app, started.run,
                 [

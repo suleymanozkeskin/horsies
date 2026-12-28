@@ -4,9 +4,9 @@ L23 is retired in 0.9.0 (its online migration chain does not exist).
 
 - ``L22`` (``worker-fails-closed/below-tolerance``): runs two independent sub-cases shorter than
   the worker's declared outage tolerance ``T`` (and regain bound ``RB = T + O``):
-  1. ``lock_below_tolerance``: holds ``LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE``
+  1. ``lock_below_tolerance``: holds ``LOCK TABLE perennial.perennial_workers IN ACCESS EXCLUSIVE MODE``
      (with bounded ``SET LOCAL lock_timeout`` on the harness locker); proves from
-     ``pg_locks JOIN pg_stat_activity`` (filtered to ``UPDATE horsies.horsies_workers`` on
+     ``pg_locks JOIN pg_stat_activity`` (filtered to ``UPDATE perennial.perennial_workers`` on
      ``fault_worker``) that runner beats block, cancel within ``[I - 0.25s, I + E]``, and discard
      their connections, recording ``cancel_to_reply = max(0, (gone_epoch - query_start_epoch) - I)``
      (50ms poll step; includes poll lag and assumes statement deadline equals ``I``); proves zero
@@ -29,7 +29,7 @@ L23 is retired in 0.9.0 (its online migration chain does not exist).
 Clock model:
 - All lock-waiter lifetimes, cancel-to-reply durations and beat windows use PostgreSQL server UTC
   timestamps (``clock_timestamp()``, ``pg_stat_activity.query_start``,
-  ``pg_stat_activity.xact_start``, and ``horsies.horsies_workers.alive_at``) on one clock.
+  ``pg_stat_activity.xact_start``, and ``perennial.perennial_workers.alive_at``) on one clock.
 - Fault hold durations use runner ``time.monotonic()``.
 """
 
@@ -109,8 +109,8 @@ ROW_CLEANUP_APP_NAMES: Final[tuple[str, ...]] = (
     'fault_l22_locker',
 )
 WORKER_APP_NAME: Final = 'fault_worker'
-BEAT_TABLE_NAME: Final = 'horsies.horsies_workers'
-RUNNER_BEAT_SQL_FRAGMENT: Final = 'UPDATE horsies.horsies_workers'
+BEAT_TABLE_NAME: Final = 'perennial.perennial_workers'
+RUNNER_BEAT_SQL_FRAGMENT: Final = 'UPDATE perennial.perennial_workers'
 MARKER_READY_TIMEOUT_S: Final = 45.0
 BACKEND_DRAIN_WAIT_S: Final = 5.0
 BACKEND_DRAIN_POLL_S: Final = 0.1

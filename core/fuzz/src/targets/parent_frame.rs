@@ -1,7 +1,7 @@
 //! The parent frame decoder: no panic on any metadata and body, and a decoded
 //! frame encodes and decodes to the same frame.
 
-use horsies_core::frame_protocol::{
+use perennial_core::frame_protocol::{
     decode_parent_frame, encode_parent_frame, parse_header, HEADER_BYTES,
 };
 

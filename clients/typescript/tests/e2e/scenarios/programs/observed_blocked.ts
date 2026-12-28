@@ -18,12 +18,12 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import { GATED_BODY_TIMEOUT, RETENTION, factsOf, type WorkerProfileOptions, scenarioDefinitions } from "./common.ts";
 
-export const METRICS_PORT_VARIABLE = "HORSIES_METRICS_PORT";
+export const METRICS_PORT_VARIABLE = "PERENNIAL_METRICS_PORT";
 export const SCHEDULE = "obs01_held_tick";
 export const HELD_GATE = "obs01_held";
 

@@ -59,7 +59,7 @@ pub const RUN_REPLY_CHANNEL: &str = "run_reply";
 
 /// The prefix of the worker boot's session check channel; a 32-digit hex id
 /// follows it.
-pub const SESSION_CHECK_CHANNEL_PREFIX: &str = "horsies_check_";
+pub const SESSION_CHECK_CHANNEL_PREFIX: &str = "perennial_check_";
 
 /// The longest the worker boot's session check waits for its NOTIFY.
 pub const SESSION_CAPABILITY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -739,7 +739,7 @@ mod tests {
     use crate::test_support::sql;
 
     fn any_channel() -> ChannelName {
-        fixed_channel("horsies_listener_unit")
+        fixed_channel("perennial_listener_unit")
     }
 
     #[tokio::test]
@@ -784,7 +784,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_session_url_is_a_permanent_refusal() {
         let listener = ProcessListener::on_session_url(
-            "mysql://horsies@127.0.0.1:1/horsies",
+            "mysql://perennial@127.0.0.1:1/perennial",
             DEFAULT_SOCKET_SETTINGS,
             ConnectPurpose::Writes,
         );
@@ -802,7 +802,7 @@ mod tests {
     }
 
     /// A URL whose plan loads with no file and no environment password.
-    const PLAN_ONLY_URL: &str = "postgresql://horsies:pw@127.0.0.1:1/horsies";
+    const PLAN_ONLY_URL: &str = "postgresql://perennial:pw@127.0.0.1:1/perennial";
 
     /// Two brokers on the same session URL in one runtime share one listener;
     /// another URL gets its own. Starting connects to nothing.
@@ -893,7 +893,7 @@ mod tests {
             DEFAULT_SOCKET_SETTINGS,
             ConnectPurpose::Writes,
         );
-        let channel = fixed_channel("horsies_listener_two_runtimes");
+        let channel = fixed_channel("perennial_listener_two_runtimes");
 
         let from_first = first
             .block_on(in_first.subscribe_wake(channel.clone(), PayloadFilter::AnyPayload))
@@ -987,7 +987,7 @@ mod tests {
     #[test]
     fn debug_output_does_not_show_the_session_url() {
         let listener = ProcessListener::on_session_url(
-            "postgresql://horsies:secret@db/horsies",
+            "postgresql://perennial:secret@db/perennial",
             DEFAULT_SOCKET_SETTINGS,
             ConnectPurpose::Writes,
         );
@@ -1028,7 +1028,7 @@ mod tests {
     #[test]
     fn session_check_failures_follow_python_s_retry_rule() {
         let settings = crate::db::parse_connection_url(
-            "postgresql://horsies:secret@pgbouncer:6432/horsies",
+            "postgresql://perennial:secret@pgbouncer:6432/perennial",
             &ConnectionEnvironment::isolated(),
         )
         .expect("a valid URL");
@@ -1075,7 +1075,7 @@ mod tests {
     /// A session URL whose server refuses every connection (port 1), of
     /// these tests only, so no other test shares its process listener.
     const REFUSED_URL: &str =
-        "postgresql://horsies:pw@127.0.0.1:1/horsies?application_name=refused_connect_unit";
+        "postgresql://perennial:pw@127.0.0.1:1/perennial?application_name=refused_connect_unit";
 
     /// The refusal of a subscription whose listener could not start: it may
     /// clear, and its cause is the failure that `is_cause` accepts.
@@ -1118,7 +1118,7 @@ mod tests {
             panic!("a listener that cannot connect must refuse the wake subscription");
         };
         assert_start_refused(&refused, a_failed_connect);
-        for channel in ["horsies_listener_unit_a", "horsies_listener_unit_b"] {
+        for channel in ["perennial_listener_unit_a", "perennial_listener_unit_b"] {
             let Err(refused) = listener
                 .subscribe_payloads(fixed_channel(channel), default_payload_capacity())
                 .await
@@ -1383,7 +1383,7 @@ mod tests {
         );
         let first = listener
             .subscribe_wake(
-                fixed_channel("horsies_listener_unit_first"),
+                fixed_channel("perennial_listener_unit_first"),
                 PayloadFilter::AnyPayload,
             )
             .await
@@ -1420,13 +1420,13 @@ mod tests {
         let database = crate::test_support::TestDatabase::create_empty().await;
 
         let (listener, confirmed, proxy) =
-            subscribe_during_an_unlisten_turn(&database, "horsies_listener_unit_second").await;
+            subscribe_during_an_unlisten_turn(&database, "perennial_listener_unit_second").await;
 
         let backend_listens: bool = database
             .client()
             .query_one(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
-                 WHERE datname = current_database() AND query = 'LISTEN \"horsies_listener_unit_second\"')",
+                 WHERE datname = current_database() AND query = 'LISTEN \"perennial_listener_unit_second\"')",
                 &[],
             )
             .await
@@ -1449,11 +1449,11 @@ mod tests {
     {
         let database = crate::test_support::TestDatabase::create_empty().await;
         let (listener, confirmed, proxy) =
-            subscribe_during_an_unlisten_turn(&database, "horsies_listener_unit_second").await;
+            subscribe_during_an_unlisten_turn(&database, "perennial_listener_unit_second").await;
 
         database
             .client()
-            .batch_execute("NOTIFY horsies_listener_unit_second, 'after the subscribe'")
+            .batch_execute("NOTIFY perennial_listener_unit_second, 'after the subscribe'")
             .await
             .expect("notify");
 

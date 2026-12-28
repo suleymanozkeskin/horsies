@@ -15,7 +15,7 @@ use crate::test_support::{connect, listening_connection, ReceivedNotice};
 use crate::worker::doorbells::ROUTE_DOORBELL_PREFIX;
 
 /// The channel of the marker that ends a read.
-const MARKER_CHANNEL: &str = "horsies_test_route_doorbells_marker";
+const MARKER_CHANNEL: &str = "perennial_test_route_doorbells_marker";
 
 /// The longest wait for one notice of a read. Test tuning: a notice arrives
 /// in milliseconds, and the bound only ends a test whose listener is broken.
@@ -41,7 +41,7 @@ impl RouteDoorbells {
         let reader = connect(url).await;
         let mut channels: Vec<String> = reader
             .query(
-                "SELECT $1::text || route_id::text FROM horsies.horsies_claim_routes",
+                "SELECT $1::text || route_id::text FROM perennial.perennial_claim_routes",
                 &[&ROUTE_DOORBELL_PREFIX],
             )
             .await

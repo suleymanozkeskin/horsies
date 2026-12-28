@@ -83,7 +83,7 @@ async fn feed_head(url: &str) -> i64 {
     let client = crate::test_support::connect(url).await;
     client
         .query_one(
-            "SELECT next_position - 1 FROM horsies.horsies_feed_counter",
+            "SELECT next_position - 1 FROM perennial.perennial_feed_counter",
             &[],
         )
         .await
@@ -339,7 +339,7 @@ async fn claim_one(fixture: &TaskSendFixture) {
     let client = crate::test_support::connect(fixture.pool.url()).await;
     let route: i32 = client
         .query_one(
-            "SELECT route_id FROM horsies.horsies_claim_routes \
+            "SELECT route_id FROM perennial.perennial_claim_routes \
              WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
             &[&queue],
         )
@@ -373,7 +373,7 @@ async fn entry_in_state(fixture: &TaskSendFixture, state: i16) -> Uuid {
     let client = crate::test_support::connect(fixture.pool.url()).await;
     client
         .query_one(
-            "SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE state = $1 \
+            "SELECT task_run_id FROM perennial.perennial_attempt_queue WHERE state = $1 \
              ORDER BY task_run_id LIMIT 1",
             &[&state],
         )
@@ -492,7 +492,7 @@ async fn task_runs_before_excludes_runs_at_or_after_its_upper_bound() {
     tick().await;
     let second_open = send_plain(&fixture, "plain_task").await;
     let second_birth: chrono::DateTime<chrono::Utc> =
-        crate::test_support::sql::query_scalar("SELECT horsies.horsies_uuid_time($1)")
+        crate::test_support::sql::query_scalar("SELECT perennial.perennial_uuid_time($1)")
             .bind(second_open)
             .fetch_one(&fixture.pool)
             .await
@@ -527,7 +527,7 @@ async fn task_runs_before_excludes_runs_at_or_after_its_upper_bound() {
         tick().await;
     }
     let second_ended_at: chrono::DateTime<chrono::Utc> = crate::test_support::sql::query_scalar(
-        "SELECT ended_at FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        "SELECT ended_at FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
     )
     .bind(ended_second)
     .fetch_one(&fixture.pool)
@@ -553,7 +553,7 @@ async fn workflow_runs_before_excludes_runs_at_or_after_its_upper_bound() {
     let (h, [wf_first, wf_second, _, _]) = four_runs().await;
     let client = crate::test_support::connect(h.db.url()).await;
     let wf_second_birth: chrono::DateTime<chrono::Utc> =
-        crate::test_support::sql::query_scalar("SELECT horsies.horsies_uuid_time($1)")
+        crate::test_support::sql::query_scalar("SELECT perennial.perennial_uuid_time($1)")
             .bind(wf_second)
             .fetch_one(&client)
             .await
@@ -704,7 +704,7 @@ async fn few_open_runs_below_many_ended_ones() -> (GraphTestHarness, tokio_postg
     let client = crate::test_support::connect(h.db.url()).await;
     let copied = client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_runs \
+            "INSERT INTO perennial.perennial_workflow_runs \
                  (id, root_workflow_run_id, request_digest, run_trace_id, \
                   started_at, due_at, ended_at, ending_started_at, ended_xact_id, \
                   workflow_version_id, shape_id, open_steps, failed_steps, \
@@ -721,7 +721,7 @@ async fn few_open_runs_below_many_ended_ones() -> (GraphTestHarness, tokio_postg
                     w.origin, w.ending_task_policy, w.ending_cause, \
                     w.retention_class_id, w.input \
              FROM unnest($2::uuid[]) AS made(id) \
-             CROSS JOIN horsies.horsies_workflow_runs w \
+             CROSS JOIN perennial.perennial_workflow_runs w \
              WHERE w.id = $1 AND w.ended_at IS NOT NULL",
             &[&ended, &newer],
         )
@@ -729,7 +729,7 @@ async fn few_open_runs_below_many_ended_ones() -> (GraphTestHarness, tokio_postg
         .expect("copy the ended run");
     assert_eq!(usize::try_from(copied).expect("a count"), newer.len());
     client
-        .batch_execute("ANALYZE horsies.horsies_workflow_runs")
+        .batch_execute("ANALYZE perennial.perennial_workflow_runs")
         .await
         .expect("analyze the runs");
     (h, client)
@@ -834,7 +834,7 @@ async fn the_steps_of_a_run_are_listed_to_the_last_one_across_its_recorded_calls
         .await;
     let steps = ids_by_sql(
         &h,
-        "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 ORDER BY step_seq",
+        "SELECT id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 ORDER BY step_seq",
         run,
     )
     .await;
@@ -901,7 +901,7 @@ async fn the_children_of_a_run_are_listed_to_the_last_one_across_a_refused_child
         .await;
     let started = ids_by_sql(
         &h,
-        "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1 \
+        "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1 \
          ORDER BY parent_step_seq",
         parent,
     )

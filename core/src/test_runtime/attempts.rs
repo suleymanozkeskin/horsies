@@ -61,7 +61,7 @@ const ENDING_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// One row when the workflow run is ending (`ENDING` is state 4).
 static WORKFLOW_RUN_IS_ENDING: TypedStatement = TypedStatement::new(
     "test_runtime_workflow_run_is_ending",
-    "SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1 AND state = 4",
+    "SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = $1 AND state = 4",
     &[ParameterType::Uuid],
 );
 

@@ -71,12 +71,12 @@ async fn recorded_step_outcome(
         .client()
         .query_opt(
             "SELECT s.state, o.outcome_kind, c.code \
-             FROM horsies.horsies_workflow_run_steps s \
-             JOIN horsies.horsies_workflow_run_step_outcomes o \
+             FROM perennial.perennial_workflow_run_steps s \
+             JOIN perennial.perennial_workflow_run_step_outcomes o \
                ON o.workflow_run_id = s.workflow_run_id \
               AND o.step_seq = s.step_seq \
               AND o.retention_class_id = s.retention_class_id \
-             LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = o.error_code_id \
+             LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
              WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.kind = 3",
             &[&run, &step_seq],
         )
@@ -598,7 +598,7 @@ async fn a_statement_after_the_timeout_of_the_step_is_refused_with_the_timeout_a
 async fn register_a_limit_of_one_kibibyte(fx: &DurableFixture) {
     fx.db
         .client()
-        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+        .batch_execute("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024")
         .await
         .expect("the settings row is written");
 }

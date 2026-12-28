@@ -11,7 +11,7 @@ services:
     image: postgres:16-alpine
     container_name: acme-showcase-postgres
     # PostgreSQL has no limit on an idle transaction by default, and
-    # `horsies check --live` reports that as a problem. Keep it above 0 and
+    # `perennial check --live` reports that as a problem. Keep it above 0 and
     # below the wake-up time limit of the worker (60 s).
     command: postgres -c idle_in_transaction_session_timeout=30s
     environment:

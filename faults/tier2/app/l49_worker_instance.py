@@ -3,7 +3,7 @@
 Configures a single 16-seat ``SHARED`` async worker profile (``fault-l49``) with an explicit
 parent pool of ``L49_PARENT_POOL_CONNECTIONS`` connections and transaction-mode PgBouncer split
 URLs, plus gated payload tasks and ``ops.on_notice`` capture of committed ``TaskRunEndedEvent``
-records. Note: 0.9.0 removed ``horsies.telemetry.on_event(AttemptEnded |
+records. Note: 0.9.0 removed ``perennial.telemetry.on_event(AttemptEnded |
 AttemptRecordEndWriteSpanEnded)``, so ``l49_attempt_ended.jsonl`` and
 ``l49_end_write_span_ended.jsonl`` are not emitted by the worker API.
 """
@@ -19,7 +19,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Final
 
-import horsies
+import perennial
 
 from faults.tier1.app.config import (
     FAIL_CLOSED_WINDOW_DIVISOR,
@@ -67,23 +67,23 @@ def _write_marker(run_id: str, filename: str, payload: dict[str, object]) -> Non
     os.replace(tmp, path)
 
 
-@horsies.task(
+@perennial.task(
     'fault_l49_echo',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(milliseconds=L49_ECHO_TASK_TIMEOUT_MS),
 )
-async def fault_l49_echo(attempt: horsies.AsyncAttempt, payload: dict[str, Any]) -> horsies.TaskResult[str]:
+async def fault_l49_echo(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
     """Lightweight ``SHARED`` async healthcheck / claim-gate probe task."""
     _ = attempt
-    return horsies.Ok(str(payload['label']))
+    return perennial.Ok(str(payload['label']))
 
 
-@horsies.task(
+@perennial.task(
     'fault_l49_payload',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(milliseconds=L49_PAYLOAD_TASK_TIMEOUT_MS),
 )
-async def fault_l49_payload(attempt: horsies.AsyncAttempt, payload: dict[str, Any]) -> horsies.TaskResult[str]:
+async def fault_l49_payload(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
     """Gated ``SHARED`` async task returning a deterministic payload of ``payload_bytes`` chars."""
     run_id = str(payload['run_id'])
     case_id = str(payload['case_id'])
@@ -131,15 +131,15 @@ async def fault_l49_payload(attempt: horsies.AsyncAttempt, payload: dict[str, An
             'ts_wall': time.time(),
         },
     )
-    return horsies.Ok(body)
+    return perennial.Ok(body)
 
 
-@horsies.task(
+@perennial.task(
     'fault_l49_payload_isolated',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(milliseconds=L49_PAYLOAD_TASK_TIMEOUT_MS),
 )
-def fault_l49_payload_isolated(attempt: horsies.Attempt, payload: dict[str, Any]) -> horsies.TaskResult[str]:
+def fault_l49_payload_isolated(attempt: perennial.Attempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
     """Gated ``ISOLATED`` task returning a payload sized from core byte bounds.
 
     Uses ``ISOLATED`` so each near-maximum result is built and sent in its own child process
@@ -192,24 +192,24 @@ def fault_l49_payload_isolated(attempt: horsies.Attempt, payload: dict[str, Any]
             'ts_wall': time.time(),
         },
     )
-    return horsies.Ok(body)
+    return perennial.Ok(body)
 
 
-def l49_definitions(*, include_isolated: bool, cluster: horsies.Cluster) -> horsies.Definitions:
+def l49_definitions(*, include_isolated: bool, cluster: perennial.Cluster) -> perennial.Definitions:
     tasks = (
         (fault_l49_echo, fault_l49_payload, fault_l49_payload_isolated)
         if include_isolated
         else (fault_l49_echo, fault_l49_payload)
     )
-    return horsies.Definitions(tasks=tasks, cluster=cluster)
+    return perennial.Definitions(tasks=tasks, cluster=cluster)
 
 
-def l49_cluster() -> horsies.Cluster:
+def l49_cluster() -> perennial.Cluster:
     """The cluster settings of every L49 app: a stored value may have the largest size that the engine takes.
 
     The results of ``L49-bytes-fill`` have 32 MiB with default bounds, above the default limit of 8 MiB.
     """
-    return horsies.Cluster(stored_value_limit_bytes=read_core_held_end_byte_bounds().stored_value_maximum)
+    return perennial.Cluster(stored_value_limit_bytes=read_core_held_end_byte_bounds().stored_value_maximum)
 
 
 def build_l49_worker_app(
@@ -219,8 +219,8 @@ def build_l49_worker_app(
     pgbouncer_transaction_mode: bool | None = None,
     with_worker: bool = True,
     above_budget: bool = False,
-) -> horsies.AsyncHorsies:
-    """Build the L49 ``AsyncHorsies`` app with the 16-seat ``fault-l49`` profile.
+) -> perennial.AsyncPerennial:
+    """Build the L49 ``AsyncPerennial`` app with the 16-seat ``fault-l49`` profile.
 
     With ``above_budget`` the app also has the ``ISOLATED`` payload task, and its worker one isolated seat for each end
     that ``HELD_ENDS_BYTE_BOUND`` cannot hold together.
@@ -241,15 +241,15 @@ def build_l49_worker_app(
     core_bounds = read_core_held_end_byte_bounds() if above_budget else None
     claim_lease_ms = timing.claim_lease_ms if timing.claim_lease_ms is not None else 60_000
     l49_worker = (
-        horsies.Worker(
+        perennial.Worker(
             'fault-l49',
-            shared_async=horsies.SharedAsyncProcesses(
+            shared_async=perennial.SharedAsyncProcesses(
                 count=L49_SHARED_CHILDREN_PER_WORKER,
                 seats_per_process=L49_SEATS_PER_WORKER,
                 max_drain_time=timedelta(seconds=timing.drain_timeout_s),
             ),
             isolated=(
-                horsies.IsolatedProcesses(count=core_bounds.ends_to_exceed)
+                perennial.IsolatedProcesses(count=core_bounds.ends_to_exceed)
                 if core_bounds is not None
                 else None
             ),
@@ -262,7 +262,7 @@ def build_l49_worker_app(
         if with_worker
         else None
     )
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         l49_definitions(
             include_isolated=above_budget,
             cluster=l49_cluster(),
@@ -271,12 +271,12 @@ def build_l49_worker_app(
         worker=l49_worker,
         telemetry=base.telemetry,
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'l49 app create refused: {created.error}')
     target = created.value
     if with_worker:
-        def _on_notice(event: horsies.FeedEvent) -> None:
-            if not isinstance(event, horsies.TaskRunEndedEvent):
+        def _on_notice(event: perennial.FeedEvent) -> None:
+            if not isinstance(event, perennial.TaskRunEndedEvent):
                 return
             _append_jsonl(
                 L49_COMPLETED_EVENTS_FILE,

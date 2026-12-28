@@ -1,6 +1,6 @@
 //! Structured failure types of the native Rust codec walk.
 //!
-//! Every refusal produces an exact `horsies.core.codec_failures` dataclass via
+//! Every refusal produces an exact `perennial.core.codec_failures` dataclass via
 //! cached class references in `CodecHelpers`, preserving exact path formatting
 //! (`order.lines[2].price`, `prices[entry 2]`, `[key of entry 1]`) and never
 //! putting any user string, number, mapping key, or extra attribute name into
@@ -68,7 +68,7 @@ pub(super) enum WalkError {
     /// as `Err(failure)` to Python (not raised).
     Failure(WalkFailure),
     /// A Python exception that must propagate directly (`GraphBuildMistake` on
-    /// `NodeBindingPlaceholder`, `HorsiesDefect`, or an exception raised by a
+    /// `NodeBindingPlaceholder`, `PerennialDefect`, or an exception raised by a
     /// user property/attribute getter).
     Py(PyErr),
 }
@@ -250,7 +250,7 @@ impl WalkFailure {
             FailureKind::CoreRefusedValue { detail } => detail.clone(),
             FailureKind::OverBound { limit } => {
                 format!(
-                    "the JSON of the value is above {limit} bytes, the most that horsies stores"
+                    "the JSON of the value is above {limit} bytes, the most that Perennial stores"
                 )
             }
             FailureKind::MemberNotInType => {

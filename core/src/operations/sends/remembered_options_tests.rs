@@ -102,7 +102,7 @@ async fn class_that_the_client_remembers(fixture: &TaskSendFixture, client: &Cli
 
 /// The retention class of the one task run with the id `run`.
 async fn class_of(fixture: &TaskSendFixture, run: Uuid) -> i16 {
-    sql::query_scalar("SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1")
+    sql::query_scalar("SELECT retention_class_id FROM perennial.perennial_task_runs WHERE id = $1")
         .bind(run)
         .fetch_one(&fixture.pool)
         .await
@@ -112,7 +112,7 @@ async fn class_of(fixture: &TaskSendFixture, run: Uuid) -> i16 {
 /// A deploy that gives [`PLAIN_TASK`] the retention class `class`.
 async fn deploy_the_class(fixture: &TaskSendFixture, class: i16) {
     let changed = sql::query(
-        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+        "UPDATE perennial.perennial_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
     )
     .bind(class)
     .execute(&fixture.pool)
@@ -187,8 +187,8 @@ async fn the_repeat_of_a_lost_send_finds_its_first_copy_before_it_reads_the_regi
     let args = send_with_left_out_options(input);
     let text = text_of_the_lost_call(&client, &hooks, lost, args, input).await;
     let unreadable = sql::query(
-        "UPDATE horsies.horsies_task_options SET options = '\\xff'::bytea \
-         WHERE options_id = (SELECT options_id FROM horsies.horsies_task_names \
+        "UPDATE perennial.perennial_task_options SET options = '\\xff'::bytea \
+         WHERE options_id = (SELECT options_id FROM perennial.perennial_task_names \
                              WHERE name = 'plain_task')",
     )
     .execute(&fixture.pool)
@@ -279,12 +279,13 @@ async fn deploy_the_class_with_the_next_run(fixture: &TaskSendFixture, class: i1
     let function = format!(
         "CREATE FUNCTION public.deploy_with_the_run() RETURNS trigger LANGUAGE plpgsql AS $$ \
          BEGIN \
-             UPDATE horsies.horsies_task_names SET retention_class_id = {class} \
+             UPDATE perennial.perennial_task_names SET retention_class_id = {class} \
              WHERE name = 'plain_task'; \
              RETURN NULL; \
          END $$"
     );
-    let trigger = "CREATE TRIGGER deploy_with_the_run AFTER INSERT ON horsies.horsies_task_runs \
+    let trigger =
+        "CREATE TRIGGER deploy_with_the_run AFTER INSERT ON perennial.perennial_task_runs \
                    FOR EACH ROW EXECUTE FUNCTION public.deploy_with_the_run()";
     for statement in [function.as_str(), trigger] {
         let _made = sql::query(statement)
@@ -323,7 +324,7 @@ async fn the_second_try_of_a_send_finds_its_run_after_a_deploy_between_the_tries
         "the reply of the first try was lost"
     );
     let deployed: i16 = sql::query_scalar(
-        "SELECT retention_class_id FROM horsies.horsies_task_names WHERE name = 'plain_task'",
+        "SELECT retention_class_id FROM perennial.perennial_task_names WHERE name = 'plain_task'",
     )
     .fetch_one(&fixture.pool)
     .await
@@ -559,7 +560,7 @@ async fn the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_mor
 
 /// A deploy that gives each queue another priority.
 async fn deploy_another_priority(fixture: &TaskSendFixture) {
-    let deployed = sql::query("UPDATE horsies.horsies_queues SET priority = priority + 1")
+    let deployed = sql::query("UPDATE perennial.perennial_queues SET priority = priority + 1")
         .execute(&fixture.pool)
         .await
         .expect("the deploy of the priority");

@@ -6,8 +6,8 @@
 //! worker process is selected by the environment variable [`TOPOLOGY_VARIABLE`] (the worker selection carries only the
 //! program and the mode).
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
@@ -30,7 +30,7 @@ pub const WAKE_UP_CRASH_LIMIT: u32 = 3;
 pub const ISOLATED_ONLY_CHILDREN: u32 = 4;
 pub const SHARED_ONLY_SEATS: u32 = 4;
 pub const MIXED_SEATS_OF_EACH_MODE: u32 = 1;
-pub const TOPOLOGY_VARIABLE: &str = "HORSIES_E2E_TOPOLOGY";
+pub const TOPOLOGY_VARIABLE: &str = "PERENNIAL_E2E_TOPOLOGY";
 
 /// The topology of a worker process (and of the definitions that it serves).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +102,7 @@ macro_rules! async_program {
 
             pub struct TopTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for TopTask {
                 const NAME: &'static str = concat!("mod05_task_", $mode_name);
                 type Input = Job;
@@ -125,7 +125,7 @@ macro_rules! async_program {
 
             pub struct TopDurable;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for TopDurable {
                 const NAME: &'static str = concat!("mod05_durable_", $mode_name);
                 const VERSION: u16 = 1;
@@ -148,7 +148,7 @@ macro_rules! async_program {
 
             pub struct TopGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for TopGraph {
                 const NAME: &'static str = concat!("mod05_graph_", $mode_name);
                 const VERSION: u16 = 1;
@@ -198,7 +198,7 @@ pub mod shared_thread {
 
     pub struct TopTask;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for TopTask {
         const NAME: &'static str = "mod05_task_shared_thread";
         type Input = Job;
@@ -221,7 +221,7 @@ pub mod shared_thread {
 
     pub struct TopDurable;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for TopDurable {
         const NAME: &'static str = "mod05_durable_shared_thread";
         const VERSION: u16 = 1;
@@ -244,7 +244,7 @@ pub mod shared_thread {
 
     pub struct TopGraph;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for TopGraph {
         const NAME: &'static str = "mod05_graph_shared_thread";
         const VERSION: u16 = 1;

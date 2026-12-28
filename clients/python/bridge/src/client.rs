@@ -1,5 +1,5 @@
 //! `CoreClient`, `CoreStopSignal`, and `check_definitions`: the PyO3 client
-//! handle over `horsies_core::client::ClientCore`: a client of its own, or the
+//! handle over `perennial_core::client::ClientCore`: a client of its own, or the
 //! app client of a test runtime.
 
 #![deny(
@@ -14,22 +14,22 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use horsies_core::check::{
+use perennial_core::check::{
     check_client, check_definitions as core_check_definitions, format_default_line,
     render_live_check_found_problems, render_live_check_not_run, render_live_check_passed,
     render_static_check_passed, render_static_check_refused, CheckExitCode,
     CheckPassed as CoreCheckPassed, CheckReport, CheckReportLine, CheckStream, ClientInputs,
     DefinitionInputs, LostWorkerLine, NotRunCause,
 };
-use horsies_core::client::{
+use perennial_core::client::{
     check_call_guards, CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily,
     CloseOutcome, GiveUpAfter, GuardFacts, HostLoopOnThread, LogFormat, ServeStopped,
     WorkerStopCause,
 };
-use horsies_core::host::AppCode;
-use horsies_core::operations::wire::refusal_record::refusal_record;
-use horsies_core::operations::wire::WireCall;
-use horsies_core::refusal::{CoreComponent, DefectSubject, HorsiesDefect, Refusal};
+use perennial_core::host::AppCode;
+use perennial_core::operations::wire::refusal_record::refusal_record;
+use perennial_core::operations::wire::WireCall;
+use perennial_core::refusal::{CoreComponent, DefectSubject, PerennialDefect, Refusal};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
@@ -55,7 +55,7 @@ use crate::parse_definitions::{
 use crate::process_core::core_for_call;
 
 /// Stop signal passed to `CoreClient.serve_async` / `serve_blocking`.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 #[derive(Clone)]
 pub struct CoreStopSignal {
     token: CancellationToken,
@@ -79,8 +79,8 @@ impl CoreStopSignal {
     }
 }
 
-/// Client handle backing both `AsyncHorsies` and blocking `Horsies`.
-#[pyclass(module = "horsies._core", frozen)]
+/// Client handle backing both `AsyncPerennial` and blocking `Perennial`.
+#[pyclass(module = "perennial._core", frozen)]
 pub struct CoreClient {
     /// The client of the app: its own client, or the app client of a test
     /// runtime. A call holds the client, never the test runtime, so the close
@@ -119,7 +119,7 @@ fn call_form_for_blocking(host_loop_running: bool) -> CallForm {
 fn check_blocking_guards_on_caller(host_loop_running: bool) {
     let form = call_form_for_blocking(host_loop_running);
     if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), form) {
-        HorsiesDefect {
+        PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::ClientHandle),
             cause,
         }
@@ -446,7 +446,7 @@ impl CoreClient {
     }
 
     /// The findings of the check of the config of the app, as `check_definitions` gives its
-    /// findings: `horsies check` lists them.
+    /// findings: `perennial check` lists them.
     fn config_findings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyList>> {
         check_problems_to_py(py, self.client.config_findings())
     }
@@ -521,7 +521,7 @@ impl CoreClient {
     }
 }
 
-/// Static definitions check without config (`horsies check` / `horsies.check(...)`).
+/// Static definitions check without config (`perennial check` / `perennial.check(...)`).
 #[pyfunction]
 pub fn check_definitions<'py>(
     py: Python<'py>,
@@ -718,7 +718,7 @@ pub fn schedule_pattern_problems<'py>(
     py: Python<'py>,
     schedules: Vec<(String, String)>,
 ) -> PyResult<Bound<'py, pyo3::types::PyList>> {
-    let problems = horsies_core::check::schedule_pattern_text_problems(schedules);
+    let problems = perennial_core::check::schedule_pattern_text_problems(schedules);
     check_problems_to_py(py, &problems)
 }
 

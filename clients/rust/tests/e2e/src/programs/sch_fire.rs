@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use chrono_tz::UTC;
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, InvalidConfig, NoError,
     Schedule, SchedulePattern, ScheduleSet, Scheduler, Task, TaskRunRef, TaskSpec, Worker,
 };
@@ -29,7 +29,7 @@ macro_rules! fire_task {
     ($struct:ident, $name:literal, $effect:literal) => {
         pub struct $struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = Label;
@@ -55,11 +55,11 @@ fire_task!(DailyTask, "sch02_fire_daily_task", "daily_tick");
 
 pub type FireRef = TaskRunRef<Label, Label, NoError>;
 
-pub fn atomic_ref(id: horsies::TaskRunId) -> FireRef {
+pub fn atomic_ref(id: perennial::TaskRunId) -> FireRef {
     AtomicTask::ref_of(id)
 }
 
-pub fn daily_ref(id: horsies::TaskRunId) -> FireRef {
+pub fn daily_ref(id: perennial::TaskRunId) -> FireRef {
     DailyTask::ref_of(id)
 }
 

@@ -1,4 +1,4 @@
-//! Outside report generator client. Declared, not implemented. No horsies name.
+//! Outside report generator client. Declared, not implemented. No Perennial name.
 
 use crate::keyed_send::domain::ReportFormat;
 

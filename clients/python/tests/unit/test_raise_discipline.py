@@ -1,4 +1,4 @@
-"""Library code raises one class: `HorsiesDefect` (or a subclass of it).
+"""Library code raises one class: `PerennialDefect` (or a subclass of it).
 
 A fallible function returns a result. Only a defect raises, and a defect crashes loud with a subject and a cause.
 This test walks the syntax tree of every library module and fails on any `raise` of another class, except the
@@ -12,10 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-LIBRARY_ROOT: Final[Path] = Path(__file__).resolve().parents[2] / 'horsies'
+LIBRARY_ROOT: Final[Path] = Path(__file__).resolve().parents[2] / 'perennial'
 
-# The classes that library code may raise. Each is `HorsiesDefect` or a class that extends it.
-DEFECT_CLASS_NAMES: Final[frozenset[str]] = frozenset({'HorsiesDefect', 'GraphBuildMistake', 'WireDecodeError', 'WireEncodeError'})
+# The classes that library code may raise. Each is `PerennialDefect` or a class that extends it.
+DEFECT_CLASS_NAMES: Final[frozenset[str]] = frozenset({'PerennialDefect', 'GraphBuildMistake', 'WireDecodeError', 'WireEncodeError'})
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +41,7 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     Boundary(
         'core/durable.py',
         '_handle_unanswered',
-        'raises `_HorsiesSuspend`: it unwinds the durable body of the user at a wait that the core has not answered '
+        'raises `_PerennialSuspend`: it unwinds the durable body of the user at a wait that the core has not answered '
         'yet. A value cannot return through the frames of user code.',
     ),
     Boundary(
@@ -53,7 +53,7 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     Boundary(
         'core/durable.py',
         'DurableContextEngine._require_open_wake_up',
-        'raises the kept `_UnreadableRecord` or `HorsiesDefect` again: a body that took it ends at its next call.',
+        'raises the kept `_UnreadableRecord` or `PerennialDefect` again: a body that took it ends at its next call.',
     ),
     Boundary(
         'core/durable.py',
@@ -63,7 +63,7 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     Boundary(
         'core/durable.py',
         '_keeps_refusal.kept',
-        'a bare `raise` forwards the `HorsiesDefect` that the engine kept.',
+        'a bare `raise` forwards the `PerennialDefect` that the engine kept.',
     ),
     Boundary(
         'core/codec.py',
@@ -138,14 +138,14 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     Boundary(
         'core/docs_fetcher.py',
         '_run_git',
-        'raises `DocsFetchError`: the fetcher of `horsies get-docs` ends a failed git, network or copy step with it; '
+        'raises `DocsFetchError`: the fetcher of `perennial get-docs` ends a failed git, network or copy step with it; '
         '`fetch_docs` catches it to fall back from git to the tarball and `get_docs_command` prints it. '
         'OPEN: the fetcher returns no result yet.',
     ),
     Boundary(
         'core/docs_fetcher.py',
         '_fetch_via_tarball',
-        'raises `DocsFetchError`: the fetcher of `horsies get-docs` ends a failed git, network or copy step with it; '
+        'raises `DocsFetchError`: the fetcher of `perennial get-docs` ends a failed git, network or copy step with it; '
         '`fetch_docs` catches it to fall back from git to the tarball and `get_docs_command` prints it. '
         'OPEN: the fetcher returns no result yet.',
     ),
@@ -158,7 +158,7 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     Boundary(
         'core/docs_fetcher.py',
         '_assemble_output',
-        'raises `DocsFetchError`: the fetcher of `horsies get-docs` ends a failed git, network or copy step with it; '
+        'raises `DocsFetchError`: the fetcher of `perennial get-docs` ends a failed git, network or copy step with it; '
         '`fetch_docs` catches it to fall back from git to the tarball and `get_docs_command` prints it. '
         'OPEN: the fetcher returns no result yet.',
     ),
@@ -230,7 +230,7 @@ def _imported_factory_names(tree: ast.Module) -> frozenset[str]:
     names: set[str] = set()
     for node in ast.walk(tree):
         match node:
-            case ast.ImportFrom(module=str(source), names=imported, level=0) if source.startswith('horsies.'):
+            case ast.ImportFrom(module=str(source), names=imported, level=0) if source.startswith('perennial.'):
                 path = LIBRARY_ROOT.joinpath(*source.split('.')[1:]).with_suffix('.py')
                 if path.is_file():
                     factories = _factory_names(ast.parse(path.read_text()))
@@ -289,7 +289,7 @@ def test_the_check_fails_on_a_raise_of_another_class(tmp_path: Path) -> None:
     sites, factories = collect_raise_sites(wrong, 'wrong.py')
     assert [s.raised for s in sites if s.raised not in DEFECT_CLASS_NAMES and s.raised not in factories] == ['ValueError']
     right = tmp_path / 'right.py'
-    right.write_text('def f() -> None:\n    raise HorsiesDefect("subject", "cause")\n')
+    right.write_text('def f() -> None:\n    raise PerennialDefect("subject", "cause")\n')
     right_sites, right_factories = collect_raise_sites(right, 'right.py')
     assert [s.raised for s in right_sites if s.raised not in DEFECT_CLASS_NAMES and s.raised not in right_factories] == []
 
@@ -308,7 +308,7 @@ def test_a_bare_raise_and_a_variable_raise_are_violations_outside_a_boundary(tmp
 def test_a_factory_that_returns_a_defect_is_allowed(tmp_path: Path) -> None:
     code = tmp_path / 'code.py'
     code.write_text(
-        'def _why() -> HorsiesDefect:\n    return HorsiesDefect("s", "c")\n'
+        'def _why() -> PerennialDefect:\n    return PerennialDefect("s", "c")\n'
         'def f() -> None:\n    raise _why()\n'
     )
     sites, factories = collect_raise_sites(code, 'code.py')
@@ -318,7 +318,7 @@ def test_a_factory_that_returns_a_defect_is_allowed(tmp_path: Path) -> None:
 def test_a_factory_of_another_library_module_raises_a_defect_and_another_import_does_not(tmp_path: Path) -> None:
     code = tmp_path / 'code.py'
     code.write_text(
-        'from horsies.core.wire_sends import repaired_of_other_call, decode_send_batch_reply\n'
+        'from perennial.core.wire_sends import repaired_of_other_call, decode_send_batch_reply\n'
         'def f() -> None:\n    raise repaired_of_other_call("send", None)\n'
         'def g() -> None:\n    raise decode_send_batch_reply()\n'
     )

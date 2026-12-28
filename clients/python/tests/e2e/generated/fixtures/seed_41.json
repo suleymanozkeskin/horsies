@@ -761,7 +761,7 @@
         "attempts": [
           {
             "code": "ATTEMPT_LOST_WITH_WORKER",
-            "end": "ended_by_horsies",
+            "end": "ended_by_engine",
             "n": 1
           }
         ],

@@ -19,9 +19,9 @@ from datetime import timedelta
 from typing import Final, Never
 from zoneinfo import ZoneInfo
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
@@ -43,18 +43,18 @@ WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 STORED_VALUE_LIMIT_BYTES: Final = 64 * 1024
 OVERSIZE_BYTES: Final = STORED_VALUE_LIMIT_BYTES + 1024
 GATE: Final = 'surface_codes_gate'
-SERIALIZE_QUEUE: Final = horsies.Queue('surface_codes_serialize', priority=40)
-PAUSED_QUEUE: Final = horsies.Queue('surface_codes_paused', priority=41)
-PAUSED_DEADLINE_QUEUE: Final = horsies.Queue('surface_codes_deadline_paused', priority=42)
-SHARED_QUEUE: Final = horsies.Queue('surface_codes_shared', priority=43)
-ISOLATED_QUEUE: Final = horsies.Queue('surface_codes_isolated', priority=44)
-LIMIT_WAIT: Final = horsies.RunLimit('surface_codes_place', initial_max_open=1, when_full=horsies.WhenFull.WAIT)
-LIMIT_A: Final = horsies.RunLimit('surface_codes_limit_a', initial_max_open=3, when_full=horsies.WhenFull.REFUSE)
-LIMIT_B: Final = horsies.RunLimit('surface_codes_limit_b', initial_max_open=3, when_full=horsies.WhenFull.REFUSE)
-GRAPH_LIMIT: Final = horsies.RunLimit('surface_codes_graph_place', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
+SERIALIZE_QUEUE: Final = perennial.Queue('surface_codes_serialize', priority=40)
+PAUSED_QUEUE: Final = perennial.Queue('surface_codes_paused', priority=41)
+PAUSED_DEADLINE_QUEUE: Final = perennial.Queue('surface_codes_deadline_paused', priority=42)
+SHARED_QUEUE: Final = perennial.Queue('surface_codes_shared', priority=43)
+ISOLATED_QUEUE: Final = perennial.Queue('surface_codes_isolated', priority=44)
+LIMIT_WAIT: Final = perennial.RunLimit('surface_codes_place', initial_max_open=1, when_full=perennial.WhenFull.WAIT)
+LIMIT_A: Final = perennial.RunLimit('surface_codes_limit_a', initial_max_open=3, when_full=perennial.WhenFull.REFUSE)
+LIMIT_B: Final = perennial.RunLimit('surface_codes_limit_b', initial_max_open=3, when_full=perennial.WhenFull.REFUSE)
+GRAPH_LIMIT: Final = perennial.RunLimit('surface_codes_graph_place', initial_max_open=1, when_full=perennial.WhenFull.REFUSE)
 SCHEDULE_EVERY: Final = timedelta(seconds=60)
-SCHEDULE_RETENTION: Final = horsies.Retention.days(2)
-ABSENT_RETENTION: Final = horsies.Retention.days(9)
+SCHEDULE_RETENTION: Final = perennial.Retention.days(2)
+ABSENT_RETENTION: Final = perennial.Retention.days(9)
 SCHEDULE_PRIORITY: Final = 7
 SCHEDULE_DEADLINE_AFTER: Final = timedelta(seconds=30)
 HOOK_DEADLINE: Final = timedelta(seconds=7)
@@ -65,9 +65,9 @@ INLINE_WAKE_UP_LINGER: Final = timedelta(seconds=1)
 INLINE_TIMEOUT: Final = timedelta(milliseconds=2500)
 INLINE_WARM_SECONDS: Final = 1.0
 INLINE_WATCH_SECONDS: Final = 10.0
-BULK: Final = horsies.PublishedValue('surface_codes_bulk', str)
+BULK: Final = perennial.PublishedValue('surface_codes_bulk', str)
 REUSED_GATE: Final = 'surface_codes_reused_gate'
-REUSED_QUEUE: Final = horsies.Queue('surface_codes_reused', priority=45)
+REUSED_QUEUE: Final = perennial.Queue('surface_codes_reused', priority=45)
 APP_DATABASE_NAME: Final = 'surface_ledger'
 APP_DATABASE_URL_VARIABLE: Final = 'SURFACE_APP_DATABASE_URL'
 APP_DATABASE_NAME_VARIABLE: Final = 'SURFACE_APP_DATABASE_NAME'
@@ -93,291 +93,291 @@ class InlineIn:
     watch: bool
 
 
-@horsies.signal('surface_codes_go', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('surface_codes_go', buffer_limit=4, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class Go(horsies.Signal):
+class Go(perennial.Signal):
     note: str
 
 
 async def _send_unlisted(
-    ctx_like: horsies.AsyncWorkflowContext, task: horsies.Task[Label, Done, Never], value: Label
-) -> horsies.sets.RecordedSendOutcome[horsies.TaskRunRef[Label, Done, Never]]:
+    ctx_like: perennial.AsyncWorkflowContext, task: perennial.Task[Label, Done, Never], value: Label
+) -> perennial.sets.RecordedSendOutcome[perennial.TaskRunRef[Label, Done, Never]]:
     return await ctx_like.send(task, value)
 
 
 async def _run_step_with_unlisted_hook(
-    ctx_like: horsies.AsyncWorkflowContext,
-    task: horsies.Task[Label, Done, Never],
+    ctx_like: perennial.AsyncWorkflowContext,
+    task: perennial.Task[Label, Done, Never],
     value: Label,
-    hook_task: horsies.Task[Label, Done, Never],
-) -> horsies.sets.StepOutcome[Done, Never]:
-    return await ctx_like.run_step(task, value, end_hooks=(horsies.EndHook.task(hook_task),))
+    hook_task: perennial.Task[Label, Done, Never],
+) -> perennial.sets.StepOutcome[Done, Never]:
+    return await ctx_like.run_step(task, value, end_hooks=(perennial.EndHook.task(hook_task),))
 
 
 async def _new_unlisted_segment(
-    ctx_like: horsies.AsyncWorkflowContext, workflow: horsies.DurableFunction[Label, Done, Never], value: Label
-) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps] | horsies.Err[horsies.InvalidCall[horsies.sets.RecordedValueInvalid]]:
+    ctx_like: perennial.AsyncWorkflowContext, workflow: perennial.DurableFunction[Label, Done, Never], value: Label
+) -> perennial.Ok[perennial.NewSegment] | perennial.Err[perennial.NewSegmentWithOpenSteps] | perennial.Err[perennial.InvalidCall[perennial.sets.RecordedValueInvalid]]:
     return ctx_like.new_segment(workflow, value)
 
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    echo: horsies.Task[Label, Done, Never]
-    serialize: horsies.Task[Label, Done, Never]
-    shared_task: horsies.Task[Label, Done, Never]
-    isolated_task: horsies.Task[Label, Done, Never]
-    limited_task: horsies.Task[Label, Done, Never]
-    retry_task: horsies.Task[Label, Done, Never]
-    schedule_task: horsies.Task[Label, Done, Never]
-    hook_task: horsies.Task[horsies.RunEndHookInput[Label, Done, Never], Done, Never]
-    gate_task: horsies.Task[Label, Done, Never]
-    drain_task: horsies.Task[Label, Done, Never]
-    inline_probe: horsies.Task[InlineIn, Done, Never]
-    database_step: horsies.DatabaseStepTask[Label, Done, Never]
-    refused_send: horsies.DurableFunction[Label, Done, Never]
-    record_big: horsies.DurableFunction[Label, Done, Never]
-    publish_big: horsies.DurableFunction[Label, Done, Never]
-    paused_sleep: horsies.DurableFunction[Label, Done, Never]
-    paused_deadline: horsies.DurableFunction[Label, Done, Never]
-    limited_flow: horsies.DurableFunction[Label, Done, Never]
-    limited_holder: horsies.DurableFunction[Label, Done, Never]
-    limited_waiter: horsies.DurableFunction[Label, Done, Never]
-    limited_graph: horsies.Graph[Label, Done]
-    published_graph: horsies.Graph[Label, str]
-    graph_text: horsies.Task[Label, str, Never]
-    reused_isolated: horsies.Task[Label, Done, Never]
-    reused_warm: horsies.Task[Label, Done, Never]
-    end_hook_flow: horsies.DurableFunction[Label, Done, Never]
-    inline_flow: horsies.DurableFunction[Label, Done, Never]
-    missing_send_flow: horsies.DurableFunction[Label, Done, Never]
-    missing_hook_flow: horsies.DurableFunction[Label, Done, Never]
-    missing_retention_flow: horsies.DurableFunction[Label, Done, Never]
-    missing_segment_flow: horsies.DurableFunction[Label, Done, Never]
-    cancel_task_by_run_flow: horsies.DurableFunction[Label, Done, Never]
-    ending_step_flow: horsies.DurableFunction[Label, Done, Never]
+    definitions: perennial.Definitions
+    echo: perennial.Task[Label, Done, Never]
+    serialize: perennial.Task[Label, Done, Never]
+    shared_task: perennial.Task[Label, Done, Never]
+    isolated_task: perennial.Task[Label, Done, Never]
+    limited_task: perennial.Task[Label, Done, Never]
+    retry_task: perennial.Task[Label, Done, Never]
+    schedule_task: perennial.Task[Label, Done, Never]
+    hook_task: perennial.Task[perennial.RunEndHookInput[Label, Done, Never], Done, Never]
+    gate_task: perennial.Task[Label, Done, Never]
+    drain_task: perennial.Task[Label, Done, Never]
+    inline_probe: perennial.Task[InlineIn, Done, Never]
+    database_step: perennial.DatabaseStepTask[Label, Done, Never]
+    refused_send: perennial.DurableFunction[Label, Done, Never]
+    record_big: perennial.DurableFunction[Label, Done, Never]
+    publish_big: perennial.DurableFunction[Label, Done, Never]
+    paused_sleep: perennial.DurableFunction[Label, Done, Never]
+    paused_deadline: perennial.DurableFunction[Label, Done, Never]
+    limited_flow: perennial.DurableFunction[Label, Done, Never]
+    limited_holder: perennial.DurableFunction[Label, Done, Never]
+    limited_waiter: perennial.DurableFunction[Label, Done, Never]
+    limited_graph: perennial.Graph[Label, Done]
+    published_graph: perennial.Graph[Label, str]
+    graph_text: perennial.Task[Label, str, Never]
+    reused_isolated: perennial.Task[Label, Done, Never]
+    reused_warm: perennial.Task[Label, Done, Never]
+    end_hook_flow: perennial.DurableFunction[Label, Done, Never]
+    inline_flow: perennial.DurableFunction[Label, Done, Never]
+    missing_send_flow: perennial.DurableFunction[Label, Done, Never]
+    missing_hook_flow: perennial.DurableFunction[Label, Done, Never]
+    missing_retention_flow: perennial.DurableFunction[Label, Done, Never]
+    missing_segment_flow: perennial.DurableFunction[Label, Done, Never]
+    cancel_task_by_run_flow: perennial.DurableFunction[Label, Done, Never]
+    ending_step_flow: perennial.DurableFunction[Label, Done, Never]
 
 
 @dataclass(frozen=True)
 class AlternateLimitProgram:
-    definitions: horsies.Definitions
-    limited_task: horsies.Task[Label, Done, Never]
-    limited_flow: horsies.DurableFunction[Label, Done, Never]
+    definitions: perennial.Definitions
+    limited_task: perennial.Task[Label, Done, Never]
+    limited_flow: perennial.DurableFunction[Label, Done, Never]
 
 
 @functools.cache
 def program() -> Program:
-    execution = horsies.Execution.SHARED
+    execution = perennial.Execution.SHARED
 
-    @horsies.task('surface_codes_echo', execution=execution, timeout=BODY_TIMEOUT)
-    async def echo(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_codes_echo', execution=execution, timeout=BODY_TIMEOUT)
+    async def echo(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('echo', value.label, facts_of(attempt))
         await ledger.apply_effect_async('echo', value.label, facts_of(attempt))
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task('surface_codes_serialize', execution=execution, timeout=BODY_TIMEOUT, queue=SERIALIZE_QUEUE)
-    async def serialize(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_codes_serialize', execution=execution, timeout=BODY_TIMEOUT, queue=SERIALIZE_QUEUE)
+    async def serialize(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         _ = attempt
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task('surface_codes_shared_task', execution=execution, timeout=BODY_TIMEOUT, queue=SHARED_QUEUE)
-    async def shared_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_codes_shared_task', execution=execution, timeout=BODY_TIMEOUT, queue=SHARED_QUEUE)
+    async def shared_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         _ = attempt
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task(
-        'surface_codes_isolated_task', execution=horsies.Execution.ISOLATED, timeout=BODY_TIMEOUT, queue=ISOLATED_QUEUE
+    @perennial.task(
+        'surface_codes_isolated_task', execution=perennial.Execution.ISOLATED, timeout=BODY_TIMEOUT, queue=ISOLATED_QUEUE
     )
-    async def isolated_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    async def isolated_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         _ = attempt
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task('surface_codes_limited_task', execution=execution, timeout=BODY_TIMEOUT, run_limit=LIMIT_A)
-    async def limited_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_codes_limited_task', execution=execution, timeout=BODY_TIMEOUT, run_limit=LIMIT_A)
+    async def limited_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         _ = attempt
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(horsies.BuiltInCode.TASK_TIMEOUT,))
+    retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(perennial.BuiltInCode.TASK_TIMEOUT,))
 
-    @horsies.task(
-        'surface_codes_retry_task', execution=horsies.Execution.ISOLATED, timeout=RETRY_TIMEOUT, retry=retry
+    @perennial.task(
+        'surface_codes_retry_task', execution=perennial.Execution.ISOLATED, timeout=RETRY_TIMEOUT, retry=retry
     )
-    async def retry_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    async def retry_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         if attempt.number == 1:
             await asyncio.sleep(30)
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task(
+    @perennial.task(
         'surface_codes_schedule_task',
         execution=execution,
         timeout=BODY_TIMEOUT,
         retention=SCHEDULE_RETENTION,
         published=(BULK,),
     )
-    async def schedule_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    async def schedule_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         _ = attempt
         await ledger.apply_effect_async('schedule_task', value.label, facts_of(attempt))
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task('surface_codes_hook_task', execution=execution, timeout=BODY_TIMEOUT)
+    @perennial.task('surface_codes_hook_task', execution=execution, timeout=BODY_TIMEOUT)
     async def hook_task(
-        attempt: horsies.AsyncAttempt, value: horsies.RunEndHookInput[Label, Done, Never]
-    ) -> horsies.TaskResult[Done]:
+        attempt: perennial.AsyncAttempt, value: perennial.RunEndHookInput[Label, Done, Never]
+    ) -> perennial.TaskResult[Done]:
         _ = attempt
-        return horsies.Ok(Done(label=value.input.label))
+        return perennial.Ok(Done(label=value.input.label))
 
-    @horsies.task('surface_codes_gate_task', execution=execution, timeout=GATED_BODY_TIMEOUT)
-    async def gate_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_codes_gate_task', execution=execution, timeout=GATED_BODY_TIMEOUT)
+    async def gate_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         facts = facts_of(attempt)
         await ledger.record_start_async('gate', value.label, facts)
         closed = await ledger.wait_gate_async(GATE)
         if closed is not None:
             raise RuntimeError(f'gate {value.label}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('gate', value.label, facts)
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task('surface_codes_drain_task', execution=execution, timeout=timedelta(seconds=30))
-    async def drain_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_codes_drain_task', execution=execution, timeout=timedelta(seconds=30))
+    async def drain_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         facts = facts_of(attempt)
         await ledger.record_start_async('drain', value.label, facts)
         end = time.monotonic() + 25
         while time.monotonic() < end:
             request = attempt.stop_request()
-            if isinstance(request, horsies.StopRequested):
+            if isinstance(request, perennial.StopRequested):
                 await ledger.apply_effect_async('stop_cause', f'{value.label}:{request.cause.value}', facts)
                 return request
             await asyncio.sleep(0.05)
         raise RuntimeError(f'drain {value.label}: no stop request reached the body')
 
-    @horsies.task('surface_codes_inline_probe', execution=execution, timeout=INLINE_TIMEOUT)
-    async def inline_probe(attempt: horsies.AsyncAttempt, value: InlineIn) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_codes_inline_probe', execution=execution, timeout=INLINE_TIMEOUT)
+    async def inline_probe(attempt: perennial.AsyncAttempt, value: InlineIn) -> perennial.TaskResult[Done]:
         facts = facts_of(attempt)
         if not value.watch:
             await asyncio.sleep(value.seconds)
-            return horsies.Ok(Done(label=value.label))
+            return perennial.Ok(Done(label=value.label))
         end = time.monotonic() + value.seconds
         while time.monotonic() < end:
             request = attempt.stop_request()
-            if isinstance(request, horsies.StopRequested):
+            if isinstance(request, perennial.StopRequested):
                 await ledger.apply_effect_async('stop_cause', f'{value.label}:{request.cause.value}', facts)
                 return request
             await asyncio.sleep(0.05)
         raise RuntimeError(f'inline probe {value.label}: no stop request reached the body')
 
-    @horsies.database_step_task('surface_codes_database_step', timeout=BODY_TIMEOUT)
+    @perennial.database_step_task('surface_codes_database_step', timeout=BODY_TIMEOUT)
     async def database_step(
-        tx: horsies.AsyncCallerTransaction, value: Label
-    ) -> horsies.DatabaseStepResult[Done]:
+        tx: perennial.AsyncCallerTransaction, value: Label
+    ) -> perennial.DatabaseStepResult[Done]:
         _ = tx
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function('surface_codes_refused_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def refused_send(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    @perennial.durable_function('surface_codes_refused_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def refused_send(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         refused = await ctx.send(
             echo,
             value,
             delay=timedelta(seconds=5),
-            start_by=horsies.FirstAttempt(timedelta(0)),
+            start_by=perennial.FirstAttempt(timedelta(0)),
         )
         match refused:
-            case horsies.NotSent():
+            case perennial.NotSent():
                 pass
-            case horsies.Sent():
+            case perennial.Sent():
                 raise AssertionError(f'refused_send {value.label}: the send with a deadline before its due time succeeded')
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function('surface_codes_record_big', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def record_big(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
-        horsies.ignore(await ctx.record(lambda: 'x' * OVERSIZE_BYTES))
-        return horsies.Ok(Done(label=value.label))
+    @perennial.durable_function('surface_codes_record_big', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def record_big(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
+        perennial.ignore(await ctx.record(lambda: 'x' * OVERSIZE_BYTES))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_publish_big', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, published=(BULK,)
     )
-    async def publish_big(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def publish_big(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         await ctx.publish(BULK, 'x' * OVERSIZE_BYTES)
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_paused_sleep', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, queue=PAUSED_QUEUE
     )
-    async def paused_sleep(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def paused_sleep(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         await ctx.sleep(timedelta(seconds=30))
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_paused_deadline',
         version=1,
         execution=execution,
         deadline=timedelta(seconds=2),
         queue=PAUSED_DEADLINE_QUEUE,
     )
-    async def paused_deadline(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
-        return horsies.Ok(Done(label=value.label))
+    async def paused_deadline(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_limited_flow',
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
         run_limit=LIMIT_A,
     )
-    async def limited_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def limited_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_limited_holder',
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
         run_limit=LIMIT_WAIT,
     )
-    async def limited_holder(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def limited_holder(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         await ctx.sleep(timedelta(seconds=30))
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_limited_waiter',
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
         run_limit=LIMIT_WAIT,
     )
-    async def limited_waiter(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def limited_waiter(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task('surface_codes_graph_text', execution=execution, timeout=BODY_TIMEOUT)
-    async def graph_text(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[str]:
+    @perennial.task('surface_codes_graph_text', execution=execution, timeout=BODY_TIMEOUT)
+    async def graph_text(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[str]:
         _ = attempt
-        return horsies.Ok(f'graph:{value.label}')
+        return perennial.Ok(f'graph:{value.label}')
 
-    @horsies.task(
+    @perennial.task(
         'surface_codes_reused_warm',
-        execution=horsies.Execution.ISOLATED,
+        execution=perennial.Execution.ISOLATED,
         timeout=BODY_TIMEOUT,
         queue=REUSED_QUEUE,
     )
-    async def reused_warm(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    async def reused_warm(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         await ledger.record_start_async('reused_warm', value.label, facts_of(attempt))
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task(
+    @perennial.task(
         'surface_codes_reused_isolated',
-        execution=horsies.Execution.ISOLATED,
+        execution=perennial.Execution.ISOLATED,
         timeout=GATED_BODY_TIMEOUT,
         queue=REUSED_QUEUE,
     )
-    async def reused_isolated(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    async def reused_isolated(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         facts = facts_of(attempt)
         await ledger.record_start_async('reused_isolated', value.label, facts)
         closed = await ledger.wait_gate_async(REUSED_GATE)
         if closed is not None:
             raise RuntimeError(f'reused gate {value.label}: the gate {closed.gate} was never opened')
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.graph(
+    @perennial.graph(
         'surface_codes_limited_graph',
         version=1,
         execution=execution,
@@ -385,11 +385,11 @@ def program() -> Program:
         check_inputs=(Label(label='check'),),
         run_limit=GRAPH_LIMIT,
     )
-    def limited_graph(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+    def limited_graph(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         node = g.task('gate', gate_task, value)
-        return g.end(output=node, completes_when=horsies.AllOf(node))
+        return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    @horsies.graph(
+    @perennial.graph(
         'surface_codes_published_graph',
         version=1,
         execution=execution,
@@ -397,109 +397,109 @@ def program() -> Program:
         check_inputs=(Label(label='check'),),
         published=(BULK,),
     )
-    def published_graph(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[str]:
+    def published_graph(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[str]:
         node = g.task('pub', graph_text, value, publish_as=BULK)
-        return g.end(output=node, completes_when=horsies.AllOf(node))
+        return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_end_hook_flow',
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
-        end_hooks=(horsies.EndHook.task(hook_task, start_within=HOOK_DEADLINE),),
+        end_hooks=(perennial.EndHook.task(hook_task, start_within=HOOK_DEADLINE),),
     )
-    async def end_hook_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def end_hook_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_inline_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
     )
-    async def inline_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def inline_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_inline_step(
             inline_probe, InlineIn(label=f'{value.label}:warm', seconds=INLINE_WARM_SECONDS, watch=False)
         ):
-            case horsies.Completed():
+            case perennial.Completed():
                 pass
-            case horsies.NotCompleted() as failure:
+            case perennial.NotCompleted() as failure:
                 return failure
         match await ctx.run_inline_step(
             inline_probe, InlineIn(label=f'{value.label}:watch', seconds=INLINE_WATCH_SECONDS, watch=True)
         ):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted(horsies.BuiltInFailure() as stopped):
-                return horsies.Ok(Done(label=stopped.code.value))
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted(perennial.BuiltInFailure() as stopped):
+                return perennial.Ok(Done(label=stopped.code.value))
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.task('surface_codes_missing_task', execution=execution, timeout=BODY_TIMEOUT)
-    async def missing_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_codes_missing_task', execution=execution, timeout=BODY_TIMEOUT)
+    async def missing_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         _ = attempt
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task('surface_codes_missing_hook_task', execution=execution, timeout=BODY_TIMEOUT)
-    async def missing_hook_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_codes_missing_hook_task', execution=execution, timeout=BODY_TIMEOUT)
+    async def missing_hook_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         _ = attempt
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_segment_flow', version=2, execution=execution, deadline=WORKFLOW_DEADLINE
     )
-    async def segment_target(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def segment_target(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_missing_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(echo,)
     )
-    async def missing_send_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def missing_send_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         ctx_alias = ctx
         match await _send_unlisted(ctx_alias, missing_task, value):
-            case horsies.Sent():
-                return horsies.Ok(Done(label=value.label))
-            case horsies.NotSent():
-                return horsies.Ok(Done(label='refused'))
+            case perennial.Sent():
+                return perennial.Ok(Done(label=value.label))
+            case perennial.NotSent():
+                return perennial.Ok(Done(label='refused'))
         raise AssertionError('unreachable')
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_missing_hook',
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
         other_targets=(echo,),
     )
-    async def missing_hook_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def missing_hook_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         ctx_alias = ctx
         match await _run_step_with_unlisted_hook(ctx_alias, echo, value, missing_hook_task):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_missing_retention', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
     )
-    async def missing_retention_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def missing_retention_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.send(echo, value, retention=ABSENT_RETENTION):
-            case horsies.Sent():
-                return horsies.Ok(Done(label=value.label))
-            case horsies.NotSent():
-                return horsies.Ok(Done(label='refused'))
+            case perennial.Sent():
+                return perennial.Ok(Done(label=value.label))
+            case perennial.NotSent():
+                return perennial.Ok(Done(label='refused'))
         raise AssertionError('unreachable')
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_segment_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, other_targets=(echo,)
     )
-    async def missing_segment_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def missing_segment_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         ctx_alias = ctx
         match await _new_unlisted_segment(ctx_alias, segment_target, value):
-            case horsies.Ok(segment):
+            case perennial.Ok(segment):
                 return segment
-            case horsies.Err() as refused:
+            case perennial.Err() as refused:
                 raise AssertionError(f'missing_segment {value.label}: new_segment refused: {refused}')
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_cancel_task_by_run',
         version=1,
         execution=execution,
@@ -508,48 +508,48 @@ def program() -> Program:
         other_targets=(drain_task,),
     )
     async def cancel_task_by_run_flow(
-        ctx: horsies.AsyncWorkflowContext, value: Label
-    ) -> horsies.WorkflowResult[Done]:
+        ctx: perennial.AsyncWorkflowContext, value: Label
+    ) -> perennial.WorkflowResult[Done]:
         sent = await ctx.send(drain_task, value)
         match sent:
-            case horsies.NotSent() as refused:
+            case perennial.NotSent() as refused:
                 raise AssertionError(f'cancel_task_by_run {value.label}: send refused: {refused}')
-            case horsies.Sent(run=target):
+            case perennial.Sent(run=target):
                 match await ctx.wait(Go.arrival(match_key=value.label), until=timedelta(seconds=30)):
-                    case horsies.TimeReached():
+                    case perennial.TimeReached():
                         raise AssertionError(f'cancel_task_by_run {value.label}: signal did not arrive')
-                    case horsies.SignalReceived():
+                    case perennial.SignalReceived():
                         pass
                 cancelled = await ctx.cancel(
-                    target, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop by run'
+                    target, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='stop by run'
                 )
-                assert isinstance(cancelled, horsies.Applied), cancelled
-                ended = await ctx.wait_all(horsies.ChangeOf.end(target), until=timedelta(seconds=30))
+                assert isinstance(cancelled, perennial.Applied), cancelled
+                ended = await ctx.wait_all(perennial.ChangeOf.end(target), until=timedelta(seconds=30))
                 match ended:
-                    case (horsies.NotCompleted(reason=horsies.Cancelled(code=code)),):
-                        return horsies.Ok(Done(label=code.value))
+                    case (perennial.NotCompleted(reason=perennial.Cancelled(code=code)),):
+                        return perennial.Ok(Done(label=code.value))
                     case (other,):
                         raise AssertionError(
                             f'cancel_task_by_run {value.label}: unexpected task end {other}'
                         )
-                    case horsies.TimeReached():
+                    case perennial.TimeReached():
                         raise AssertionError(f'cancel_task_by_run {value.label}: task end did not arrive')
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_ending_step',
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
         other_targets=(drain_task,),
     )
-    async def ending_step_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def ending_step_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(drain_task, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(
             echo,
             serialize,
@@ -587,7 +587,7 @@ def program() -> Program:
             cancel_task_by_run_flow,
             ending_step_flow,
         ),
-        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
     )
     return Program(
         definitions=definitions,
@@ -629,28 +629,28 @@ def program() -> Program:
 
 @functools.cache
 def alternate_limit_program() -> AlternateLimitProgram:
-    execution = horsies.Execution.SHARED
+    execution = perennial.Execution.SHARED
 
-    @horsies.task('surface_codes_limited_task', execution=execution, timeout=BODY_TIMEOUT, run_limit=LIMIT_B)
-    async def limited_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_codes_limited_task', execution=execution, timeout=BODY_TIMEOUT, run_limit=LIMIT_B)
+    async def limited_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         _ = attempt
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_codes_limited_flow',
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
         run_limit=LIMIT_B,
     )
-    async def limited_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def limited_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(limited_task,),
         workflows=(limited_flow,),
-        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
     )
     return AlternateLimitProgram(
         definitions=definitions,
@@ -663,18 +663,18 @@ def worker(
     name: str,
     *,
     isolated_count: int = 2,
-    workflows: horsies.WorkflowPolicy | None = None,
-) -> horsies.Worker:
-    return horsies.Worker(
+    workflows: perennial.WorkflowPolicy | None = None,
+) -> perennial.Worker:
+    return perennial.Worker(
         name,
-        isolated=horsies.IsolatedProcesses(count=isolated_count),
-        shared_async=horsies.SharedAsyncProcesses(
+        isolated=perennial.IsolatedProcesses(count=isolated_count),
+        shared_async=perennial.SharedAsyncProcesses(
             count=1, seats_per_process=6, max_drain_time=MAX_DRAIN_TIME
         ),
-        shared_thread=horsies.SharedThreadProcesses(
+        shared_thread=perennial.SharedThreadProcesses(
             count=1, seats_per_process=6, max_drain_time=MAX_DRAIN_TIME
         ),
-        workflows=workflows or horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        workflows=workflows or perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -684,54 +684,54 @@ def worker(
 
 
 def _worker_app(
-    definitions: horsies.Definitions,
-    worker: horsies.Worker,
+    definitions: perennial.Definitions,
+    worker: perennial.Worker,
     *,
-    app_databases: tuple[horsies.AppDatabase, ...] = (),
-) -> horsies.AsyncHorsies:
-    created = horsies.AsyncHorsies.create(
+    app_databases: tuple[perennial.AppDatabase, ...] = (),
+) -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(
         definitions,
-        database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
+        database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
         worker=worker,
         app_databases=app_databases,
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-def cluster_settings() -> horsies.Cluster:
-    return horsies.Cluster(
+def cluster_settings() -> perennial.Cluster:
+    return perennial.Cluster(
         stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES,
         batches_at_once=7,
         lock_entries_for_other_apps=1_000_000,
     )
 
 
-def with_other_cluster_settings(definitions: horsies.Definitions) -> horsies.Definitions:
+def with_other_cluster_settings(definitions: perennial.Definitions) -> perennial.Definitions:
     """The tasks and the workflows of `definitions` with `cluster_settings()`."""
-    return horsies.Definitions(
+    return perennial.Definitions(
         tasks=definitions._tasks,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
         workflows=definitions._workflows,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
         cluster=cluster_settings(),
     )
 
 
-def app_database() -> horsies.AppDatabase:
-    return horsies.AppDatabase(
+def app_database() -> perennial.AppDatabase:
+    return perennial.AppDatabase(
         environment.variable_or(APP_DATABASE_NAME_VARIABLE, APP_DATABASE_NAME),
         url=environment.required_variable(APP_DATABASE_URL_VARIABLE),
-        relay_wake=horsies.RelayWake.poll(OUTBOX_POLL_EVERY),
+        relay_wake=perennial.RelayWake.poll(OUTBOX_POLL_EVERY),
         schema=environment.variable_or(APP_DATABASE_SCHEMA_VARIABLE, 'public'),
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     prog = program()
     match name:
         case 'app':
             return _worker_app(prog.definitions, worker('surface-codes'))
         case 'app_inline':
-            policy = horsies.WorkflowPolicy(
+            policy = perennial.WorkflowPolicy(
                 wake_up_crash_limit=WAKE_UP_CRASH_LIMIT,
                 wake_up_time_limit=INLINE_WAKE_UP_LIMIT,
                 wake_up_time_slice=INLINE_WAKE_UP_SLICE,

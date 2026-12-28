@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { bunPreloads, splitOptionWords } from "../../horsies/src/engine/seat_preloads.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
+import { bunPreloads, splitOptionWords } from "../../perennial/src/engine/seat_preloads.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
 
 describe("the words of an option text", () => {
   test("are split at blanks, with quotes and backslashes kept as a command line keeps them", () => {
@@ -19,7 +19,7 @@ describe("the words of an option text", () => {
   });
 
   test("refuse a quote that is not closed", () => {
-    assert.throws(() => splitOptionWords('--preload "/a.ts'), HorsiesDefect);
+    assert.throws(() => splitOptionWords('--preload "/a.ts'), PerennialDefect);
   });
 });
 

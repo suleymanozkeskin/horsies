@@ -60,8 +60,8 @@ A worker gives a run more isolation than it asked for, never less.
 - Some work must run alone although its definition is shared: the next wake-up of a workflow run after a wake-up that killed its child process, and the retry of a task attempt that did. A worker with no isolated group starts one isolated child for such work.
   - A worker has at most one such child. It takes the place of one shared seat, so the worker never executes more runs at once than it has seats. When all seats are taken, the next free seat is kept for it.
   - The child starts within about 5 seconds after the work is due, and ends when no such work waits. The worker logs the queue on which the work waits.
-  - An isolated group gives such work more than one process at a time. While work waits, the check `UNSERVED_ROUTES` of the [health read](/horsies/monitoring/health-reads/) names its queue with the mode `ISOLATED`.
-- `AsyncHorsies.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
+  - An isolated group gives such work more than one process at a time. While work waits, the check `UNSERVED_ROUTES` of the [health read](/perennial/monitoring/health-reads/) names its queue with the mode `ISOLATED`.
+- `AsyncPerennial.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
 - The retry of an attempt that ended with `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, `TASK_BLOCKED_EVENT_LOOP` or `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` runs in an isolated child only. On a worker with no isolated group, that is the one child of the rule above. A worker with no isolated group logs one warning at its start when a task that it serves has such a retry policy, and the warning names the tasks.
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.
@@ -83,8 +83,8 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Attempt, Definitions, Execution, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Attempt, Definitions, Execution, Ok, TaskResult
 
 
 @dataclass(frozen=True)
@@ -92,25 +92,25 @@ class Pause:
     seconds: float
 
 
-@horsies.task("fetch", execution=Execution.SHARED, timeout=timedelta(seconds=10))
+@perennial.task("fetch", execution=Execution.SHARED, timeout=timedelta(seconds=10))
 async def fetch(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
     await asyncio.sleep(input.seconds)
     return Ok("fetched")
 
 
-@horsies.task("fetch_then_die", execution=Execution.SHARED, timeout=timedelta(seconds=10))
+@perennial.task("fetch_then_die", execution=Execution.SHARED, timeout=timedelta(seconds=10))
 async def fetch_then_die(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
     await asyncio.sleep(input.seconds)
     os._exit(9)
 
 
-@horsies.task("hash_blocking", execution=Execution.SHARED, timeout=timedelta(seconds=2))
+@perennial.task("hash_blocking", execution=Execution.SHARED, timeout=timedelta(seconds=2))
 def hash_blocking(attempt: Attempt, input: Pause) -> TaskResult[str]:
     time.sleep(input.seconds)
     return Ok("hashed")
 
 
-@horsies.task("render", execution=Execution.ISOLATED, timeout=timedelta(seconds=10))
+@perennial.task("render", execution=Execution.ISOLATED, timeout=timedelta(seconds=10))
 async def render(attempt: AsyncAttempt, input: Pause) -> TaskResult[str]:
     os._exit(9)
 
@@ -124,8 +124,8 @@ DEFINITIONS = Definitions(tasks=(fetch, fetch_then_die, hash_blocking, render))
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Err,
     IsolatedProcesses,
@@ -145,8 +145,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -154,7 +154,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -168,12 +168,12 @@ import os
 from datetime import timedelta
 from typing import Never
 
-from horsies import AsyncHorsies, Completed, Database, Err, NotCompleted, Ok, Sent, Task
+from perennial import AsyncPerennial, Completed, Database, Err, NotCompleted, Ok, Sent, Task
 
 from tasks import DEFINITIONS, Pause, fetch, fetch_then_die, hash_blocking, render
 
 
-async def run_one(app: AsyncHorsies, task: Task[Pause, str, Never], seconds: float) -> None:
+async def run_one(app: AsyncPerennial, task: Task[Pause, str, Never], seconds: float) -> None:
     match await app.send(task, Pause(seconds)):
         case Sent(run):
             pass
@@ -189,11 +189,11 @@ async def run_one(app: AsyncHorsies, task: Task[Pause, str, Never], seconds: flo
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         await run_one(app, render, 0)
@@ -206,7 +206,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-With the worker running (`horsies worker app:app`), `python producer.py` prints:
+With the worker running (`perennial worker app:app`), `python producer.py` prints:
 
 ```text
 render: ATTEMPT_CRASHED_ITS_CHILD_PROCESS
@@ -229,7 +229,7 @@ hash_blocking: TASK_STUCK
 | An `async def` body on a shared seat goes on after that cancel | `TASK_STUCK` | The child takes no new run. The worker kills it when its other runs have ended, and after `max_drain_time` at the latest. |
 | A body returned, and the encode and the send of its result make no progress | `TASK_STUCK_AFTER_RETURN` | The timeout ended with the return of the body. The worker kills the child when no new work was reported for the time window of the end. |
 
-A retry of a lost run needs the code in the `on=` of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+A retry of a lost run needs the code in the `on=` of its `Retry`. See [Retry Policy](/perennial/tasks/retry-policy/) and [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
 
 ### Where the Next Attempt Runs
 
@@ -243,7 +243,7 @@ After a crash, the next attempt of a shared task leaves the shared seats, so tha
 
 The wake-ups of a workflow run follow the same rule. They need no retry policy: the engine starts the next wake-up itself.
 
-A worker with shared groups only starts one isolated child process for this work, in the place of one shared seat. The child ends when no such work waits. An isolated group of your own, for example `isolated=IsolatedProcesses(count=1)`, keeps every shared seat for the other runs. The next attempt or wake-up waits only when no worker serves its queue. `horsies check --live` reports waiting work that no worker serves as `WAITING_WORK_ON_UNSERVED_ROUTE`.
+A worker with shared groups only starts one isolated child process for this work, in the place of one shared seat. The child ends when no such work waits. An isolated group of your own, for example `isolated=IsolatedProcesses(count=1)`, keeps every shared seat for the other runs. The next attempt or wake-up waits only when no worker serves its queue. `perennial check --live` reports waiting work that no worker serves as `WAITING_WORK_ON_UNSERVED_ROUTE`.
 
 ## When a Seat Is Free Again
 
@@ -252,7 +252,7 @@ A seat is free again when the body and the work that it started have ended, or w
 The work that a body started is:
 
 - Python: the asyncio tasks that an `async def` body creates, and its calls in the default executor of the loop (`asyncio.to_thread`, `loop.run_in_executor(None, ...)`). The tasks and the calls of such a task count too.
-- TypeScript: the timers that a body creates, but not on a `"SHARED_THREAD"` seat. See [Cancellation](/horsies/typescript/tasks/cancellation/#work-left-by-an-async-body).
+- TypeScript: the timers that a body creates, but not on a `"SHARED_THREAD"` seat. See [Cancellation](/perennial/typescript/tasks/cancellation/#work-left-by-an-async-body).
 - Rust: none. A task that the body starts with `tokio::spawn` is not part of its run.
 
 A thread, an executor or a process that a body starts itself is not part of its run.
@@ -271,11 +271,11 @@ A body on a shared async seat that goes on after a cancel or a timeout starts th
 - Every isolated run that leaves work costs its child.
 - A thread cannot be cancelled. A body that gives up a call in a thread, as `asyncio.wait_for(asyncio.to_thread(call), timeout=5)` does, leaves that call.
 
-The body of a durable function follows the same rule in each wake-up. See [How a Run Executes](/horsies/concepts/workflows/durable-functions/#how-a-run-executes).
+The body of a durable function follows the same rule in each wake-up. See [How a Run Executes](/perennial/concepts/workflows/durable-functions/#how-a-run-executes).
 
 ## Next Steps
 
-- [Shared Async Tasks](/horsies/workers/shared-async-tasks/)
-- [Shared Thread Tasks](/horsies/workers/shared-thread-tasks/)
-- [Worker Architecture](/horsies/workers/worker-architecture/)
-- [Concurrency](/horsies/workers/concurrency/)
+- [Shared Async Tasks](/perennial/workers/shared-async-tasks/)
+- [Shared Thread Tasks](/perennial/workers/shared-thread-tasks/)
+- [Worker Architecture](/perennial/workers/worker-architecture/)
+- [Concurrency](/perennial/workers/concurrency/)

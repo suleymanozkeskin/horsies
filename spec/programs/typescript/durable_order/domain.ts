@@ -1,6 +1,6 @@
-// Plain domain types for durable_order. No horsies name, except the `Instant` type of a stored time.
+// Plain domain types for durable_order. No Perennial name, except the `Instant` type of a stored time.
 
-import type { Instant } from "horsies";
+import type { Instant } from "perennial-engine";
 
 export interface OrderItem {
   readonly sku: string;

@@ -16,7 +16,7 @@ from datetime import timedelta
 import time
 from typing import Any
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance as tier1_instance
 from faults.tier1.harness.public_api import (
@@ -39,13 +39,13 @@ async def _healthcheck() -> dict[str, Any]:
     last: object = None
     while time.monotonic() < deadline:
         sent = await app.send(tier1_instance.fault_healthcheck, {})
-        if isinstance(sent, horsies.Sent):
+        if isinstance(sent, perennial.Sent):
             remaining_ms = max(200, int((deadline - time.monotonic()) * 1_000))
             read = await app.wait(
                 sent.run,
                 max_wait=timedelta(milliseconds=min(HEALTHCHECK_SLICE_MS, remaining_ms)),
             )
-            if isinstance(read, horsies.Completed):
+            if isinstance(read, perennial.Completed):
                 return {'ok': True}
             last = read
         else:
@@ -59,7 +59,7 @@ async def _start_graph(run_id: str, label: str, gate: str) -> dict[str, Any]:
         partition_instance.partition_held_graph,
         partition_instance.PartitionHeldInput(run_id=run_id, label=label, gate=gate),
     )
-    if isinstance(outcome, horsies.Started):
+    if isinstance(outcome, perennial.Started):
         return {'started': True, 'workflow_id': db_uuid_of(outcome.run)}
     return {'started': False, 'detail': repr(outcome)}
 

@@ -36,7 +36,7 @@ fn manifest_with_short_beats(database: &TestDatabase, command: &ChildCommand) ->
 async fn beat_count(database: &TestDatabase) -> Option<i64> {
     database
         .client()
-        .query_opt("SELECT beat_count FROM horsies.horsies_workers", &[])
+        .query_opt("SELECT beat_count FROM perennial.perennial_workers", &[])
         .await
         .ok()
         .flatten()
@@ -72,7 +72,7 @@ async fn record_migration(database: &TestDatabase, version: i64, minimum: i64) {
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES ($1, 'applied while the worker runs', now(), '\\x00'::bytea, 0, $2)",

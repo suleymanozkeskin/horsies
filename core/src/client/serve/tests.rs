@@ -168,7 +168,7 @@ async fn a_worker_on_a_database_of_another_family_is_refused_with_a_deploy_error
     database
         .client()
         .execute(
-            "UPDATE horsies.horsies_client_family SET family = 'PYTHON'",
+            "UPDATE perennial.perennial_client_family SET family = 'PYTHON'",
             &[],
         )
         .await
@@ -237,7 +237,7 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
         loop {
             let rows = database
                 .client()
-                .query_opt("SELECT version FROM horsies.horsies_migrations", &[])
+                .query_opt("SELECT version FROM perennial.perennial_migrations", &[])
                 .await;
             if let Ok(Some(row)) = rows {
                 break row.get::<_, i64>(0);
@@ -284,7 +284,7 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
         loop {
             let rows = database
                 .client()
-                .query_opt("SELECT worker_id FROM horsies.horsies_workers", &[])
+                .query_opt("SELECT worker_id FROM perennial.perennial_workers", &[])
                 .await;
             if let Ok(Some(_registered)) = rows {
                 break;
@@ -299,7 +299,7 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
@@ -337,7 +337,7 @@ async fn child_of_the_serving_worker(database: &TestDatabase, pid_file: &str) ->
             let row = database
                 .client()
                 .query_opt(
-                    "SELECT 1 FROM horsies.horsies_worker_states \
+                    "SELECT 1 FROM perennial.perennial_worker_states \
                      WHERE child_process_count = 1 LIMIT 1",
                     &[],
                 )
@@ -403,8 +403,8 @@ async fn serve_answers_the_refusal_of_its_children_when_none_can_start_again_whi
     }
 }
 
-const SERVE_EXIT_PROBE_ENV: &str = "HORSIES_TEST_SERVE_PROCESS_EXIT_PROBE";
-const SERVE_EXIT_URL_ENV: &str = "HORSIES_TEST_SERVE_PROCESS_EXIT_URL";
+const SERVE_EXIT_PROBE_ENV: &str = "PERENNIAL_TEST_SERVE_PROCESS_EXIT_PROBE";
+const SERVE_EXIT_URL_ENV: &str = "PERENNIAL_TEST_SERVE_PROCESS_EXIT_URL";
 const SERVE_EXIT_PROBE_TEST: &str = "client::serve::tests::serve_self_stop_exit_probe";
 const STANDARD_ATEXIT_MARKER: &str = "SERVE_SELF_STOP_STANDARD_ATEXIT";
 const IMMEDIATE_DRAIN_MARKER: &str = "SERVE_SELF_STOP_IMMEDIATE_DRAIN";
@@ -470,7 +470,7 @@ async fn run_serve_exit_probe(form: &str) -> (Option<i32>, String) {
         loop {
             let rows = database
                 .client()
-                .query_opt("SELECT worker_id FROM horsies.horsies_workers", &[])
+                .query_opt("SELECT worker_id FROM perennial.perennial_workers", &[])
                 .await;
             if let Ok(Some(_row)) = rows {
                 break;
@@ -487,8 +487,8 @@ async fn run_serve_exit_probe(form: &str) -> (Option<i32>, String) {
     let _marked = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET dead_at = greatest(horsies.horsies_now(), alive_at)",
+            "UPDATE perennial.perennial_workers \
+             SET dead_at = greatest(perennial.perennial_now(), alive_at)",
             &[],
         )
         .await

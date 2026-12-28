@@ -74,7 +74,7 @@ async fn a_reply_wakes_the_wait_by_its_own_notice_while_the_receiver_is_open() {
     // the wake-up can have sent it already: then this drain finds nothing
     connect(h.db.url())
         .await
-        .batch_execute("SELECT horsies.horsies_send_owed_notices(1000)")
+        .batch_execute("SELECT perennial.perennial_send_owed_notices(1000)")
         .await
         .expect("send the owed notices");
 

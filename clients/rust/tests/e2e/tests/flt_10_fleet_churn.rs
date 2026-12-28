@@ -4,24 +4,24 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, LimitKey, LimitRole, PageRequest, RunEndKind, RunFilter,
     SignalDelivery, SignalOutcome, StartOutcome, WorkerId, WorkflowRunEvent,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, WorkerRef, live_worker_id, producer, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
+use perennial_e2e::invariants::{
     self, SignalResolution, StepAddress, body_key, completed_text, effect_set, task_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::programs::fleet_churn::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::programs::fleet_churn::{
     self as program, ChurnIn, ChurnOut, ChurnRef, FLEET_SIGNAL, FleetSignal, RUNS,
     STEP_LIMIT_MAX_OPEN, STEP_LIMIT_NAME, STEP_QUEUE_CAP, STEPS_PER_RUN,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(RECOVERY_BOUND.as_secs() + 300);
@@ -111,7 +111,7 @@ async fn check_bounds(app: &Client, roots: &BTreeMap<String, ChurnRef>) {
     let page = app
         .ops()
         .list_runs(
-            RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Running]),
+            RunFilter::open_task_runs().states(&[perennial::TaskRunOpenCode::Running]),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await
@@ -127,7 +127,7 @@ async fn check_bounds(app: &Client, roots: &BTreeMap<String, ChurnRef>) {
             .limits()
             .list_runs(
                 STEP_LIMIT_NAME,
-                LimitKey::CreatingRun(horsies::RunId::Workflow(root.id().clone())),
+                LimitKey::CreatingRun(perennial::RunId::Workflow(root.id().clone())),
                 Some(LimitRole::HoldsPlace),
                 PageRequest::first(invariants::PAGE_SIZE),
             )
@@ -407,7 +407,7 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
             .map(|delivery| (*delivery, SignalResolution::Consumed))
             .collect();
         invariants::check_signals_once(&app, root, &expected_signals).await;
-        invariants::check_origin(&app, root, &horsies::Origin::SentByCaller).await;
+        invariants::check_origin(&app, root, &perennial::Origin::SentByCaller).await;
         invariants::check_lost_wake_ups_on(
             &app,
             root,
@@ -427,7 +427,7 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
         let steps = invariants::steps(&app, root).await;
         let task_steps: Vec<_> = steps
             .into_iter()
-            .filter(|step| step.kind() == horsies::StepKind::Task)
+            .filter(|step| step.kind() == perennial::StepKind::Task)
             .collect();
         assert_eq!(task_steps.len(), STEPS_PER_RUN as usize, "{label}");
         for step in task_steps {
@@ -449,15 +449,15 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
             for attempt in &attempts[..attempts.len() - 1] {
                 match attempt {
                     AttemptFacts::Ended(ended) => match &ended.end {
-                        AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                        AttemptEnd::EndedByEngine { code, ended_by, .. } => {
                             assert_eq!(
                                 *code,
-                                horsies::AttemptEndCode::BuiltIn(
-                                    horsies::BuiltInCode::AttemptLostWithWorker
+                                perennial::AttemptEndCode::BuiltIn(
+                                    perennial::BuiltInCode::AttemptLostWithWorker
                                 ),
                                 "{key}: {ended:?}"
                             );
-                            assert_eq!(*ended_by, horsies::EndedBy::Recovery, "{key}: {ended:?}");
+                            assert_eq!(*ended_by, perennial::EndedBy::Recovery, "{key}: {ended:?}");
                             // guarantee: D60p
                             assert!(
                                 killed_ids.contains(&ended.worker),
@@ -478,8 +478,8 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
             invariants::check_task_origin(
                 &app,
                 &ref_,
-                &horsies::Origin::SentByRun {
-                    run_id: horsies::RunId::Workflow(root.id().clone()),
+                &perennial::Origin::SentByRun {
+                    run_id: perennial::RunId::Workflow(root.id().clone()),
                     step: Some(number),
                 },
             )
@@ -542,7 +542,7 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
         if scenario.workers.get(active).alive().expect("poll") {
             let exit = scenario.workers.get(active).terminate().expect("terminate");
             match exit {
-                horsies_e2e::harness::WorkerExit::Code(0) => {}
+                perennial_e2e::harness::WorkerExit::Code(0) => {}
                 other => panic!("worker exit {other:?}"),
             }
         }

@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Final
 
-from horsies import (
+from perennial import (
     AnyWorkflowRunRef,
     StartBy,
     DurableFunction,
@@ -39,7 +39,7 @@ from horsies import (
     Started,
     Task,
 )
-from horsies.sets import StartOutcome
+from perennial.sets import StartOutcome
 
 from .. import simulate, store, tuning
 from ..app import app

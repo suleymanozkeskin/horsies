@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-import horsies
+import perennial
 from tests.wait_edge_programs import (
     LIMIT_CYCLE,
     LIMIT_CYCLE_THROUGH_UNLIMITED,
@@ -14,12 +14,12 @@ from tests.wait_edge_programs import (
 )
 
 
-async def _problem_codes_of_create(definitions: horsies.Definitions, db_url: str) -> list[str]:
-    created = await horsies.TestRuntime.create(definitions, url=db_url)
-    if isinstance(created, horsies.Ok):
+async def _problem_codes_of_create(definitions: perennial.Definitions, db_url: str) -> list[str]:
+    created = await perennial.TestRuntime.create(definitions, url=db_url)
+    if isinstance(created, perennial.Ok):
         async with created.value:
             return []
-    assert isinstance(created.error, horsies.InvalidConfig), created.error
+    assert isinstance(created.error, perennial.InvalidConfig), created.error
     return [problem.code.value for problem in created.error.problems]
 
 

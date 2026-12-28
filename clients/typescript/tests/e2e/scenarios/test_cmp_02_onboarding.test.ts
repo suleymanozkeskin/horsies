@@ -10,13 +10,13 @@ import {
   type AttemptFacts,
   type DurableRunRef,
   type GraphRunRef,
-  type Horsies,
+  type Perennial,
   type Origin,
   type StepKind,
   type StepState,
   type TaskRunId,
   type WorkflowRunEvent,
-} from "../../../horsies/src/index.ts";
+} from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -543,9 +543,9 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
 });
 
 async function waitWorkflowStatus(
-  app: import("../../../horsies/src/index.ts").Horsies,
+  app: import("../../../perennial/src/index.ts").Perennial,
   run: invariants.AnyWorkflowRunRef,
-  wanted: (status: import("../../../horsies/src/index.ts").WorkflowRunState) => boolean,
+  wanted: (status: import("../../../perennial/src/index.ts").WorkflowRunState) => boolean,
   what: string,
 ): Promise<void> {
   await harness.waitUntil(
@@ -770,7 +770,7 @@ describe("CMP-02 pause and cancel at depth three", () => {
 
           assert.equal(cancelled.kind, "APPLIED");
 
-          const ending = (status: import("../../../horsies/src/index.ts").WorkflowRunState): boolean =>
+          const ending = (status: import("../../../perennial/src/index.ts").WorkflowRunState): boolean =>
             status.kind === "OPEN" && status.code === "ENDING";
 
           await waitWorkflowStatus(app, root, ending, "root ENDING while the depth-3 work runs");
@@ -835,7 +835,7 @@ describe("CMP-02 pause and cancel at depth three", () => {
 
             assert.ok(ended !== undefined && ended.kind === "ENDED", `${name}: ${JSON.stringify(facts)}`);
 
-            if (ended.kind === "ENDED" && ended.end.kind === "ATTEMPT_ENDED_BY_HORSIES" && ended.end.code === "ATTEMPT_LOST_WITH_WORKER") {
+            if (ended.kind === "ENDED" && ended.end.kind === "ATTEMPT_ENDED_BY_ENGINE" && ended.end.code === "ATTEMPT_LOST_WITH_WORKER") {
               assert.ok(invariants.isSameId(ended.worker, killedWorker), `${name}: ${JSON.stringify(ended)}`);
               assert.equal(ended.end.endedBy, "RECOVERY", `${name}: ${JSON.stringify(ended)}`);
               lostSteps += 1;
@@ -948,7 +948,7 @@ interface CrewRuns {
 
 /** Start `gather_crews`; give its runs once each body stands at the gate of its crew and all the waits are open. */
 async function startCrews(
-  app: Horsies,
+  app: Perennial,
   url: string,
   prog: nestedWaits.Program,
   names: readonly [string, string],
@@ -971,7 +971,7 @@ async function startCrews(
 }
 
 /** The record of a run, in the order in which it was written. */
-async function recordOf(app: Horsies, run: invariants.AnyWorkflowRunRef): Promise<WorkflowRunEvent[]> {
+async function recordOf(app: Perennial, run: invariants.AnyWorkflowRunRef): Promise<WorkflowRunEvent[]> {
   return (await invariants.history(app, run)).map((entry) => entry.event);
 }
 
@@ -991,7 +991,7 @@ function only(positions: readonly number[], what: string): number {
 
 /** In the record of each member run, its wait resolved before the run ended; in the record of the parent, the steps of all
  * member runs ended before its wait resolved. */
-async function checkWaitsResolvedFromBelow(app: Horsies, runs: CrewRuns): Promise<void> {
+async function checkWaitsResolvedFromBelow(app: Perennial, runs: CrewRuns): Promise<void> {
   for (const [name, member] of runs.members) {
     const record = await recordOf(app, member);
     const ends = record.flatMap((event, position) => event.kind === "WORKFLOW_RUN_ENDED_EVENT" ? [position] : []);

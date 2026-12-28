@@ -3,7 +3,7 @@
 //! Two OS threads isolate worker liveness from any stall on the main async
 //! runtime or main database pool:
 //!
-//! 1. **Beat writer thread (`horsies-worker-beats`)**: runs its own
+//! 1. **Beat writer thread (`perennial-worker-beats`)**: runs its own
 //!    current-thread Tokio runtime and dedicated single-connection beat pool
 //!    ([`worker_beat_pool`]). Every `beat_interval`, it strictly increments the
 //!    in-memory `beat_count` *before* sending `write_worker_beat`, records
@@ -11,7 +11,7 @@
 //!    forwards updated seat-occupant leases to the registered [`LeaseSink`],
 //!    triggers graceful drain on `drain_requested_at`, and immediately signals
 //!    the watchdog on 0 rows (`DeclaredDead`).
-//! 2. **Monotonic watchdog thread (`horsies-liveness-watchdog`)**: pure
+//! 2. **Monotonic watchdog thread (`perennial-liveness-watchdog`)**: pure
 //!    `std::thread` with zero Tokio dependency. Polls every `watch_interval`
 //!    (default 100 ms) and wakes immediately on urgent signals. When
 //!    `now - last_committed_beat_sent_at >= self_stop_after`, a host suspend
@@ -68,8 +68,8 @@ fn beat_connect_bound(args: &BeatWriterArgs) -> Duration {
     }
 }
 
-const WRITER_THREAD_NAME: &str = "horsies-worker-beats";
-const WATCHDOG_THREAD_NAME: &str = "horsies-liveness-watchdog";
+const WRITER_THREAD_NAME: &str = "perennial-worker-beats";
+const WATCHDOG_THREAD_NAME: &str = "perennial-liveness-watchdog";
 
 /// Max blocking threads on the beat writer's private current-thread runtime
 /// (for DNS lookup during reconnects).
@@ -467,8 +467,8 @@ pub struct WorkerBeatRuntime {
 }
 
 impl WorkerBeatRuntime {
-    /// Spawns the dedicated `horsies-worker-beats` writer OS thread and
-    /// `horsies-liveness-watchdog` OS thread.
+    /// Spawns the dedicated `perennial-worker-beats` writer OS thread and
+    /// `perennial-liveness-watchdog` OS thread.
     ///
     /// Errors: `std::io::Error` if the OS refuses to spawn either thread.
     pub fn start(
@@ -1253,7 +1253,7 @@ mod tests {
         let env = ConnectionEnvironment::isolated();
 
         let two_hosts_default = PostgresConfig::from_database_url(
-            "postgresql://postgres@host-a:5432,host-b:5432/horsies?sslmode=disable",
+            "postgresql://postgres@host-a:5432,host-b:5432/perennial?sslmode=disable",
         );
         let pool_default = worker_beat_pool(&two_hosts_default, &env).expect("beat pool opens");
         assert_eq!(
@@ -1276,7 +1276,7 @@ mod tests {
         );
 
         let two_hosts_url_timeout = PostgresConfig::from_database_url(
-            "postgresql://postgres@host-a:5432,host-b:5432/horsies?connect_timeout=3&sslmode=disable",
+            "postgresql://postgres@host-a:5432,host-b:5432/perennial?connect_timeout=3&sslmode=disable",
         );
         let pool_url = worker_beat_pool(&two_hosts_url_timeout, &env).expect("beat pool opens");
         assert_eq!(
@@ -1299,7 +1299,7 @@ mod tests {
         );
 
         let three_hosts = PostgresConfig::from_database_url(
-            "postgresql://postgres@host-a:5432,host-b:5432,host-c:5432/horsies?connect_timeout=4&sslmode=disable",
+            "postgresql://postgres@host-a:5432,host-b:5432,host-c:5432/perennial?connect_timeout=4&sslmode=disable",
         );
         let pool_three = worker_beat_pool(&three_hosts, &env).expect("beat pool opens");
         assert_eq!(

@@ -1,8 +1,8 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
-    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, HorsiesError,
+use perennial::{
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, PerennialError,
     PublishedValue, Queue, Retention, RunStop, Signal, StepError, Task, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
@@ -23,19 +23,19 @@ pub const PAYMENT_RESULT: Signal<PaymentResultPayload, Infallible> =
 
 /// What happened to the checkout. A step that did not complete is not here: the run ends failed with that step as
 /// its typed cause.
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum CheckoutError {
-    #[horsies(code = "OUT_OF_STOCK")]
+    #[perennial(code = "OUT_OF_STOCK")]
     OutOfStock { sku: String },
-    #[horsies(code = "INVENTORY_UNAVAILABLE")]
+    #[perennial(code = "INVENTORY_UNAVAILABLE")]
     InventoryUnavailable { message: String },
-    #[horsies(code = "PAYMENT_REQUEST_FAILED")]
+    #[perennial(code = "PAYMENT_REQUEST_FAILED")]
     PaymentRequestFailed { detail: String },
-    #[horsies(code = "PAYMENT_TIMED_OUT")]
+    #[perennial(code = "PAYMENT_TIMED_OUT")]
     PaymentTimedOut { order_id: String },
-    #[horsies(code = "PAYMENT_DECLINED")]
+    #[perennial(code = "PAYMENT_DECLINED")]
     PaymentDeclined { reason: String },
-    #[horsies(code = "SHIPPING_FAILED")]
+    #[perennial(code = "SHIPPING_FAILED")]
     ShippingFailed { detail: String },
 }
 
@@ -63,7 +63,7 @@ async fn release_reserved_stock(
 
 pub struct CheckoutWorkflow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for CheckoutWorkflow {
     const NAME: &'static str = "shop.checkout";
     const VERSION: u16 = 1;

@@ -326,7 +326,7 @@ async fn publish_with_codec(
     use crate::broker::enqueue_task::NoticeDrain;
     use crate::broker::published_values::{publish_task_value, PublishTaskValueRequest};
     let value_name_id: i32 = crate::test_support::sql::query_scalar(
-        "SELECT value_name_id FROM horsies.horsies_value_names WHERE owner_kind = 1 AND name = 'progress'",
+        "SELECT value_name_id FROM perennial.perennial_value_names WHERE owner_kind = 1 AND name = 'progress'",
     )
     .fetch_one(&fx.pool)
     .await
@@ -463,7 +463,7 @@ async fn a_published_value_read_after_two_publishes_counts_both() {
     register_progress(&fx).await;
     publish_progress(&fx, id, b"1").await;
     let generation: i64 = crate::test_support::sql::query_scalar(
-        "SELECT claim_generation FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        "SELECT claim_generation FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(id.uuid())
     .fetch_one(&fx.pool)
@@ -505,7 +505,7 @@ async fn assert_cut_after(on: &Connected, id: TaskRunId, after: i32, marker: i32
 /// Ends the begun attempt of `run` as completed.
 async fn end_begun_attempt(fx: &TaskSendFixture, run: TaskRunId, generation: i64) {
     let _ = crate::test_support::sql::query(
-        "SELECT write_status FROM horsies.horsies_end_task_run( \
+        "SELECT write_status FROM perennial.perennial_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => 1::smallint, \
              p_outcome => 1::smallint, p_worker_id => $3, p_claim_generation => $4, \
              p_attempt => 1::smallint, p_ended_how => 19::smallint, p_result => '\\x007b7d'::bytea)",

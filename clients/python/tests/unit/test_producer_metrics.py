@@ -18,8 +18,8 @@ from opentelemetry.sdk.metrics.export import (
     NumberDataPoint,
 )
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AlreadySent,
     AlreadyStarted,
     AsyncAttempt,
@@ -42,16 +42,16 @@ from horsies import (
     TaskResult,
     WorkflowResult,
 )
-from horsies._app_calls import AsyncNoWaitApp
-from horsies._blocking_calls import NoWaitApp
-from horsies._catalog import producer_metrics as cat_pm
-from horsies.core import telemetry as tel_mod
+from perennial._app_calls import AsyncNoWaitApp
+from perennial._blocking_calls import NoWaitApp
+from perennial._catalog import producer_metrics as cat_pm
+from perennial.core import telemetry as tel_mod
 
 
-def _make_defs() -> tuple[horsies.Task[int, int, Never], horsies.DurableFunction[int, int, Never]]:
+def _make_defs() -> tuple[perennial.Task[int, int, Never], perennial.DurableFunction[int, int, Never]]:
     q = Queue('payments', priority=1)
 
-    @horsies.task(
+    @perennial.task(
         'charge',
         execution=Execution.SHARED,
         queue=q,
@@ -64,7 +64,7 @@ def _make_defs() -> tuple[horsies.Task[int, int, Never], horsies.DurableFunction
         _ = attempt
         return Ok(x)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'order',
         version=1,
         execution=Execution.SHARED,
@@ -245,12 +245,12 @@ def test_direct_producer_metrics_uses_catalog_label_sets(monkeypatch: pytest.Mon
         pm.record_task_send(
             'charge',
             'payments',
-            Sent(run=horsies.TaskRunRef.of_id(horsies.TaskRunId(uuid.uuid4()))),
+            Sent(run=perennial.TaskRunRef.of_id(perennial.TaskRunId(uuid.uuid4()))),
             t0,
         )
         pm.record_workflow_start(
             'order',
-            Started(run=horsies.DurableRunRef.of_id(horsies.WorkflowRunId(uuid.uuid4()))),
+            Started(run=perennial.DurableRunRef.of_id(perennial.WorkflowRunId(uuid.uuid4()))),
             t0,
         )
 
@@ -319,7 +319,7 @@ def test_async_send_and_start_record_ok_refused_conflict_and_lost_reply(monkeypa
 
             # Batch send.
             batch_app = AsyncNoWaitApp(_FakeAsyncWire(_send_batch_replayed_reply([run_id])))
-            assert isinstance(await batch_app.send_batch_keyed(charge, [horsies.KeyedSendItem(1, key=Once.forever('k'))]), KeyedBatchSent)
+            assert isinstance(await batch_app.send_batch_keyed(charge, [perennial.KeyedSendItem(1, key=Once.forever('k'))]), KeyedBatchSent)
 
             # Start ok, refused, lost reply, batch start.
             start_ok_app = AsyncNoWaitApp(_FakeAsyncWire(_start_replayed_reply(run_id)))
@@ -332,37 +332,37 @@ def test_async_send_and_start_record_ok_refused_conflict_and_lost_reply(monkeypa
             assert isinstance(await start_lost_app.start(order, 3), MaybeStarted)
 
             start_batch_app = AsyncNoWaitApp(_FakeAsyncWire(_start_batch_replayed_reply([run_id])))
-            assert isinstance(await start_batch_app.start_batch_keyed(order, [horsies.KeyedStartItem(1, key=Once.forever('k'))]), KeyedBatchStarted)
+            assert isinstance(await start_batch_app.start_batch_keyed(order, [perennial.KeyedStartItem(1, key=Once.forever('k'))]), KeyedBatchStarted)
 
         asyncio.run(scenario())
 
         metrics = _metrics_by_name(reader)
         sent_counts = {(tuple(sorted(a.items())), v) for a, v in _counter_points(metrics, cat_pm.TASK_SENT_NAME)}
         assert sent_counts == {
-            ((('horsies.queue', 'payments'), ('horsies.result', 'ok'), ('horsies.task.name', 'charge')), 2),
-            ((('horsies.queue', 'express'), ('horsies.result', 'ok'), ('horsies.task.name', 'charge')), 1),
-            ((('horsies.queue', 'payments'), ('horsies.result', 'INVALID_CALL'), ('horsies.task.name', 'charge')), 1),
-            ((('horsies.queue', 'payments'), ('horsies.result', 'RUN_LIMIT_FULL'), ('horsies.task.name', 'charge')), 1),
-            ((('horsies.queue', 'payments'), ('horsies.result', 'KEY_CONFLICT'), ('horsies.task.name', 'charge')), 1),
-            ((('horsies.queue', 'payments'), ('horsies.result', 'LOST_REPLY'), ('horsies.task.name', 'charge')), 1),
+            ((('perennial.queue', 'payments'), ('perennial.result', 'ok'), ('perennial.task.name', 'charge')), 2),
+            ((('perennial.queue', 'express'), ('perennial.result', 'ok'), ('perennial.task.name', 'charge')), 1),
+            ((('perennial.queue', 'payments'), ('perennial.result', 'INVALID_CALL'), ('perennial.task.name', 'charge')), 1),
+            ((('perennial.queue', 'payments'), ('perennial.result', 'RUN_LIMIT_FULL'), ('perennial.task.name', 'charge')), 1),
+            ((('perennial.queue', 'payments'), ('perennial.result', 'KEY_CONFLICT'), ('perennial.task.name', 'charge')), 1),
+            ((('perennial.queue', 'payments'), ('perennial.result', 'LOST_REPLY'), ('perennial.task.name', 'charge')), 1),
         }
 
         send_dur = {tuple(sorted(a.items())): dp.count for a, dp in _hist_points(metrics, cat_pm.TASK_SEND_DURATION_NAME)}
         assert send_dur == {
-            (('horsies.queue', 'payments'),): 6,
-            (('horsies.queue', 'express'),): 1,
+            (('perennial.queue', 'payments'),): 6,
+            (('perennial.queue', 'express'),): 1,
         }
 
         start_counts = {(tuple(sorted(a.items())), v) for a, v in _counter_points(metrics, cat_pm.WORKFLOW_STARTED_NAME)}
         assert start_counts == {
-            ((('horsies.result', 'ok'), ('horsies.workflow.name', 'order')), 2),
-            ((('horsies.result', 'RUN_LIMIT_FULL'), ('horsies.workflow.name', 'order')), 1),
-            ((('horsies.result', 'LOST_REPLY'), ('horsies.workflow.name', 'order')), 1),
+            ((('perennial.result', 'ok'), ('perennial.workflow.name', 'order')), 2),
+            ((('perennial.result', 'RUN_LIMIT_FULL'), ('perennial.workflow.name', 'order')), 1),
+            ((('perennial.result', 'LOST_REPLY'), ('perennial.workflow.name', 'order')), 1),
         }
 
         start_dur = {tuple(sorted(a.items())): dp.count for a, dp in _hist_points(metrics, cat_pm.WORKFLOW_START_DURATION_NAME)}
         assert start_dur == {
-            (('horsies.workflow.name', 'order'),): 4,
+            (('perennial.workflow.name', 'order'),): 4,
         }
     finally:
         provider.shutdown()
@@ -384,12 +384,12 @@ def test_blocking_send_and_start_record_producer_metrics(monkeypatch: pytest.Mon
         metrics = _metrics_by_name(reader)
         sent_counts = {(tuple(sorted(a.items())), v) for a, v in _counter_points(metrics, cat_pm.TASK_SENT_NAME)}
         assert sent_counts == {
-            ((('horsies.queue', 'payments'), ('horsies.result', 'ok'), ('horsies.task.name', 'charge')), 1),
-            ((('horsies.queue', 'payments'), ('horsies.result', 'INVALID_CALL'), ('horsies.task.name', 'charge')), 1),
+            ((('perennial.queue', 'payments'), ('perennial.result', 'ok'), ('perennial.task.name', 'charge')), 1),
+            ((('perennial.queue', 'payments'), ('perennial.result', 'INVALID_CALL'), ('perennial.task.name', 'charge')), 1),
         }
         start_counts = {(tuple(sorted(a.items())), v) for a, v in _counter_points(metrics, cat_pm.WORKFLOW_STARTED_NAME)}
         assert start_counts == {
-            ((('horsies.result', 'ok'), ('horsies.workflow.name', 'order')), 1),
+            ((('perennial.result', 'ok'), ('perennial.workflow.name', 'order')), 1),
         }
     finally:
         provider.shutdown()

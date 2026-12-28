@@ -327,8 +327,8 @@ enum RunTable {
 impl RunTable {
     const fn name(self) -> &'static str {
         match self {
-            Self::WorkflowRuns => "horsies_workflow_runs",
-            Self::TaskRuns => "horsies_task_runs",
+            Self::WorkflowRuns => "perennial_workflow_runs",
+            Self::TaskRuns => "perennial_task_runs",
         }
     }
 
@@ -349,16 +349,16 @@ impl RunTable {
         match self {
             Self::WorkflowRuns => format!(
                 "SELECT w.id, w.form, v.workflow_id AS definition_id, wf.name AS definition_name \
-                 FROM horsies.{leaf} w \
-                 JOIN horsies.horsies_workflow_versions v \
+                 FROM perennial.{leaf} w \
+                 JOIN perennial.perennial_workflow_versions v \
                    ON v.workflow_version_id = w.workflow_version_id \
-                 JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+                 JOIN perennial.perennial_workflows wf ON wf.workflow_id = v.workflow_id \
                  WHERE w.id = ANY($1::uuid[]) AND w.retention_class_id = $2"
             ),
             Self::TaskRuns => format!(
                 "SELECT r.id, r.task_name_id AS definition_id, tn.name AS definition_name \
-                 FROM horsies.{leaf} r \
-                 JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \
+                 FROM perennial.{leaf} r \
+                 JOIN perennial.perennial_task_names tn ON tn.task_name_id = r.task_name_id \
                  WHERE r.id = ANY($1::uuid[]) AND r.retention_class_id = $2"
             ),
         }
@@ -472,7 +472,7 @@ static COVERING_RANGES_OF_IDS: TypedStatement = TypedStatement::new(
         range_absence_columns!(),
         " \
      FROM unnest($2::uuid[]) AS t(id) \
-     CROSS JOIN horsies.horsies_retention_classes rc JOIN ",
+     CROSS JOIN perennial.perennial_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "t.id"),
         " \
      WHERE rc.family = $1 AND rc.kind = 1"

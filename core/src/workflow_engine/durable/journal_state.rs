@@ -62,7 +62,7 @@ use crate::workflow_engine::signals::ReplyNotComingCause;
 pub(crate) const JOURNAL_READ_MAGIC: &[u8; 4] = b"HJR1";
 /// Binary magic for step kinds 13/14 (`WaitFirst`/`WaitAll`) outcome envelopes.
 pub(crate) const JOURNAL_WAIT_ANSWER_MAGIC: &[u8; 4] = b"HWA3";
-/// Binary magic for open `WaitAll` member rows in `horsies_workflow_run_wait_answers`.
+/// Binary magic for open `WaitAll` member rows in `perennial_workflow_run_wait_answers`.
 pub(crate) const JOURNAL_OPEN_WAIT_MEMBER_MAGIC: &[u8; 4] = b"HWR2";
 /// The bytes of a frame of one run beside its metadata and its slots: the
 /// magic, the length of the metadata and the count of slots.

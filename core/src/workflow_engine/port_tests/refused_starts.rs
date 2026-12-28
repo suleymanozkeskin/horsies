@@ -48,7 +48,7 @@ async fn rename_the_queue(h: &GraphTestHarness, from: &str, to: &str) {
     let renamed =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_queues SET name = $2 WHERE name = $1",
+                "UPDATE perennial.perennial_queues SET name = $2 WHERE name = $1",
                 &[&from, &to],
             )
             .await

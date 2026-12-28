@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
-use horsies_test_support::poll;
-use horsies_test_worker::harness::{Must, Suite};
-use horsies_test_worker::instance::{Instance, Profile};
+use perennial_test_support::poll;
+use perennial_test_worker::harness::{Must, Suite};
+use perennial_test_worker::instance::{Instance, Profile};
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const SNAPSHOT_WAIT: Duration = Duration::from_secs(20);
 
 /// The time of the database, read on a connection of the test.
@@ -15,7 +15,7 @@ async fn database_clock(suite: &Suite) -> chrono::DateTime<chrono::Utc> {
     suite
         .client()
         .await
-        .query_one("SELECT horsies.horsies_now()", &[])
+        .query_one("SELECT perennial.perennial_now()", &[])
         .await
         .expect("read the clock of the database")
         .get(0)
@@ -58,6 +58,6 @@ async fn test_health_report_lists_both_live_workers_and_web_ui_serves() {
     );
 
     let web = suite.app.ops().web_ui(false);
-    let answer = web.handle(horsies::WebUiRequest::get("/")).await;
+    let answer = web.handle(perennial::WebUiRequest::get("/")).await;
     assert_eq!(answer.status, 200);
 }

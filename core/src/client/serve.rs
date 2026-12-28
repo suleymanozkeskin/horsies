@@ -27,7 +27,7 @@ use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIEN
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
-    CallField, ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
+    CallField, ContractDefect, DefectCause, DefectSubject, Failure, PerennialDefect, Refusal,
     RefusalCode, RefusalKind, RefusalOf, SubjectTarget,
 };
 use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart, WorkerStartRefused};
@@ -111,7 +111,7 @@ fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeSt
                 cause = %death.cause,
                 "a service of the worker died, and the worker stopped"
             );
-            HorsiesDefect {
+            PerennialDefect {
                 subject: DefectSubject::Call(CallName::Serve),
                 cause: DefectCause::ContractBroken {
                     what: ContractDefect::WorkerServiceLoopDied,

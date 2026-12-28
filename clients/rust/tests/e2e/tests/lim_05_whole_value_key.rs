@@ -7,17 +7,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{Client, LimitKey, LimitRole, PageRequest, RunEndKind, RunSummary, StartOutcome};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{describe_run, wait_for_end};
-use horsies_e2e::invariants::{self, BodyKey, StepAddress, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix_helpers::wait_step_run_id;
-use horsies_e2e::programs::whole_key::{
+use perennial::{Client, LimitKey, LimitRole, PageRequest, RunEndKind, RunSummary, StartOutcome};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{describe_run, wait_for_end};
+use perennial_e2e::invariants::{self, BodyKey, StepAddress, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix_helpers::wait_step_run_id;
+use perennial_e2e::programs::whole_key::{
     self as program, AccountFlowRef, AccountIn, LIMIT_NAME, Worked, work_gate,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const MODE: Mode = Mode::SharedAsync;

@@ -1,12 +1,12 @@
 // Code schedules (registered with the definitions) and a data schedule made at run time.
 
-import { Duration, Schedule, SchedulePattern, type Horsies } from "horsies";
-import type { ScheduleCreateOutcome } from "horsies/sets";
+import { Duration, Schedule, SchedulePattern, type Perennial } from "perennial-engine";
+import type { ScheduleCreateOutcome } from "perennial-engine/sets";
 
 import { sweepOverdueInvoices } from "./tasks/payments";
 import { nightlyReconcile } from "./workflows/nightly-reconcile";
 
-// language rule: TypeScript has no time-zone type, so a time zone is its IANA name, which horsies checks at the
+// language rule: TypeScript has no time-zone type, so a time zone is its IANA name, which Perennial checks at the
 // boundary.
 const UTC = "UTC";
 
@@ -30,7 +30,7 @@ export const HOURLY_DUNNING_SWEEP = Schedule({
 
 /** Creates the nightly reconciliation schedule of one tenant (owned by data). The caller switches on the outcome. */
 export async function enableTenantReconcile(
-  app: Horsies,
+  app: Perennial,
   tenantId: string,
   accountIds: readonly string[],
 ): Promise<ScheduleCreateOutcome> {

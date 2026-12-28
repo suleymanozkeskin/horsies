@@ -12,24 +12,24 @@
 pub enum RerunFieldDisposition {
     /// Fresh identity minted for the new rerun task run.
     NewIdentity,
-    /// Copied from the source `horsies_task_runs` row unless explicitly overridden.
+    /// Copied from the source `perennial_task_runs` row unless explicitly overridden.
     ReplayedFromSource,
     /// Derived from the source's lineage chain (`rerun_of_task_run_id`,
     /// `rerun_root_task_run_id`, and `rerun_epoch`, which the insert takes from
-    /// the sequence `horsies_rerun_epoch`) and fixed `origin = 3` / `invocation = 1`.
+    /// the sequence `perennial_rerun_epoch`) and fixed `origin = 3` / `invocation = 1`.
     DerivedLineage,
     /// Supplied directly by the caller of the rerun (`retention_class_id`,
     /// `deadline`, `due`, `once`, `trace_id`, `trace_carrier`, optional input
     /// or queue/priority/max_attempts overrides).
     CallerExplicit,
-    /// Resolved against the current registries (`horsies_task_names`,
-    /// `horsies_claim_routes`, `horsies_queues`, `horsies_task_options`,
-    /// `horsies_run_limits`): the priority, the attempts and the run limit when
+    /// Resolved against the current registries (`perennial_task_names`,
+    /// `perennial_claim_routes`, `perennial_queues`, `perennial_task_options`,
+    /// `perennial_run_limits`): the priority, the attempts and the run limit when
     /// the source is read, the route and the ids in the rerun enqueue
     /// transaction. The first-answer columns (`answer_*`) are written from the
     /// answer that the enqueue computes and never change after the call.
     ResolvedAtEnqueue,
-    /// Fresh runtime state initialized on `horsies_attempt_queue` (`attempt = 1`,
+    /// Fresh runtime state initialized on `perennial_attempt_queue` (`attempt = 1`,
     /// `claims = 0`, `suspect_count = 0`, no prior worker/lease/end facts).
     FreshRuntimeState,
     /// Always `NULL` for `origin = 3` (workflow/hook/schedule/durable-sender
@@ -43,8 +43,8 @@ pub struct RerunFieldProvenance {
     pub disposition: RerunFieldDisposition,
 }
 
-/// Complete provenance table for every column of `horsies_task_runs` and
-/// `horsies_attempt_queue` created by a 0.9.0 task rerun (`origin = 3`).
+/// Complete provenance table for every column of `perennial_task_runs` and
+/// `perennial_attempt_queue` created by a 0.9.0 task rerun (`origin = 3`).
 pub const RERUN_FIELD_PROVENANCE: &[RerunFieldProvenance] = &[
     RerunFieldProvenance {
         field: "id",

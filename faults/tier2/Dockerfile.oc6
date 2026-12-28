@@ -1,5 +1,5 @@
 # Tier 2 oc-6 rows: extends the Tier 1 fault image with libfaketime and the current worktree faults package.
-FROM horsies-fault-tier1:local
+FROM perennial-fault-tier1:local
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libfaketime \
     && FAKETIME_LIB="$(find /usr/lib -name 'libfaketimeMT.so.1' -print -quit)" \

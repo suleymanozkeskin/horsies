@@ -25,11 +25,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use horsies_core::frame_protocol::LOOP_BLOCK_LIMIT;
 use napi::bindgen_prelude::{sys, BigInt, Function, ToNapiValue};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::Status;
 use napi_derive::napi;
+use perennial_core::frame_protocol::LOOP_BLOCK_LIMIT;
 
 use super::bridge::{CoreLogRecord, FieldValue, LogSink, RecordSource};
 use super::levels::RecordLevel;

@@ -31,7 +31,7 @@ use super::walk::Gives;
 // The states
 // ---------------------------------------------------------------------------
 
-/// `horsies_workflow_runs.pending_version_id`.
+/// `perennial_workflow_runs.pending_version_id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Move {
     NotAsked,

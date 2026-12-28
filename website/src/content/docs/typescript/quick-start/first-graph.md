@@ -9,7 +9,7 @@ tags: [typescript, quick start, graph, workflow, tutorial]
 
 A graph is a workflow whose nodes are known when the run starts. A builder function reads the input and declares the nodes. Each node says what it waits for. This page builds a graph with three nodes. Two nodes double a number. The third node adds the two results.
 
-The page assumes the setup of [Getting Started](/horsies/typescript/quick-start/getting-started/).
+The page assumes the setup of [Getting Started](/perennial/typescript/quick-start/getting-started/).
 
 ## 1. Define the Tasks and the Graph
 
@@ -26,7 +26,7 @@ import {
   implement,
   ok,
   type TaskResult,
-} from "horsies";
+} from "perennial-engine";
 
 export const double = defineTask({
   name: "double",
@@ -90,18 +90,18 @@ export const definitions = Definitions({
 - `first.value()` stands for the output of the node `double_first` inside the input of a later node. Its type is `number`, so the compiler holds the wiring to the input of `add`.
 - `waitsFor: AllOf([first, second])` makes the node `add` wait until both nodes completed.
 - `g.end({ output: total, completesWhen: AllOf([total]) })` names the node whose output is the output of the graph, and the rule that ends the run as completed.
-- `checkInputs` are example inputs. `horsies check` runs the builder on each one and validates the graph that it makes.
+- `checkInputs` are example inputs. `perennial check` runs the builder on each one and validates the graph that it makes.
 
 ## 2. Build the App
 
 `app.ts`:
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./workflow.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "docs-worker",
@@ -111,20 +111,20 @@ const created = Horsies.create(definitions, {
 });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 export { definitions };
 export const app = created.value;
 ```
 
-`workflows: { wakeUpCrashLimit: 3 }` sets the count of failed wake-ups that quarantines one run (1 to 1,000). See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets this policy.
+`workflows: { wakeUpCrashLimit: 3 }` sets the count of failed wake-ups that quarantines one run (1 to 1,000). See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit). A worker that serves workflows sets this policy.
 
 Check the graph, then run the worker:
 
 ```bash
-horsies check app.ts
-horsies worker app.ts
+perennial check app.ts
+perennial worker app.ts
 ```
 
 ```text
@@ -149,14 +149,14 @@ check passed: 3 definitions, 1 builders
 `producer.ts`:
 
 ```ts title="producer.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions, sumOfDoubles } from "./workflow.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 const app = created.value;
@@ -210,11 +210,11 @@ bun producer.ts
 
 A failed or skipped dependency skips the nodes that wait for it. Only a node that waits for `node.ended()` tolerates a failed dependency. A node that reads `node.outcome()` must wait for `node.ended()`.
 
-The other nodes run while `completesWhen` can still hold. When a failure makes it impossible, horsies skips the nodes that did not start, and the run ends when its running attempts finish. In this example every node must complete, so one failed node ends the run. See [What a Failing Node Does](/horsies/typescript/concepts/workflows/workflow-api/#what-a-failing-node-does).
+The other nodes run while `completesWhen` can still hold. When a failure makes it impossible, Perennial skips the nodes that did not start, and the run ends when its running attempts finish. In this example every node must complete, so one failed node ends the run. See [What a Failing Node Does](/perennial/typescript/concepts/workflows/workflow-api/#what-a-failing-node-does).
 
-`node.outcome()` gives a later node the outcome of a node: a completed value, a declared error, a failure with a code of horsies (`BUILT_IN_FAILURE`), a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel, a deadline, `NODE_SKIPPED`, or `NODE_NOT_ENDED` (the node had not ended when the task read it). `outcomesOf(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+`node.outcome()` gives a later node the outcome of a node: a completed value, a declared error, a failure with a code of Perennial (`BUILT_IN_FAILURE`), a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel, a deadline, `NODE_SKIPPED`, or `NODE_NOT_ENDED` (the node had not ended when the task read it). `outcomesOf(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/).
 
 ## Next Steps
 
-- [First Durable Function](/horsies/typescript/quick-start/first-durable-function/): the other form of workflow, written as a function.
-- [Running a Worker](/horsies/typescript/quick-start/running-a-worker/): the child processes of a worker.
+- [First Durable Function](/perennial/typescript/quick-start/first-durable-function/): the other form of workflow, written as a function.
+- [Running a Worker](/perennial/typescript/quick-start/running-a-worker/): the child processes of a worker.

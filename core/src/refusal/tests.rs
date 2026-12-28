@@ -720,14 +720,14 @@ fn every_defect_cause_has_its_own_member_in_the_cause_catalog() {
 
 #[test]
 fn a_defect_names_its_subject_and_its_cause_in_text() {
-    let defect = HorsiesDefect {
+    let defect = PerennialDefect {
         subject: DefectSubject::Call(CallName::SignalOrStart),
         cause: DefectCause::ClientUsedAfterClose,
     };
     assert_eq!(defect.subject.text(), "SIGNAL_OR_START");
     assert_eq!(
         defect.to_string(),
-        "horsies defect at SIGNAL_OR_START: the client was used after it was closed"
+        "perennial defect at SIGNAL_OR_START: the client was used after it was closed"
     );
     assert_eq!(
         DefectSubject::Component(CoreComponent::ChildHost).text(),
@@ -745,8 +745,8 @@ fn payload<T: Any + Send>(value: T) -> Box<dyn Any + Send> {
 }
 
 #[test]
-fn a_horsies_defect_payload_comes_back_as_it_is() {
-    let raised = HorsiesDefect {
+fn a_perennial_defect_payload_comes_back_as_it_is() {
+    let raised = PerennialDefect {
         subject: DefectSubject::Call(CallName::Send),
         cause: DefectCause::ClientUsedAfterClose,
     };
@@ -791,7 +791,7 @@ fn a_panic_text_above_the_host_bound_is_cut() {
 
 #[test]
 fn raising_a_defect_panics_with_the_defect_as_the_payload() {
-    let raised = HorsiesDefect {
+    let raised = PerennialDefect {
         subject: DefectSubject::Call(CallName::Wait),
         cause: DefectCause::BlockingClientOnEventLoop,
     };

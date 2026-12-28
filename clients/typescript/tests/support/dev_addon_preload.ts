@@ -1,15 +1,15 @@
 // Test-only: loads the dev build of the addon before any test code runs, so that the first `loadAddon()` of the
-// process answers it. The published loader (`horsies/src/native/load.ts`) never reads an environment variable.
+// process answers it. The published loader (`perennial/src/native/load.ts`) never reads an environment variable.
 //
-// The dev addon file is `HORSIES_NATIVE_ADDON_PATH` (an absolute path) or else
-// `clients/typescript/bridge/horsies.<platform>.node`. The module also adds itself to `BUN_OPTIONS`, so that every
+// The dev addon file is `PERENNIAL_NATIVE_ADDON_PATH` (an absolute path) or else
+// `clients/typescript/bridge/perennial.<platform>.node`. The module also adds itself to `BUN_OPTIONS`, so that every
 // `bun` child process that a test starts (live workers, child hosts) loads the same dev addon.
 
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-import { devLoadFailureText, DEV_ADDON_PATH_VARIABLE, loadDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { hostSystem, nativePlatform } from "../../horsies/src/native/load.ts";
+import { devLoadFailureText, DEV_ADDON_PATH_VARIABLE, loadDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { hostSystem, nativePlatform } from "../../perennial/src/native/load.ts";
 
 const PRELOAD_FILE = import.meta.filename;
 const BRIDGE_FOLDER = path.resolve(import.meta.dirname, "../../bridge");
@@ -28,7 +28,7 @@ function devAddonFile(): string | undefined {
     return undefined;
   }
 
-  const candidate = path.join(BRIDGE_FOLDER, `horsies.${lookup.platform}.node`);
+  const candidate = path.join(BRIDGE_FOLDER, `perennial.${lookup.platform}.node`);
 
   return existsSync(candidate) ? candidate : undefined;
 }

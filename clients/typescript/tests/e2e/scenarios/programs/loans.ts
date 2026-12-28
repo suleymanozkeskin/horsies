@@ -15,7 +15,7 @@ import {
   type DurableFunctionDefinition,
   type TaskDefinition,
   type WorkflowContext,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -28,7 +28,7 @@ import {
   scenarioDefinitions,
 } from "./common.ts";
 
-export const BUILD_VARIABLE = "HORSIES_E2E_VER01_BUILD";
+export const BUILD_VARIABLE = "PERENNIAL_E2E_VER01_BUILD";
 export const UNPATCHED_BUILD = 1;
 export const PATCHED_BUILD = 2;
 export const WORKFLOW_DEADLINE = Duration.minutes(15);

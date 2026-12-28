@@ -13,7 +13,7 @@
 //!   through `serde_json::Value`, so integers outside `i64`/`u64`, float
 //!   formatting, and escapes survive.
 //! - Step errors use a compact binary envelope (`"HSTE\x01"`) matching
-//!   `horsies_end_task_run_batch` (`0004_task_functions.sql`) so `error_data`
+//!   `perennial_end_task_run_batch` (`0004_task_functions.sql`) so `error_data`
 //!   remains raw codec-framed bytes.
 
 use std::borrow::Cow;
@@ -34,7 +34,7 @@ use crate::core::value_codec::{
 };
 
 /// Binary magic + version header for step error envelopes (`"HSTE\x01"`),
-/// matching the byte layout written by `horsies_end_task_run_batch`.
+/// matching the byte layout written by `perennial_end_task_run_batch`.
 pub const STEP_ERROR_ENVELOPE_MAGIC: &[u8; 5] = b"HSTE\x01";
 
 /// Binary magic header for `EndJoinNotMet` structured detail inside
@@ -131,7 +131,7 @@ pub struct StepErrorEnvelope {
 }
 
 /// Encodes `(code, message, data_stored)` into the binary `"HSTE\x01"` layout
-/// shared with `horsies_end_task_run_batch`.
+/// shared with `perennial_end_task_run_batch`.
 ///
 /// The message gets the stored form of every error message
 /// ([`stored_error_message`]), so the envelope and the attempt row of one

@@ -1,4 +1,4 @@
-//! Render the event contract of horsies-core (`EVENT_CONTRACT`) as
+//! Render the event contract of perennial-core (`EVENT_CONTRACT`) as
 //! `_catalog/events.py` using flat result unions (`AnyEvent | EventDecodeError`).
 
 #![deny(
@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use horsies_core::events::{
+use perennial_core::events::{
     CodeUnion, EventContract, EventField, FieldAccess, NamedShape, NamedType, ValueForm,
     MAX_REFUSED_NAME_CHARS,
 };
@@ -124,7 +124,7 @@ fn is_identity_union(union: &CodeUnion) -> bool {
 pub fn render_events_module(contract: &EventContract) -> String {
     let usage = Usage::of(contract);
     let mut text = format!("{GENERATED_HEADER}\n");
-    text.push_str("\"\"\"Lifecycle events generated from horsies-core.\"\"\"\n\n");
+    text.push_str("\"\"\"Lifecycle events generated from perennial-core.\"\"\"\n\n");
     text.push_str(&render_imports(&usage));
     text.push_str(&render_all_list(contract, &usage));
     text.push_str(&format!(
@@ -206,7 +206,7 @@ fn render_imports(usage: &Usage) -> String {
     for (module, names) in &mut catalog_imports {
         names.sort_unstable();
         text.push_str(&format!(
-            "from horsies._catalog.{module} import {}\n",
+            "from perennial._catalog.{module} import {}\n",
             names.join(", ")
         ));
     }
@@ -632,7 +632,7 @@ fn render_record_reader(class: &str, fields: &[EventField]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::events::EVENT_CONTRACT;
+    use perennial_core::events::EVENT_CONTRACT;
 
     use super::*;
 
@@ -641,6 +641,6 @@ mod tests {
         let rendered = render_events_module(&EVENT_CONTRACT);
         assert!(rendered.contains("class FeedNotice:"));
         assert!(rendered.contains("def decode_event(wire: object) -> AnyEvent | EventDecodeError:"));
-        assert!(!rendered.contains("horsies.core.types.result"));
+        assert!(!rendered.contains("perennial.core.types.result"));
     }
 }

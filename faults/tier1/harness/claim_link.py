@@ -31,7 +31,7 @@ CLAIM_LINK_MIN_GROWTH: Final = 1
 
 @dataclass(frozen=True, slots=True)
 class ClaimPassCounts:
-    """Claim passes of the worker by result, from ``horsies_worker_claim_passes_total``."""
+    """Claim passes of the worker by result, from ``perennial_worker_claim_passes_total``."""
 
     claimed: int
     empty: int

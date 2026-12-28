@@ -2,7 +2,7 @@
 
 `expect(case, choices)` computes what must happen for a case. It is a plain interpreter over whole time windows.
 
-Independence: this module imports nothing from `horsies` and nothing from `scenarios/`. It is written from the promises
+Independence: this module imports nothing from `perennial-engine` and nothing from `scenarios/`. It is written from the promises
 (`R/promises-planned.md`, `R/promises-released.md`, `R/e2e/catalog.md`), never from `core/src`. Each rule cites its
 promise id. A point that no promise decides is an open question: the model then reports a choice (the checker reads the
 engine's pick and the model follows it) or, where a single rule had to be assumed, lists the question id in

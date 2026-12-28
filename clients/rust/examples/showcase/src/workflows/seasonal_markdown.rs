@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use horsies::Task;
-use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
+use perennial::Task;
+use perennial::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::SalesRollup;
 use crate::tasks::analytics::{SalesRollupInput, SalesRollupTask};
@@ -18,7 +18,7 @@ pub const LAST_SKU: usize = 6;
 /// The seasonal markdown workflow. Its output is the rollup.
 pub struct SeasonalMarkdown;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for SeasonalMarkdown {
     const NAME: &'static str = "seasonal_markdown";
     const VERSION: u16 = 1;

@@ -1,4 +1,4 @@
-//! `CoreAttempt`: PyO3 wrapper around `horsies_core::client::AttemptHandle`
+//! `CoreAttempt`: PyO3 wrapper around `perennial_core::client::AttemptHandle`
 //! plus the facts of the attempt and the stop request of its run.
 
 #![deny(
@@ -12,16 +12,16 @@
 
 use std::sync::Arc;
 
-use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
-use horsies_core::host::{
+use perennial_core::client::{AttemptHandle, ClientFamily, HeldFence};
+use perennial_core::host::{
     end_path_step, enter_end_path, run_cancel_signal, AttemptOrigin, AttemptPlace, CancelCause,
     EndPathEntry, EndPathRefused, FencingToken, RunCancelSignal, RunStopRequest, TaskAttempt,
     TestRunPlace,
 };
-use horsies_core::operations::wire::{WireCall, WireReply};
-use horsies_core::operations::CallOrigin;
-use horsies_core::refusal::RunId;
-use horsies_core::testing::AttemptView;
+use perennial_core::operations::wire::{WireCall, WireReply};
+use perennial_core::operations::CallOrigin;
+use perennial_core::refusal::RunId;
+use perennial_core::testing::AttemptView;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
 
@@ -102,7 +102,7 @@ fn cancel_wait(py: Python<'_>, wait: &Bound<'_, PyAny>) -> PyResult<()> {
 }
 
 /// Attempt metadata and handle passed to a Python task body or stand-in.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "perennial._core", frozen)]
 pub struct CoreAttempt {
     handle: AttemptHandle,
     meta: AttemptMeta,

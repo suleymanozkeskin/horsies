@@ -2,8 +2,8 @@
 
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     Completed,
@@ -22,7 +22,7 @@ from .domain import BatchSummary, ProcessFileInput
 from .shared import FILES, FileCorrupt, SummarizeInput
 
 
-@horsies.task(
+@perennial.task(
     "process_file",
     execution=Execution.SHARED,
     timeout=timedelta(minutes=1),
@@ -38,7 +38,7 @@ async def process_file(attempt: AsyncAttempt, input: ProcessFileInput) -> TaskRe
     return Ok(outcome.byte_count)
 
 
-@horsies.task(
+@perennial.task(
     "summarize",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),

@@ -486,7 +486,7 @@ async fn check_live_names_a_signal_that_the_registry_holds_with_another_match_ke
         .db
         .client()
         .execute(
-            "UPDATE horsies.horsies_signal_names SET match_key_rule = 2 WHERE name = 'approval'",
+            "UPDATE perennial.perennial_signal_names SET match_key_rule = 2 WHERE name = 'approval'",
             &[],
         )
         .await
@@ -534,7 +534,7 @@ async fn check_live_run_limit_seed_differs_from_the_live_max_open() {
         .db
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_run_limits \
+            "INSERT INTO perennial.perennial_run_limits \
              (run_limit_id, max_open, initial_max_open, when_full, name) \
              VALUES (1, 9, 9, 1, 'wf_limit')",
             &[],
@@ -641,7 +641,7 @@ async fn check_live_bounded_decode_and_codec_check() {
     let stored = crate::test_support::connect(fixture.pool.url())
         .await
         .execute(
-            "UPDATE horsies.horsies_task_run_ends SET result = E'\\\\x01aa'::bytea \
+            "UPDATE perennial.perennial_task_run_ends SET result = E'\\\\x01aa'::bytea \
              WHERE result IS NOT NULL",
             &[],
         )
@@ -713,7 +713,7 @@ async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
     let connection = crate::test_support::connect(fixture.pool.url()).await;
     let marked = connection
         .execute(
-            "UPDATE horsies.horsies_task_runs \
+            "UPDATE perennial.perennial_task_runs \
              SET origin = 3, rerun_of_task_run_id = $1, rerun_root_task_run_id = $1, rerun_epoch = 1 \
              WHERE id = $2",
             &[&chain_root, &task_run_id],
@@ -723,7 +723,7 @@ async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
     assert_eq!(marked, 1);
     let stored = connection
         .execute(
-            "UPDATE horsies.horsies_task_run_ends SET result = E'\\\\x01aa'::bytea \
+            "UPDATE perennial.perennial_task_run_ends SET result = E'\\\\x01aa'::bytea \
              WHERE task_run_id = $1",
             &[&task_run_id],
         )
@@ -764,7 +764,7 @@ fn polling() -> RelayWake {
     }
 }
 
-/// An outbox table that another horsies installation owns is a problem of its
+/// An outbox table that another Perennial installation owns is a problem of its
 /// own: the workers of this app would not relay its calls.
 #[tokio::test]
 async fn check_live_reports_an_outbox_of_another_installation() {
@@ -779,7 +779,7 @@ async fn check_live_reports_an_outbox_of_another_installation() {
     let _owned = crate::test_support::connect(app.url())
         .await
         .execute(
-            "INSERT INTO public.horsies_app_outbox_owner (installation_id) \
+            "INSERT INTO public.perennial_app_outbox_owner (installation_id) \
              VALUES (gen_random_uuid())",
             &[],
         )
@@ -851,7 +851,7 @@ async fn check_live_separate_db_outbox_schema() {
     assert!(
         itself.iter().any(|finding| matches!(
             finding,
-            LiveFinding::SeparateDatabaseIsHorsiesDatabase { .. }
+            LiveFinding::SeparateDatabaseIsEngineDatabase { .. }
         )),
         "{itself:?}"
     );
@@ -936,7 +936,7 @@ async fn check_live_connection_budget_incl_relays() {
     assert_eq!(
         exceeded,
         [(u64::from(usable) + 1, usable)],
-        "the polling relay adds one connection on the server of the horsies database"
+        "the polling relay adds one connection on the server of the Perennial database"
     );
     connection.pool.close();
     app.drop().await;
@@ -1000,7 +1000,7 @@ async fn check_live_waiting_work_on_a_route_with_no_serving_capacity() {
     // Mark all 2 isolated seats on the serving live worker as down -> NoCapacity.
     client
         .execute(
-            "UPDATE horsies.horsies_worker_states SET seats_down = 2 WHERE worker_id = $1",
+            "UPDATE perennial.perennial_worker_states SET seats_down = 2 WHERE worker_id = $1",
             &[&fx.ids.worker_id],
         )
         .await
@@ -1096,7 +1096,7 @@ async fn insert_snapshot(
     let empty_i16: Vec<i16> = Vec::new();
     client
         .execute(
-            "INSERT INTO horsies.horsies_worker_states ( \
+            "INSERT INTO perennial.perennial_worker_states ( \
                  worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
                  pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
                  seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
@@ -1106,7 +1106,7 @@ async fn insert_snapshot(
                  tasks_without_body, hostname, profile_name, app_databases_without_listen, \
                  app_databases_without_listen_since \
              ) VALUES ( \
-                 $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
+                 $1, perennial.perennial_now(), perennial.perennial_now(), NULL, NULL, \
                  9001, NULL, 0, 0, 0, \
                  $5, $6, 0, 0, \
                  0, 0, 1, 1, $2, \
@@ -1167,9 +1167,9 @@ async fn check_live_a_waiting_wake_up_on_a_route_that_no_live_worker_serves() {
     let with_shared_children = unserved_routes_of(&harness).await;
     let moved = client
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue w SET route_id = alone.route_id \
-             FROM horsies.horsies_claim_routes declared \
-             JOIN horsies.horsies_claim_routes alone \
+            "UPDATE perennial.perennial_wake_up_queue w SET route_id = alone.route_id \
+             FROM perennial.perennial_claim_routes declared \
+             JOIN perennial.perennial_claim_routes alone \
                ON alone.kind = 2 AND alone.execution_mode = 1 \
               AND alone.workflow_version_id = declared.workflow_version_id \
               AND alone.queue_id = declared.queue_id \
@@ -1208,7 +1208,7 @@ async fn check_live_a_run_that_sleeps_needs_no_worker_that_serves_its_route() {
     let moved = crate::test_support::connect(harness.db.url())
         .await
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue SET due_at = due_at + interval '1 day'",
+            "UPDATE perennial.perennial_wake_up_queue SET due_at = due_at + interval '1 day'",
             &[],
         )
         .await
@@ -1331,7 +1331,7 @@ fn value_columns_without_lz4_are_an_advice_that_names_the_cause() {
         columns
             .detail
             .as_str()
-            .starts_with("2 value columns of the horsies schema"),
+            .starts_with("2 value columns of the Perennial schema"),
         "{columns:?}"
     );
     assert!(super::settings::compression_finding(ValueCompression::Lz4).is_none());
@@ -1875,7 +1875,7 @@ async fn a_code_schedule_with_the_name_of_a_data_schedule_is_schedule_name_owned
     client
         .batch_execute(
             "SET session_replication_role = replica; \
-             UPDATE horsies.horsies_schedule_definitions \
+             UPDATE perennial.perennial_schedule_definitions \
              SET owner = 2, schedule_set = NULL, command_id = gen_random_uuid();",
         )
         .await
@@ -1927,10 +1927,10 @@ async fn hook_target_rows_at_the_maximum_make_the_end_hook_target_maximum_findin
     let client = crate::test_support::connect(harness.db.url()).await;
     client
         .execute(
-            "INSERT INTO horsies.horsies_hook_targets \
+            "INSERT INTO perennial.perennial_hook_targets \
                  (hook_target_id, task_name_id, workflow_version_id, deadline_length, kind, deadline_kind) \
-             SELECT nextval('horsies.horsies_hook_target_id'), \
-                    (SELECT min(task_name_id) FROM horsies.horsies_task_names), NULL, \
+             SELECT nextval('perennial.perennial_hook_target_id'), \
+                    (SELECT min(task_name_id) FROM perennial.perennial_task_names), NULL, \
                     n * interval '1 microsecond', 1, 1 \
              FROM generate_series(1, 100001) AS n",
             &[],
@@ -2036,7 +2036,7 @@ async fn a_killed_child_whose_exit_nobody_saw_is_child_process_exit_not_seen() {
     insert_serving_worker(&client, fx.ids.worker_id, fx.ids.queues["default"]).await;
     client
         .execute(
-            "UPDATE horsies.horsies_worker_states SET child_process_count = 1, \
+            "UPDATE perennial.perennial_worker_states SET child_process_count = 1, \
              child_pids = ARRAY[4242]::int4[], child_modes = ARRAY[2]::int2[], \
              child_states = ARRAY[3]::int2[], child_occupants = ARRAY[0]::int2[], \
              child_stuck = ARRAY[0]::int2[]",
@@ -2096,7 +2096,7 @@ async fn a_relay_without_its_listen_on_a_live_worker_is_app_database_relay_witho
     assert!(without_listen(&findings_of(&fx, &inputs).await).is_empty());
     client
         .execute(
-            "UPDATE horsies.horsies_worker_states SET app_databases_without_listen = '{billing,orders}', \
+            "UPDATE perennial.perennial_worker_states SET app_databases_without_listen = '{billing,orders}', \
              app_databases_without_listen_since = '{2027-01-15 08:00:00+00,2027-01-15 08:01:00+00}'",
             &[],
         )
@@ -2112,7 +2112,7 @@ async fn a_relay_without_its_listen_on_a_live_worker_is_app_database_relay_witho
     );
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
+            "UPDATE perennial.perennial_workers SET dead_at = perennial.perennial_now() WHERE worker_id = $1",
             &[&worker],
         )
         .await
@@ -2176,7 +2176,7 @@ async fn waiting_task_runs_of_a_task_that_a_dead_worker_registered_are_task_runs
         .any(|f| matches!(f, LiveFinding::TaskRunsWithoutLiveWorker { .. })));
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = alive_at WHERE worker_id = $1",
+            "UPDATE perennial.perennial_workers SET dead_at = alive_at WHERE worker_id = $1",
             &[&fx.ids.worker_id],
         )
         .await
@@ -2215,7 +2215,7 @@ async fn waiting_task_runs_of_a_task_that_a_stopped_worker_registered_are_task_r
         .any(|f| matches!(f, LiveFinding::TaskRunsWithoutLiveWorker { .. })));
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = alive_at WHERE worker_id = $1",
+            "UPDATE perennial.perennial_workers SET stopped_at = alive_at WHERE worker_id = $1",
             &[&fx.ids.worker_id],
         )
         .await
@@ -2245,7 +2245,7 @@ async fn waiting_task_runs_of_a_task_that_another_live_worker_has_are_no_finding
         .worker_id;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = alive_at WHERE worker_id = $1",
+            "UPDATE perennial.perennial_workers SET stopped_at = alive_at WHERE worker_id = $1",
             &[&last],
         )
         .await
@@ -2288,7 +2288,7 @@ async fn a_waiting_run_on_a_route_that_no_live_worker_claims_is_a_finding() {
     let run = send_run_of(&fx, "shared_task").await;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = alive_at WHERE worker_id = $1",
+            "UPDATE perennial.perennial_workers SET stopped_at = alive_at WHERE worker_id = $1",
             &[&fx.ids.worker_id],
         )
         .await
@@ -2323,7 +2323,7 @@ async fn a_waiting_run_on_a_route_that_no_live_worker_claims_is_a_finding() {
 
     let waits_on: i32 = client
         .query_one(
-            "SELECT route_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT route_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&run],
         )
         .await
@@ -2404,7 +2404,7 @@ async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed()
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .execute(
-            "UPDATE horsies.horsies_task_run_ends SET result = $1::bytea WHERE result IS NOT NULL",
+            "UPDATE perennial.perennial_task_run_ends SET result = $1::bytea WHERE result IS NOT NULL",
             &[&vec![crate::core::value_codec::CODEC_HEADER_PLAIN, b'1']],
         )
         .await
@@ -2589,7 +2589,7 @@ async fn the_type_check_of_stored_task_outcomes_judges_at_most_the_sample() {
     let stored = crate::test_support::connect(fx.pool.url())
         .await
         .execute(
-            "UPDATE horsies.horsies_task_run_ends SET result = $1::bytea WHERE result IS NOT NULL",
+            "UPDATE perennial.perennial_task_run_ends SET result = $1::bytea WHERE result IS NOT NULL",
             &[&vec![crate::core::value_codec::CODEC_HEADER_PLAIN, b'1']],
         )
         .await
@@ -2691,7 +2691,7 @@ async fn a_stored_data_schedule_input_that_the_target_type_rejects_is_schedule_s
     client
         .batch_execute(
             "SET session_replication_role = replica; \
-             UPDATE horsies.horsies_schedule_definitions \
+             UPDATE perennial.perennial_schedule_definitions \
              SET owner = 2, schedule_set = NULL, command_id = gen_random_uuid();",
         )
         .await
@@ -2786,7 +2786,7 @@ async fn a_separate_database_with_an_old_outbox_table_is_app_database_outbox_sch
     let client = crate::test_support::connect(app.url()).await;
     client
         .batch_execute(
-            "CREATE TABLE public.horsies_app_outbox (command_id uuid PRIMARY KEY, \
+            "CREATE TABLE public.perennial_app_outbox (command_id uuid PRIMARY KEY, \
              queued_at timestamptz NOT NULL DEFAULT now(), kind smallint NOT NULL CHECK (kind BETWEEN 1 AND 5), \
              payload bytea NOT NULL)",
         )
@@ -2806,7 +2806,7 @@ async fn a_separate_database_with_an_old_outbox_table_is_app_database_outbox_sch
         "{old:?}"
     );
     client
-        .batch_execute("DROP TABLE public.horsies_app_outbox")
+        .batch_execute("DROP TABLE public.perennial_app_outbox")
         .await
         .expect("drop");
     ensure_app_outbox_schema(&connection.pool, &connection.outbox, StatementLog::Off)
@@ -2994,7 +2994,7 @@ fn every_live_finding_has_a_problem_with_a_live_code() {
 }
 
 /// The live check answer names the installation id that the database
-/// records, so `horsies check --live` can print the line that
+/// records, so `perennial check --live` can print the line that
 /// `installation reset --current` needs.
 #[tokio::test]
 async fn the_live_check_answer_carries_the_recorded_installation_id() {

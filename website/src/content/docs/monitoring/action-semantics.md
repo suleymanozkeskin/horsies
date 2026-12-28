@@ -8,12 +8,12 @@ tags: [web ui, commands, operator, idempotency, cancel, drain]
 
 # Action Semantics
 
-A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals. The command routes are in Python and TypeScript. The Rust handler serves no command route: see [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/).
+A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals. The command routes are in Python and TypeScript. The Rust handler serves no command route: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/).
 
 ## Request
 
 - Method `POST`, a JSON object as the body, at most 1 MiB.
-- The header `X-Horsies-Intent: action`. Without it: 403 `INTENT_HEADER_MISSING`.
+- The header `X-Perennial-Intent: action`. Without it: 403 `INTENT_HEADER_MISSING`.
 - A deployment with `allow_commands=False`: every command route answers 403 `NOT_AUTHORIZED`.
 - Every body has `reason` (a text, 1 to 1,024 bytes) and may have `command_id`. A body with a field that the command does not take is refused with 400 `INVALID_INPUT`.
 
@@ -105,4 +105,4 @@ A refusal changes nothing, except `LOST_REPLY`, where completion is not known.
 | Pause a schedule | Stops its fires. The fire times that pass count as skipped or fire at the resume by `catch_up`. |
 | Drain a worker | The worker stops claiming and stops after its running work ends. |
 
-The same commands are calls in code. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/) and [Schedule Config](/horsies/scheduling/schedule-config/).
+The same commands are calls in code. See [Queues, Run Limits and the Event Feed](/perennial/monitoring/broker-methods/) and [Schedule Config](/perennial/scheduling/schedule-config/).

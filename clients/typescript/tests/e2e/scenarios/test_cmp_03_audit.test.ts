@@ -6,8 +6,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { Duration } from "../../../horsies/src/index.ts";
-import type * as H from "../../../horsies/src/index.ts";
+import { Duration } from "../../../perennial/src/index.ts";
+import type * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -173,7 +173,7 @@ function endEventCause(outcome: unknown): unknown {
 }
 
 async function readStep(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   node: string | number,
   definition: unknown,
@@ -464,9 +464,9 @@ describe("CMP-03 audit graph reads every end of child graphs and child durables"
                 assert.equal(attempt.end.error.code, "BAD_WORK", `${name}: ${JSON.stringify(attempt)}`);
               }
             } else {
-              assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${name}: ${JSON.stringify(attempt)}`);
+              assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", `${name}: ${JSON.stringify(attempt)}`);
 
-              if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+              if (attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
                 // guarantee: E5
                 assert.equal(attempt.end.code, "UNHANDLED_EXCEPTION", `${name}: ${JSON.stringify(attempt)}`);
               }

@@ -19,7 +19,7 @@
 //! - a parameter given twice, also when the URL body already gives it;
 //! - a set libpq environment variable that libpq would apply
 //!   ([`VariableRule`]): a variable whose parameter the URL does not set, or a
-//!   variable that horsies does not support. A variable whose parameter the
+//!   variable that Perennial does not support. A variable whose parameter the
 //!   URL sets is ignored, as libpq ignores it.
 //!
 //! A parameter counts as set when the query carries it (also with an empty
@@ -353,7 +353,7 @@ impl fmt::Display for UnsupportedReason {
             UnsupportedReason::SetByCore => {
                 "the core sets it from its own configuration; remove it from the URL"
             }
-            UnsupportedReason::NotSupported => "horsies does not support this libpq parameter",
+            UnsupportedReason::NotSupported => "Perennial does not support this libpq parameter",
             UnsupportedReason::Unknown => "it is not a libpq parameter",
         })
     }
@@ -428,13 +428,13 @@ pub enum UrlError {
         parameter: &'static str,
     },
     #[error(
-        "the environment variable {name} is set and libpq would apply it; horsies does not \
+        "the environment variable {name} is set and libpq would apply it; Perennial does not \
          support it, so unset {name}"
     )]
     EnvironmentNotSupported { name: &'static str },
     #[error(
         "the environment variable {name} is set and the password comes from the password file; \
-         horsies reads only ~/.pgpass, so unset {name} or give the password in the URL or in \
+         perennial reads only ~/.pgpass, so unset {name} or give the password in the URL or in \
          PGPASSWORD"
     )]
     EnvironmentPasswordFile { name: &'static str },

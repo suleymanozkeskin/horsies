@@ -4,7 +4,7 @@ use crate::tasks::analytics::{FlakyExport, FlakyExportInput};
 use crate::tuning;
 
 use super::{bullet, heading, prepare_database, register_runtime, say, send_task, ScenarioResult};
-use horsies::Task;
+use perennial::Task;
 
 pub async fn run() -> ScenarioResult<()> {
     heading("Acme Clothing — chaos");

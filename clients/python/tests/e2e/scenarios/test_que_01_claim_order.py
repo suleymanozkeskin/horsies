@@ -8,7 +8,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -36,7 +36,7 @@ FIRST_DUE_AFTER: Final = timedelta(seconds=2)
 processes at once)."""
 
 
-async def wait_past(app: horsies.AsyncHorsies, moment: datetime, *, what: str) -> None:
+async def wait_past(app: perennial.AsyncPerennial, moment: datetime, *, what: str) -> None:
     """Wait until the database clock is past `moment`."""
 
     async def read() -> bool | None:
@@ -64,7 +64,7 @@ async def test_que_01_runs_of_one_priority_are_claimed_by_due_time_and_then_by_i
         # The runs that are sent first have the lower ids and the later due time: an order by id alone puts them first.
         due_of = {'late-1': later, 'late-2': later, 'early-1': earlier, 'early-2': earlier, 'early-3': earlier}
         runs = {key: await app.send(prog.ordered, OrderIn(key=key), delay=due) for key, due in due_of.items()}
-        refs = {key: sent.run for key, sent in runs.items() if isinstance(sent, horsies.Sent)}
+        refs = {key: sent.run for key, sent in runs.items() if isinstance(sent, perennial.Sent)}
         assert set(refs) == set(due_of), runs
         ids = [uuid_of(run) for run in refs.values()]
         assert ids == sorted(ids), f'the ids do not follow the sends: {ids}'
@@ -72,7 +72,7 @@ async def test_que_01_runs_of_one_priority_are_claimed_by_due_time_and_then_by_i
         assert {key: waiting_due_at(scenario.url, run) for key, run in refs.items()} == due_of
         ledger.open_gate(scenario.url, hold_gate(SEAT))
         for key, run in refs.items():
-            assert await app.wait(run, max_wait=STEP_BOUND) == horsies.Completed(Ordered(key=key)), key
+            assert await app.wait(run, max_wait=STEP_BOUND) == perennial.Completed(Ordered(key=key)), key
         order = claim_order(scenario.url)
         # guarantee: C2
         assert order == [('early-1', 1), ('early-2', 1), ('early-3', 1), ('late-1', 1), ('late-2', 1)], order
@@ -106,7 +106,7 @@ async def test_que_01_a_retry_is_claimed_between_the_runs_sent_before_and_after_
         assert due_times[0] < retry_due == due_times[1] < due_times[2], due_times
         ledger.open_gate(scenario.url, hold_gate(SEAT))
         for key, run in (('before', before), ('retried', retried), ('after', after)):
-            assert await app.wait(run, max_wait=STEP_BOUND) == horsies.Completed(Ordered(key=key)), key
+            assert await app.wait(run, max_wait=STEP_BOUND) == perennial.Completed(Ordered(key=key)), key
         order = claim_order(scenario.url)
         # guarantee: R5
         assert order == [('retried', 1), ('before', 1), ('retried', 2), ('after', 1)], order
@@ -128,7 +128,7 @@ async def test_que_01_the_options_of_a_step_call_apply_beside_input_fields_of_th
         step = await task_step_run(app, run, 1, prog.named_like_options)
         assert waiting_due_at(scenario.url, sibling) < waiting_due_at(scenario.url, step)
         state = await app.state(step)
-        assert isinstance(state, horsies.Found), state
+        assert isinstance(state, perennial.Found), state
         # guarantee: D12p
         assert state.value.priority == OPTION_PRIORITY, f'the step has priority {state.value.priority}, not its option'
         # guarantee: D12p
@@ -136,10 +136,10 @@ async def test_que_01_the_options_of_a_step_call_apply_beside_input_fields_of_th
         ledger.open_gate(scenario.url, hold_gate(SEAT))
         end = await app.wait(run, max_wait=STEP_BOUND)
         # guarantee: D12p
-        assert end == horsies.Completed(value), f'the step got another input: {end}'
-        assert await app.wait(sibling, max_wait=STEP_BOUND) == horsies.Completed(Ordered(key='sibling'))
+        assert end == perennial.Completed(value), f'the step got another input: {end}'
+        assert await app.wait(sibling, max_wait=STEP_BOUND) == perennial.Completed(Ordered(key='sibling'))
         order = claim_order(scenario.url)
         # guarantee: D12p
         assert order == [('named', 1), ('sibling', 1)], f'the priority option did not decide the claim: {order}'
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         await inv.check_no_stuck_run(app)

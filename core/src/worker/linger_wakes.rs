@@ -1,5 +1,5 @@
 //! The linger wakes of a worker: the notice that the arm of a claimed
-//! wake-up entry owes on the entry's route (`horsies_route_<route_id>`,
+//! wake-up entry owes on the entry's route (`perennial_route_<route_id>`,
 //! payload: [`HELD_WAKE_UP_PAYLOAD`] and the workflow run id) goes to the seat
 //! that holds the wake-up, as the stop notice router routes stops to the held
 //! attempts.

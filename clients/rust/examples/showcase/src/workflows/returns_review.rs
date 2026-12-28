@@ -5,7 +5,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, RunDeadline, RunStop,
     Signal, StepError, Task, WorkflowContext,
 };
@@ -41,7 +41,7 @@ pub const RETURN_DECISION: Signal<ReturnDecision, Infallible> = Signal::new("ret
 /// The returns workflow. Its output is the restock decision.
 pub struct ReturnsReview;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ReturnsReview {
     const NAME: &'static str = "returns_review";
     const VERSION: u16 = 1;

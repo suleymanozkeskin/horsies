@@ -1,16 +1,16 @@
 // What a wait of a durable function on another run answers (`ChangeOf`): the end of a run by a typed ref and by an id
 // alone, and the token and the count of skipped changes of a state or a published value. A scripted core gives the wire
-// answers. The text form of a token needs the addon: set HORSIES_NATIVE_ADDON_PATH.
+// answers. The text form of a token needs the addon: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { WireJson, WireJsonObject, WireSlot } from "../../horsies/src/_catalog/wire_common.ts";
-import { ChangeOf } from "../../horsies/src/engine/context.ts";
-import { defineDurableFunction, defineError, definePublishedValue, defineTask } from "../../horsies/src/engine/definitions.ts";
-import { ChangeToken, DurableRunRef, makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid, TaskRunRef } from "../../horsies/src/engine/ids.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import type { WireJson, WireJsonObject, WireSlot } from "../../perennial/src/_catalog/wire_common.ts";
+import { ChangeOf } from "../../perennial/src/engine/context.ts";
+import { defineDurableFunction, defineError, definePublishedValue, defineTask } from "../../perennial/src/engine/definitions.ts";
+import { ChangeToken, DurableRunRef, makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid, TaskRunRef } from "../../perennial/src/engine/ids.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { scriptedContext, storedPlain } from "../support/fake_durable_core.ts";
 import type { ScriptedAnswer, WireFields } from "../support/fake_durable_core.ts";
 
@@ -133,7 +133,7 @@ describe("the end of a failed run that a durable function waits for", () => {
       assert.deepEqual(reason["cause"], { kind: "FAILED_OUTCOME", code: "INPUT_REFUSED", detail: "$: expected safe integer" });
     });
 
-    test(`${name} that failed with a cause of horsies answers BUILT_IN_FAILURE`, async () => {
+    test(`${name} that failed with a cause of Perennial answers BUILT_IN_FAILURE`, async () => {
       const reason = reasonOf(await answerOf(member, failed("UNHANDLED_EXCEPTION", undefined)));
 
       assert.deepEqual([reason["kind"], reason["code"], reason["detail"]], ["BUILT_IN_FAILURE", "UNHANDLED_EXCEPTION", "the text of UNHANDLED_EXCEPTION"]);

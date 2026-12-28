@@ -59,12 +59,12 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
         RetentionFamily::Workflow => {
             let workflow_runs = leaves.leaf(WORKFLOW_RUNS_TABLE)?;
             (
-                "EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue q \
+                "EXISTS (SELECT 1 FROM perennial.perennial_wake_up_queue q \
                          WHERE q.workflow_run_id >= r.lower_id AND q.workflow_run_id < r.upper_id \
                            AND q.retention_class_id = r.retention_class_id)"
                     .to_owned(),
                 format!(
-                    "EXISTS (SELECT 1 FROM horsies.{workflow_runs} w WHERE w.ended_at IS NULL)"
+                    "EXISTS (SELECT 1 FROM perennial.{workflow_runs} w WHERE w.ended_at IS NULL)"
                 ),
             )
         }
@@ -76,33 +76,33 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
         "WITH r AS ( \
              SELECT p.range_id, p.retention_class_id, p.lower_id, p.upper_id, p.state, \
                     p.closed_at, p.purged_at, c.period_days, c.leaf_days \
-             FROM horsies.horsies_partition_ranges p \
-             JOIN horsies.horsies_retention_classes c ON c.retention_class_id = p.retention_class_id \
+             FROM perennial.perennial_partition_ranges p \
+             JOIN perennial.perennial_retention_classes c ON c.retention_class_id = p.retention_class_id \
              WHERE p.range_id = $1::integer AND c.kind = 1 AND p.state IN (1, 2) \
-               AND horsies.horsies_now() >= horsies.horsies_uuid_time(p.upper_id) \
+               AND perennial.perennial_now() >= perennial.perennial_uuid_time(p.upper_id) \
                                             + {class_period} \
          ), live AS ( \
              SELECT r.range_id, \
-                    (EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue q \
+                    (EXISTS (SELECT 1 FROM perennial.perennial_attempt_queue q \
                              WHERE q.task_run_id >= r.lower_id AND q.task_run_id < r.upper_id \
                                AND q.retention_class_id = r.retention_class_id) \
                      OR {wake_ups} OR {open_runs}) AS has_live \
              FROM r \
          ) \
-         UPDATE horsies.horsies_partition_ranges p \
+         UPDATE perennial.perennial_partition_ranges p \
          SET state = CASE WHEN r.state = 1 AND NOT live.has_live THEN 2 \
                           WHEN r.state = 1 THEN 5 ELSE p.state END, \
              closed_at = CASE WHEN r.state = 1 AND NOT live.has_live \
-                              THEN horsies.horsies_clock_timestamp() ELSE p.closed_at END, \
-             purged_at = CASE WHEN r.state = 1 AND live.has_live THEN horsies.horsies_clock_timestamp() \
-                              WHEN r.state = 2 AND r.purged_at IS NULL THEN horsies.horsies_clock_timestamp() \
+                              THEN perennial.perennial_clock_timestamp() ELSE p.closed_at END, \
+             purged_at = CASE WHEN r.state = 1 AND live.has_live THEN perennial.perennial_clock_timestamp() \
+                              WHEN r.state = 2 AND r.purged_at IS NULL THEN perennial.perennial_clock_timestamp() \
                               ELSE p.purged_at END \
          FROM r JOIN live ON live.range_id = r.range_id \
          WHERE p.range_id = r.range_id \
            AND (r.state = 1 \
                 OR (r.state = 2 AND r.purged_at IS NULL \
                     AND r.closed_at + {range_period} \
-                        > horsies.horsies_now() + {leaf_width})) \
+                        > perennial.perennial_now() + {leaf_width})) \
          RETURNING p.state AS state, p.purged_at AS purged_at"
     ))
 }

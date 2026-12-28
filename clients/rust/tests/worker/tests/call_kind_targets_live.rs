@@ -3,16 +3,16 @@
 
 use std::time::Duration;
 
-use horsies::{NameKind, Reason, ReasonTarget, RunId, Task};
-use horsies_test_worker::build_sender_client;
-use horsies_test_worker::harness::{Must, Suite, succeeded};
-use horsies_test_worker::instance::{Connection, Instance, Profile};
-use horsies_test_worker::tasks::basic::{Simple, SimpleInput};
+use perennial::{NameKind, Reason, ReasonTarget, RunId, Task};
+use perennial_test_worker::build_sender_client;
+use perennial_test_worker::harness::{Must, Suite, succeeded};
+use perennial_test_worker::instance::{Connection, Instance, Profile};
+use perennial_test_worker::tasks::basic::{Simple, SimpleInput};
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
-const UNREACHABLE_DATABASE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/horsies";
+const UNREACHABLE_DATABASE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/perennial";
 
 #[tokio::test]
 #[serial]

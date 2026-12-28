@@ -5,19 +5,19 @@
 //! Every worker child runs `main` again, so each child builds its own state.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example runtime_state -- worker
-//! cargo run -p horsies-examples --example runtime_state -- demo
+//! cargo run -p perennial-examples --example runtime_state -- worker
+//! cargo run -p perennial-examples --example runtime_state -- demo
 //! ```
 
 use std::process::ExitCode;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, ChildProcessStart, Client, Definitions, Execution, HorsiesError, NoError,
-    SendOutcome, Task, TaskSpec, WaitAnswer,
+use perennial::{
+    Attempt, AttemptStop, ChildProcessStart, Client, Definitions, Execution, NoError,
+    PerennialError, SendOutcome, Task, TaskSpec, WaitAnswer,
 };
-use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use perennial_examples::{config_with, isolated_worker, main_of, DemoFuture};
 use serde::{Deserialize, Serialize};
 
 /// The state that task bodies read.
@@ -28,17 +28,17 @@ struct Greeter {
 static GREETER: OnceLock<Greeter> = OnceLock::new();
 
 /// The codes of `welcome`'s own errors.
-#[derive(Debug, Clone, PartialEq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, PerennialError, Serialize, Deserialize)]
 pub enum WelcomeCode {
-    #[horsies(code = "NOT_CONFIGURED")]
+    #[perennial(code = "NOT_CONFIGURED")]
     NotConfigured,
-    #[horsies(code = "AUDIT_NOT_SENT")]
+    #[perennial(code = "AUDIT_NOT_SENT")]
     AuditNotSent,
 }
 
 pub struct Welcome;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Welcome {
     const NAME: &'static str = "welcome";
     type Input = String;
@@ -64,7 +64,7 @@ impl Task for Welcome {
 
 pub struct Audit;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Audit {
     const NAME: &'static str = "audit";
     type Input = String;

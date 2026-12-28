@@ -1,7 +1,7 @@
 // On the test runtime: an inline step whose body returns the failed outcome of one of its calls ends with that reason,
 // the stand-in of a task runs in its inline step too and sees the stop of that step, and the fencing token of a stand-in
 // attempt grows across a rerun.
-// Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -22,7 +22,7 @@ import {
   implement,
   ok,
   ignore,
-} from "horsies";
+} from "perennial-engine";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";

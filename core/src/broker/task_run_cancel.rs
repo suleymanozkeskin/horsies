@@ -72,10 +72,10 @@ static PEEK_CANCEL_LOCKS: TypedStatement = TypedStatement::new(
     "lifecycle_peek_cancel_locks",
     "SELECT origin, workflow_run_id, \
          CASE WHEN run_limit_id IS NOT NULL AND limit_key_digest IS NOT NULL \
-              THEN horsies.horsies_run_limit_lock_key(run_limit_id, limit_key_digest) \
+              THEN perennial.perennial_run_limit_lock_key(run_limit_id, limit_key_digest) \
               ELSE NULL \
          END AS limit_lock_key \
-     FROM horsies.horsies_attempt_queue \
+     FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = $1",
     &[ParameterType::Uuid],
 );
@@ -89,7 +89,7 @@ static LOCK_ATTEMPT_FOR_CANCEL: TypedStatement = TypedStatement::new(
     "lifecycle_lock_attempt_for_cancel",
     "SELECT state, retention_class_id, worker_id, claim_generation, \
             stop_cause, stop_requested_at \
-     FROM horsies.horsies_attempt_queue \
+     FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = $1 \
      FOR NO KEY UPDATE",
     &[ParameterType::Uuid],
@@ -98,7 +98,7 @@ static LOCK_ATTEMPT_FOR_CANCEL: TypedStatement = TypedStatement::new(
 static PROBE_ENDED_WITH_CLASS: TypedStatement = TypedStatement::new(
     "lifecycle_probe_ended_with_class",
     "SELECT outcome, ended_at \
-     FROM horsies.horsies_task_run_ends \
+     FROM perennial.perennial_task_run_ends \
      WHERE task_run_id = $1 \
        AND retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
@@ -107,7 +107,7 @@ static PROBE_ENDED_WITH_CLASS: TypedStatement = TypedStatement::new(
 static PROBE_ENDED_ANY_CLASS: TypedStatement = TypedStatement::new(
     "lifecycle_probe_ended_any_class",
     "SELECT outcome, ended_at \
-     FROM horsies.horsies_task_run_ends \
+     FROM perennial.perennial_task_run_ends \
      WHERE task_run_id = $1 \
      LIMIT 1",
     &[ParameterType::Uuid],

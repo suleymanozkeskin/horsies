@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from "../../perennial/src/index.ts";
 import { spawnWorker, untilLive, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -45,7 +45,7 @@ const SENDER_DEFINITIONS = Definitions({
   ],
 });
 
-async function sentAndDone(client: Horsies, task: typeof ECHO, input: number): Promise<unknown> {
+async function sentAndDone(client: Perennial, task: typeof ECHO, input: number): Promise<unknown> {
   const sent = await client.send(task, input);
 
   assert.equal(sent.kind, "SENT");
@@ -65,7 +65,7 @@ describe("a failure that nobody handles while an attempt runs", () => {
     ["an error thrown from a timer", DETACHED_THROW, 5],
   ] as const) {
     test(`${label}: the run ends as the body returned, and the worker serves the next run`, async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-detached-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-detached-"));
 
       try {
         await withTempDatabase("detached", async (databaseUrl) => {
@@ -74,7 +74,7 @@ describe("a failure that nobody handles while an attempt runs", () => {
           writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE), "utf8");
 
           const worker = spawnWorker([scriptPath], databaseUrl, {}, NODE_RUNTIME);
-          const client = Horsies.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
+          const client = Perennial.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
 
           assert.ok(client.kind === "OK");
 

@@ -1,12 +1,12 @@
 // A call of the core whose wait ended while the JavaScript thread was busy: its function never starts. Needs the addon
-// (HORSIES_NATIVE_ADDON_PATH) with the cargo feature `test-probes`.
+// (PERENNIAL_NATIVE_ADDON_PATH) with the cargo feature `test-probes`.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { wrapNativeCallback } from "../../horsies/src/engine/bridge.ts";
-import { envelopeValue } from "../../horsies/src/native/call/envelope.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { wrapNativeCallback } from "../../perennial/src/engine/bridge.ts";
+import { envelopeValue } from "../../perennial/src/native/call/envelope.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { probeAddon } from "../support/callback_probe.ts";
 
 requireDevAddon();

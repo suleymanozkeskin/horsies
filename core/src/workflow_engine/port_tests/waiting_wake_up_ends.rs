@@ -53,7 +53,7 @@ async fn end_of_the_wake_up(h: &GraphTestHarness, run: Uuid) -> SeatEndCode {
     let row =
         h.db.client()
             .query_one(
-                "SELECT ended_how FROM horsies.horsies_workflow_run_wake_ups \
+                "SELECT ended_how FROM perennial.perennial_workflow_run_wake_ups \
                  WHERE workflow_run_id = $1",
                 &[&run],
             )

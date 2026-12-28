@@ -1,4 +1,4 @@
-//! One test for each outbox call of a caller transaction with the horsies pool
+//! One test for each outbox call of a caller transaction with the Perennial pool
 //! unreachable: the call checks only the app's definitions and writes one
 //! version 4 row (the names form) to the app database outbox.
 
@@ -69,7 +69,7 @@ impl OutboxFixture {
         .expect("the manifest reads");
         let client =
             crate::operations::wire::families::sends::test_support::client_with_definitions(
-                "postgresql://postgres@127.0.0.1:1/horsies_unreachable_for_tests",
+                "postgresql://postgres@127.0.0.1:1/perennial_unreachable_for_tests",
                 manifest,
                 definitions,
             );
@@ -99,7 +99,7 @@ impl OutboxFixture {
         let row = caller
             .client()
             .query_one(
-                "SELECT kind, payload FROM horsies_app_outbox WHERE command_id = $1",
+                "SELECT kind, payload FROM perennial_app_outbox WHERE command_id = $1",
                 &[&command_id],
             )
             .await
@@ -125,7 +125,7 @@ impl OutboxFixture {
         caller
             .client()
             .query_one(
-                "SELECT payload FROM horsies_app_outbox WHERE command_id = $1",
+                "SELECT payload FROM perennial_app_outbox WHERE command_id = $1",
                 &[&command_id],
             )
             .await
@@ -138,7 +138,7 @@ impl OutboxFixture {
     async fn row_count(&self) -> i64 {
         self.app_db
             .client()
-            .query_one("SELECT count(*) FROM horsies_app_outbox", &[])
+            .query_one("SELECT count(*) FROM perennial_app_outbox", &[])
             .await
             .expect("count the outbox rows")
             .get(0)
@@ -167,7 +167,7 @@ fn start_call(keyed: bool) -> Value {
 }
 
 #[tokio::test]
-async fn outbox_send_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_send_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let input = b"{\"a\":1}";
     let call = json!({ "task": task("plain_task"), "item": task_item(whole(input)) });
@@ -223,7 +223,7 @@ async fn outbox_send_start_and_signal_or_start_with_no_retention_store_not_set()
 }
 
 #[tokio::test]
-async fn outbox_send_keyed_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_send_keyed_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let input = b"{\"a\":1}";
     let mut item = task_item(whole(input));
@@ -234,7 +234,7 @@ async fn outbox_send_keyed_writes_a_names_row_with_the_horsies_pool_unreachable(
 }
 
 #[tokio::test]
-async fn outbox_send_batch_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_send_batch_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let values = b"{}[]";
     let items = vec![task_item(slot(0, 2)), task_item(slot(2, 2))];
@@ -244,7 +244,7 @@ async fn outbox_send_batch_writes_a_names_row_with_the_horsies_pool_unreachable(
 }
 
 #[tokio::test]
-async fn outbox_send_batch_keyed_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_send_batch_keyed_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let values = b"{}[]";
     let mut first = task_item(slot(0, 2));
@@ -257,7 +257,7 @@ async fn outbox_send_batch_keyed_writes_a_names_row_with_the_horsies_pool_unreac
 }
 
 #[tokio::test]
-async fn outbox_start_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_start_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     f.call_and_check(
         "start_workflow_in_caller",
@@ -270,7 +270,7 @@ async fn outbox_start_writes_a_names_row_with_the_horsies_pool_unreachable() {
 }
 
 #[tokio::test]
-async fn outbox_start_keyed_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_start_keyed_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     f.call_and_check(
         "start_workflow_in_caller",
@@ -283,7 +283,7 @@ async fn outbox_start_keyed_writes_a_names_row_with_the_horsies_pool_unreachable
 }
 
 #[tokio::test]
-async fn outbox_start_batch_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_start_batch_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let values = b"{}[]";
     let items = vec![workflow_item(slot(0, 2)), workflow_item(slot(2, 2))];
@@ -299,7 +299,7 @@ async fn outbox_start_batch_writes_a_names_row_with_the_horsies_pool_unreachable
 }
 
 #[tokio::test]
-async fn outbox_start_batch_keyed_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_start_batch_keyed_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let values = b"{}[]";
     let mut first = workflow_item(slot(0, 2));
@@ -318,7 +318,7 @@ async fn outbox_start_batch_keyed_writes_a_names_row_with_the_horsies_pool_unrea
 }
 
 #[tokio::test]
-async fn outbox_signal_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_signal_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let payload = b"\"yes\"";
     let run = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
@@ -332,7 +332,7 @@ async fn outbox_signal_writes_a_names_row_with_the_horsies_pool_unreachable() {
 }
 
 #[tokio::test]
-async fn outbox_signal_or_start_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_signal_or_start_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let values = b"{}\"yes\"";
     let mut item = workflow_item(slot(0, 2));
@@ -353,7 +353,7 @@ async fn outbox_signal_or_start_writes_a_names_row_with_the_horsies_pool_unreach
 }
 
 #[tokio::test]
-async fn outbox_task_rerun_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_task_rerun_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let source = Uuid::from_u128(7);
     let call = json!({
@@ -366,7 +366,7 @@ async fn outbox_task_rerun_writes_a_names_row_with_the_horsies_pool_unreachable(
 }
 
 #[tokio::test]
-async fn outbox_workflow_rerun_writes_a_names_row_with_the_horsies_pool_unreachable() {
+async fn outbox_workflow_rerun_writes_a_names_row_with_the_perennial_pool_unreachable() {
     let f = OutboxFixture::new().await;
     let source = Uuid::from_u128(9);
     let call = json!({

@@ -176,7 +176,7 @@ pub struct DatabaseSettings {
     /// the connection: whole microseconds.
     pub tcp_user_timeout: Duration,
     /// Whether the broker logs each core statement it runs on the
-    /// `horsies.sql` logger (`PostgresConfig::echo`). Default: off.
+    /// `perennial.sql` logger (`PostgresConfig::echo`). Default: off.
     pub log_statements: bool,
 }
 

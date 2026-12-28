@@ -11,7 +11,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -59,24 +59,24 @@ def delay_before(attempt_number: int) -> timedelta:
 
 
 async def check_attempts(
-    app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, case: str, busy_attempts: int
+    app: perennial.AsyncPerennial, run: perennial.AnyTaskRunRef, case: str, busy_attempts: int
 ) -> inv.AttemptTuple:
     """Each superseded attempt carries its declared code, and each retry waited its backoff."""
     facts = await inv.attempts(app, run)
     # guarantee: R1
     assert len(facts) == ATTEMPTS[case], f'{case}: {len(facts)} attempts: {facts}'
     # guarantee: R3
-    assert all(isinstance(a, horsies.AttemptEnded) for a in facts), facts
+    assert all(isinstance(a, perennial.AttemptEnded) for a in facts), facts
     # The body reads the fencing token twice in each attempt and raises if the two reads differ; no attempt may end
     # with the UNHANDLED_EXCEPTION that such a mismatch would cause.
     # guarantee: R4
     assert not any(
-        isinstance(a.end, horsies.AttemptEndedByHorsies) and a.end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+        isinstance(a.end, perennial.AttemptEndedByEngine) and a.end.code is perennial.BuiltInCode.UNHANDLED_EXCEPTION
         for a in facts
     ), f'{case}: an attempt ended with an unhandled exception: {facts}'
     for number, attempt in enumerate(facts[:busy_attempts], start=1):
         # guarantee: C11
-        assert isinstance(attempt.end, horsies.AttemptFailed) and attempt.end.error.code == BUSY_CODE, (case, number, attempt)
+        assert isinstance(attempt.end, perennial.AttemptFailed) and attempt.end.error.code == BUSY_CODE, (case, number, attempt)
     for number in range(2, len(facts) + 1):
         previous, current = facts[number - 2], facts[number - 1]
         waited = current.claimed_at - previous.end.ended_at
@@ -84,29 +84,29 @@ async def check_attempts(
         assert waited >= delay_before(number), f'{case}: attempt {number} began {waited} after attempt {number - 1}'
     last = facts[-1]
     # guarantee: C13
-    assert isinstance(last, horsies.AttemptEnded), (case, last)
+    assert isinstance(last, perennial.AttemptEnded), (case, last)
     if case == 'not_listed':
         # guarantee: C19
-        assert isinstance(last.end, horsies.AttemptFailed), (case, last)
+        assert isinstance(last.end, perennial.AttemptFailed), (case, last)
         # guarantee: T01p
         assert last.end.error.code == 'TSK01_CARD_DECLINED', (case, last)
     return facts
 
 
-async def check_output(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, last_attempt: int, end: horsies.RunEndKind) -> None:
+async def check_output(app: perennial.AsyncPerennial, run: perennial.AnyTaskRunRef, last_attempt: int, end: perennial.RunEndKind) -> None:
     """Chunk numbers start at 1 in each attempt; a position of an earlier attempt starts the newest attempt at chunk 1."""
     expected = tuple(chunk_text(last_attempt, step) for step in (1, 2))
-    for after in (None, horsies.OutputPosition(attempt=1, number=2)) if last_attempt > 1 else (None,):
+    for after in (None, perennial.OutputPosition(attempt=1, number=2)) if last_attempt > 1 else (None,):
         read = await app.wait_output(run, after=after, max_wait=STEP_BOUND)
         # guarantee: T02p
-        assert isinstance(read, horsies.OutputRead) and read.attempt == last_attempt, (after, read)
+        assert isinstance(read, perennial.OutputRead) and read.attempt == last_attempt, (after, read)
         # guarantee: E19p
         assert [c.number for c in read.chunks] == [1, 2] and tuple(c.data for c in read.chunks) == expected, read
     done = await app.wait_output(
-        run, after=horsies.OutputPosition(attempt=last_attempt, number=2), max_wait=STEP_BOUND
+        run, after=perennial.OutputPosition(attempt=last_attempt, number=2), max_wait=STEP_BOUND
     )
     # guarantee: E7
-    assert done == horsies.OutputDone(end=end), done
+    assert done == perennial.OutputDone(end=end), done
 
 
 @pytest.mark.e2e
@@ -122,106 +122,106 @@ async def test_tsk_01_capture_retries_back_off_and_stop_at_deadlines_with_output
         for worker in workers:
             await serving_worker_id(app, worker.pid)
 
-        async def send_capture(case: str, **options: Any) -> horsies.AnyTaskRunRef:
+        async def send_capture(case: str, **options: Any) -> perennial.AnyTaskRunRef:
             sent = await when_range_open(lambda: app.send(prog.capture, CaptureIn(ref=case, case=case), **options))
             # guarantee: C3
-            assert isinstance(sent, horsies.Sent), sent
+            assert isinstance(sent, perennial.Sent), sent
             return sent.run
 
-        async def send_wide(case: str, **options: Any) -> horsies.AnyTaskRunRef:
+        async def send_wide(case: str, **options: Any) -> perennial.AnyTaskRunRef:
             sent = await when_range_open(lambda: app.send(prog.capture_wide, CaptureIn(ref=case, case=case), **options))
-            assert isinstance(sent, horsies.Sent), sent
+            assert isinstance(sent, perennial.Sent), sent
             return sent.run
 
         runs = {
             'recovers': await send_capture('recovers'),
             'exhausts': await send_capture('exhausts'),
             'not_listed': await send_capture('not_listed'),
-            'blocked': await send_wide('blocked', start_by=horsies.EveryAttempt(EVERY_ATTEMPT_START_BY)),
-            'outlives': await send_capture('outlives', start_by=horsies.FirstAttempt(OUTLIVES_START_BY)),
+            'blocked': await send_wide('blocked', start_by=perennial.EveryAttempt(EVERY_ATTEMPT_START_BY)),
+            'outlives': await send_capture('outlives', start_by=perennial.FirstAttempt(OUTLIVES_START_BY)),
         }
         held = await app.send(prog.hold, HoldIn(ref='open'))
-        assert isinstance(held, horsies.Sent), held
+        assert isinstance(held, perennial.Sent), held
 
         # A start-by time that passes while the queue cap is held: slow_hold takes the only place of its queue.
         slow = await app.send(prog.slow_hold, HoldIn(ref='slow'))
-        assert isinstance(slow, horsies.Sent), slow
+        assert isinstance(slow, perennial.Sent), slow
 
         async def slow_begun() -> bool | None:
             return True if ledger.body_starts(scenario.url, 'slow_hold') else None
 
         await wait_until(slow_begun, bound=STEP_BOUND, what='slow_hold holding the queue place')
         late = await app.send(
-            prog.late_capture, HoldIn(ref='late'), start_by=horsies.FirstAttempt(FIRST_ATTEMPT_START_BY)
+            prog.late_capture, HoldIn(ref='late'), start_by=perennial.FirstAttempt(FIRST_ATTEMPT_START_BY)
         )
-        assert isinstance(late, horsies.Sent), late
+        assert isinstance(late, perennial.Sent), late
 
         # A wait that times out on an open run, then the gate opens.
         await wait_until(
             lambda: _hold_begun(scenario.url), bound=STEP_BOUND, what='the hold task standing at its gate'
         )
         timed_out = await app.wait(held.run, max_wait=timedelta(milliseconds=200))
-        assert isinstance(timed_out, horsies.StillOpen), timed_out
+        assert isinstance(timed_out, perennial.StillOpen), timed_out
         ledger.open_gate(scenario.url, HOLD_GATE)
-        assert await app.wait(held.run, max_wait=STEP_BOUND) == horsies.Completed(Held(ref='open'))
+        assert await app.wait(held.run, max_wait=STEP_BOUND) == perennial.Completed(Held(ref='open'))
 
         # The ends of the capture cases, from the specification.
         ends = {case: await app.wait(run, max_wait=STEP_BOUND * 2) for case, run in runs.items()}
-        assert ends['recovers'] == horsies.Completed(Captured(ref='recovers', attempt=3)), ends['recovers']
+        assert ends['recovers'] == perennial.Completed(Captured(ref='recovers', attempt=3)), ends['recovers']
         assert ends['exhausts'] == GatewayBusy(attempt=4), ends['exhausts']
         assert ends['not_listed'] == CardDeclined(attempt=1), ends['not_listed']
         assert ends['blocked'] == GatewayBusy(attempt=1), ends['blocked']
-        assert ends['outlives'] == horsies.Completed(Captured(ref='outlives', attempt=1)), ends['outlives']
+        assert ends['outlives'] == perennial.Completed(Captured(ref='outlives', attempt=1)), ends['outlives']
         late_end = await app.wait(late.run, max_wait=STEP_BOUND)
-        assert isinstance(late_end, horsies.NotCompleted), late_end
-        assert isinstance(late_end.reason, horsies.DeadlinePassed), late_end.reason
-        assert late_end.reason.code is horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late_end
+        assert isinstance(late_end, perennial.NotCompleted), late_end
+        assert isinstance(late_end.reason, perennial.DeadlinePassed), late_end.reason
+        assert late_end.reason.code is perennial.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late_end
         late_state = await app.state(late.run)
-        assert isinstance(late_state, horsies.Found) and late_state.value.state == horsies.RunEnded(
-            end=horsies.RunEndKind.DEADLINE_PASSED
+        assert isinstance(late_state, perennial.Found) and late_state.value.state == perennial.RunEnded(
+            end=perennial.RunEndKind.DEADLINE_PASSED
         ), late_state
         assert await inv.attempts(app, late.run) == (), 'an attempt began after the deadline'
-        assert await app.wait(slow.run, max_wait=STEP_BOUND) == horsies.Completed(Held(ref='slow'))
+        assert await app.wait(slow.run, max_wait=STEP_BOUND) == perennial.Completed(Held(ref='slow'))
 
         # Attempts: declared codes, backoff, output chunks and published values across attempts.
         busy = {'recovers': 2, 'exhausts': 4, 'not_listed': 0, 'blocked': 1, 'outlives': 0}
         for case, run in runs.items():
             await check_attempts(app, run, case, busy[case])
-            assert await app.published(run, PROGRESS) == horsies.Published(PUBLISHED[case]), case
-        await check_output(app, runs['recovers'], 3, horsies.RunEndKind.COMPLETED)
-        await check_output(app, runs['exhausts'], 4, horsies.RunEndKind.FAILED)
-        await check_output(app, runs['not_listed'], 1, horsies.RunEndKind.FAILED)
+            assert await app.published(run, PROGRESS) == perennial.Published(PUBLISHED[case]), case
+        await check_output(app, runs['recovers'], 3, perennial.RunEndKind.COMPLETED)
+        await check_output(app, runs['exhausts'], 4, perennial.RunEndKind.FAILED)
+        await check_output(app, runs['not_listed'], 1, perennial.RunEndKind.FAILED)
 
         # State facts of an ended run.
         state = await app.state(runs['recovers'])
-        assert isinstance(state, horsies.Found), state
-        assert state.value.state == horsies.RunEnded(end=horsies.RunEndKind.COMPLETED), state.value.state
-        assert state.value.task_name == prog.capture.name and state.value.origin == horsies.SentByCaller()
+        assert isinstance(state, perennial.Found), state
+        assert state.value.state == perennial.RunEnded(end=perennial.RunEndKind.COMPLETED), state.value.state
+        assert state.value.task_name == prog.capture.name and state.value.origin == perennial.SentByCaller()
         assert state.value.start_by is None
         blocked_state = await app.state(runs['blocked'])
-        assert isinstance(blocked_state, horsies.Found) and blocked_state.value.start_by is not None, blocked_state
+        assert isinstance(blocked_state, perennial.Found) and blocked_state.value.start_by is not None, blocked_state
         for case in ('exhausts', 'not_listed', 'blocked'):
             ended = await app.state(runs[case])
-            assert isinstance(ended, horsies.Found), ended
-            assert ended.value.state == horsies.RunEnded(end=horsies.RunEndKind.FAILED), (case, ended.value.state)
+            assert isinstance(ended, perennial.Found), ended
+            assert ended.value.state == perennial.RunEnded(end=perennial.RunEndKind.FAILED), (case, ended.value.state)
         outlives_state = await app.state(runs['outlives'])
-        assert isinstance(outlives_state, horsies.Found) and outlives_state.value.state == horsies.RunEnded(
-            end=horsies.RunEndKind.COMPLETED
+        assert isinstance(outlives_state, perennial.Found) and outlives_state.value.state == perennial.RunEnded(
+            end=perennial.RunEndKind.COMPLETED
         ), outlives_state
         slow_end = await app.wait(slow.run, max_wait=timedelta(0))
-        assert slow_end == horsies.Completed(Held(ref='slow')), slow_end
+        assert slow_end == perennial.Completed(Held(ref='slow')), slow_end
         hold_attempts = await inv.attempts(app, held.run)
         slow_attempts = await inv.attempts(app, slow.run)
         for name, attempts in (('hold', hold_attempts), ('slow_hold', slow_attempts)):
-            assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (name, attempts)
-            assert isinstance(attempts[0].end, horsies.AttemptCompleted), (name, attempts[0])
+            assert len(attempts) == 1 and isinstance(attempts[0], perennial.AttemptEnded), (name, attempts)
+            assert isinstance(attempts[0].end, perennial.AttemptCompleted), (name, attempts[0])
         await check_fresh_app_reads(
             prog.definitions, scenario.url,
             [
                 (runs['recovers'], ends['recovers']), (runs['exhausts'], ends['exhausts']),
                 (runs['not_listed'], ends['not_listed']), (runs['blocked'], ends['blocked']),
                 (runs['outlives'], ends['outlives']), (late.run, late_end),
-                (held.run, horsies.Completed(Held(ref='open'))), (slow.run, slow_end),
+                (held.run, perennial.Completed(Held(ref='open'))), (slow.run, slow_end),
             ],
         )
 
@@ -243,7 +243,7 @@ def retry_delays(url: str) -> list[tuple[float, ...]]:
     with psycopg.connect(url, autocommit=True) as connection:
         rows = connection.execute(
             'SELECT task_run_id::text, extract(epoch FROM retry_due_at - ended_at)::float8'
-            ' FROM horsies.horsies_task_run_superseded_attempts ORDER BY task_run_id, attempt'
+            ' FROM perennial.perennial_task_run_superseded_attempts ORDER BY task_run_id, attempt'
         ).fetchall()
     delays: dict[str, list[float]] = {}
     for task_run_id, seconds in rows:
@@ -261,9 +261,9 @@ async def test_tsk_01_retry_delays_stay_in_the_jitter_band_and_at_the_maximum_an
     async with open_app(prog.definitions, scenario.url) as app:
         await serving_worker_id(app, worker.pid)
 
-        async def send(task: horsies.Task[CaptureIn, Captured, Any], ref: str) -> horsies.AnyTaskRunRef:
+        async def send(task: perennial.Task[CaptureIn, Captured, Any], ref: str) -> perennial.AnyTaskRunRef:
             sent = await when_range_open(lambda: app.send(task, CaptureIn(ref=ref, case='exhausts')))
-            assert isinstance(sent, horsies.Sent), sent
+            assert isinstance(sent, perennial.Sent), sent
             return sent.run
 
         capped = await send(prog.capture_capped, 'capped')
@@ -271,7 +271,7 @@ async def test_tsk_01_retry_delays_stay_in_the_jitter_band_and_at_the_maximum_an
 
         async def two_ended() -> inv.AttemptTuple | None:
             facts = await inv.attempts(app, capped)
-            ended = tuple(a for a in facts if isinstance(a, horsies.AttemptEnded))
+            ended = tuple(a for a in facts if isinstance(a, perennial.AttemptEnded))
             return ended[:2] if len(ended) >= 2 else None
 
         first_two = await wait_until(two_ended, bound=STEP_BOUND, what='two ended attempts of the capped run')
@@ -327,7 +327,7 @@ async def test_tsk_01_an_output_chunk_can_be_read_while_its_attempt_still_runs(s
     async with open_app(prog.definitions, scenario.url) as app:
         await serving_worker_id(app, worker.pid)
         sent = await when_range_open(lambda: app.send(prog.stream, HoldIn(ref='stream')))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
 
         async def standing() -> bool | None:
             return True if ledger.body_starts(scenario.url, 'stream') else None
@@ -335,13 +335,13 @@ async def test_tsk_01_an_output_chunk_can_be_read_while_its_attempt_still_runs(s
         await wait_until(standing, bound=STEP_BOUND, what='the stream body at its gate after chunk 1')
         read = await app.wait_output(sent.run, max_wait=STEP_BOUND)
         # guarantee: E19p
-        assert isinstance(read, horsies.OutputRead) and [c.data for c in read.chunks] == [chunk_text(1, 1)], read
+        assert isinstance(read, perennial.OutputRead) and [c.data for c in read.chunks] == [chunk_text(1, 1)], read
         state = await app.state(sent.run)
-        assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), state
+        assert isinstance(state, perennial.Found) and isinstance(state.value.state, perennial.TaskRunOpen), state
         ledger.open_gate(scenario.url, STREAM_GATE)
-        assert await app.wait(sent.run, max_wait=STEP_BOUND) == horsies.Completed(Held(ref='stream'))
-        rest = await app.wait_output(sent.run, after=horsies.OutputPosition(attempt=1, number=1), max_wait=STEP_BOUND)
-        assert isinstance(rest, horsies.OutputRead) and [c.data for c in rest.chunks] == [chunk_text(1, 2)], rest
+        assert await app.wait(sent.run, max_wait=STEP_BOUND) == perennial.Completed(Held(ref='stream'))
+        rest = await app.wait_output(sent.run, after=perennial.OutputPosition(attempt=1, number=1), max_wait=STEP_BOUND)
+        assert isinstance(rest, perennial.OutputRead) and [c.data for c in rest.chunks] == [chunk_text(1, 2)], rest
         await inv.check_no_stuck_run(app)
 
 

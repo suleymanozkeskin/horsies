@@ -447,7 +447,7 @@ async fn quarantine_detail_of(h: &GraphTestHarness, run: Uuid) -> String {
     let client = crate::test_support::connect(h.db.url()).await;
     let stored: Vec<u8> = client
         .query_one(
-            "SELECT quarantine_detail FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_detail FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -462,7 +462,7 @@ async fn step_child_workflow_run(h: &GraphTestHarness, run: Uuid, step_seq: i32)
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT child_workflow_run_id FROM horsies.horsies_workflow_run_steps \
+            "SELECT child_workflow_run_id FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND step_seq = $2",
             &[&run, &step_seq],
         )
@@ -499,7 +499,7 @@ async fn step_task_run(h: &GraphTestHarness, run: Uuid, step_seq: i32) -> Uuid {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT task_run_id FROM horsies.horsies_workflow_run_steps \
+            "SELECT task_run_id FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND step_seq = $2",
             &[&run, &step_seq],
         )
@@ -512,13 +512,13 @@ async fn step_task_run(h: &GraphTestHarness, run: Uuid, step_seq: i32) -> Uuid {
 /// The limit key that a task run or a workflow run stores.
 async fn stored_key(h: &GraphTestHarness, subject: RunSubject) -> Uuid {
     let (table, id) = match subject {
-        RunSubject::TaskRun(id) => ("horsies_task_runs", id),
-        RunSubject::WorkflowRun(id) => ("horsies_workflow_runs", id),
+        RunSubject::TaskRun(id) => ("perennial_task_runs", id),
+        RunSubject::WorkflowRun(id) => ("perennial_workflow_runs", id),
     };
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            &format!("SELECT limit_key_digest FROM horsies.{table} WHERE id = $1"),
+            &format!("SELECT limit_key_digest FROM perennial.{table} WHERE id = $1"),
             &[&id],
         )
         .await

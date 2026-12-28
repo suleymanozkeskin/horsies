@@ -1,6 +1,6 @@
 // A value over the stored value bound, at each place that takes one: a call answers `VALUE_TOO_LARGE`, `ctx.record`
 // answers it and the body goes on, and a body that returns one ends `RESULT_TOO_LARGE`. No call throws.
-// Needs Postgres (HORSIES_TEST_DATABASE_URL) and the addon (HORSIES_NATIVE_ADDON_PATH).
+// Needs Postgres (PERENNIAL_TEST_DATABASE_URL) and the addon (PERENNIAL_NATIVE_ADDON_PATH).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -23,7 +23,7 @@ import {
   ignore,
   implement,
   ok,
-} from "horsies";
+} from "perennial-engine";
 
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";

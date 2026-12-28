@@ -9,7 +9,7 @@ use tokio::time::Instant;
 /// How long a claimed task waited for a slot: from the instant the worker
 /// read the claim result to the instant a child took the task, on the
 /// monotonic clock of the worker. The same wait as the `AttemptPlaced` event
-/// and the `horsies.task.slot_wait.duration` metric.
+/// and the `perennial.task.slot_wait.duration` metric.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotWait(Duration);
 

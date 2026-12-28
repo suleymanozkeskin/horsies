@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
-import { FAILED_OUTCOME_KINDS } from "../../horsies/src/api/outcomes.ts";
-import type { Quarantine } from "../../horsies/src/api/types.ts";
+import { FAILED_OUTCOME_KINDS } from "../../perennial/src/api/outcomes.ts";
+import type { Quarantine } from "../../perennial/src/api/types.ts";
 
 /** Kinds whose `value` is the payload of the call. */
 type ValueKind = "OK" | "COMPLETED" | "FOUND" | "SEEN" | "PUBLISHED" | "REPLIED";

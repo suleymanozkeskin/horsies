@@ -1,4 +1,4 @@
-//! Plain domain records of quick-start task. No horsies name.
+//! Plain domain records of quick-start task. No Perennial name.
 
 use serde::{Deserialize, Serialize};
 

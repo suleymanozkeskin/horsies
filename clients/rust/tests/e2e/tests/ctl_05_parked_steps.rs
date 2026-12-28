@@ -3,22 +3,22 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, CommandOutcome, PauseReason, SendOutcome, StartOutcome,
     StepKind, TaskRunFacts, TaskRunOpenCode, TaskRunRef, TaskRunState, WaitAnswer, WorkflowRef,
     WorkflowRunState,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, StepAddress, body_key, effect_set, task_id};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::parked_step::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, StepAddress, body_key, effect_set, task_id};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::parked_step::{
     self as program, BLOCKER_GATE, ClaimIn, DueRetryRef, ParkedError, ParkedRunRef, RETRY_DELAY,
     StepDone,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -45,7 +45,7 @@ async fn wait_task_code<E>(
     code: TaskRunOpenCode,
     what: &str,
 ) where
-    TaskRunRef<ClaimIn, StepDone, E>: horsies::RunRef<Facts = TaskRunFacts>,
+    TaskRunRef<ClaimIn, StepDone, E>: perennial::RunRef<Facts = TaskRunFacts>,
 {
     wait_until(
         async || match app.state(run).await {
@@ -64,8 +64,8 @@ async fn wait_task_step_ref(
     app: &Client,
     run: &ParkedRunRef,
     what: &str,
-) -> TaskRunRef<ClaimIn, StepDone, horsies::NoError> {
-    let id: horsies::TaskRunId = wait_until(
+) -> TaskRunRef<ClaimIn, StepDone, perennial::NoError> {
+    let id: perennial::TaskRunId = wait_until(
         async || {
             for step in invariants::steps(app, run).await {
                 if step.kind() == StepKind::Task
@@ -89,7 +89,7 @@ async fn wait_retry_step_ref(
     run: &DueRetryRef,
     what: &str,
 ) -> TaskRunRef<ClaimIn, StepDone, ParkedError> {
-    let id: horsies::TaskRunId = wait_until(
+    let id: perennial::TaskRunId = wait_until(
         async || {
             for step in invariants::steps(app, run).await {
                 if step.kind() == StepKind::Task
@@ -110,7 +110,7 @@ async fn wait_retry_step_ref(
 
 async fn start_run(
     app: &Client,
-    call: horsies::DurableFunctionCall<ClaimIn, StepDone, horsies::NoError>,
+    call: perennial::DurableFunctionCall<ClaimIn, StepDone, perennial::NoError>,
 ) -> ParkedRunRef {
     match when_range_open(async || app.start(call.clone()).await).await {
         StartOutcome::Started(started) => started.run,
@@ -120,7 +120,7 @@ async fn start_run(
 
 async fn start_due_retry(
     app: &Client,
-    call: horsies::DurableFunctionCall<ClaimIn, StepDone, ParkedError>,
+    call: perennial::DurableFunctionCall<ClaimIn, StepDone, ParkedError>,
 ) -> DueRetryRef {
     match when_range_open(async || app.start(call.clone()).await).await {
         StartOutcome::Started(started) => started.run,
@@ -131,7 +131,7 @@ async fn start_due_retry(
 async fn send_blocker(
     app: &Client,
     key: &str,
-) -> horsies::TaskRunRef<ClaimIn, StepDone, horsies::NoError> {
+) -> perennial::TaskRunRef<ClaimIn, StepDone, perennial::NoError> {
     match when_range_open(async || {
         app.send(program::blocker_call(ClaimIn {
             key: key.to_owned(),
@@ -272,7 +272,7 @@ async fn scenario_claimed(mode: Mode) {
     }
     let state = app.state(&step_ref).await.expect("step state");
     assert!(
-        matches!(&state.state, TaskRunState::Ended(ended) if ended.end == horsies::RunEndKind::Completed),
+        matches!(&state.state, TaskRunState::Ended(ended) if ended.end == perennial::RunEndKind::Completed),
         "{:?}",
         state.state
     );
@@ -412,7 +412,7 @@ async fn scenario_waiting(mode: Mode) {
     let state = app.state(&step_ref).await.expect("step state");
     // guarantee: G6
     assert!(
-        matches!(&state.state, TaskRunState::Ended(ended) if ended.end == horsies::RunEndKind::Completed),
+        matches!(&state.state, TaskRunState::Ended(ended) if ended.end == perennial::RunEndKind::Completed),
         "end of the parked step task run: parked step task run: {:?}",
         state.state
     );

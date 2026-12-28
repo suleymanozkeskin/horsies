@@ -92,7 +92,7 @@ Reasons for the rules that the table does not show:
 
 - The bridge crates and the generators of the clients are members of the
   Cargo workspace. `static-checks` builds all of them, and `rust-core` tests
-  `horsies-python` and both generators.
+  `perennial-python` and both generators.
 - The Python extractor reads the `python` blocks of every docs page. The Rust
   docs check reads `website/src/content/docs/rust/` and the Rust skill files.
   The TypeScript docs check reads `website/src/content/docs/typescript/` and
@@ -119,10 +119,10 @@ the checks in scope. The `summary` gate checks only those checks.
 | Job | What it runs |
 |---|---|
 | `static-checks` | `cargo fmt --all --check`, the check of the generated files of the Rust client, `cargo check --workspace --tests`, `cargo clippy --workspace --all-targets` with the core features none, `web` and `web,metrics-endpoint` and `-D warnings`, the Rust docs code blocks (`clients/rust/tests/docs-check`), the client feature checks, both codegen drift checks, the contract check and the tests of its tool |
-| `rust-core` | the core (`--features web`), its derives, `horsies-python`, both generators; PostgreSQL 16 |
-| `rust-client` | `horsies-derive`, the client with default features and with both database drivers, the test crates of the client outside the workspace (standard programs, acme-billing, held-out programs); PostgreSQL 16 |
-| `rust-e2e` | `horsies-test-worker`, `horsies-test-support`; PostgreSQL 16. The tests of a worker behind a transaction pooler run on the PgBouncer fixture |
-| `python-wheel` | the dev wheel with `horsies._core` |
+| `rust-core` | the core (`--features web`), its derives, `perennial-python`, both generators; PostgreSQL 16 |
+| `rust-client` | `perennial-derive`, the client with default features and with both database drivers, the test crates of the client outside the workspace (standard programs, acme-billing, held-out programs); PostgreSQL 16 |
+| `rust-e2e` | `perennial-test-worker`, `perennial-test-support`; PostgreSQL 16. The tests of a worker behind a transaction pooler run on the PgBouncer fixture |
+| `python-wheel` | the dev wheel with `perennial._core` |
 | `python` | pyright (clean paths and the docs blocks), unit, integration and extension tests; PostgreSQL 16 |
 | `typescript-unit` | `clients/typescript/ci/unit.sh` on Node 26 and Bun 1.4, which includes the TypeScript docs check |
 | `typescript-addon` | the dev addon and the check of its declarations |
@@ -272,7 +272,7 @@ after another. A part without entries is skipped:
 | `command` | string | a bash command, run from the repository root with `-euo pipefail` |
 | `expect` | string | `"fail"` (the only accepted value) |
 | `timeout_minutes` | integer | optional; 1 to 60, default 40; applies to each of the two runs |
-| `env` | table | optional; at most 16 string variables for the command; `HORSIES_TEST_DATABASE_PREFIX` must match `[a-z][a-z0-9_]{0,22}_` (at most 24 bytes) |
+| `env` | table | optional; at most 16 string variables for the command; `PERENNIAL_TEST_DATABASE_PREFIX` must match `[a-z][a-z0-9_]{0,22}_` (at most 24 bytes) |
 
 Example entry:
 
@@ -282,7 +282,7 @@ id = "retry-count-fence"
 file = "core/migrations/1018_start_refusal.sql"
 find = "AND (p_retry_kind <> 'RETRY' OR t.retry_count = p_expected_retry_count)"
 replace = ""
-command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::charge_refused_start::"
+command = "cargo test -p perennial-core --lib -- sql_tests::terminalization_functions::charge_refused_start::"
 expect = "fail"
 timeout_minutes = 45
 ```
@@ -293,7 +293,7 @@ runs no revert check. A missing file fails `revert-plan`; the suites still run.
 
 The job has the Rust toolchain, Python 3.13 with `PYO3_PYTHON`, uv, Node 26,
 Bun 1.4, and a PostgreSQL 16 server with `max_connections = 300`.
-`HORSIES_TEST_DATABASE_URL` points at its `horsies` database, and
+`PERENNIAL_TEST_DATABASE_URL` points at its `perennial` database, and
 `MATURIN_PEP517_ARGS=--profile dev` applies to `uv run`. The command builds
 what it needs, for example `bun install --frozen-lockfile` and
 `bun run --cwd clients/typescript/bridge build:dev` before a native test.

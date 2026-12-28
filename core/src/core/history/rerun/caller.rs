@@ -1162,13 +1162,13 @@ pub(crate) fn caller_transaction(
 /// What the caller's transaction owes at its commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwedAtCommit {
-    /// The statements owe notices (`horsies_owe_notice`) in the caller's
+    /// The statements owe notices (`perennial_owe_notice`) in the caller's
     /// transaction `0`: the doorbells of the runs that they wrote, the
     /// arrival of a limited run ([`RunsToArrive`]), or the
     /// relay notice of the command that they held. A drain sends them after
     /// its commit.
     Notices(CallerTransactionId),
-    /// The statements owe no notice in `horsies_notice_outbox`: they wrote
+    /// The statements owe no notice in `perennial_notice_outbox`: they wrote
     /// no run that a notice announces and held no command, or they wrote an
     /// outbox row of a separate app database, whose relay wakes by its own
     /// notice or poll.
@@ -1404,7 +1404,7 @@ mod tests {
         let read = super::super::operations::rerun_first_statement();
         let text = positional_sql(read).expect("the statement declares its parameters");
         assert!(
-            text.ends_with("FROM horsies_rerun_source_read($1::uuid, $2::text)"),
+            text.ends_with("FROM perennial_rerun_source_read($1::uuid, $2::text)"),
             "{text}"
         );
     }

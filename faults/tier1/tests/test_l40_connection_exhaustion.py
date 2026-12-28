@@ -13,7 +13,7 @@ confirmed with ``SQLSTATE 53300``):
    and sampling ``pg_stat_activity`` every ``HOG_TOP_UP_INTERVAL_S``:
    - Two ``ISOLATED`` tasks return (``returning.json`` markers written during
      exhaustion) — their ends must ride out the exhaustion with zero lost ends.
-   - A fresh unpooled producer ``Horsies`` client calls ``send_async`` and must
+   - A fresh unpooled producer ``Perennial`` client calls ``send_async`` and must
      receive retryable ``TaskSendEnqueueFailed(retryable=True)`` (note: the
      public ``TaskSendEnqueueFailed`` error exposes class, retryable flag, and
      optional cause; an unexpected ``Ok`` during exhaustion is ``INCONCLUSIVE``).
@@ -25,10 +25,10 @@ confirmed with ``SQLSTATE 53300``):
 2. ``past_w``: while an ``ISOLATED`` ticking task (``fault_l7_blackhole``) runs,
    side connections saturate ``max_connections`` and evict worker backends past
    both fail-closed triggers (``W = fail_closed_window_s`` from ``runner_beats``
-   and ``RB = liveness_regain_bound_s`` from ``horsies-liveness-watch``):
+   and ``RB = liveness_regain_bound_s`` from ``perennial-liveness-watch``):
    - Lower bound derivation: either fail-closed trigger can fire first. The
      ``runner_beats`` watchdog can fire as early as ``W - runner_heartbeat_s``
-     after the last pre-fault beat, and ``horsies-liveness-watch`` fires at
+     after the last pre-fault beat, and ``perennial-liveness-watch`` fires at
      ``RB``. Therefore an exit before
      ``min(W - runner_heartbeat_s, RB) - PAST_W_EARLY_EXIT_TOLERANCE_S`` is
      a premature fail-closed failure (``RED``).
@@ -49,7 +49,7 @@ confirmed with ``SQLSTATE 53300``):
 Clocks:
 - ``child_gone_db_s``, ``release_db_s``, and ``attempt2_start_db_s`` are all
   PostgreSQL server clock timestamps (``clock_timestamp()`` read over the held
-  control connection and ``horsies_task_attempts.started_at``), so every
+  control connection and ``perennial_task_attempts.started_at``), so every
   no-overlap and before-release comparison subtracts strictly like clocks.
 - ``hold_duration_s``, ``child_stopped_after_fault_s``, and
   ``worker_exit_after_fault_s`` subtract runner host ``time.monotonic()``
@@ -68,7 +68,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_echo, fault_l1_finalize, fault_l7_blackhole
@@ -142,7 +142,7 @@ class L40CleanupError(RuntimeError):
     """Raised after verdict recording when post-subcase connection hog cleanup fails."""
 
 
-def _make_fresh_producer(db_url: str, *, app_suffix: str) -> horsies.AsyncHorsies:
+def _make_fresh_producer(db_url: str, *, app_suffix: str) -> perennial.AsyncPerennial:
     """Create an unwarmed single-slot producer app targeting ``db_url``."""
     base, sep, qs = db_url.partition('?')
     parts = [
@@ -152,12 +152,12 @@ def _make_fresh_producer(db_url: str, *, app_suffix: str) -> horsies.AsyncHorsie
     ]
     parts.append(f'application_name=fault_l40_prod_{app_suffix}')
     url = f'{base}?{"&".join(parts)}'
-    database = horsies.Database(url=url, pool_size=1)
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(fault_echo,)),
+    database = perennial.Database(url=url, pool_size=1)
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(tasks=(fault_echo,)),
         database=database,
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'fresh producer create refused: {created.error}')
     return created.value
 
@@ -175,11 +175,11 @@ async def _probe_send_during_exhaustion(
     try:
         res = await probe_app.send(fault_echo, {'label': f'l40_{tag}_exhaust'})
         match res:
-            case horsies.Sent(run=run):
+            case perennial.Sent(run=run):
                 return True, False, None, f'unexpected_ok:{db_uuid_of(run)}'
-            case horsies.NotSent(reason=reason):
-                transient = isinstance(reason, horsies.TransientError)
-                retryable = transient and reason.retry is horsies.RetryCondition.LATER
+            case perennial.NotSent(reason=reason):
+                transient = isinstance(reason, perennial.TransientError)
+                retryable = transient and reason.retry is perennial.RetryCondition.LATER
                 return False, retryable, type(reason).__name__, repr(reason)
             case other:
                 return False, False, type(other).__name__, repr(other)
@@ -197,7 +197,7 @@ async def _probe_send_after_release(
     probe_app = _make_fresh_producer(db_url, app_suffix=f'{tag}_post')
     try:
         res = await probe_app.send(fault_echo, {'label': f'l40_{tag}_post'})
-        if not isinstance(res, horsies.Sent):
+        if not isinstance(res, perennial.Sent):
             return False
         tid = db_uuid_of(res.run)
         tracked_ids.append(tid)

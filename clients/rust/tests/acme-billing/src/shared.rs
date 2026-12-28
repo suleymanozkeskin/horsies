@@ -1,7 +1,7 @@
-//! horsies declarations and the plain records of acme-billing. Pure values; no client.
+//! Perennial declarations and the plain records of acme-billing. Pure values; no client.
 
-use horsies::{
-    HorsiesError, MatchKeyRequired, NodeOutcomeValue, PublishedValue, Queue, RunLimit, Signal,
+use perennial::{
+    MatchKeyRequired, NodeOutcomeValue, PerennialError, PublishedValue, Queue, RunLimit, Signal,
     WhenFull,
 };
 use serde::{Deserialize, Serialize};
@@ -168,53 +168,53 @@ pub struct FinanceApproval {
 pub const FINANCE_APPROVAL: Signal<FinanceApproval, ApprovalAck, MatchKeyRequired> =
     Signal::new("finance_approval", 10).match_key_required();
 
-// Declared errors: a code and its data are one fact. `horsies check` refuses a code that is the
+// Declared errors: a code and its data are one fact. `perennial check` refuses a code that is the
 // name of a built-in code.
 // language rule: Rust has no union of types, so the declared errors of one definition are one enum.
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum ChargeError {
-    #[horsies(code = "CARD_DECLINED")]
+    #[perennial(code = "CARD_DECLINED")]
     CardDeclined { decline_code: String },
-    #[horsies(code = "GATEWAY_TIMEOUT")]
+    #[perennial(code = "GATEWAY_TIMEOUT")]
     GatewayTimeout { provider: String },
 }
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum RefundError {
-    #[horsies(code = "REFUND_REJECTED")]
+    #[perennial(code = "REFUND_REJECTED")]
     RefundRejected { reason: String },
 }
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum LedgerPostError {
-    #[horsies(code = "LEDGER_REJECTED")]
+    #[perennial(code = "LEDGER_REJECTED")]
     LedgerRejected { reason: String },
 }
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum LedgerCheckError {
-    #[horsies(code = "LEDGER_API_UNAVAILABLE")]
+    #[perennial(code = "LEDGER_API_UNAVAILABLE")]
     LedgerApiUnavailable { account_id: String },
 }
 
 /// The errors of an invoice run. Each one says what happened to the invoice, not to a step.
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum InvoiceError {
-    #[horsies(code = "APPROVAL_DENIED")]
+    #[perennial(code = "APPROVAL_DENIED")]
     ApprovalDenied { by: String },
-    #[horsies(code = "APPROVAL_EXPIRED")]
+    #[perennial(code = "APPROVAL_EXPIRED")]
     ApprovalExpired,
-    #[horsies(code = "PAYMENT_DECLINED")]
+    #[perennial(code = "PAYMENT_DECLINED")]
     PaymentDeclined { decline_code: String },
-    #[horsies(code = "PAYMENT_UNAVAILABLE")]
+    #[perennial(code = "PAYMENT_UNAVAILABLE")]
     PaymentUnavailable { provider: String },
     /// The ledger refused the payment, and the charge went back to the customer.
-    #[horsies(code = "PAYMENT_REVERSED")]
+    #[perennial(code = "PAYMENT_REVERSED")]
     PaymentReversed { reason: String },
     /// The ledger refused the payment, and the payment provider refused the refund. A person must
     /// act.
-    #[horsies(code = "REVERSAL_REJECTED")]
+    #[perennial(code = "REVERSAL_REJECTED")]
     ReversalRejected { charge_id: String, reason: String },
 }
 
@@ -222,7 +222,7 @@ pub enum InvoiceError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FinalizeReconcileInput {
     pub tenant_id: String,
-    // A node outcome is NodeOutcomeValue<T, E>: the graph builder puts a stand-in in the input, and horsies
+    // A node outcome is NodeOutcomeValue<T, E>: the graph builder puts a stand-in in the input, and Perennial
     // puts the real outcome there before the later node runs. Its into_inner() has the names of a
     // step outcome, Result<T, StepError<E, N>>, with the reasons of a node (NodeSkipped).
     pub outcomes: Vec<NodeOutcomeValue<LedgerRowResult, LedgerCheckError>>,

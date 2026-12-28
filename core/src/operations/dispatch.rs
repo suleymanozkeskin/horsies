@@ -22,7 +22,7 @@ use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, LostReplyRe
 use crate::refusal::WhyUnknown;
 use crate::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
-    HorsiesDefect, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
+    PerennialDefect, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject,
 };
 use crate::test_runtime::CrashPoint;
 
@@ -81,7 +81,7 @@ pub(crate) fn lost_caller_reply_kind() -> RefusalKind {
 
 /// The defect of a failure of the shared steps themselves.
 fn dispatch_defect(cause: DefectCause) -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause,
     }
@@ -312,7 +312,7 @@ pub(crate) fn first_copy_of_a_clock_behind<A>(
 /// `O::REFUSALS`; a fault of the database that stopped a repeat before it
 /// looked for its lost call answers that the outcome of that call is unknown
 /// ([`beside_earlier_call`]). Writes nothing itself. A defect panics with a
-/// [`HorsiesDefect`] payload; the process never returns it.
+/// [`PerennialDefect`] payload; the process never returns it.
 ///
 /// This is the one try of a call that cannot build its operation again (a call
 /// of an attempt). Its caller builds `op` with a read of the registry, so a try

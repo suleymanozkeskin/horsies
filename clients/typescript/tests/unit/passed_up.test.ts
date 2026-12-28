@@ -3,11 +3,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { judgeBodyEnd } from "../../horsies/src/engine/body_end.ts";
-import { ok, passedUp } from "../../horsies/src/index.ts";
-import type { Completed, DeclaredError, WorkflowResult } from "../../horsies/src/index.ts";
-import type { StepEndReason, StepOutcome } from "../../horsies/src/sets.ts";
+import { makeDeclaredError, makeOutcome, OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { judgeBodyEnd } from "../../perennial/src/engine/body_end.ts";
+import { ok, passedUp } from "../../perennial/src/index.ts";
+import type { Completed, DeclaredError, WorkflowResult } from "../../perennial/src/index.ts";
+import type { StepEndReason, StepOutcome } from "../../perennial/src/sets.ts";
 
 type OutOfStock = DeclaredError<"OUT_OF_STOCK", { sku: string }>;
 
@@ -75,7 +75,7 @@ describe("passedUp", () => {
     it(`leaves ${name} unhandled when the body drops it`, () => {
       const ledger = new OutcomeLedger();
 
-      // eslint-disable-next-line horsies/no-dropped-result -- the test drops the outcome on purpose
+      // eslint-disable-next-line perennial/no-dropped-result -- the test drops the outcome on purpose
       void passedUp(failed(ledger));
       assert.equal(judgeBodyEnd(ok(1), ledger).kind, "UNLOOKED_FAILED_OUTCOME");
     });

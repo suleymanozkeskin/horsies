@@ -3,7 +3,7 @@
 //! process listener.
 //!
 //! - A doorbell is the notice channel of one claim route,
-//!   `horsies_route_<route_id>` ([`route_doorbell_channel`]). Each write that
+//!   `perennial_route_<route_id>` ([`route_doorbell_channel`]). Each write that
 //!   makes an entry of the route claimable owes a notice on it: a send, a
 //!   retry, a workflow start, an armed wake-up, a queue resume. The payload
 //!   names the entry or the cause; the claim loop reads none of it.
@@ -16,8 +16,8 @@
 //!   wake-up of the budget that claims the route waits. The claim loop keeps
 //!   what rang ([`RungTurns`]) and runs those turns. A budget with no free
 //!   seat whose attempts rang asks its lingering wake-ups to suspend at once.
-//! - The permit notices: `horsies_permits_queue_<queue_id>` and
-//!   `horsies_permits_cluster` ([`PermitOwner`]). A permit of the queue or of
+//! - The permit notices: `perennial_permits_queue_<queue_id>` and
+//!   `perennial_permits_cluster` ([`PermitOwner`]). A permit of the queue or of
 //!   the cluster became free, by the end of an attempt or a wake-up of any
 //!   route and any worker. A worker hears the queues of its routes and the
 //!   cluster, also when none has a cap: a later deploy can set one.
@@ -65,13 +65,13 @@ mod tests;
 
 /// The prefix of the doorbell channel of a claim route; the route id
 /// follows it.
-pub const ROUTE_DOORBELL_PREFIX: &str = "horsies_route_";
+pub const ROUTE_DOORBELL_PREFIX: &str = "perennial_route_";
 
 /// The prefix of the permit channel of a queue; the queue id follows it.
-pub const QUEUE_PERMITS_CHANNEL_PREFIX: &str = "horsies_permits_queue_";
+pub const QUEUE_PERMITS_CHANNEL_PREFIX: &str = "perennial_permits_queue_";
 
 /// The permit channel of the cluster.
-pub const CLUSTER_PERMITS_CHANNEL: &str = "horsies_permits_cluster";
+pub const CLUSTER_PERMITS_CHANNEL: &str = "perennial_permits_cluster";
 
 /// What a permit belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,7 +93,7 @@ impl PermitOwner {
 }
 
 /// The start of the payload of the notice for a wake-up that a worker holds
-/// claimed (`horsies_arm_wake_up`); the workflow run id follows it.
+/// claimed (`perennial_arm_wake_up`); the workflow run id follows it.
 pub(crate) const HELD_WAKE_UP_PAYLOAD: &str = "held:";
 
 /// The doorbell channel of claim route `route_id`: at most 25 bytes, within

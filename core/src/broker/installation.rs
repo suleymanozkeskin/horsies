@@ -1,9 +1,9 @@
-//! The installation id: the id of one horsies database
-//! (`horsies_installation`, written by the baseline).
+//! The installation id: the id of one Perennial database
+//! (`perennial_installation`, written by the baseline).
 //!
 //! - The baseline writes the one row with an id from `gen_random_uuid()`.
 //!   No later migration changes it; only the reset does
-//!   (`horsies_reset_installation`).
+//!   (`perennial_reset_installation`).
 //! - A client reads the id at its connect and keeps it. The first statement
 //!   of a call in a caller's transaction reads the id of the database that it
 //!   runs on (`CallerRun::read_clock`), so a call goes on only on the database
@@ -27,7 +27,7 @@ use crate::db::{CorePool, ParameterType, StatementFailure, Transience, TypedStat
 #[cfg(test)]
 mod tests;
 
-/// The id of one horsies database (`horsies_installation.installation_id`).
+/// The id of one Perennial database (`perennial_installation.installation_id`).
 /// Frozen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InstallationId(Uuid);
@@ -57,9 +57,9 @@ impl fmt::Display for InstallationId {
 pub enum RecordedInstallation {
     /// The row exists and holds this id.
     Recorded(InstallationId),
-    /// The table holds no row: the row was deleted outside horsies.
+    /// The table holds no row: the row was deleted outside Perennial.
     NotRecorded,
-    /// The database has no `horsies_installation`: the schema is not
+    /// The database has no `perennial_installation`: the schema is not
     /// installed.
     NoInstallationTable,
 }
@@ -71,18 +71,18 @@ impl fmt::Display for RecordedInstallation {
             Self::Recorded(id) => write!(formatter, "{id}"),
             Self::NotRecorded => write!(
                 formatter,
-                "not recorded (horsies_installation holds no row)"
+                "not recorded (perennial_installation holds no row)"
             ),
             Self::NoInstallationTable => write!(
                 formatter,
-                "none (no horsies_installation table: the schema is not installed, or it is older \
+                "none (no perennial_installation table: the schema is not installed, or it is older \
                  than this build)"
             ),
         }
     }
 }
 
-/// The answer of a reset (`horsies_reset_installation`).
+/// The answer of a reset (`perennial_reset_installation`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallationReset {
     /// The stored id was the operator's id; the database now holds `current`.
@@ -188,15 +188,15 @@ impl InstallationQueryFailure {
 /// The stored id. No parameter; zero or one row.
 pub(crate) static READ_INSTALLATION: TypedStatement = TypedStatement::new(
     "read_installation",
-    "SELECT installation_id FROM horsies.horsies_installation",
+    "SELECT installation_id FROM perennial.perennial_installation",
     &[],
 );
 
-/// `horsies_reset_installation($1)`: `$1` the id that the operator names as
+/// `perennial_reset_installation($1)`: `$1` the id that the operator names as
 /// the stored one. One row: the outcome and an id.
 pub(crate) static RESET_INSTALLATION: TypedStatement = TypedStatement::new(
     "reset_installation",
-    "SELECT outcome, installation_id FROM horsies.horsies_reset_installation($1)",
+    "SELECT outcome, installation_id FROM perennial.perennial_reset_installation($1)",
     &[ParameterType::Uuid],
 );
 

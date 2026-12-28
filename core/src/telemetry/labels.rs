@@ -8,7 +8,7 @@
 //! - the names that the worker declares at start, and one fallback value
 //!   that stands for every name outside them;
 //! - fixed values, then declared names (the `error_code` label);
-//! - the one value of the process (the labels of `horsies.worker.info`).
+//! - the one value of the process (the labels of `perennial.worker.info`).
 //!
 //! A task id, a host name and an error message are never label values.
 //!
@@ -110,45 +110,45 @@ impl LabelName {
     }
 
     /// The OpenTelemetry attribute key. The keys that a span also carries
-    /// are the span's keys (`horsies.task.name`, `horsies.queue`,
-    /// `horsies.task.execution`, `error.type`).
+    /// are the span's keys (`perennial.task.name`, `perennial.queue`,
+    /// `perennial.task.execution`, `error.type`).
     pub fn attribute_key(self) -> &'static str {
         match self {
-            Self::Task => "horsies.task.name",
-            Self::Queue => "horsies.queue",
-            Self::Execution => "horsies.task.execution",
-            Self::ChildExecution => "horsies.child.execution",
-            Self::Outcome => "horsies.task.outcome",
+            Self::Task => "perennial.task.name",
+            Self::Queue => "perennial.queue",
+            Self::Execution => "perennial.task.execution",
+            Self::ChildExecution => "perennial.child.execution",
+            Self::Outcome => "perennial.task.outcome",
             Self::ErrorCode => "error.type",
-            Self::Reason => "horsies.reason",
-            Self::Action => "horsies.recovery.action",
-            Self::Step => "horsies.recovery.step",
-            Self::Result => "horsies.result",
-            Self::Process => "horsies.process",
-            Self::Cause => "horsies.drop.cause",
-            Self::Metric => "horsies.metric",
-            Self::Version => "horsies.version",
-            Self::Profile => "horsies.worker.profile",
-            Self::Status => "horsies.status",
-            Self::State => "horsies.worker.state",
-            Self::Schedule => "horsies.schedule",
-            Self::Query => "horsies.collector.query",
-            Self::SeatEnd => "horsies.workflow.seat_end",
-            Self::WakeUpCause => "horsies.workflow.wake_up.cause",
-            Self::RefusalCause => "horsies.schedule.refusal.cause",
-            Self::Source => "horsies.relay.source",
-            Self::ResendCause => "horsies.end_path.resend_cause",
-            Self::Kind => "horsies.feed.kind",
-            Self::Workflow => "horsies.workflow.name",
-            Self::Family => "horsies.run.family",
-            Self::End => "horsies.run.end",
-            Self::HookCause => "horsies.workflow.hook.cause",
-            Self::Event => "horsies.listener.event",
-            Self::SignalOutcome => "horsies.workflow.signal.outcome",
-            Self::WaitKind => "horsies.workflow.wait.kind",
+            Self::Reason => "perennial.reason",
+            Self::Action => "perennial.recovery.action",
+            Self::Step => "perennial.recovery.step",
+            Self::Result => "perennial.result",
+            Self::Process => "perennial.process",
+            Self::Cause => "perennial.drop.cause",
+            Self::Metric => "perennial.metric",
+            Self::Version => "perennial.version",
+            Self::Profile => "perennial.worker.profile",
+            Self::Status => "perennial.status",
+            Self::State => "perennial.worker.state",
+            Self::Schedule => "perennial.schedule",
+            Self::Query => "perennial.collector.query",
+            Self::SeatEnd => "perennial.workflow.seat_end",
+            Self::WakeUpCause => "perennial.workflow.wake_up.cause",
+            Self::RefusalCause => "perennial.schedule.refusal.cause",
+            Self::Source => "perennial.relay.source",
+            Self::ResendCause => "perennial.end_path.resend_cause",
+            Self::Kind => "perennial.feed.kind",
+            Self::Workflow => "perennial.workflow.name",
+            Self::Family => "perennial.run.family",
+            Self::End => "perennial.run.end",
+            Self::HookCause => "perennial.workflow.hook.cause",
+            Self::Event => "perennial.listener.event",
+            Self::SignalOutcome => "perennial.workflow.signal.outcome",
+            Self::WaitKind => "perennial.workflow.wait.kind",
             Self::Sqlstate => "db.response.status_code",
-            Self::HeldCall => "horsies.held_call",
-            Self::RefusalCode => "horsies.held_call.refusal.code",
+            Self::HeldCall => "perennial.held_call",
+            Self::RefusalCode => "perennial.held_call.refusal.code",
         }
     }
 }
@@ -276,7 +276,7 @@ impl DeclaredSource {
 /// A label whose one value is a fact of the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProcessFact {
-    /// The horsies version of the process.
+    /// The Perennial version of the process.
     Version,
     /// The name of the `Worker` that the process runs (the `profile`
     /// label).
@@ -367,7 +367,7 @@ pub const CAUSE_CODE_VALUES: LabelValues =
     LabelValues::FixedThenDeclared(CAUSE_CODE_FIXED, DeclaredSource::CustomErrorCodes);
 
 /// What a send or a start returned (the `result` label of
-/// `horsies.task.sent` and `horsies.workflow.started`): `ok`, or the name of
+/// `perennial.task.sent` and `perennial.workflow.started`): `ok`, or the name of
 /// the refusal of the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallResult {
@@ -515,7 +515,7 @@ impl LabelValue for TaskAttemptOutcome {
 
 closed_label! {
     /// Why a held end was sent again (the `cause` label of
-    /// `horsies.finalize.retries`).
+    /// `perennial.finalize.retries`).
     ResendCause, 3 {
         SendFailed => "send_failed",
         QueueFull => "queue_full",
@@ -523,7 +523,7 @@ closed_label! {
     }
 }
 
-/// The `metric` label of `horsies.telemetry.series.dropped`.
+/// The `metric` label of `perennial.telemetry.series.dropped`.
 impl LabelValue for MetricId {
     const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::MetricNames]);
 
@@ -534,7 +534,7 @@ impl LabelValue for MetricId {
 
 closed_label! {
     /// Why the worker released or dropped a claimed task before it ran (the
-    /// `reason` label of `horsies.task.claims.released`).
+    /// `reason` label of `perennial.task.claims.released`).
     ClaimReleaseReason, 16 {
         PoolStopping => "pool_stopping",
         PoolFailed => "pool_failed",
@@ -562,7 +562,7 @@ closed_label! {
 
 closed_label! {
     /// Why the database refused the begin of a claimed attempt (the `sqlstate` label of
-    /// `horsies.task.begins.refused`). The set is closed, so the metric has a fixed
+    /// `perennial.task.begins.refused`). The set is closed, so the metric has a fixed
     /// number of series: a state that it does not list is [`RefusedBeginState::Other`],
     /// and the log line of the pass names it.
     RefusedBeginState, 29 {
@@ -611,7 +611,7 @@ impl RefusedBeginState {
 /// Why the worker released a claimed task before it ran (the `reason` label
 /// of the claims-released metric, and the `reason` of a `ClaimReleased`
 /// event).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::EventSchema)]
 pub enum ReleaseReason {
     /// The worker is stopping.
     PoolStopping,
@@ -685,7 +685,7 @@ impl LabelValue for ReleaseReason {
 /// Why a child ended and was replaced (the `reason` label of
 /// the children-replaced metric): the loss causes of a child, and the
 /// reasons why a child retires after a task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::EventSchema)]
 pub enum ReplaceReason {
     /// The child died by itself.
     ChildDied,
@@ -802,7 +802,7 @@ impl LabelValue for ReplaceReason {
 }
 
 /// What the reaper did to a task row (the `action` of a `TaskRecovered` event).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::EventSchema)]
 pub enum RecoveryAction {
     /// A stale RUNNING row failed.
     RunningFailed,
@@ -848,7 +848,7 @@ impl LabelValue for RecoveryAction {
 
 closed_label! {
     /// What a reaper pass changed (the `action` label of
-    /// `horsies.recovery.rows`): one value per kind of row that a pass
+    /// `perennial.recovery.rows`): one value per kind of row that a pass
     /// moves, so each count is exact.
     ReaperAction, 24 {
         WorkerDeclaredDead => "worker_declared_dead",
@@ -883,7 +883,7 @@ closed_label! {
 
 closed_label! {
     /// The step of a reaper pass that failed (the `step` label of
-    /// `horsies.recovery.pass.failures`). One value for each
+    /// `perennial.recovery.pass.failures`). One value for each
     /// [`crate::worker::recovery::RecoveryStep`], with the name of that step.
     PassFailure, 17 {
         DeclareDead => "declare_dead",
@@ -908,7 +908,7 @@ closed_label! {
 
 closed_label! {
     /// Why this worker holds no written end of a wake-up (the `cause` label of
-    /// `horsies.workflow.wake_ups.unwritten`). Recovery decides each run.
+    /// `perennial.workflow.wake_ups.unwritten`). Recovery decides each run.
     WakeUpUnwrittenCause, 4 {
         EndUnknown => "end_unknown",
         NotDispatched => "not_dispatched",
@@ -919,17 +919,17 @@ closed_label! {
 
 closed_label! {
     /// The database that a relay pass reads (the `source` label of
-    /// `horsies.relay.commands`).
+    /// `perennial.relay.commands`).
     RelaySource, 2 {
-        HorsiesDatabase => "horsies_database",
+        PerennialDatabase => "perennial_database",
         AppDatabase => "app_database",
     }
 }
 
 closed_label! {
     /// What a relay pass did with a command (the `result` label of
-    /// `horsies.relay.commands`). A refused command counts in
-    /// `horsies.held_calls.refused` alone.
+    /// `perennial.relay.commands`). A refused command counts in
+    /// `perennial.held_calls.refused` alone.
     RelayResult, 5 {
         Applied => "applied",
         Replayed => "replayed",
@@ -939,7 +939,7 @@ closed_label! {
     }
 }
 
-/// The `call` label of `horsies.held_calls.refused`: the verb of the held call.
+/// The `call` label of `perennial.held_calls.refused`: the verb of the held call.
 impl LabelValue for HeldCallVerbNotice {
     const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&[
         "SEND",
@@ -968,7 +968,7 @@ impl LabelValue for HeldCallVerbNotice {
 /// list of the codes that an apply can store.
 pub const UNLISTED_REFUSAL_CODE: &str = "(unlisted)";
 
-/// The `code` label of `horsies.held_calls.refused`: why the apply refused the
+/// The `code` label of `perennial.held_calls.refused`: why the apply refused the
 /// held call.
 impl LabelValue for HeldCallRefusalNotice {
     const VALUES: LabelValues = LabelValues::Fixed(&[
@@ -986,7 +986,7 @@ impl LabelValue for HeldCallRefusalNotice {
     }
 }
 
-/// The `seat_end` label of `horsies.workflow.wake_ups`: the seat end code
+/// The `seat_end` label of `perennial.workflow.wake_ups`: the seat end code
 /// that the end of the wake-up wrote.
 impl LabelValue for SeatEndCode {
     const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::SeatEnds]);
@@ -996,7 +996,7 @@ impl LabelValue for SeatEndCode {
     }
 }
 
-/// The `kind` label of `horsies.feed.events`: the kind of a feed event that the
+/// The `kind` label of `perennial.feed.events`: the kind of a feed event that the
 /// sequencer moved. The texts are the names of the kinds of the feed
 /// (design 6.6), in code order.
 impl LabelValue for FeedEventKind {
@@ -1018,7 +1018,7 @@ impl LabelValue for FeedEventKind {
     }
 }
 
-/// The `cause` label of `horsies.schedule.fires.refused`.
+/// The `cause` label of `perennial.schedule.fires.refused`.
 impl LabelValue for ScheduleRefusalCause {
     const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::ScheduleRefusals]);
 
@@ -1028,7 +1028,7 @@ impl LabelValue for ScheduleRefusalCause {
 }
 
 /// How one pass of the claim loop ended (the `result` label of
-/// `horsies.worker.claim.passes`).
+/// `perennial.worker.claim.passes`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClaimPassResult {
     /// The pass claimed one or more rows.
@@ -1057,7 +1057,7 @@ impl LabelValue for ClaimPassResult {
 }
 
 /// The process of a memory reading (the `process` label of
-/// `horsies.worker.memory.rss`).
+/// `perennial.worker.memory.rss`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryProcess {
     /// The worker parent.
@@ -1086,7 +1086,7 @@ impl LabelValue for MemoryProcess {
 }
 
 /// Why a lifecycle event did not reach the handler child (the `cause` label
-/// of `horsies.telemetry.events.dropped`).
+/// of `perennial.telemetry.events.dropped`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventDropCause {
     /// The event queue of the worker was full.
@@ -1134,7 +1134,7 @@ impl LabelValue for EventDropCause {
 
 closed_label! {
     /// The status of a live task row (the `status` label of
-    /// `horsies.queue.tasks`).
+    /// `perennial.queue.tasks`).
     LiveTaskStatus, 5 {
         Waiting => "WAITING",
         WaitsForWorkflowRun => "WAITS_FOR_WORKFLOW_RUN",
@@ -1146,7 +1146,7 @@ closed_label! {
 
 closed_label! {
     /// The state of a workflow run that has not ended (the `status` label
-    /// of `horsies.workflows`).
+    /// of `perennial.workflows`).
     LiveWorkflowStatus, 6 {
         Active => "ACTIVE",
         Paused => "PAUSED",
@@ -1159,7 +1159,7 @@ closed_label! {
 
 closed_label! {
     /// The state of a live worker (the `state` label of
-    /// `horsies.fleet.workers`).
+    /// `perennial.fleet.workers`).
     FleetWorkerState, 3 {
         /// Every slot of the worker serves.
         Serving => "serving",
@@ -1172,8 +1172,8 @@ closed_label! {
 
 closed_label! {
     /// One query of the fleet collector (the `query` label of
-    /// `horsies.fleet.query.duration`, `horsies.fleet.query.errors` and
-    /// `horsies.fleet.query.failed`).
+    /// `perennial.fleet.query.duration`, `perennial.fleet.query.errors` and
+    /// `perennial.fleet.query.failed`).
     FleetQuery, 8 {
         /// The live task rows by queue, class and status.
         QueueTasks => "queue_tasks",
@@ -1196,7 +1196,7 @@ closed_label! {
 
 closed_label! {
     /// What became of an accepted signal (the `outcome` label of
-    /// `horsies.workflow.signals`).
+    /// `perennial.workflow.signals`).
     SignalOutcome, 2 {
         /// A wait of the run took the signal.
         Consumed => "CONSUMED",
@@ -1207,7 +1207,7 @@ closed_label! {
 
 closed_label! {
     /// The kind of the step that a workflow run waits on (the `kind` label of
-    /// `horsies.workflow.open_waits`).
+    /// `perennial.workflow.open_waits`).
     OpenWaitKind, 5 {
         Sleep => "SLEEP",
         /// A graph node that waits for a signal.
@@ -1219,8 +1219,8 @@ closed_label! {
 }
 
 closed_label! {
-    /// The family of a run (the `family` label of `horsies.runs.ended` and of
-    /// `horsies.workflow.hooks.started`).
+    /// The family of a run (the `family` label of `perennial.runs.ended` and of
+    /// `perennial.workflow.hooks.started`).
     RunFamily, 2 {
         Task => "task",
         Workflow => "workflow",
@@ -1229,7 +1229,7 @@ closed_label! {
 
 closed_label! {
     /// What the worker saw at its claim wakes (the `event` label of
-    /// `horsies.worker.listener.events`). A reconnect of the listener is the
+    /// `perennial.worker.listener.events`). A reconnect of the listener is the
     /// one cause of a gap in the notices.
     ListenerEvent, 2 {
         /// The listener reconnected: notices may have been lost.
@@ -1239,7 +1239,7 @@ closed_label! {
     }
 }
 
-/// The `end` label of `horsies.runs.ended`.
+/// The `end` label of `perennial.runs.ended`.
 impl LabelValue for RunEndKind {
     const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::RunEnds]);
 
@@ -1248,7 +1248,7 @@ impl LabelValue for RunEndKind {
     }
 }
 
-/// The `reason` label of `horsies.workflow.quarantines`.
+/// The `reason` label of `perennial.workflow.quarantines`.
 impl LabelValue for QuarantineReason {
     const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::QuarantineReasons]);
 
@@ -1257,7 +1257,7 @@ impl LabelValue for QuarantineReason {
     }
 }
 
-/// The `cause` label of `horsies.workflow.hooks.not_started`.
+/// The `cause` label of `perennial.workflow.hooks.not_started`.
 impl LabelValue for HookNotStartedCause {
     const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::HookNotStartedCauses]);
 

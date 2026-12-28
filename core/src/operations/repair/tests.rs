@@ -45,7 +45,7 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 
 /// A URL that no server answers: the scripted operations never check out a
 /// connection.
-const UNUSED_URL: &str = "postgresql://postgres@127.0.0.1:1/horsies_v10r_unused";
+const UNUSED_URL: &str = "postgresql://postgres@127.0.0.1:1/perennial_v10r_unused";
 
 /// The record of a call is gone for a repeat only: the caller of a repeat gets
 /// that answer, also from a call that does not list it; a first copy keeps its
@@ -931,7 +931,7 @@ async fn sent_under(steps: Vec<Step>) -> (TaskSendFixture, Uuid, Arc<FaultScript
 }
 
 async fn count_runs(fixture: &TaskSendFixture, id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+    sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
         .bind(id)
         .fetch_one(&fixture.pool)
         .await
@@ -1118,7 +1118,7 @@ impl TestFaultHooks for EndsARunAfterTheLostTry {
                 let client = crate::test_support::connect(&self.url).await;
                 let _ended = client
                     .query_one(
-                        "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                        "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
                         &[&self.run, &self.retention_class_id],
                     )
                     .await
@@ -1406,8 +1406,8 @@ fn a_new_build_of_a_first_copy_after_a_try_that_may_have_written_is_a_defect() {
     });
     let payload = raised.expect_err("the ask is a defect");
     let defect = payload
-        .downcast::<crate::refusal::HorsiesDefect>()
-        .expect("a horsies defect");
+        .downcast::<crate::refusal::PerennialDefect>()
+        .expect("a Perennial defect");
     assert_eq!(
         defect.cause,
         crate::refusal::DefectCause::ContractBroken {

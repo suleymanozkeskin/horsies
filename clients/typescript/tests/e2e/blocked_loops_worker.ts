@@ -1,11 +1,11 @@
 // The worker process of the live tests of a wake-up that blocks its event loop: one shared async child process, where the
 // wake-up and its neighbour run beside each other, and one isolated child process, where the wake-up runs again.
 
-import { Duration, Horsies } from "../../horsies/src/index.ts";
+import { Duration, Perennial } from "../../perennial/src/index.ts";
 import { DEFINITIONS } from "../support/blocked_loops.ts";
 
-const created = Horsies.create(DEFINITIONS, {
-  database: { url: process.env["HORSIES_CLI_DB_URL"] ?? "" },
+const created = Perennial.create(DEFINITIONS, {
+  database: { url: process.env["PERENNIAL_CLI_DB_URL"] ?? "" },
   worker: {
     name: "blocked-loops",
     sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5), databaseStepConnections: 1 },

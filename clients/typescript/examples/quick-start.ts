@@ -3,13 +3,13 @@ import {
   defineTask,
   Duration,
   h,
-  Horsies,
+  Perennial,
   implement,
   ok,
   Queue,
   Retention,
   Retry,
-} from "horsies";
+} from "perennial-engine";
 
 const defaultQueue = Queue("default", { priority: 50 });
 
@@ -33,7 +33,7 @@ export const definitions = Definitions({
 });
 
 export function createQuickStartApp(databaseUrl: string) {
-  return Horsies.create(definitions, {
+  return Perennial.create(definitions, {
     database: { url: databaseUrl },
     worker: {
       name: "quick-start-worker",

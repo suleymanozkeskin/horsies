@@ -1,7 +1,7 @@
 // Run in a process of its own: the detached failure handlers of a child, then one failure that nobody awaits, with a
 // value that has no text. Prints one line when the process still runs after it.
 
-import { installDetachedFailureHandlers } from "../../horsies/src/engine/detached_failures.ts";
+import { installDetachedFailureHandlers } from "../../perennial/src/engine/detached_failures.ts";
 
 installDetachedFailureHandlers();
 

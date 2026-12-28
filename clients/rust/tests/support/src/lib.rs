@@ -1,4 +1,4 @@
-//! Shared infrastructure of the horsies Rust end-to-end and parity tests.
+//! Shared infrastructure of the Perennial Rust end-to-end and parity tests.
 //!
 //! - [`checks`]: the checks of a test program that runs with no test harness.
 //! - [`database`]: one fresh database per test on the test server, dropped

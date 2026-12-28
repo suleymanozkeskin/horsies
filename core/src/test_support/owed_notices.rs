@@ -1,5 +1,5 @@
 //! The owed notices in tests: a write owes its notices in
-//! `horsies_notice_outbox`, and a drain sends them after the commit. A test
+//! `perennial_notice_outbox`, and a drain sends them after the commit. A test
 //! that listens for the notices of a write drains on its own database
 //! before it reads them, and before it listens, so that it reads only the
 //! notices of the writes after its LISTEN. A send of one item by its
@@ -13,10 +13,10 @@ use crate::test_support::sql::{self, TestPool};
 
 /// One drain of the owed notices: `$1` the most rows to take.
 const DRAIN_SQL: &str =
-    "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices($1)";
+    "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices($1)";
 
 /// The owed rows that committed and that no committed drain took.
-const OWED_ROWS_SQL: &str = "SELECT count(*) FROM horsies.horsies_notice_outbox";
+const OWED_ROWS_SQL: &str = "SELECT count(*) FROM perennial.perennial_notice_outbox";
 
 /// The longest [`send_every_owed_notice`] drains: drains times interval.
 const OUTBOX_EMPTY_DRAINS: u32 = 500;
@@ -77,7 +77,7 @@ pub(crate) async fn pump_until_idle(pump: &NoticePump) {
 /// connect through a counting proxy: `round_trips`, what the proxy counted
 /// in the span, less one per drain of the broker's pump in the span
 /// (`drains`). The end of each write pokes the pump, and each drain is one
-/// statement (`horsies_send_owed_notices`) that the pump sends on the main
+/// statement (`perennial_send_owed_notices`) that the pump sends on the main
 /// pool after the write ended: off the path of the write. The span starts
 /// and ends with the pump settled ([`settled_drains`]), and the calls
 /// return their connection before the pump takes it, so each drain runs on

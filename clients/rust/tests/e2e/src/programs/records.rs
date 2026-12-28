@@ -16,12 +16,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Cluster, Definitions, DurableFunction, DurableFunctionSpec,
     DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec,
-    HorsiesError, NoError, NodeOutcome, NodeOutcomeValue, NodeValue, RunStop, SharedAsyncProcesses,
-    SharedProcessSpec, StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
-    WorkflowPolicy,
+    NoError, NodeOutcome, NodeOutcomeValue, NodeValue, PerennialError, RunStop,
+    SharedAsyncProcesses, SharedProcessSpec, StepError, Task, TaskCall, TaskRunRef, TaskSpec,
+    Worker, WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
@@ -319,9 +319,9 @@ pub struct Violation {
     pub seen_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum DataRejected {
-    #[horsies(code = "DATA_REJECTED")]
+    #[perennial(code = "DATA_REJECTED")]
     Rejected {
         customer_id: Uuid,
         tier: Tier,
@@ -332,9 +332,9 @@ pub enum DataRejected {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum UnexpectedOutcome {
-    #[horsies(code = "UNEXPECTED_OUTCOME")]
+    #[perennial(code = "UNEXPECTED_OUTCOME")]
     Seen { seen: String },
 }
 
@@ -384,7 +384,7 @@ async fn begin(attempt: &Attempt, key: &str) {
 macro_rules! simple_step {
     ($struct:ident, name = $name:literal, input = $input:ty, output = $output:ty, key = $key:expr, body = $body:expr) => {
         pub struct $struct;
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = $input;
@@ -543,7 +543,7 @@ simple_step!(
 );
 
 pub struct RejectCustomer;
-#[horsies::task]
+#[perennial::task]
 impl Task for RejectCustomer {
     const NAME: &'static str = "dat01_reject_customer";
     type Input = Customer;
@@ -583,7 +583,7 @@ impl Task for RejectCustomer {
 }
 
 pub struct Report;
-#[horsies::task]
+#[perennial::task]
 impl Task for Report {
     const NAME: &'static str = "dat01_report";
     type Input = ReportIn;
@@ -621,7 +621,7 @@ impl Task for Report {
 }
 
 pub struct EchoAll;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for EchoAll {
     const NAME: &'static str = "dat01_echo_all";
     const VERSION: u16 = 1;
@@ -670,7 +670,7 @@ impl DurableFunction for EchoAll {
 }
 
 pub struct RejectFlow;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for RejectFlow {
     const NAME: &'static str = "dat01_reject_flow";
     const VERSION: u16 = 1;
@@ -695,7 +695,7 @@ impl DurableFunction for RejectFlow {
 }
 
 pub struct BlobSession;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for BlobSession {
     const NAME: &'static str = "dat01_blob_session";
     const VERSION: u16 = 1;
@@ -771,7 +771,7 @@ pub fn check_import_input() -> ImportIn {
 }
 
 pub struct CustomerImport;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for CustomerImport {
     const NAME: &'static str = "dat01_customer_import";
     const VERSION: u16 = 1;
@@ -798,7 +798,7 @@ impl Graph for CustomerImport {
 }
 
 pub struct BlobRelay;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for BlobRelay {
     const NAME: &'static str = "dat01_blob_relay";
     const VERSION: u16 = 1;
@@ -904,54 +904,54 @@ pub type RejectCustomerRef = TaskRunRef<Customer, Cleared, DataRejected>;
 pub type TextLengthRef = TaskRunRef<String, i64, NoError>;
 pub type InflateTextRef = TaskRunRef<i64, String, NoError>;
 
-pub fn customer_import_ref(id: horsies::WorkflowRunId) -> CustomerImportRef {
+pub fn customer_import_ref(id: perennial::WorkflowRunId) -> CustomerImportRef {
     CustomerImport::ref_of(id)
 }
 
-pub fn blob_relay_ref(id: horsies::WorkflowRunId) -> BlobRelayRef {
+pub fn blob_relay_ref(id: perennial::WorkflowRunId) -> BlobRelayRef {
     BlobRelay::ref_of(id)
 }
 
-pub fn echo_all_ref(id: horsies::WorkflowRunId) -> EchoAllRef {
+pub fn echo_all_ref(id: perennial::WorkflowRunId) -> EchoAllRef {
     EchoAll::ref_of(id)
 }
 
-pub fn reject_flow_ref(id: horsies::WorkflowRunId) -> RejectFlowRef {
+pub fn reject_flow_ref(id: perennial::WorkflowRunId) -> RejectFlowRef {
     RejectFlow::ref_of(id)
 }
 
-pub fn blob_session_ref(id: horsies::WorkflowRunId) -> BlobSessionRef {
+pub fn blob_session_ref(id: perennial::WorkflowRunId) -> BlobSessionRef {
     BlobSession::ref_of(id)
 }
 
-pub fn reject_customer_ref(id: horsies::TaskRunId) -> RejectCustomerRef {
+pub fn reject_customer_ref(id: perennial::TaskRunId) -> RejectCustomerRef {
     RejectCustomer::ref_of(id)
 }
 
-pub fn text_length_ref(id: horsies::TaskRunId) -> TextLengthRef {
+pub fn text_length_ref(id: perennial::TaskRunId) -> TextLengthRef {
     TextLength::ref_of(id)
 }
 
-pub fn inflate_text_ref(id: horsies::TaskRunId) -> InflateTextRef {
+pub fn inflate_text_ref(id: perennial::TaskRunId) -> InflateTextRef {
     InflateText::ref_of(id)
 }
 
-pub fn echo_all_definition() -> horsies::DefinitionRef<EchoAllRef> {
+pub fn echo_all_definition() -> perennial::DefinitionRef<EchoAllRef> {
     EchoAll::definition()
 }
 
-pub fn reject_flow_definition() -> horsies::DefinitionRef<RejectFlowRef> {
+pub fn reject_flow_definition() -> perennial::DefinitionRef<RejectFlowRef> {
     RejectFlow::definition()
 }
 
-pub fn reject_customer_definition() -> horsies::DefinitionRef<RejectCustomerRef> {
+pub fn reject_customer_definition() -> perennial::DefinitionRef<RejectCustomerRef> {
     RejectCustomer::definition()
 }
 
-pub fn blob_relay_definition() -> horsies::DefinitionRef<BlobRelayRef> {
+pub fn blob_relay_definition() -> perennial::DefinitionRef<BlobRelayRef> {
     BlobRelay::definition()
 }
 
-pub fn customer_import_definition() -> horsies::DefinitionRef<CustomerImportRef> {
+pub fn customer_import_definition() -> perennial::DefinitionRef<CustomerImportRef> {
     CustomerImport::definition()
 }

@@ -1,4 +1,4 @@
-"""Unit tests for v9 definitions, queues, execution modes, retries, schedules, limits, and static `horsies.check`."""
+"""Unit tests for v9 definitions, queues, execution modes, retries, schedules, limits, and static `perennial.check`."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import horsies
-from horsies.core import compile as compile_mod
-from horsies import (
+import perennial
+from perennial.core import compile as compile_mod
+from perennial import (
     AllOf,
     AsyncAttempt,
     AsyncCallerTransaction,
@@ -90,15 +90,15 @@ _WF_SHARED = _WorkKeywords(execution=Execution.SHARED, queue=_Q)
 _RET_7D = Retention.days(7)
 
 
-class _UpstreamErr(horsies.Error, code='TRANSIENT_UPSTREAM'):
+class _UpstreamErr(perennial.Error, code='TRANSIENT_UPSTREAM'):
     detail: str
 
 
-class _UndeclaredErr(horsies.Error, code='UNDECLARED_ERR'):
+class _UndeclaredErr(perennial.Error, code='UNDECLARED_ERR'):
     detail: str
 
 
-@horsies.signal('order.approved', buffer_limit=4)
+@perennial.signal('order.approved', buffer_limit=4)
 @dataclass(frozen=True)
 class _Approved(Signal[bool]):
     by: str
@@ -111,13 +111,13 @@ class _JobInput:
 
 
 def test_full_valid_definitions_pass_static_check() -> None:
-    """Task, database step, durable function, graph, and schedule pass `horsies.check` together."""
+    """Task, database step, durable function, graph, and schedule pass `perennial.check` together."""
     limit = RunLimit('per_tenant', initial_max_open=5, when_full=WhenFull.WAIT)
     keyed = limit.per_key(field='tenant_id')
     progress = PublishedValue('progress', int)
     patch = Patch('v2_path')
 
-    @horsies.task(
+    @perennial.task(
         'compute',
         **_SHARED,
         timeout=timedelta(seconds=30),
@@ -126,7 +126,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
             base=timedelta(milliseconds=1500),
             max_delay=timedelta(seconds=30),
             jitter_pct=15,
-            on=(_UpstreamErr, *horsies.PROCESS_LOSS_CODES),
+            on=(_UpstreamErr, *perennial.PROCESS_LOSS_CODES),
         ),
         retention=_RET_7D,
         run_limit=keyed,
@@ -136,12 +136,12 @@ def test_full_valid_definitions_pass_static_check() -> None:
         _ = attempt
         return Ok(data.value + 1)
 
-    @horsies.database_step_task('record_row', timeout=timedelta(seconds=10), retry=Retry.none())
+    @perennial.database_step_task('record_row', timeout=timedelta(seconds=10), retry=Retry.none())
     async def record_row(tx: AsyncCallerTransaction, data: _JobInput) -> DatabaseStepResult[int]:
         _ = tx
         return Ok(data.value)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'order_flow',
         version=1,
         **_WF_SHARED,
@@ -156,7 +156,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
         _ = ctx
         return Ok(data.value)
 
-    @horsies.graph(
+    @perennial.graph(
         'fan_graph',
         version=1,
         **_WF_SHARED,
@@ -179,7 +179,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
     )
 
     defs = Definitions(tasks=(compute, record_row), workflows=(order_flow, fan_graph), schedules=ScheduleSet('test', (sched,)))
-    res = horsies.check(defs)
+    res = perennial.check(defs)
     assert isinstance(res, Ok), res
     assert isinstance(res.value, CheckPassed)
     assert res.value.definitions >= 4
@@ -201,7 +201,7 @@ def test_execution_word_and_body_form_give_the_exact_kind_and_queue(
     match (word, is_async):
         case (Execution.SHARED, True):
 
-            @horsies.task('kind_task', execution=Execution.SHARED, queue=_Q, timeout=timedelta(seconds=5))
+            @perennial.task('kind_task', execution=Execution.SHARED, queue=_Q, timeout=timedelta(seconds=5))
             async def kind_shared_async(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
                 _ = attempt
                 return Ok(x)
@@ -209,7 +209,7 @@ def test_execution_word_and_body_form_give_the_exact_kind_and_queue(
             task = kind_shared_async
         case (Execution.SHARED, False):
 
-            @horsies.task('kind_task', execution=Execution.SHARED, queue=_Q, timeout=timedelta(seconds=5))
+            @perennial.task('kind_task', execution=Execution.SHARED, queue=_Q, timeout=timedelta(seconds=5))
             def kind_shared_sync(attempt: Attempt, x: int) -> TaskResult[int]:
                 _ = attempt
                 return Ok(x)
@@ -217,7 +217,7 @@ def test_execution_word_and_body_form_give_the_exact_kind_and_queue(
             task = kind_shared_sync
         case (Execution.ISOLATED, True):
 
-            @horsies.task(
+            @perennial.task(
                 'kind_task',
                 execution=Execution.ISOLATED,
                 queue=_Q,
@@ -249,10 +249,10 @@ def test_execution_word_and_body_form_give_the_exact_kind_and_queue(
     ],
 )
 def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
-    """Empty, padded, or over-length queue names produce `NAME_INVALID` in `horsies.check`."""
+    """Empty, padded, or over-length queue names produce `NAME_INVALID` in `perennial.check`."""
     bad_q = Queue(bad_name, priority=1)
 
-    @horsies.task(
+    @perennial.task(
         'q_check_task',
         execution=Execution.SHARED,
         queue=bad_q,
@@ -265,7 +265,7 @@ def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
         _ = attempt
         return Ok(x)
 
-    res = horsies.check(Definitions(tasks=(t,)))
+    res = perennial.check(Definitions(tasks=(t,)))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     assert any(p.code is CheckProblemCode.NAME_INVALID for p in res.error.problems), res.error.problems
@@ -274,8 +274,8 @@ def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
 @pytest.mark.parametrize(
     ('value_obj', 'attr', 'expected'),
     [
-        pytest.param(horsies.Once('k1', keep=timedelta(milliseconds=250)), '_keep', timedelta(milliseconds=250), id='once_window_micros'),
-        pytest.param(horsies.Once.forever('k2'), '_keep', None, id='once_forever'),
+        pytest.param(perennial.Once('k1', keep=timedelta(milliseconds=250)), '_keep', timedelta(milliseconds=250), id='once_window_micros'),
+        pytest.param(perennial.Once.forever('k2'), '_keep', None, id='once_forever'),
         pytest.param(FirstAttempt(timedelta(seconds=5)), '_time', timedelta(seconds=5), id='start_by_first_attempt'),
         pytest.param(EveryAttempt(datetime(2027, 1, 1, tzinfo=timezone.utc)), '_time', datetime(2027, 1, 1, tzinfo=timezone.utc), id='start_by_every_attempt'),
         pytest.param(Retry.fixed(max_attempts=4, delay=timedelta(seconds=1, milliseconds=250), on=(_UpstreamErr,), jitter_pct=25), '_jitter_pct', 25, id='retry_fixed'),
@@ -287,7 +287,7 @@ def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
     ],
 )
 def test_definition_value_objects_preserve_fields(
-    value_obj: horsies.Once | horsies.StartBy | Retry | Retention | horsies.KeyedRunLimit,
+    value_obj: perennial.Once | perennial.StartBy | Retry | Retention | perennial.KeyedRunLimit,
     attr: str,
     expected: timedelta | datetime | str | int | None,
 ) -> None:
@@ -343,12 +343,12 @@ def test_schedule_pattern_fire_times_invalid_refused(
 
 
 def test_check_collects_multiple_problems_together() -> None:
-    """`horsies.check` reports duplicate task names, non-wire types, and undeclared retry errors in one call."""
+    """`perennial.check` reports duplicate task names, non-wire types, and undeclared retry errors in one call."""
 
     class _NonWire:
         pass
 
-    @horsies.task(
+    @perennial.task(
         'dup_task',
         **_SHARED,
         timeout=timedelta(seconds=10),
@@ -359,7 +359,7 @@ def test_check_collects_multiple_problems_together() -> None:
         _ = (attempt, bad)
         return Ok('ok')
 
-    @horsies.task(
+    @perennial.task(
         'dup_task',
         **_SHARED,
         timeout=timedelta(seconds=10),
@@ -370,7 +370,7 @@ def test_check_collects_multiple_problems_together() -> None:
         _ = attempt
         return Ok(x)
 
-    res = horsies.check(Definitions(tasks=(t1, t2)))
+    res = perennial.check(Definitions(tasks=(t1, t2)))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}
@@ -379,9 +379,9 @@ def test_check_collects_multiple_problems_together() -> None:
 
 
 def test_check_flags_retry_policy_violations() -> None:
-    """Empty `Retry.on`, repeated code in `Retry.on`, and non-positive timeout are reported by `horsies.check`."""
+    """Empty `Retry.on`, repeated code in `Retry.on`, and non-positive timeout are reported by `perennial.check`."""
 
-    @horsies.task(
+    @perennial.task(
         'empty_retry_on',
         **_SHARED,
         timeout=timedelta(seconds=5),
@@ -392,7 +392,7 @@ def test_check_flags_retry_policy_violations() -> None:
         _ = attempt
         return Ok(x)
 
-    @horsies.task(
+    @perennial.task(
         'dup_retry_code',
         **_SHARED,
         timeout=timedelta(seconds=5),
@@ -403,7 +403,7 @@ def test_check_flags_retry_policy_violations() -> None:
         _ = attempt
         return Ok(x)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'zero_deadline_wf',
         version=1,
         **_WF_SHARED,
@@ -414,7 +414,7 @@ def test_check_flags_retry_policy_violations() -> None:
         _ = ctx
         return Ok(x)
 
-    res = horsies.check(Definitions(tasks=(t_empty, t_dup), workflows=(wf_zero,)))
+    res = perennial.check(Definitions(tasks=(t_empty, t_dup), workflows=(wf_zero,)))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}
@@ -424,19 +424,19 @@ def test_check_flags_retry_policy_violations() -> None:
 
 
 def test_check_flags_end_hook_mismatch_and_unlisted_target() -> None:
-    """End hook whose target expects wrong input type or is omitted from `Definitions` is caught by `horsies.check`."""
+    """End hook whose target expects wrong input type or is omitted from `Definitions` is caught by `perennial.check`."""
 
-    @horsies.task('bad_hook_in', **_SHARED, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
+    @perennial.task('bad_hook_in', **_SHARED, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
     async def bad_hook_in(attempt: AsyncAttempt, x: int) -> TaskResult[None]:
         _ = (attempt, x)
         return Ok(None)
 
-    @horsies.task('unlisted_hook', **_SHARED, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
+    @perennial.task('unlisted_hook', **_SHARED, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
     async def unlisted_hook(attempt: AsyncAttempt, h: RunEndHookInput[int, int, object]) -> TaskResult[None]:
         _ = (attempt, h)
         return Ok(None)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'wf_hooks',
         version=1,
         **_WF_SHARED,
@@ -448,7 +448,7 @@ def test_check_flags_end_hook_mismatch_and_unlisted_target() -> None:
         _ = ctx
         return Ok(x)
 
-    res = horsies.check(Definitions(tasks=(bad_hook_in,), workflows=(wf_hooks,)))
+    res = perennial.check(Definitions(tasks=(bad_hook_in,), workflows=(wf_hooks,)))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}
@@ -464,7 +464,7 @@ def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
     input-keyed declaration before, and the core read the hook target as keyed by it)."""
     shared_limit = RunLimit('shared_lim', initial_max_open=2, when_full=WhenFull.WAIT)
 
-    @horsies.task(
+    @perennial.task(
         'lim_input',
         **_SHARED,
         timeout=timedelta(seconds=5),
@@ -476,7 +476,7 @@ def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
         _ = attempt
         return Ok(d.value)
 
-    @horsies.task(
+    @perennial.task(
         'lim_creating',
         **_SHARED,
         timeout=timedelta(seconds=5),
@@ -488,7 +488,7 @@ def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
         _ = (attempt, h)
         return Ok(None)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'wf_lim_hook',
         version=1,
         **_WF_SHARED,
@@ -500,7 +500,7 @@ def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
         _ = ctx
         return Ok(d.value)
 
-    res = horsies.check(Definitions(tasks=(lim_input, lim_creating), workflows=(wf_lim_hook,)))
+    res = perennial.check(Definitions(tasks=(lim_input, lim_creating), workflows=(wf_lim_hook,)))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}
@@ -510,7 +510,7 @@ def test_check_flags_one_run_limit_shared_with_two_scopes() -> None:
 def test_check_flags_an_end_hook_target_with_a_run_limit_keyed_by_an_input_field() -> None:
     hook_limit = RunLimit('hook_lim', initial_max_open=2, when_full=WhenFull.WAIT)
 
-    @horsies.task(
+    @perennial.task(
         'lim_keyed_hook',
         **_SHARED,
         timeout=timedelta(seconds=5),
@@ -522,7 +522,7 @@ def test_check_flags_an_end_hook_target_with_a_run_limit_keyed_by_an_input_field
         _ = (attempt, h)
         return Ok(None)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'wf_keyed_hook',
         version=1,
         **_WF_SHARED,
@@ -534,7 +534,7 @@ def test_check_flags_an_end_hook_target_with_a_run_limit_keyed_by_an_input_field
         _ = ctx
         return Ok(d.value)
 
-    res = horsies.check(Definitions(tasks=(lim_keyed_hook,), workflows=(wf_keyed_hook,)))
+    res = perennial.check(Definitions(tasks=(lim_keyed_hook,), workflows=(wf_keyed_hook,)))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     assert [(p.code, p.subject.text) for p in res.error.problems] == [
@@ -557,23 +557,23 @@ def test_check_durable_body_static_ast_rules(
     """Durable AST checker flags clock reads, randomness, env reads, and bare `except BaseException`."""
     match kind:
         case 'clock':
-            @horsies.durable_function('d_clock', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            @perennial.durable_function('d_clock', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
             async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
                 _ = (ctx, time.time())
                 return Ok(x)
         case 'random':
-            @horsies.durable_function('d_rand', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            @perennial.durable_function('d_rand', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
             async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
                 _ = (ctx, random.random())
                 return Ok(x)
         case 'env':
-            @horsies.durable_function('d_env', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            @perennial.durable_function('d_env', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
             async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
                 # kein-slop: ignore[no-inline-environment-read] -- this body is the input of the durable body check: it is scanned, never run
                 _ = (ctx, os.environ.get('FOO'))
                 return Ok(x)
         case 'swallow_suspend':
-            @horsies.durable_function('d_swallow', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+            @perennial.durable_function('d_swallow', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
             async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
                 try:
                     _ = ctx
@@ -581,7 +581,7 @@ def test_check_durable_body_static_ast_rules(
                 except BaseException:
                     return Ok(0)
 
-    res = horsies.check(Definitions(workflows=(wf,)))
+    res = perennial.check(Definitions(workflows=(wf,)))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}
@@ -589,29 +589,29 @@ def test_check_durable_body_static_ast_rules(
 
 
 def test_check_flags_workflow_form_mismatch_and_duplicate_version() -> None:
-    """Two versions of one workflow using different forms (durable vs graph) or same version fail `horsies.check`."""
+    """Two versions of one workflow using different forms (durable vs graph) or same version fail `perennial.check`."""
 
-    @horsies.task('wf_step', **_SHARED, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
+    @perennial.task('wf_step', **_SHARED, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
     async def wf_step(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
         _ = attempt
         return Ok(x)
 
-    @horsies.durable_function('mixed_wf', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+    @perennial.durable_function('mixed_wf', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
     async def wf_v1(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
         _ = ctx
         return Ok(x)
 
-    @horsies.durable_function('mixed_wf', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+    @perennial.durable_function('mixed_wf', version=1, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
     async def wf_v1_dup(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
         _ = ctx
         return Ok(x)
 
-    @horsies.graph('mixed_wf', version=2, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D, check_inputs=(1,))
+    @perennial.graph('mixed_wf', version=2, **_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D, check_inputs=(1,))
     def wf_v2(g: GraphBuilder, x: int) -> GraphEnd[int]:
         n = g.task('n', wf_step, x)
         return g.end(output=n, completes_when=AllOf(n))
 
-    res = horsies.check(Definitions(tasks=(wf_step,), workflows=(wf_v1, wf_v1_dup, wf_v2)))
+    res = perennial.check(Definitions(tasks=(wf_step,), workflows=(wf_v1, wf_v1_dup, wf_v2)))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}
@@ -622,7 +622,7 @@ def test_check_flags_workflow_form_mismatch_and_duplicate_version() -> None:
 def test_check_core_answers_a_graph_that_nests_itself_without_waits_for() -> None:
     """The core, not the host, reports `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`; the host adds no second code."""
 
-    @horsies.graph(
+    @perennial.graph(
         'nests_itself',
         version=1,
         **_WF_SHARED,
@@ -634,7 +634,7 @@ def test_check_core_answers_a_graph_that_nests_itself_without_waits_for() -> Non
         again = g.child('again', nests_itself, x)
         return g.end(output=again, completes_when=AllOf(again))
 
-    res = horsies.check(Definitions(workflows=(nests_itself,)))
+    res = perennial.check(Definitions(workflows=(nests_itself,)))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = [p.code for p in res.error.problems]
@@ -645,12 +645,12 @@ def test_check_core_answers_a_graph_that_nests_itself_without_waits_for() -> Non
 def test_check_core_answers_a_database_step_as_end_hook_target_and_as_schedule_target() -> None:
     """The core reports `END_HOOK_TARGET_NOT_QUEUED_TASK` and `SCHEDULE_TARGET_NOT_QUEUED_TASK` for a database step."""
 
-    @horsies.database_step_task('db_target', timeout=timedelta(seconds=10), retry=Retry.none())
+    @perennial.database_step_task('db_target', timeout=timedelta(seconds=10), retry=Retry.none())
     async def db_target(tx: AsyncCallerTransaction, h: RunEndHookInput[int, int, object]) -> DatabaseStepResult[None]:
         _ = (tx, h)
         return Ok(None)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'wf_db_hook',
         version=1,
         **_WF_SHARED,
@@ -673,7 +673,7 @@ def test_check_core_answers_a_database_step_as_end_hook_target_and_as_schedule_t
         timezone=ZoneInfo('UTC'),
         catch_up=1,
     )
-    res = horsies.check(Definitions(tasks=(db_target,), workflows=(wf_db_hook,), schedules=ScheduleSet('test', (sched,))))
+    res = perennial.check(Definitions(tasks=(db_target,), workflows=(wf_db_hook,), schedules=ScheduleSet('test', (sched,))))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}

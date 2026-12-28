@@ -2,8 +2,8 @@
 
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Execution, Ok, Queue, Retention, Retry, TaskResult
+import perennial
+from perennial import AsyncAttempt, Execution, Ok, Queue, Retention, Retry, TaskResult
 
 from .clients import mailer
 from .domain import WelcomeEmailInput
@@ -11,7 +11,7 @@ from .domain import WelcomeEmailInput
 EMAILS = Queue("emails", priority=1)
 
 
-@horsies.task(
+@perennial.task(
     "send_welcome_email",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=15),

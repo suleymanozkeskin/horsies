@@ -15,9 +15,9 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -62,20 +62,20 @@ async def _wait_all_started(url: str, count: int, what: str) -> None:
     await wait_until(read, bound=START_BOUND, what=what)
 
 
-async def _wait_suspended_in_wait(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> None:
+async def _wait_suspended_in_wait(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> None:
     """The run opened its wait_all step and its first wake-up ended SUSPENDED: the wait holds the run."""
 
     async def read() -> bool | None:
-        return True if await suspended_in_step_of_kind(app, run, horsies.StepKind.WAIT_FOR_ALL) else None
+        return True if await suspended_in_step_of_kind(app, run, perennial.StepKind.WAIT_FOR_ALL) else None
 
     await wait_until(read, bound=STEP_BOUND, what='the run suspended in wait_all')
 
 
 async def _check_load_end(
-    app: horsies.AsyncHorsies,
+    app: perennial.AsyncPerennial,
     url: str,
-    run: horsies.DurableRunRef[LoadIn, LoadDone, object],
-    end: horsies.sets.DurableWaitOutcome[LoadDone, object],
+    run: perennial.DurableRunRef[LoadIn, LoadDone, object],
+    end: perennial.sets.DurableWaitOutcome[LoadDone, object],
     *,
     expected_starts: dict[tuple[str, str], int],
     ends_together: bool,
@@ -83,10 +83,10 @@ async def _check_load_end(
     """The specification of DUR-07 over the ended run: exact answer, one wake for the wait, one end per member, no
     repeated or missing effect, and the history checks."""
     # guarantee: D15p
-    assert end == horsies.Completed(LoadDone(count=MEMBER_COUNT, members=ALL_MEMBERS)), end
+    assert end == perennial.Completed(LoadDone(count=MEMBER_COUNT, members=ALL_MEMBERS)), end
 
     # outcome_everywhere: wait, state, history end event and the feed end event (the fresh-app read follows in the test).
-    await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+    await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
 
     events = await inv.history(app, run)
     wake_ups = inv.check_wake_ups_serial(events)
@@ -105,46 +105,46 @@ async def _check_load_end(
         assert all(event.ended_at - event.began_at >= WAKE_UP_LINGER for event in wake_ups[1:-1]), wake_details
     # guarantee: D15p
     assert [event.ended_how for event in wake_ups[:-1]] == [
-        horsies.WakeUpEndCode.SUSPENDED for _ in wake_ups[:-1]
+        perennial.WakeUpEndCode.SUSPENDED for _ in wake_ups[:-1]
     ], wake_details
     # guarantee: D15p
-    assert wake_ups[-1].ended_how is horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED, wake_details
+    assert wake_ups[-1].ended_how is perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED, wake_details
     # guarantee: D15p
-    assert sum(1 for event in wake_ups if event.ended_how is horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED) == 1, wake_details
+    assert sum(1 for event in wake_ups if event.ended_how is perennial.WakeUpEndCode.WORKFLOW_RUN_ENDED) == 1, wake_details
 
     # The steps: 1,000 task steps in program order, then the one wait_all step. Every member ended once.
     steps = await inv.steps(app, run)
-    task_steps = [step for step in steps if step.kind is horsies.StepKind.TASK]
-    wait_steps = [step for step in steps if step.kind is horsies.StepKind.WAIT_FOR_ALL]
+    task_steps = [step for step in steps if step.kind is perennial.StepKind.TASK]
+    wait_steps = [step for step in steps if step.kind is perennial.StepKind.WAIT_FOR_ALL]
     # guarantee: D15p
     assert len(task_steps) == MEMBER_COUNT, len(task_steps)
     assert [step.number for step in task_steps] == list(range(1, MEMBER_COUNT + 1)), task_steps[:2]
     # guarantee: D15p
     assert all(
-        isinstance(step, horsies.StepEnded) and step.end is horsies.RunEndKind.COMPLETED for step in task_steps
-    ), [step for step in task_steps if not isinstance(step, horsies.StepEnded) or step.end is not horsies.RunEndKind.COMPLETED][:3]
-    assert len(wait_steps) == 1 and isinstance(wait_steps[0], horsies.StepEnded), wait_steps
-    assert wait_steps[0].end is horsies.RunEndKind.COMPLETED and wait_steps[0].number == MEMBER_COUNT + 1, wait_steps[0]
+        isinstance(step, perennial.StepEnded) and step.end is perennial.RunEndKind.COMPLETED for step in task_steps
+    ), [step for step in task_steps if not isinstance(step, perennial.StepEnded) or step.end is not perennial.RunEndKind.COMPLETED][:3]
+    assert len(wait_steps) == 1 and isinstance(wait_steps[0], perennial.StepEnded), wait_steps
+    assert wait_steps[0].end is perennial.RunEndKind.COMPLETED and wait_steps[0].number == MEMBER_COUNT + 1, wait_steps[0]
 
     # The wait_all step has one end record in the history; a task step carried by a task run writes none.
     succeeded_waits = [
         event.step
         for _, event in events
-        if isinstance(event, horsies.StepRecordedEvent)
-        and event.kind is horsies.StepKind.WAIT_FOR_ALL
-        and event.state is horsies.StepStateCode.SUCCEEDED
+        if isinstance(event, perennial.StepRecordedEvent)
+        and event.kind is perennial.StepKind.WAIT_FOR_ALL
+        and event.state is perennial.StepStateCode.SUCCEEDED
     ]
     assert succeeded_waits == [MEMBER_COUNT + 1], succeeded_waits
 
     # Every member ended once: each task step made one task run and each task run is ended COMPLETED.
-    member_runs: list[horsies.TaskRunId] = []
+    member_runs: list[perennial.TaskRunId] = []
     for step in task_steps:
-        assert isinstance(step.run, horsies.StepHasRun) and isinstance(step.run.run_id, horsies.TaskRunId), step
+        assert isinstance(step.run, perennial.StepHasRun) and isinstance(step.run.run_id, perennial.TaskRunId), step
         member_runs.append(step.run.run_id)
     assert len(set(member_runs)) == MEMBER_COUNT, len(member_runs)
     for run_id in member_runs:
-        read = await app.state(horsies.TaskRunRef.of_id(run_id))
-        assert isinstance(read, horsies.Found) and read.value.state == horsies.RunEnded(end=horsies.RunEndKind.COMPLETED), (
+        read = await app.state(perennial.TaskRunRef.of_id(run_id))
+        assert isinstance(read, perennial.Found) and read.value.state == perennial.RunEnded(end=perennial.RunEndKind.COMPLETED), (
             run_id, read,
         )
 
@@ -163,13 +163,13 @@ async def _check_load_end(
 
 
 async def _task_refs[E](
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, definition: horsies.Task[MemberIn, Member, E]
-) -> dict[str, horsies.TaskRunRef[MemberIn, Member, E]]:
-    refs: dict[str, horsies.TaskRunRef[MemberIn, Member, E]] = {}
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, definition: perennial.Task[MemberIn, Member, E]
+) -> dict[str, perennial.TaskRunRef[MemberIn, Member, E]]:
+    refs: dict[str, perennial.TaskRunRef[MemberIn, Member, E]] = {}
     for step in await inv.steps(app, run):
-        if step.kind is horsies.StepKind.TASK:
+        if step.kind is perennial.StepKind.TASK:
             made = await inv.step_run_id(app, run, step.number, definition)
-            assert isinstance(made, horsies.TaskRunId), (step.number, made)
+            assert isinstance(made, perennial.TaskRunId), (step.number, made)
             refs[str(step.number - 1)] = definition.ref(made)
     return refs
 
@@ -186,7 +186,7 @@ async def test_dur_07_one_thousand_members_ending_together_wake_the_run_once_wit
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.load_point, LoadIn(members=MEMBER_COUNT, finish=False)))
         # guarantee: D15p
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
 
         await _wait_all_started(scenario.url, MEMBER_COUNT, f'{MEMBER_COUNT} member bodies at the hold gate')
@@ -217,7 +217,7 @@ async def test_dur_07_a_worker_kill_during_the_member_ending_keeps_one_wake_and_
         worker_ids = [await live_worker_id(app, worker.pid) for worker in workers]
         started = await when_range_open(lambda: app.start(prog.load_point, LoadIn(members=MEMBER_COUNT, finish=True)))
         # guarantee: D15p
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
 
         await _wait_all_started(scenario.url, MEMBER_COUNT, f'{MEMBER_COUNT} member bodies at the hold gate')
@@ -234,8 +234,8 @@ async def test_dur_07_a_worker_kill_during_the_member_ending_keeps_one_wake_and_
         # The end of member 0 woke one slice that folded it and suspended again; the kill lands while the run holds no seat.
         async def member_zero_folded() -> bool | None:
             events = await inv.history(app, run)
-            wake_ups = inv.events_of(events, horsies.WakeUpEndedEvent)
-            if len(wake_ups) < 2 or wake_ups[-1].ended_how is not horsies.WakeUpEndCode.SUSPENDED:
+            wake_ups = inv.events_of(events, perennial.WakeUpEndedEvent)
+            if len(wake_ups) < 2 or wake_ups[-1].ended_how is not perennial.WakeUpEndCode.SUSPENDED:
                 return None
             return True if await inv.open_wake_up_count(app) == 0 else None
 
@@ -264,7 +264,7 @@ async def test_dur_07_a_worker_kill_during_the_member_ending_keeps_one_wake_and_
             assert lost_wake_ups == 0, (
                 lost_wake_ups,
                 [(e.ended_how.value, e.generation, str(e.worker)) for _, e in await inv.history(app, run)
-                 if isinstance(e, horsies.WakeUpEndedEvent)],
+                 if isinstance(e, perennial.WakeUpEndedEvent)],
             )
             survivor_worker = worker_ids[1 - victim_index]
             refs = await _task_refs(app, run, prog.member)
@@ -274,12 +274,12 @@ async def test_dur_07_a_worker_kill_during_the_member_ending_keeps_one_wake_and_
                 inv.check_attempt_sequence(facts, subject=f'member {key}')
                 assert len(facts) == 2, ('attempts', key, facts)
                 first, second = facts
-                assert isinstance(first, horsies.AttemptEnded), (key, first)
-                assert isinstance(first.end, horsies.AttemptEndedByHorsies), (key, first)
-                assert first.end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, (key, first)
+                assert isinstance(first, perennial.AttemptEnded), (key, first)
+                assert isinstance(first.end, perennial.AttemptEndedByEngine), (key, first)
+                assert first.end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, (key, first)
                 assert first.worker == killed_worker, (key, first, killed_worker)
-                assert isinstance(second, horsies.AttemptEnded), (key, second)
-                assert isinstance(second.end, horsies.AttemptCompleted), (key, second)
+                assert isinstance(second, perennial.AttemptEnded), (key, second)
+                assert isinstance(second.end, perennial.AttemptCompleted), (key, second)
                 assert second.worker == survivor_worker, (key, second, survivor_worker)
                 lost_checked += 1
             assert lost_checked == len(lost_keys) and lost_checked > 0, (

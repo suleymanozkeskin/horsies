@@ -4,12 +4,12 @@
 # A process drops the idle databases of its prefix when it starts, so each file has a database prefix of its own.
 # The output of a file is printed when the file has ended: a red one in full, a green one as its last line.
 #
-# Needs: HORSIES_TEST_DATABASE_URL, and the Python environment of clients/python with horsies installed.
+# Needs: PERENNIAL_TEST_DATABASE_URL, and the Python environment of clients/python with Perennial installed.
 # Environment: PYTHON_INTEGRATION_PROCESSES, the number of files at a time; the number of processors without it.
 # Exit status: nonzero if a file is red or runs no test, or if there is no file.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-: "${HORSIES_TEST_DATABASE_URL:?the URL of the test server}"
+: "${PERENNIAL_TEST_DATABASE_URL:?the URL of the test server}"
 
 files=(clients/python/tests/integration/test_*.py)
 if [ ! -f "${files[0]}" ]; then
@@ -20,7 +20,7 @@ fi
 run_file() {
   local file="$1" number="$2" output status=0
   output="$(mktemp)"
-  HORSIES_TEST_DATABASE_PREFIX="horsies_test_i${number}_" \
+  PERENNIAL_TEST_DATABASE_PREFIX="perennial_test_i${number}_" \
     clients/python/.venv/bin/python -m pytest "$file" -v --tb=short -p no:cacheprovider >"$output" 2>&1 || status=$?
   # pytest ends with 5 when it found no test, so that file is red too.
   if [ "$status" -eq 0 ]; then

@@ -14,7 +14,7 @@ from typing import Final
 
 import psycopg
 import psutil
-from horsies.core.worker.preload_main import PRELOAD_PROCESS_NAME
+from perennial.core.worker.preload_main import PRELOAD_PROCESS_NAME
 from tests import environment
 
 PROCESS_SCHEMA: Final = """

@@ -28,9 +28,9 @@ from typing import Any
 HERE = pathlib.Path(__file__).resolve().parent
 WORKTREE = HERE.parents[4]
 # The Python generated layer lives at clients/python/tests/e2e/generated in the repository tree. The test imports it
-# as `tests.e2e.generated`, so the import root is clients/python. HORSIES_GEN_PYTHON_ROOT names another checkout of the
+# as `tests.e2e.generated`, so the import root is clients/python. PERENNIAL_GEN_PYTHON_ROOT names another checkout of the
 # repository to read that layer from (read-only).
-PYTHON_ROOT = pathlib.Path(os.environ.get('HORSIES_GEN_PYTHON_ROOT', str(WORKTREE)))
+PYTHON_ROOT = pathlib.Path(os.environ.get('PERENNIAL_GEN_PYTHON_ROOT', str(WORKTREE)))
 PYTHON_IMPORT_ROOT = PYTHON_ROOT / 'clients' / 'python'
 PYTHON_GENERATED = PYTHON_IMPORT_ROOT / 'tests' / 'e2e' / 'generated'
 if str(PYTHON_IMPORT_ROOT) not in sys.path:
@@ -46,7 +46,7 @@ from tests.e2e.generated.selection import CorpusItem, FileItem, Item, RepeatItem
 from tests.e2e.generated.sets import SET_NAMES, load_sets, parse_shard  # noqa: E402
 from tests.e2e.generated.signature import Signature, signatures_of  # noqa: E402
 
-DRIVER = pathlib.Path(os.environ.get('HORSIES_GEN_DRIVER', str(WORKTREE / 'target' / 'debug' / 'generated-driver')))
+DRIVER = pathlib.Path(os.environ.get('PERENNIAL_GEN_DRIVER', str(WORKTREE / 'target' / 'debug' / 'generated-driver')))
 RUST_CORPUS = HERE / 'corpus'
 PYTHON_CORPUS = PYTHON_GENERATED / 'corpus'
 SAFE_NAME = re.compile(r'[^A-Za-z0-9_.-]')
@@ -269,16 +269,16 @@ def outcome_for_item(item: Item, out_dir: pathlib.Path, corpus: tuple[CorpusEntr
 def run_items(items: tuple[Item, ...], corpus: tuple[CorpusEntry, ...], jobs: int, quiet: bool) -> list[dict[str, Any]]:
     if not DRIVER.is_file():
         raise SystemExit(f'the Rust driver binary is not there: {DRIVER}')
-    if not os.environ.get('HORSIES_TEST_DATABASE_URL'):
-        raise SystemExit('HORSIES_TEST_DATABASE_URL is not set')
-    os.environ.setdefault('HORSIES_TEST_DATABASE_PREFIX', 'horsies_genrs_')
-    base = pathlib.Path(os.environ['HORSIES_GEN_OUT']) if os.environ.get('HORSIES_GEN_OUT') else None
+    if not os.environ.get('PERENNIAL_TEST_DATABASE_URL'):
+        raise SystemExit('PERENNIAL_TEST_DATABASE_URL is not set')
+    os.environ.setdefault('PERENNIAL_TEST_DATABASE_PREFIX', 'perennial_genrs_')
+    base = pathlib.Path(os.environ['PERENNIAL_GEN_OUT']) if os.environ.get('PERENNIAL_GEN_OUT') else None
     cleanup: tempfile.TemporaryDirectory[str] | None = None
     if base is not None:
         base.mkdir(parents=True, exist_ok=True)
         work = base
     else:
-        cleanup = tempfile.TemporaryDirectory(prefix='horsies-genrs-')
+        cleanup = tempfile.TemporaryDirectory(prefix='perennial-genrs-')
         work = pathlib.Path(cleanup.name)
     results: list[dict[str, Any]] = [{} for _ in items]
     try:
@@ -345,7 +345,7 @@ def items_for(args: argparse.Namespace, corpus: tuple[CorpusEntry, ...]) -> tupl
 def test_the_landing_set_passes() -> None:
     corpus = load_entries()
     args = argparse.Namespace(set_name='landing', shard='0/1', date=None, seeds=None, first=1, last=1000)
-    results = run_items(items_for(args, corpus), corpus, int(os.environ.get('HORSIES_GEN_JOBS', '4')), True)
+    results = run_items(items_for(args, corpus), corpus, int(os.environ.get('PERENNIAL_GEN_JOBS', '4')), True)
     bad = [item for item in results if item['outcome'] not in ('passed', 'known')]
     if bad:
         for item in bad[:10]:

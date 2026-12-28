@@ -9,7 +9,7 @@ use crate::caught_future::{caught, Panicked};
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
-use crate::refusal::{DefectCause, HorsiesDefect};
+use crate::refusal::{DefectCause, PerennialDefect};
 
 const SHORT_BOUND: Duration = Duration::from_millis(150);
 
@@ -181,7 +181,7 @@ fn the_defect_of_a_timed_out_callback_passes_the_value_codec_boundary() {
     }));
     let payload = unwound.expect_err("the encode unwinds");
     let defect = payload
-        .downcast::<HorsiesDefect>()
+        .downcast::<PerennialDefect>()
         .expect("the payload is the defect");
     assert_eq!(defect.cause, DefectCause::HostCallbackTimedOut);
 }

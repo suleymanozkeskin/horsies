@@ -25,7 +25,7 @@ use axum::http::StatusCode;
 
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::operations::CallName;
-use crate::refusal::{ContractDefect, DefectCause, HorsiesDefect, Refusal, RefusalKind};
+use crate::refusal::{ContractDefect, DefectCause, PerennialDefect, Refusal, RefusalKind};
 
 use super::common::{ApiCode, ApiError};
 
@@ -235,7 +235,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseInstallationNotRecorded
             | DeployCode::DatabaseInstallationTableMissing
             | DeployCode::WorkerStoppedDuringCheck
-            | DeployCode::AppDatabaseIsHorsiesDatabase
+            | DeployCode::AppDatabaseIsEngineDatabase
             | DeployCode::AppDatabaseOutboxSchemaOld
             | DeployCode::AppDatabaseOutboxOfAnotherInstallation
             | DeployCode::ListenerSubscriptionLimitReached => (SERVER_ERROR, ApiCode::ReadFailed),
@@ -315,7 +315,7 @@ pub(crate) enum DefectSite {
 /// at the gate, `STORED_ROW_REFUSED` in a call). Every other payload is a
 /// defect of the program: this function unwinds with it.
 pub(crate) fn answer_of_panic(payload: Box<dyn Any + Send>, site: DefectSite) -> ApiError {
-    let defect = match payload.downcast::<HorsiesDefect>() {
+    let defect = match payload.downcast::<PerennialDefect>() {
         Ok(defect) => *defect,
         Err(other) => std::panic::resume_unwind(other),
     };

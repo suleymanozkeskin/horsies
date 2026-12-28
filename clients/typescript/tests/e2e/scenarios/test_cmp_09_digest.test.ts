@@ -1,7 +1,7 @@
 // Scenario CMP-09 (composition): runs that runs make and never wait for. A durable run sends and starts, a task body
 // sends and starts, and none of them waits; a worker kill replays the durable run and makes no second run of any of them.
 // The kept-app wait inside the aggregate task body is refused, its attempt ends UNHANDLED_EXCEPTION, and the detail
-// names HorsiesDefect (regression test: test_ts_bug_digest_findings.test.ts).
+// names PerennialDefect (regression test: test_ts_bug_digest_findings.test.ts).
 // At the kill the mark_sent body stands at the gate digest. The root's wake-up is still open when it lingers on the
 // step, or has suspended when its linger ended or a seat was needed: the test reads its running state right after
 // the kill and expects one lost root wake-up (WORKER_LOST) only when it was open.
@@ -11,8 +11,8 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { workflowRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -40,7 +40,7 @@ const ROLLUP_STEP = EMAILS + 1;
 const MARK_STEP = EMAILS + 2;
 
 /** True when no run is open, else null. The workflow runs are read first: only an open one can still send a task run. */
-async function noOpenRun(app: H.Horsies): Promise<true | null> {
+async function noOpenRun(app: H.Perennial): Promise<true | null> {
   for (const filter of [H.RunFilter.openWorkflowRuns(), H.RunFilter.openTaskRuns()]) {
     const found = await app.ops.listRuns(filter, { pageSize: invariants.PAGE_SIZE });
 
@@ -62,7 +62,7 @@ async function rootWakeUpOpenAtKill(url: string, runId: H.WorkflowRunId): Promis
 
   try {
     const result = await client.query<{ readonly wake_up_state: number }>(
-      "SELECT wake_up_state FROM horsies.horsies_workflow_runs WHERE id = $1",
+      "SELECT wake_up_state FROM perennial.perennial_workflow_runs WHERE id = $1",
       [workflowRunIdToUuid(runId)],
     );
 
@@ -254,9 +254,9 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           assert.equal(attempt.kind, "ENDED", JSON.stringify(attempt));
 
           if (attempt.kind === "ENDED") {
-            assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
+            assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(attempt));
 
-            if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+            if (attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
               assert.equal(attempt.end.code, "UNHANDLED_EXCEPTION", JSON.stringify(attempt));
             }
           }
@@ -273,7 +273,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
 
             assert.equal(failure.kind, "NOT_COMPLETED", JSON.stringify(failure));
             assert.equal(failure.reason?.kind, "BUILT_IN_FAILURE", JSON.stringify(failure));
-            assert.ok(failure.reason?.detail?.includes("HorsiesDefect") === true, JSON.stringify(failure.reason));
+            assert.ok(failure.reason?.detail?.includes("PerennialDefect") === true, JSON.stringify(failure.reason));
           }
 
           // The archive task run that the aggregate body sent ended COMPLETED, with its origin on the aggregate run.

@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import type * as H from "../../../horsies/src/index.ts";
-import { taskRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import type * as H from "../../../perennial/src/index.ts";
+import { taskRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import * as harness from "./harness.ts";
 import * as helpersG from "./helpers_g.ts";
@@ -35,7 +35,7 @@ const SEAT = "seat";
 const FIRST_DUE_AFTER_MS = 2_000;
 
 /** Waits until the database clock is past `moment`. */
-async function waitPast(app: H.Horsies, moment: Micros, what: string): Promise<void> {
+async function waitPast(app: H.Perennial, moment: Micros, what: string): Promise<void> {
   await harness.waitUntil(
     async () => (microsOf(await helpersG.databaseTime(app)) > moment ? true : undefined),
     { bound: STEP_BOUND, what },
@@ -47,7 +47,7 @@ async function claimOrder(url: string): Promise<[string, number][]> {
   return (await ledger.bodyStarts(url, "ordered")).map((start) => [start.key, start.attempt]);
 }
 
-async function checkCompleted(app: H.Horsies, run: invariants.AnyTaskRunRef, key: string): Promise<void> {
+async function checkCompleted(app: H.Perennial, run: invariants.AnyTaskRunRef, key: string): Promise<void> {
   const end = await app.wait(run, { maxWait: STEP_BOUND });
 
   assert.deepEqual(end, { kind: "COMPLETED", value: { key } }, `${key}: ${JSON.stringify(end)}`);

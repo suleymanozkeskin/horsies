@@ -5,8 +5,8 @@
 //! `hold:h-long`), `k7`, `k8` (quick). A quick step records its start and applies its effect. A held step does so after
 //! its gate opens. Every step retries once on the process-loss codes.
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, NoError, Retry, RunStop, Task, TaskCall, TaskRunRef, TaskSpec,
@@ -78,7 +78,7 @@ macro_rules! async_program {
             );
 
             pub struct Held;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Held {
                 const NAME: &'static str = "flt05_held";
                 type Input = StepIn;
@@ -101,7 +101,7 @@ macro_rules! async_program {
             }
 
             pub struct OnboardingBatch;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for OnboardingBatch {
                 const NAME: &'static str = "flt05_onboarding_batch";
                 const VERSION: u16 = 1;
@@ -178,7 +178,7 @@ pub mod shared_thread {
     );
 
     pub struct Held;
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Held {
         const NAME: &'static str = "flt05_held";
         type Input = StepIn;
@@ -200,7 +200,7 @@ pub mod shared_thread {
     }
 
     pub struct OnboardingBatch;
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for OnboardingBatch {
         const NAME: &'static str = "flt05_onboarding_batch";
         const VERSION: u16 = 1;
@@ -274,18 +274,18 @@ pub fn batch_call(mode: Mode, input: BatchIn) -> DurableFunctionCall<BatchIn, Ba
 
 pub type BatchRef = DurableRunRef<BatchIn, BatchDone, NoError>;
 pub type StepTaskRef = TaskRunRef<StepIn, StepDone, NoError>;
-pub fn batch_ref(id: horsies::WorkflowRunId) -> BatchRef {
+pub fn batch_ref(id: perennial::WorkflowRunId) -> BatchRef {
     isolated::OnboardingBatch::ref_of(id)
 }
-pub fn quick_ref(id: horsies::TaskRunId) -> StepTaskRef {
+pub fn quick_ref(id: perennial::TaskRunId) -> StepTaskRef {
     isolated::Quick::ref_of(id)
 }
-pub fn held_ref(id: horsies::TaskRunId) -> StepTaskRef {
+pub fn held_ref(id: perennial::TaskRunId) -> StepTaskRef {
     isolated::Held::ref_of(id)
 }
 
 /// The typed ref of the step with `key` and task run `id`.
-pub fn step_ref(key: &str, id: horsies::TaskRunId) -> StepTaskRef {
+pub fn step_ref(key: &str, id: perennial::TaskRunId) -> StepTaskRef {
     if is_held(key) {
         held_ref(id)
     } else {

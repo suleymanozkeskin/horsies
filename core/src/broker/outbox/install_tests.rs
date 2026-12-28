@@ -29,26 +29,26 @@ const BLOCKED_WAIT_LIMIT: Duration = Duration::from_secs(10);
 /// The pause between two looks at the blocked sessions.
 const BLOCKED_POLL: Duration = Duration::from_millis(10);
 
-/// A horsies database, an app database with no outbox, and a pool on each.
+/// A Perennial database, an app database with no outbox, and a pool on each.
 struct AppWithNoOutbox {
-    horsies: TestDatabase,
+    perennial: TestDatabase,
     app: TestDatabase,
-    horsies_pool: CorePool,
+    perennial_pool: CorePool,
     app_pool: CorePool,
     outbox: AppOutbox,
 }
 
 impl AppWithNoOutbox {
     async fn new() -> Self {
-        let horsies = TestDatabase::create().await;
+        let perennial = TestDatabase::create().await;
         let app = TestDatabase::create_empty().await;
         Self {
-            horsies_pool: session_core_pool_for_test_url(horsies.url(), 1),
+            perennial_pool: session_core_pool_for_test_url(perennial.url(), 1),
             app_pool: session_core_pool_for_test_url(app.url(), 1),
             outbox: AppOutbox::in_public_schema_without_notice(
                 AppDatabaseName::parse("orders").expect("a name"),
             ),
-            horsies,
+            perennial,
             app,
         }
     }
@@ -56,7 +56,7 @@ impl AppWithNoOutbox {
     /// The state that an install answers, or the text of its error.
     async fn install(&self) -> Result<OutboxInstallState, String> {
         install_app_outbox(
-            &self.horsies_pool,
+            &self.perennial_pool,
             &self.app_pool,
             &self.outbox,
             StatementLog::Off,
@@ -66,10 +66,10 @@ impl AppWithNoOutbox {
     }
 
     async fn drop(self) {
-        self.horsies_pool.close();
+        self.perennial_pool.close();
         self.app_pool.close();
         self.app.drop().await;
-        self.horsies.drop().await;
+        self.perennial.drop().await;
     }
 }
 

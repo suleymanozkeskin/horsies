@@ -5,68 +5,68 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests import environment
 
-WEEK: Final = horsies.Retention.days(7)
+WEEK: Final = perennial.Retention.days(7)
 LONG_STATEMENT: Final = 'SELECT pg_sleep(50)'
 """The statement of the step: far longer than the time in which a stop must end it."""
 
 
-@horsies.database_step_task('stopped_step', timeout=timedelta(seconds=55))
-async def long_step(tx: horsies.AsyncCallerTransaction, number: int) -> horsies.DatabaseStepResult[int]:
+@perennial.database_step_task('stopped_step', timeout=timedelta(seconds=55))
+async def long_step(tx: perennial.AsyncCallerTransaction, number: int) -> perennial.DatabaseStepResult[int]:
     await tx.connection.execute('INSERT INTO stopped_step_writes (number) VALUES ($1)', (number,))
     await tx.connection.execute(LONG_STATEMENT, ())
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-async def _run_the_step(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
+async def _run_the_step(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     match await ctx.run_database_step(long_step, number):
-        case horsies.Completed(value):
-            return horsies.Ok(value)
-        case horsies.NotCompleted():
-            return horsies.Ok(-1)
+        case perennial.Completed(value):
+            return perennial.Ok(value)
+        case perennial.NotCompleted():
+            return perennial.Ok(-1)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'stopped_step_on_a_shared_child',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=5),
     retention=WEEK,
     other_targets=(long_step,),
 )
-async def on_a_shared_child(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
+async def on_a_shared_child(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     return await _run_the_step(ctx, number)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'stopped_step_on_an_isolated_child',
     version=1,
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     deadline=timedelta(minutes=5),
     retention=WEEK,
     other_targets=(long_step,),
 )
-async def on_an_isolated_child(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
+async def on_an_isolated_child(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     return await _run_the_step(ctx, number)
 
 
-DEFINITIONS = horsies.Definitions(tasks=(long_step,), workflows=(on_a_shared_child, on_an_isolated_child))
+DEFINITIONS = perennial.Definitions(tasks=(long_step,), workflows=(on_a_shared_child, on_an_isolated_child))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name != 'app':
         raise AttributeError(name)
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         DEFINITIONS,
-        database=horsies.Database(url=environment.app_database_url()),
-        worker=horsies.Worker(
+        database=perennial.Database(url=environment.app_database_url()),
+        worker=perennial.Worker(
             'stopped-step',
-            shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
-            isolated=horsies.IsolatedProcesses(count=1),
-            workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
+            shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=5)),
+            isolated=perennial.IsolatedProcesses(count=1),
+            workflows=perennial.WorkflowPolicy(wake_up_crash_limit=2),
         ),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value

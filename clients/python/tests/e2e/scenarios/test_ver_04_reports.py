@@ -10,7 +10,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import WorkerProcess, open_app, wait_until, when_range_open
@@ -36,7 +36,7 @@ END_BOUND: Final = timedelta(seconds=60)
 M1, M2, M3 = '2026-11', '2026-12', '2027-01'
 
 
-async def nodes_of(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> list[str]:
+async def nodes_of(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> list[str]:
     """The node ids of a built graph run, in step order; empty while the graph is not built."""
     return [s.node for s in await inv.steps(app, run)]
 
@@ -63,7 +63,7 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         build1_id = await live_worker_id(app, w1.pid)
         started = await when_range_open(lambda: app.start(report_graph, Month(month=M1)))
         # guarantee: G24
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         m1 = started.run
 
         async def built() -> list[str] | None:
@@ -80,7 +80,7 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         w2 = worker('build2', FOUR_SECTIONS_BUILD)
         build2_id = await live_worker_id(app, w2.pid)
         started = await when_range_open(lambda: app.start(report_graph, Month(month=M3)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         m3 = started.run
         m3_nodes = await wait_until(
             lambda: built_nodes(app, m3), bound=STEP_BOUND, what='M3 built by build 2'
@@ -89,43 +89,43 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         assert await nodes_of(app, m1) == first_nodes
         for month, run in ((M1, m1), (M3, m3)):
             sent = await app.signal(run, Approve(by='controller'), match_key=month)
-            assert isinstance(sent, horsies.Signaled), (month, sent)
+            assert isinstance(sent, perennial.Signaled), (month, sent)
         m1_end = await app.wait(m1, max_wait=END_BOUND)
         m3_end = await app.wait(m3, max_wait=END_BOUND)
-        assert m1_end == horsies.Completed(Report(month=M1, sections=3)), m1_end
-        assert m3_end == horsies.Completed(Report(month=M3, sections=4)), m3_end
+        assert m1_end == perennial.Completed(Report(month=M1, sections=3)), m1_end
+        assert m3_end == perennial.Completed(Report(month=M3, sections=4)), m3_end
         assert await nodes_of(app, m1) == first_nodes
 
         # A run that nobody has built yet, and only a build without the report: the run waits unbuilt, and the build
         # that is up proves that it serves by running a task that was sent after the run.
         w2.terminate()
         started = await when_range_open(lambda: app.start(report_graph, Month(month=M2)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         m2 = started.run
         sent_ping = await app_no_report.send(builds[NO_REPORT_BUILD].ping, Ping(label='alive'))
-        assert isinstance(sent_ping, horsies.Sent), sent_ping
+        assert isinstance(sent_ping, perennial.Sent), sent_ping
         w3 = worker('build3', NO_REPORT_BUILD)
         await live_worker_id(app, w3.pid)
-        assert await app_no_report.wait(sent_ping.run, max_wait=END_BOUND) == horsies.Completed(Pong(label='alive'))
+        assert await app_no_report.wait(sent_ping.run, max_wait=END_BOUND) == perennial.Completed(Pong(label='alive'))
         assert await nodes_of(app, m2) == [], 'a worker that has no report built it'
         m2_state = await app.state(m2)
-        assert isinstance(m2_state, horsies.Found) and isinstance(m2_state.value.state, horsies.WorkflowRunOpen), m2_state
-        assert [type(e) for _, e in await inv.history(app, m2)] == [horsies.WorkflowRunStartedEvent]
+        assert isinstance(m2_state, perennial.Found) and isinstance(m2_state.value.state, perennial.WorkflowRunOpen), m2_state
+        assert [type(e) for _, e in await inv.history(app, m2)] == [perennial.WorkflowRunStartedEvent]
 
         # The live check of the build without the report names the run that waits to be built.
         checked = await app_no_report.ops.check_live()
-        assert isinstance(checked, horsies.LiveCheckReport), checked
+        assert isinstance(checked, perennial.LiveCheckReport), checked
         unbuilt = [
             (p.code, p.severity, p.subject.text, p.detail) for p in (*checked.problems, *checked.findings) if p.subject.text != 'server'
         ]
         # (The build also drops the version and the tasks of the report, and the check names those too.)
         workflow_version = 'workflow ver04_monthly_report version 1'
         assert (
-            horsies.CheckProblemCode.GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS, 'PROBLEM', workflow_version,
+            perennial.CheckProblemCode.GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS, 'PROBLEM', workflow_version,
             '1 runs wait to be built; this build has no builder',
         ) in unbuilt, unbuilt
         assert (
-            horsies.CheckProblemCode.VERSION_WITH_OPEN_RUNS_REMOVED, 'PROBLEM', workflow_version,
+            perennial.CheckProblemCode.VERSION_WITH_OPEN_RUNS_REMOVED, 'PROBLEM', workflow_version,
             '1 open runs; this build does not declare the version',
         ) in unbuilt, unbuilt
 
@@ -136,28 +136,28 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         m2_nodes = await wait_until(lambda: built_nodes(app, m2), bound=STEP_BOUND, what='M2 built by build 1 again')
         assert m2_nodes == first_nodes, m2_nodes
         sent = await app.signal(m2, Approve(by='controller'), match_key=M2)
-        assert isinstance(sent, horsies.Signaled), sent
+        assert isinstance(sent, perennial.Signaled), sent
         m2_end = await app.wait(m2, max_wait=END_BOUND)
-        assert m2_end == horsies.Completed(Report(month=M2, sections=3)), m2_end
+        assert m2_end == perennial.Completed(Report(month=M2, sections=3)), m2_end
 
         # outcome_everywhere.
         ends: list[tuple[Any, object]] = [(m1, m1_end), (m3, m3_end), (m2, m2_end)]
         for run, end in ends:
-            await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+            await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(report.definitions, url, ends)
 
         # history: no run was quarantined; the first wake-up of M2 ran on the returning build; M1's first wake-ups ran on
         # build 1 and its last on build 2; M3 only on build 2.
         for run in (m1, m2, m3):
             events = await inv.history(app, run)
-            assert inv.events_of(events, horsies.WorkflowRunQuarantinedEvent) == [], run
-            await inv.check_signals_once(app, run, [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
-            await inv.check_origin(app, run, horsies.SentByCaller())
-        m2_workers = {e.worker for e in inv.events_of(await inv.history(app, m2), horsies.WakeUpEndedEvent)}
+            assert inv.events_of(events, perennial.WorkflowRunQuarantinedEvent) == [], run
+            await inv.check_signals_once(app, run, [(perennial.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
+            await inv.check_origin(app, run, perennial.SentByCaller())
+        m2_workers = {e.worker for e in inv.events_of(await inv.history(app, m2), perennial.WakeUpEndedEvent)}
         assert m2_workers == {build1_again_id}, m2_workers
-        m1_workers = [e.worker for e in inv.events_of(await inv.history(app, m1), horsies.WakeUpEndedEvent)]
+        m1_workers = [e.worker for e in inv.events_of(await inv.history(app, m1), perennial.WakeUpEndedEvent)]
         assert m1_workers[0] == build1_id and m1_workers[-1] == build2_id, m1_workers
-        m3_workers = {e.worker for e in inv.events_of(await inv.history(app, m3), horsies.WakeUpEndedEvent)}
+        m3_workers = {e.worker for e in inv.events_of(await inv.history(app, m3), perennial.WakeUpEndedEvent)}
         assert m3_workers == {build2_id}, m3_workers
 
         # effects_once and bodies_bounded: six sections for the two three-section reports, four for the control, one
@@ -188,24 +188,24 @@ async def test_ver_04_an_unreadable_builder_input_quarantines_with_record_unread
         await live_worker_id(app, w1.pid)
         w1.terminate()
         m4_started = await when_range_open(lambda: app.start(report_graph, Month(month='2027-02')))
-        assert isinstance(m4_started, horsies.Started), m4_started
+        assert isinstance(m4_started, perennial.Started), m4_started
         m4 = m4_started.run
         w5 = scenario.workers.start(locator, name='build5', env={BUILD_VARIABLE: str(BAD_INPUT_BUILD)})
         await live_worker_id(app, w5.pid)
 
-        async def m4_quarantined() -> horsies.Quarantine | None:
+        async def m4_quarantined() -> perennial.Quarantine | None:
             st = await app.state(m4)
-            assert isinstance(st, horsies.Found), st
-            return st.value.state.quarantine if isinstance(st.value.state, horsies.WorkflowRunQuarantined) else None
+            assert isinstance(st, perennial.Found), st
+            return st.value.state.quarantine if isinstance(st.value.state, perennial.WorkflowRunQuarantined) else None
 
         m4_held = await wait_until(m4_quarantined, bound=STEP_BOUND, what='M4 quarantined by build 5')
         # guarantee: G10p
-        assert m4_held.reason is horsies.QuarantineReason.RECORD_UNREADABLE, m4_held
+        assert m4_held.reason is perennial.QuarantineReason.RECORD_UNREADABLE, m4_held
         # guarantee: G10p
         assert await nodes_of(app, m4) == [], 'M4 built a step despite unreadable builder input'
-        cancelled = await app.cancel(m4, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
-        assert isinstance(cancelled, horsies.Applied), cancelled
-        assert isinstance(await app.wait(m4, max_wait=END_BOUND), horsies.NotCompleted)
+        cancelled = await app.cancel(m4, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
+        assert isinstance(cancelled, perennial.Applied), cancelled
+        assert isinstance(await app.wait(m4, max_wait=END_BOUND), perennial.NotCompleted)
         await inv.check_no_stuck_run(app)
 
 
@@ -226,17 +226,17 @@ async def test_ver_04_a_build_without_the_builder_registers_no_version(
         await live_worker_id(app_no_report, w3.pid)
         reg = await app_no_report.ops.registered_workflow('ver04_monthly_report')
         # guarantee: G10p
-        assert isinstance(reg, horsies.NotRead) or (
-            isinstance(reg, horsies.Found) and 1 not in {v.version for v in reg.value.versions}
+        assert isinstance(reg, perennial.NotRead) or (
+            isinstance(reg, perennial.Found) and 1 not in {v.version for v in reg.value.versions}
         ), reg
         started = await app.start(report_graph, Month(month='2027-03'))
         # guarantee: G10p
-        assert isinstance(started, horsies.NotStarted) and isinstance(started.reason, horsies.DeployError), started
+        assert isinstance(started, perennial.NotStarted) and isinstance(started.reason, perennial.DeployError), started
         # guarantee: G10p
-        assert started.reason.code is horsies.DeployCode.WORKFLOW_VERSION_NOT_REGISTERED, started
+        assert started.reason.code is perennial.DeployCode.WORKFLOW_VERSION_NOT_REGISTERED, started
         await inv.check_no_stuck_run(app)
 
 
-async def built_nodes(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> list[str] | None:
+async def built_nodes(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> list[str] | None:
     nodes = await nodes_of(app, run)
     return nodes or None

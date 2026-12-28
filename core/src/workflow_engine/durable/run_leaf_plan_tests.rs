@@ -1,7 +1,7 @@
 //! The step calls of a durable function read the row of their run in its leaf.
 //!
 //! The core keeps its statements prepared with a generic plan. A kept statement that
-//! reads the parent table `horsies_workflow_runs` locks each leaf of it at each run. The
+//! reads the parent table `perennial_workflow_runs` locks each leaf of it at each run. The
 //! generic plan of such a statement names each leaf, and the plan of a statement that
 //! names the leaf of the run has that leaf alone.
 //!
@@ -37,7 +37,7 @@ const OWN_PROCESS: OwnProcess =
 
 /// The parent table of the runs. The name of each leaf begins with it, so the text of a
 /// statement that reads a run in any form holds it.
-const RUNS: &str = "horsies_workflow_runs";
+const RUNS: &str = "perennial_workflow_runs";
 
 /// The look for an accepted stop, as a statement of its own.
 const STOP_LOOK: &str = "durable_frontier_read_stop_accepted";
@@ -112,7 +112,7 @@ impl CallLog {
             .events()
             .into_iter()
             .skip(before)
-            .filter(|event| event.target == "horsies.sql")
+            .filter(|event| event.target == "perennial.sql")
             .filter_map(|event| {
                 let name = event.field("statement")?.to_owned();
                 Some((name, event.message))

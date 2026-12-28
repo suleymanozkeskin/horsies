@@ -11,7 +11,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, FirstOf2, NoError, RunStop, Signal, StopRequestAnswer, Task,
     TaskSpec, Worker, WorkflowContext, wait_first,
@@ -85,7 +85,7 @@ fn done(label: String) -> Done {
 
 pub struct Step;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Step {
     const NAME: &'static str = "win_step";
     type Input = Label;
@@ -115,7 +115,7 @@ impl Task for Step {
 
 pub struct Child;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Child {
     const NAME: &'static str = "win_child";
     const VERSION: u16 = 1;
@@ -164,7 +164,7 @@ const TIMED_OUT: WindowOut = WindowOut {
 
 pub struct ChildVsSignal;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ChildVsSignal {
     const NAME: &'static str = "win_child_vs_signal";
     const VERSION: u16 = 1;
@@ -192,7 +192,7 @@ impl DurableFunction for ChildVsSignal {
 
 pub struct StepVsSignal;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for StepVsSignal {
     const NAME: &'static str = "win_step_vs_signal";
     const VERSION: u16 = 1;
@@ -218,7 +218,7 @@ impl DurableFunction for StepVsSignal {
 
 pub struct AllVsSignal;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for AllVsSignal {
     const NAME: &'static str = "win_all_vs_signal";
     const VERSION: u16 = 1;
@@ -247,7 +247,7 @@ impl DurableFunction for AllVsSignal {
 
 pub struct TimerVsSignal;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for TimerVsSignal {
     const NAME: &'static str = "win_timer_vs_signal";
     const VERSION: u16 = 1;

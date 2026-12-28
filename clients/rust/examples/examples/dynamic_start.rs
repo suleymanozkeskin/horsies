@@ -4,33 +4,33 @@
 //! that id.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example dynamic_start -- worker
-//! cargo run -p horsies-examples --example dynamic_start -- demo
+//! cargo run -p perennial-examples --example dynamic_start -- worker
+//! cargo run -p perennial-examples --example dynamic_start -- demo
 //! ```
 
 use std::process::ExitCode;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Client, Definitions, Execution, Graph, GraphBuilder, GraphEnd,
-    GraphSpec, HorsiesError, NoError, NodeValue, RunDeadline, SendOutcome, StartOutcome, Task,
+    GraphSpec, NoError, NodeValue, PerennialError, RunDeadline, SendOutcome, StartOutcome, Task,
     TaskSpec, WaitAnswer, WorkflowRunId,
 };
-use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use perennial_examples::{config_with, isolated_worker, main_of, DemoFuture};
 use serde::{Deserialize, Serialize};
 
 /// The codes of `start_report`'s own errors.
-#[derive(Debug, Clone, PartialEq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, PerennialError, Serialize, Deserialize)]
 pub enum ReportCode {
-    #[horsies(code = "SPEC_REFUSED")]
+    #[perennial(code = "SPEC_REFUSED")]
     SpecRefused,
-    #[horsies(code = "START_FAILED")]
+    #[perennial(code = "START_FAILED")]
     StartFailed,
 }
 
 pub struct FetchSales;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FetchSales {
     const NAME: &'static str = "fetch_sales";
     type Input = String;
@@ -53,7 +53,7 @@ pub struct FormatInput {
 
 pub struct FormatReport;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FormatReport {
     const NAME: &'static str = "format_report";
     type Input = FormatInput;
@@ -72,7 +72,7 @@ impl Task for FormatReport {
 
 pub struct RegionalReport;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for RegionalReport {
     const NAME: &'static str = "regional_report";
     const VERSION: u16 = 1;
@@ -101,7 +101,7 @@ impl Graph for RegionalReport {
 
 pub struct StartReport;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for StartReport {
     const NAME: &'static str = "start_report";
     type Input = String;

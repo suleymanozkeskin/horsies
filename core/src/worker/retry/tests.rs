@@ -645,7 +645,7 @@ fn no_policy_is_not_admitted() {
     );
 }
 
-/// horsies-rust #68: the reaper and the worker use one rule, and a built-in
+/// The reaper and the worker use one rule, and a built-in
 /// code is compared by its value. A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`
 /// admits the reaper's crash retry.
 #[test]
@@ -913,7 +913,7 @@ fn a_policy_that_does_not_fit_the_rule_is_refused_not_guessed() {
 
 /// The refusal is Python's `InvalidRetryPolicy.detail`, with no prefix: the
 /// send writes `task_options refused for <task>: <detail>`, as Python's
-/// enqueue does (`clients/python/horsies/core/brokers/postgres.py:463-469`). The
+/// enqueue does (`clients/python/perennial/core/brokers/postgres.py:463-469`). The
 /// dispatch refusal adds the prefix (`stored retry_policy does not
 /// validate: `).
 #[test]

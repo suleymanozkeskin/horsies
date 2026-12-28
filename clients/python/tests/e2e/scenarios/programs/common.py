@@ -6,7 +6,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests import environment
 
@@ -19,12 +19,12 @@ class Mode(Enum):
     SHARED_THREAD = 'shared_thread'
 
     @property
-    def execution(self) -> horsies.Execution:
+    def execution(self) -> perennial.Execution:
         match self:
             case Mode.ISOLATED:
-                return horsies.Execution.ISOLATED
+                return perennial.Execution.ISOLATED
             case Mode.SHARED_ASYNC | Mode.SHARED_THREAD:
-                return horsies.Execution.SHARED
+                return perennial.Execution.SHARED
 
     @property
     def blocking(self) -> bool:
@@ -36,21 +36,21 @@ class Mode(Enum):
                 return False
 
 
-LOSS_CODES: Final[tuple[horsies.BuiltInCode, ...]] = (
-    horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
-    horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
-    horsies.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
-    horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
-    horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
-    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
-    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
-    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
-    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
-    horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
-    horsies.BuiltInCode.NEIGHBOUR_STUCK,
+LOSS_CODES: Final[tuple[perennial.BuiltInCode, ...]] = (
+    perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
+    perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+    perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
+    perennial.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
+    perennial.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
+    perennial.BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
+    perennial.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+    perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_TIMED_OUT,
+    perennial.BuiltInCode.ATTEMPT_LOST_SEAT_START_FAILED,
+    perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
+    perennial.BuiltInCode.NEIGHBOUR_STUCK,
 )
 """The process-loss codes that a step retries when the scenario says it retries a loss: the whole family, as
-`horsies check` requires of a policy that retries a crash (CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES)."""
+`perennial check` requires of a policy that retries a crash (CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES)."""
 
 RETRY_DELAY: Final = timedelta(seconds=1)
 """The delay before a retry (the floor of a fixed retry is 1 s)."""
@@ -74,14 +74,14 @@ MAX_DRAIN_TIME: Final = timedelta(seconds=5)
 WAKE_UP_CRASH_LIMIT: Final = 3
 
 
-def mixed_worker(name: str, *, isolated: int, shared_seats: int) -> horsies.Worker:
+def mixed_worker(name: str, *, isolated: int, shared_seats: int) -> perennial.Worker:
     """A worker with all three child groups, so every mode's work and a SHARED graph's wake-ups have seats."""
-    return horsies.Worker(
+    return perennial.Worker(
         name,
-        isolated=horsies.IsolatedProcesses(count=isolated),
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=shared_seats, max_drain_time=MAX_DRAIN_TIME),
-        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=shared_seats, max_drain_time=MAX_DRAIN_TIME),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        isolated=perennial.IsolatedProcesses(count=isolated),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=shared_seats, max_drain_time=MAX_DRAIN_TIME),
+        shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=shared_seats, max_drain_time=MAX_DRAIN_TIME),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -90,24 +90,24 @@ def mixed_worker(name: str, *, isolated: int, shared_seats: int) -> horsies.Work
     )
 
 
-def worker_app(definitions: horsies.Definitions, worker: horsies.Worker) -> horsies.AsyncHorsies:
-    created = horsies.AsyncHorsies.create(
-        definitions, database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
+def worker_app(definitions: perennial.Definitions, worker: perennial.Worker) -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(
+        definitions, database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-def blocking_worker_app(definitions: horsies.Definitions, worker: horsies.Worker) -> horsies.Horsies:
-    """The blocking app of a worker, for the `serve_blocking` entry (Horsies.serve())."""
-    created = horsies.Horsies.create(
-        definitions, database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
+def blocking_worker_app(definitions: perennial.Definitions, worker: perennial.Worker) -> perennial.Perennial:
+    """The blocking app of a worker, for the `serve_blocking` entry (Perennial.serve())."""
+    created = perennial.Perennial.create(
+        definitions, database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-def facts_of(attempt: horsies.AsyncAttempt | horsies.Attempt) -> ledger.AttemptFacts:
+def facts_of(attempt: perennial.AsyncAttempt | perennial.Attempt) -> ledger.AttemptFacts:
     return ledger.AttemptFacts(
         operation_key=attempt.operation_key, attempt=attempt.number, fencing_token=attempt.fencing_token
     )

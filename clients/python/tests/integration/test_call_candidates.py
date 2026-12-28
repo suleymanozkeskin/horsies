@@ -8,70 +8,70 @@ from enum import StrEnum
 
 import pytest
 
-import horsies
+import perennial
 from tests.task_support import WEEK, shared_task
 
-_QUEUE = horsies.Queue('cc_flows', priority=10)
+_QUEUE = perennial.Queue('cc_flows', priority=10)
 
 
 @shared_task('cc_by_road', retention=WEEK)
-async def _by_road(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def _by_road(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @shared_task('cc_by_sea', retention=WEEK)
-async def _by_sea(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def _by_sea(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @shared_task('cc_by_air', retention=WEEK)
-async def _by_air(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def _by_air(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.database_step_task('cc_book_road', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-async def _book_road(tx: horsies.AsyncCallerTransaction, value: int) -> horsies.DatabaseStepResult[int]:
+@perennial.database_step_task('cc_book_road', timeout=timedelta(seconds=10), retry=perennial.Retry.none())
+async def _book_road(tx: perennial.AsyncCallerTransaction, value: int) -> perennial.DatabaseStepResult[int]:
     _ = tx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.database_step_task('cc_book_sea', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-async def _book_sea(tx: horsies.AsyncCallerTransaction, value: int) -> horsies.DatabaseStepResult[int]:
+@perennial.database_step_task('cc_book_sea', timeout=timedelta(seconds=10), retry=perennial.Retry.none())
+async def _book_sea(tx: perennial.AsyncCallerTransaction, value: int) -> perennial.DatabaseStepResult[int]:
     _ = tx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.database_step_task('cc_book_air', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-async def _book_air(tx: horsies.AsyncCallerTransaction, value: int) -> horsies.DatabaseStepResult[int]:
+@perennial.database_step_task('cc_book_air', timeout=timedelta(seconds=10), retry=perennial.Retry.none())
+async def _book_air(tx: perennial.AsyncCallerTransaction, value: int) -> perennial.DatabaseStepResult[int]:
     _ = tx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.durable_function(
-    'cc_road_flow', version=1, execution=horsies.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
+@perennial.durable_function(
+    'cc_road_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
 )
-async def _road_flow(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+async def _road_flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.durable_function(
-    'cc_sea_flow', version=1, execution=horsies.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
+@perennial.durable_function(
+    'cc_sea_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
 )
-async def _sea_flow(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+async def _sea_flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
-@horsies.durable_function(
-    'cc_air_flow', version=1, execution=horsies.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
+@perennial.durable_function(
+    'cc_air_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
 )
-async def _air_flow(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+async def _air_flow(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 class Form(StrEnum):
@@ -84,7 +84,7 @@ class Form(StrEnum):
     START_CHILD = 'START_CHILD'
 
 
-async def _call(ctx: horsies.AsyncWorkflowContext, form: Form, in_the_list: bool) -> None:
+async def _call(ctx: perennial.AsyncWorkflowContext, form: Form, in_the_list: bool) -> None:
     """Makes the call `form`. Its list names both definitions. With `in_the_list` the code picks one of them, and else the
     definition by air, which the version lists for another call."""
     task = _by_road if in_the_list else _by_air
@@ -92,55 +92,55 @@ async def _call(ctx: horsies.AsyncWorkflowContext, form: Form, in_the_list: bool
     flow = _road_flow if in_the_list else _air_flow
     match form:
         case Form.RUN_STEP:
-            horsies.ignore(await ctx.run_step(task, 1, among=(_by_sea, _by_road)))
+            perennial.ignore(await ctx.run_step(task, 1, among=(_by_sea, _by_road)))
         case Form.START_STEP:
             _ = await ctx.start_step(task, 1, among=(_by_sea, _by_road))
         case Form.START_STEPS:
-            _ = await ctx.start_steps(task, [horsies.StepItem(1), horsies.StepItem(2)], among=(_by_sea, _by_road))
+            _ = await ctx.start_steps(task, [perennial.StepItem(1), perennial.StepItem(2)], among=(_by_sea, _by_road))
         case Form.RUN_INLINE_STEP:
-            horsies.ignore(await ctx.run_inline_step(task, 1, among=(_by_sea, _by_road)))
+            perennial.ignore(await ctx.run_inline_step(task, 1, among=(_by_sea, _by_road)))
         case Form.RUN_DATABASE_STEP:
-            horsies.ignore(await ctx.run_database_step(booking, 1, among=(_book_sea, _book_road)))
+            perennial.ignore(await ctx.run_database_step(booking, 1, among=(_book_sea, _book_road)))
         case Form.RUN_CHILD:
-            horsies.ignore(await ctx.run_child(flow, 1, among=(_sea_flow, _road_flow)))
+            perennial.ignore(await ctx.run_child(flow, 1, among=(_sea_flow, _road_flow)))
         case Form.START_CHILD:
             _ = await ctx.start_child(
-                flow, 1, when_parent_ends=horsies.ChildAtParentEnd.CANCEL, among=(_sea_flow, _road_flow)
+                flow, 1, when_parent_ends=perennial.ChildAtParentEnd.CANCEL, among=(_sea_flow, _road_flow)
             )
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'cc_flow',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=_QUEUE,
     deadline=timedelta(hours=1),
     retention=WEEK,
     other_targets=(_by_air, _book_air, _air_flow),
 )
-async def _flow(ctx: horsies.AsyncWorkflowContext, call: tuple[Form, bool]) -> horsies.WorkflowResult[str]:
+async def _flow(ctx: perennial.AsyncWorkflowContext, call: tuple[Form, bool]) -> perennial.WorkflowResult[str]:
     form, in_the_list = call
     await _call(ctx, form, in_the_list)
-    return horsies.Ok('ended')
+    return perennial.Ok('ended')
 
 
-@horsies.graph(
+@perennial.graph(
     'cc_graph',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=_QUEUE,
     deadline=timedelta(hours=1),
     retention=WEEK,
     check_inputs=(True,),
     other_targets=(_by_air, _air_flow),
 )
-def _graph(g: horsies.GraphBuilder, in_the_list: bool) -> horsies.GraphEnd[int]:
+def _graph(g: perennial.GraphBuilder, in_the_list: bool) -> perennial.GraphEnd[int]:
     first = g.task('task', _by_road if in_the_list else _by_air, 1, among=(_by_sea, _by_road))
     second = g.child('child', _road_flow if in_the_list else _air_flow, 1, among=(_sea_flow, _road_flow))
-    return g.end(output=first, completes_when=horsies.AllOf(first, second))
+    return g.end(output=first, completes_when=perennial.AllOf(first, second))
 
 
-_DEFS = horsies.Definitions(
+_DEFS = perennial.Definitions(
     tasks=(_by_road, _by_sea, _by_air, _book_road, _book_sea, _book_air),
     workflows=(_road_flow, _sea_flow, _air_flow, _flow, _graph),
 )
@@ -149,21 +149,21 @@ _DEFS = horsies.Definitions(
 async def _end_of(db_url: str, form: Form | None, in_the_list: bool) -> str:
     """How the run of the graph (no `form`) or of the durable function ended: `ended`, or the reason and the detail of its
     quarantine."""
-    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         started = (
             await rt.app.start(_graph, in_the_list) if form is None else await rt.app.start(_flow, (form, in_the_list))
         )
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         idle = await rt.run_until_idle(max_items=200)
-        assert isinstance(idle, horsies.Ok), idle
+        assert isinstance(idle, perennial.Ok), idle
         found = await rt.app.state(started.run)
-        assert isinstance(found, horsies.Found), found
+        assert isinstance(found, perennial.Found), found
         match found.value.state:
-            case horsies.WorkflowRunQuarantined(quarantine=held):
+            case perennial.WorkflowRunQuarantined(quarantine=held):
                 return f'{held.reason.value}: {held.detail}'
-            case horsies.RunEnded():
+            case perennial.RunEnded():
                 return 'ended'
             case other:
                 return f'open: {other}'

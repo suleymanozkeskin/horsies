@@ -27,7 +27,7 @@ import {
   Retention,
   Retry,
   type TaskResult,
-} from "horsies";
+} from "perennial-engine";
 
 export const Unavailable = defineError("UNAVAILABLE", h.object({ attemptNumber: h.int() }));
 
@@ -106,22 +106,22 @@ export const noRetryBody = implement(noRetry, async (attempt): Promise<TaskResul
 export const definitions = Definitions({ tasks: [flakyBody, hopelessBody, crashyBody, noRetryBody] });
 ```
 
-`app.ts` is the app of the worker, as in [Defining Tasks](/horsies/typescript/tasks/defining-tasks/).
+`app.ts` is the app of the worker, as in [Defining Tasks](/perennial/typescript/tasks/defining-tasks/).
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
 export { definitions };
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: { name: "docs-worker", sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) } },
 });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 export const app = created.value;
@@ -130,14 +130,14 @@ export const app = created.value;
 `producer.ts` sends each task and reads the attempts of each run.
 
 ```ts title="producer.ts"
-import { Duration, Horsies, type TaskRunRef } from "horsies";
+import { Duration, Perennial, type TaskRunRef } from "perennial-engine";
 
 import { crashy, definitions, flaky, hopeless, noRetry } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 const app = created.value;
@@ -207,9 +207,9 @@ try {
 ```
 
 ```bash
-export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/horsies
-horsies check app.ts
-horsies worker app.ts
+export DATABASE_URL=postgresql://postgres@127.0.0.1:5432/perennial
+perennial check app.ts
+perennial worker app.ts
 bun producer.ts
 ```
 
@@ -246,7 +246,7 @@ no_retry: ended on the first error | attempts: 1
 - `maxAttempts` counts every attempt, the first one too. It is from 2 to 32,767.
 - `jitterPct` (0 to 100) moves each delay by up to that percentage in both directions. The delay never exceeds `maxDelay`, with its jitter too. `delay` and `base` are at least 1 second, and no delay is below 1 second.
 - `on` is the closed list of failures that start a new attempt. A failure that is not in the list ends the run. `on` has no default: a policy always says what it retries.
-- A declared error in `on` must be in the `errors` list of the same task. The type checker refuses another error. `Horsies.create` and `horsies check` also refuse it.
+- A declared error in `on` must be in the `errors` list of the same task. The type checker refuses another error. `Perennial.create` and `perennial check` also refuse it.
 - `Retry.none()` has no `on`.
 
 ## What `on` Can Name
@@ -254,17 +254,17 @@ no_retry: ended on the first error | attempts: 1
 | Entry | Matches |
 |-------|---------|
 | A value of `defineError(...)` | The declared error that the body returns with `err(...)`. The task must list it in `errors`. |
-| A code text such as `"UNHANDLED_EXCEPTION"` or `"TASK_TIMEOUT"` | An attempt that ends with that horsies code. |
+| A code text such as `"UNHANDLED_EXCEPTION"` or `"TASK_TIMEOUT"` | An attempt that ends with that Perennial code. |
 | `...PROCESS_LOSS_CODES` | An attempt that was lost with its process: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. The attempt itself did not cause these. |
 | `...TIMEOUT_CODES` | An attempt that ran longer than its `timeout`: `TASK_TIMEOUT` and `TASK_STUCK`. |
 
 A body on a shared seat that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on: ["TASK_TIMEOUT"]` alone does not retry it. Write `on: [...TIMEOUT_CODES]` to retry after every timeout. The retry of a stuck attempt runs in an isolated child process. A worker with no `isolated` group starts one for it, in the place of one shared seat.
 
-A body that returned does not run again after a timeout code. When the work of horsies after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on` names `"TASK_STUCK_AFTER_RETURN"`. Name it only for a body that can run twice: its effects already happened once.
+A body that returned does not run again after a timeout code. When the work of Perennial after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on` names `"TASK_STUCK_AFTER_RETURN"`. Name it only for a body that can run twice: its effects already happened once.
 
-`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `MAYBE_...` outcome unlooked-at may have written, and a retry could write twice. The type of `on` refuses the code, and `Horsies.create` refuses a policy that lists it with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
+`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `MAYBE_...` outcome unlooked-at may have written, and a retry could write twice. The type of `on` refuses the code, and `Perennial.create` refuses a policy that lists it with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
 
-`Horsies.create` and `horsies check` also refuse these policies:
+`Perennial.create` and `perennial check` also refuse these policies:
 
 - A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends. The type of `on`, `RetryableBuiltInCode`, leaves these codes out, so the type check refuses such a policy first.
 - A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
@@ -274,7 +274,7 @@ A body that returned does not run again after a timeout code. When the work of h
 A retry runs the body again, after a failure that may have happened in the middle of a side effect. Two facts make the repeat safe:
 
 - `attempt.operationKey` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its equality key: the system then does one effect for the run and all its reruns.
-- `attempt.fencingToken` grows with every attempt. A store that refuses a write with a lower token stops an old attempt from overwriting the work of a newer one. See [Fencing Token](/horsies/concepts/fencing-token/).
+- `attempt.fencingToken` grows with every attempt. A store that refuses a write with a lower token stops an old attempt from overwriting the work of a newer one. See [Fencing Token](/perennial/concepts/fencing-token/).
 
 A task with process-loss codes in `on` is only correct when its outside effects use these two facts.
 
@@ -284,6 +284,6 @@ A task with process-loss codes in `on` is only correct when its outside effects 
 
 ## Next Steps
 
-- [Errors Reference](/horsies/typescript/tasks/errors/)
-- [Cancellation](/horsies/typescript/tasks/cancellation/)
-- [Fencing Token](/horsies/concepts/fencing-token/)
+- [Errors Reference](/perennial/typescript/tasks/errors/)
+- [Cancellation](/perennial/typescript/tasks/cancellation/)
+- [Fencing Token](/perennial/concepts/fencing-token/)

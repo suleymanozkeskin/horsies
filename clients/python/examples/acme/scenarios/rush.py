@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 
-from horsies import Err, Ok
+from perennial import Err, Ok
 
 from .. import tuning
 from ..settings import DATABASE

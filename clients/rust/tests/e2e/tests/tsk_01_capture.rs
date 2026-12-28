@@ -5,27 +5,27 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, Origin, OutputPosition, OutputWaitAnswer,
     PublishedReadAnswer, Reason, ReasonCode, RunEndKind, SendOutcome, StartBy, TaskRunState,
     WaitAnswer, WaitError,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, live_worker_id, producer, serving_worker_id, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
-use horsies_e2e::invariants::{self, BodyKey, body_key, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mod_helpers::ended_attempt;
-use horsies_e2e::programs::capture::{
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
+use perennial_e2e::invariants::{self, BodyKey, body_key, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mod_helpers::ended_attempt;
+use perennial_e2e::programs::capture::{
     self as program, CAPPED_ATTEMPTS, CAPPED_JITTER_ATTEMPTS, CAPPED_MAX_DELAY, CaptureError,
     CaptureIn, Captured, EVERY_ATTEMPT_START_BY, FIRST_ATTEMPT_START_BY, HOLD_GATE, Held, HoldIn,
     JITTER_PERCENT, JITTER_RETRY_BASE, OUTLIVES_START_BY, PROGRESS, RETRY_ATTEMPTS, RETRY_BASE,
     STREAM_GATE,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const BUSY_CODE: &str = "TSK01_GATEWAY_BUSY";
@@ -493,7 +493,7 @@ async fn retry_delays(url: &str) -> Vec<Vec<f64>> {
     let rows = match client
         .query(
             "SELECT task_run_id::text, extract(epoch FROM retry_due_at - ended_at)::float8 \
-             FROM horsies.horsies_task_run_superseded_attempts ORDER BY task_run_id, attempt",
+             FROM perennial.perennial_task_run_superseded_attempts ORDER BY task_run_id, attempt",
             &[],
         )
         .await
@@ -536,7 +536,7 @@ async fn tsk_01_retry_delays_stay_in_the_jitter_band_and_at_the_maximum_and_a_re
     let _worker_id = live_worker_id(&app, pid).await;
 
     let send =
-        async |call: horsies::TaskCall<CaptureIn, Captured, CaptureError>| match when_range_open(
+        async |call: perennial::TaskCall<CaptureIn, Captured, CaptureError>| match when_range_open(
             async || app.send(call.clone()).await,
         )
         .await

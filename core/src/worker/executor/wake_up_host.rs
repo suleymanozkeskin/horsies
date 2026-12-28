@@ -4,7 +4,7 @@
 //! Guarantees enforced by [`WakeUpHost::run_turn`]:
 //! 1. **Lock-free phase tracking** ([`WakeUpPhaseTracker`]) distinguishing
 //!    replay/user code, inline step execution, database-step user SQL,
-//!    horsies-owned database calls, and final commit.
+//!    Perennial-owned database calls, and final commit.
 //! 2. **`WAKE_UP_TIME_LIMIT` phase attribution** ([`resolve_wake_up_time_limit_code`]):
 //!    - Code `9` (`TimeLimitAloneInOwnCode`, blamed) when firing in own code on
 //!      an isolated / alone seat and stopping within `cancel_grace`.
@@ -12,7 +12,7 @@
 //!      `ISOLATED`) when firing in own code on a shared seat and stopping within
 //!      `cancel_grace`.
 //!    - Code `18` (`TimeLimitInDatabaseCall`, unblamed) when firing inside a
-//!      horsies database call or final commit phase.
+//!      Perennial database call or final commit phase.
 //!    - Code `14` (`StuckChildKilled`, blamed) when the occupant does not stop
 //!      within `cancel_grace` after the limit. A cancel of the worker makes no
 //!      occupant stuck sooner: the worker kills the child at its drain deadline,
@@ -29,7 +29,7 @@
 //!    wake-up recovers by the record of this one.
 //! 4. **Reconnect reconciliation on `OutcomeUnknown`**: if the final commit
 //!    returns an ambiguous reply, the host calls `reconcile_lost_wake_up_reply`
-//!    (`horsies_commit_waits_for_replication()` + generation fence) to avoid
+//!    (`perennial_commit_waits_for_replication()` + generation fence) to avoid
 //!    double-committing an already-settled turn and to safely retry a rolled-back
 //!    commit.
 
@@ -86,7 +86,7 @@ pub enum WakeUpSeatKind {
 const PHASE_REPLAY_OR_USER_CODE: u8 = 0;
 const PHASE_INLINE_STEP: u8 = 1;
 const PHASE_DATABASE_STEP_USER_SQL: u8 = 2;
-const PHASE_HORSIES_DB_CALL: u8 = 3;
+const PHASE_PERENNIAL_DB_CALL: u8 = 3;
 const PHASE_FINAL_COMMIT: u8 = 4;
 
 fn encode_phase(phase: WakeUpPhase) -> u8 {
@@ -94,7 +94,7 @@ fn encode_phase(phase: WakeUpPhase) -> u8 {
         WakeUpPhase::ReplayOrUserCode => PHASE_REPLAY_OR_USER_CODE,
         WakeUpPhase::InlineStep => PHASE_INLINE_STEP,
         WakeUpPhase::DatabaseStepUserSql => PHASE_DATABASE_STEP_USER_SQL,
-        WakeUpPhase::HorsiesDbCall => PHASE_HORSIES_DB_CALL,
+        WakeUpPhase::PerennialDbCall => PHASE_PERENNIAL_DB_CALL,
         WakeUpPhase::FinalCommit => PHASE_FINAL_COMMIT,
     }
 }
@@ -104,7 +104,7 @@ fn decode_phase(raw: u8) -> WakeUpPhase {
         PHASE_REPLAY_OR_USER_CODE => WakeUpPhase::ReplayOrUserCode,
         PHASE_INLINE_STEP => WakeUpPhase::InlineStep,
         PHASE_DATABASE_STEP_USER_SQL => WakeUpPhase::DatabaseStepUserSql,
-        PHASE_HORSIES_DB_CALL => WakeUpPhase::HorsiesDbCall,
+        PHASE_PERENNIAL_DB_CALL => WakeUpPhase::PerennialDbCall,
         PHASE_FINAL_COMMIT => WakeUpPhase::FinalCommit,
         _ => WakeUpPhase::ReplayOrUserCode,
     }
@@ -160,7 +160,7 @@ impl Drop for PhaseGuard {
 ///
 /// - If the wake-up body did not stop within `cancel_grace` (`!stopped_in_grace`),
 ///   returns [`SeatEndCode::StuckChildKilled`] (`14`, blamed).
-/// - If `phase` is inside a horsies database call ([`WakeUpPhase::HorsiesDbCall`]
+/// - If `phase` is inside a Perennial database call ([`WakeUpPhase::PerennialDbCall`]
 ///   or [`WakeUpPhase::FinalCommit`]), returns [`SeatEndCode::TimeLimitInDatabaseCall`]
 ///   (`18`, unblamed).
 /// - Otherwise (user code, replay, inline step, or database-step user SQL):
@@ -1165,7 +1165,7 @@ mod tests {
             );
         }
 
-        for db_phase in [WakeUpPhase::HorsiesDbCall, WakeUpPhase::FinalCommit] {
+        for db_phase in [WakeUpPhase::PerennialDbCall, WakeUpPhase::FinalCommit] {
             assert_eq!(
                 resolve_wake_up_time_limit_code(WakeUpSeatKind::Alone, db_phase, true),
                 SeatEndCode::TimeLimitInDatabaseCall
@@ -1272,7 +1272,7 @@ mod tests {
         }
 
         // 2. Time limit firing in ReplayOrUserCode on Alone -> code 9, Shared -> code 17,
-        //    and inside HorsiesDbCall -> code 18; in ALL cases body drops strictly before commit!
+        //    and inside PerennialDbCall -> code 18; in ALL cases body drops strictly before commit!
         for (seat_kind, phase, expected_code) in [
             (
                 WakeUpSeatKind::Alone,
@@ -1286,7 +1286,7 @@ mod tests {
             ),
             (
                 WakeUpSeatKind::Alone,
-                WakeUpPhase::HorsiesDbCall,
+                WakeUpPhase::PerennialDbCall,
                 SeatEndCode::TimeLimitInDatabaseCall,
             ),
         ] {
@@ -1980,7 +1980,7 @@ mod tests {
         let route_id: i32 = db
             .client()
             .query_one(
-                "SELECT route_id FROM horsies.horsies_claim_routes \
+                "SELECT route_id FROM perennial.perennial_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = 1",
                 &[&v_id],
             )
@@ -2080,7 +2080,7 @@ mod tests {
         let wu_count: i64 = db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups \
+                "SELECT count(*) FROM perennial.perennial_workflow_run_wake_ups \
                  WHERE workflow_run_id = $1 AND ended_how = 1 AND steps_recorded = 4",
                 &[&run_id],
             )

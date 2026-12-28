@@ -1,8 +1,8 @@
-# @horsies/eslint-plugin
+# eslint-plugin-perennial
 
-ESLint rules for the horsies TypeScript client. The package has five rules: `horsies/no-dropped-result`, `horsies/implement-return-type`, `horsies/no-made-up-fact`, `horsies/no-default-value-on-closed-union` and `horsies/only-defects-thrown`. An app needs the first two. The config
+ESLint rules for the Perennial TypeScript client. The package has five rules: `perennial/no-dropped-result`, `perennial/implement-return-type`, `perennial/no-made-up-fact`, `perennial/no-default-value-on-closed-union` and `perennial/only-defects-thrown`. An app needs the first two. The config
 below turns them on, and also turns on `@typescript-eslint/switch-exhaustiveness-check` of typescript-eslint: a `switch` over a union
-that misses a member is an error. The version of the package is the version of `horsies`.
+that misses a member is an error. The version of the package is the version of `perennial`.
 
 ## Install
 
@@ -13,7 +13,7 @@ for `tsc`, as the TypeScript 7.0 release notes show:
 ```json
 {
   "devDependencies": {
-    "@horsies/eslint-plugin": "<the version of horsies>",
+    "eslint-plugin-perennial": "<the version of perennial>",
     "@typescript/native": "npm:typescript@^7.0.2",
     "eslint": "^10.0.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
@@ -29,17 +29,17 @@ for `tsc`, as the TypeScript 7.0 release notes show:
 `eslint.config.js`:
 
 ```js
-import horsies from "@horsies/eslint-plugin";
+import perennial from "eslint-plugin-perennial";
 import { defineConfig } from "eslint/config";
 import tseslint from "typescript-eslint";
 
 export default defineConfig({
   files: ["**/*.ts"],
   languageOptions: { parser: tseslint.parser, parserOptions: { projectService: true } },
-  plugins: { horsies, "@typescript-eslint": tseslint.plugin },
+  plugins: { perennial, "@typescript-eslint": tseslint.plugin },
   rules: {
-    "horsies/no-dropped-result": "error",
-    "horsies/implement-return-type": "error",
+    "perennial/no-dropped-result": "error",
+    "perennial/implement-return-type": "error",
     "@typescript-eslint/switch-exhaustiveness-check": "error",
   },
 });
@@ -52,13 +52,13 @@ stops with the error of typescript-eslint: "You have used a rule which requires 
 
 ### `no-dropped-result`
 
-An expression statement whose value is a horsies outcome, or a `Promise` of an outcome, is an error. The statement
+An expression statement whose value is a Perennial outcome, or a `Promise` of an outcome, is an error. The statement
 drops the value, so the code never reads whether the call worked.
 
 ```ts
-import { ignore, type Duration, type Horsies, type TaskDefinition, type TaskRunRef } from "horsies";
+import { ignore, type Duration, type Perennial, type TaskDefinition, type TaskRunRef } from "perennial-engine";
 
-declare const app: Horsies;
+declare const app: Perennial;
 declare const report: TaskDefinition<{ readonly n: number }, string, never>;
 declare const run: TaskRunRef<{ readonly n: number }, string, never>;
 declare const maxWait: Duration;
@@ -84,10 +84,10 @@ Passes:
 - An assignment: `outcome = await app.wait(run, { maxWait });` stores the value.
 - A value that is not in an expression statement: a declaration, a `return`, an argument.
 
-How the rule finds the type: horsies marks every outcome type (`Ok`, `Err`, `Sent`, `NotSent`, ...) with a property that exists only in the types. Its key is a
-`unique symbol` and its type is `"horsies.Result"`. The rule reads this mark from the type checker. It does not read
+How the rule finds the type: Perennial marks every outcome type (`Ok`, `Err`, `Sent`, `NotSent`, ...) with a property that exists only in the types. Its key is a
+`unique symbol` and its type is `"perennial.Result"`. The rule reads this mark from the type checker. It does not read
 the name of a type, of a method or of an import, so it finds the outcome of every call and of every installed copy
-of horsies. A union that has an outcome member is an outcome for the rule (`flag ? parse(text) : undefined`). An array
+of Perennial. A union that has an outcome member is an outcome for the rule (`flag ? parse(text) : undefined`). An array
 or a tuple whose element type is an outcome (`SendOutcome[]`) holds an outcome for the rule, to a nesting
 depth of 3. The settled array of `Promise.allSettled` over outcomes is such a collection; the rule does not read its `value`.
 
@@ -119,7 +119,7 @@ source text (white space as one space) and its reason. An entry that matches no 
 characters, are errors.
 
 ```js
-rules: { "horsies/no-made-up-fact": ["error", { allowed: [{ text: 'options.scope ?? "STOP_IF_RUNNING"', reason: "A documented default of the option." }] }] }
+rules: { "perennial/no-made-up-fact": ["error", { allowed: [{ text: 'options.scope ?? "STOP_IF_RUNNING"', reason: "A documented default of the option." }] }] }
 ```
 
 ### `no-default-value-on-closed-union`
@@ -130,7 +130,7 @@ is added later the answer of the old ones. A `default` that throws, returns noth
 
 ### `only-defects-thrown`
 
-The client's own source throws one class: `HorsiesDefect` (or a class that extends it). A function that can fail returns a
+The client's own source throws one class: `PerennialDefect` (or a class that extends it). A function that can fail returns a
 result; only a defect throws, and a defect names its subject and its cause. The rule reports a `throw` of any other value,
 with the name of the enclosing function.
 
@@ -140,7 +140,7 @@ does. A thrown value of an unknown type (a rethrow in a `catch`) is not a defect
 Options: `{ defectClass: string; boundaries: { file: string; function: string; reason: string }[] }`. A boundary is a function
 that must throw something else; `file` is the end of its path, `function` its name, `reason` why no result can carry the throw
 (user code that a value cannot return through, the thrown-errors contract of the native bridge, a rethrow). The client turns the
-rule on for `horsies/src` in `lint-client.ts`, with its boundaries.
+rule on for `perennial/src` in `lint-client.ts`, with its boundaries.
 
 ### `@typescript-eslint/switch-exhaustiveness-check`
 
@@ -149,8 +149,8 @@ of a send or of a wait) that has no `case` for a member is an error, also when t
 Write a `case` for each member, and a `never` check in `default`, so that a new member fails the type check:
 
 ```ts
-import type { TaskRunRef } from "horsies";
-import type { SendOutcome } from "horsies/sets";
+import type { TaskRunRef } from "perennial-engine";
+import type { SendOutcome } from "perennial-engine/sets";
 
 function textOf(sent: SendOutcome<TaskRunRef<{ readonly n: number }, string, never>>): string {
   switch (sent.kind) {
@@ -170,5 +170,5 @@ function textOf(sent: SendOutcome<TaskRunRef<{ readonly n: number }, string, nev
 
 Oxlint 1.93.0 gives JavaScript plugins no type information: `context.sourceCode.parserServices` is an empty object.
 The type-aware rules of Oxlint run in a separate program and do not take custom rules. Loaded as an Oxlint
-JavaScript plugin, `horsies/no-dropped-result` stops with the error above, and `oxlint` exits with status 1. A project
+JavaScript plugin, `perennial/no-dropped-result` stops with the error above, and `oxlint` exits with status 1. A project
 that lints with Oxlint runs ESLint with the config above next to Oxlint.

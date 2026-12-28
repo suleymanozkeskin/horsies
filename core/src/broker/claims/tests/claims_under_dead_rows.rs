@@ -25,8 +25,8 @@ const ROUNDS: usize = 5;
 
 /// No vacuum hides what the claim itself does, and no `ANALYZE` changes its plan.
 const NO_AUTOVACUUM: &str =
-    "ALTER TABLE horsies.horsies_attempt_queue SET (autovacuum_enabled = off); \
-     INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+    "ALTER TABLE perennial.perennial_attempt_queue SET (autovacuum_enabled = off); \
+     INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
      SELECT 9000 + g, 50 FROM generate_series(1, 10) g";
 
 /// Page costs at which a bitmap scan of many rows costs next to nothing for the pages of
@@ -34,30 +34,30 @@ const NO_AUTOVACUUM: &str =
 const COSTS_FOR_A_BITMAP_SCAN: &str = "SET random_page_cost = 1000; SET seq_page_cost = 0";
 
 /// Ends all tasks but one on each route.
-const ALMOST_EMPTY: &str = "DELETE FROM horsies.horsies_attempt_queue q \
+const ALMOST_EMPTY: &str = "DELETE FROM perennial.perennial_attempt_queue q \
      WHERE q.task_run_id NOT IN (SELECT DISTINCT ON (k.route_id) k.task_run_id \
-                                 FROM horsies.horsies_attempt_queue k \
+                                 FROM perennial.perennial_attempt_queue k \
                                  ORDER BY k.route_id, k.task_run_id)";
 
 /// Tasks are sent and end: their entries come and go.
 const COME_AND_GO: &str = "SET session_replication_role = replica; \
      WITH sent AS ( \
-         INSERT INTO horsies.horsies_attempt_queue \
+         INSERT INTO perennial.perennial_attempt_queue \
              (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
               origin, suspect_count, retention_class_id) \
          SELECT gen_random_uuid(), now(), 9001 + g % 10, 2, 50, 1, 1, 0, 1, 0, 1 \
          FROM generate_series(1, 500) g \
          RETURNING 1) \
      SELECT count(*) FROM sent; \
-     DELETE FROM horsies.horsies_attempt_queue WHERE task_name_id = 2; \
+     DELETE FROM perennial.perennial_attempt_queue WHERE task_name_id = 2; \
      RESET session_replication_role";
 
-/// The entries that the scans of `horsies_attempt_queue_claim` at `node` and below it
+/// The entries that the scans of `perennial_attempt_queue_claim` at `node` and below it
 /// gave, in all their loops.
 fn claim_index_entries(node: &Value) -> f64 {
     let number = |name: &str| node.get(name).and_then(Value::as_f64).unwrap_or(0.0);
     let index = node.get("Index Name").and_then(Value::as_str);
-    let here = match index == Some("horsies_attempt_queue_claim") {
+    let here = match index == Some("perennial_attempt_queue_claim") {
         true => number("Actual Rows") * number("Actual Loops"),
         false => 0.0,
     };
@@ -120,7 +120,7 @@ async fn assert_a_bitmap_scan_wins_where_it_is_allowed(url: &str) {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("Bitmap Index Scan on horsies_attempt_queue_claim")),
+            .any(|line| line.contains("Bitmap Index Scan on perennial_attempt_queue_claim")),
         "the claim takes no bitmap scan where it is allowed, so this test proves nothing: {lines:#?}"
     );
 }
@@ -170,7 +170,7 @@ async fn a_claim_gets_no_index_entry_of_a_task_that_ended() {
 /// update names the table too, and runs once also when it gets no row, so only scans count.
 fn queue_scans(node: &Value) -> f64 {
     let text = |name: &str| node.get(name).and_then(Value::as_str);
-    let reads_queue = text("Relation Name") == Some("horsies_attempt_queue")
+    let reads_queue = text("Relation Name") == Some("perennial_attempt_queue")
         && text("Node Type").is_some_and(|kind| kind.ends_with("Scan"));
     let here = match reads_queue {
         true => node
@@ -199,9 +199,9 @@ async fn a_claim_at_a_full_cluster_limit_reads_no_queue() {
     client
         .batch_execute(&format!(
             "{KEPT_SESSION_SETUP_SQL}; \
-             INSERT INTO horsies.horsies_queue_permit_pools \
+             INSERT INTO perennial.perennial_queue_permit_pools \
                  (pool_id, permit_limit, queue_id, kind, stripe_count) VALUES (900, 1, NULL, 2, 1); \
-             INSERT INTO horsies.horsies_queue_permit_stripes \
+             INSERT INTO perennial.perennial_queue_permit_stripes \
                  (pool_id, stripe, capacity, free) VALUES (900, 0, 1, 0); \
              PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
                             int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {}",
@@ -213,7 +213,7 @@ async fn a_claim_at_a_full_cluster_limit_reads_no_queue() {
     for free in [0, 1] {
         client
             .batch_execute(&format!(
-                "UPDATE horsies.horsies_queue_permit_stripes SET free = {free} WHERE pool_id = 900"
+                "UPDATE perennial.perennial_queue_permit_stripes SET free = {free} WHERE pool_id = 900"
             ))
             .await
             .expect("the free permits");
@@ -234,7 +234,7 @@ async fn a_claim_at_a_full_cluster_limit_reads_no_queue() {
 
 /// One waiting entry on each route, due after the 500 that a claim before it took.
 const ONE_NEWER_ON_EACH_ROUTE: &str = "SET session_replication_role = replica; \
-     INSERT INTO horsies.horsies_attempt_queue \
+     INSERT INTO perennial.perennial_attempt_queue \
          (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
           origin, suspect_count, retention_class_id) \
      SELECT gen_random_uuid(), now() - interval '1 second', 9000 + g, 3, 50, 1, 1, 0, 1, 0, 1 \
@@ -243,7 +243,7 @@ const ONE_NEWER_ON_EACH_ROUTE: &str = "SET session_replication_role = replica; \
 
 /// Delayed entries: 500 on each route, due in one hour.
 const LATER_ON_EACH_ROUTE: &str = "SET session_replication_role = replica; \
-     INSERT INTO horsies.horsies_attempt_queue \
+     INSERT INTO perennial.perennial_attempt_queue \
          (task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
           origin, suspect_count, retention_class_id) \
      SELECT gen_random_uuid(), now() + interval '1 hour', 9001 + g % 10, 4, 50, 1, 1, 0, 1, 0, 1 \
@@ -257,7 +257,7 @@ const PAGES_OF_ONE_ROUTE: f64 = 4.0;
 /// The nodes at `node` and below it that read the attempt queue from the newest entry back.
 fn look_scans<'plan>(node: &'plan Value, found: &mut Vec<&'plan Value>) {
     let text = |name: &str| node.get(name).and_then(Value::as_str);
-    if text("Relation Name") == Some("horsies_attempt_queue")
+    if text("Relation Name") == Some("perennial_attempt_queue")
         && text("Scan Direction") == Some("Backward")
     {
         found.push(node);
@@ -301,12 +301,12 @@ async fn a_queue_with_dead_entries(url: &str) -> (tokio_postgres::Client, tokio_
     old_snapshot
         .batch_execute(
             "BEGIN ISOLATION LEVEL REPEATABLE READ; \
-             SELECT count(*) FROM horsies.horsies_attempt_queue",
+             SELECT count(*) FROM perennial.perennial_attempt_queue",
         )
         .await
         .expect("hold an old snapshot");
     client
-        .batch_execute("DELETE FROM horsies.horsies_attempt_queue")
+        .batch_execute("DELETE FROM perennial.perennial_attempt_queue")
         .await
         .expect("the claims before took every entry");
     client
@@ -320,9 +320,9 @@ async fn a_queue_with_dead_entries(url: &str) -> (tokio_postgres::Client, tokio_
     client
         .batch_execute(&format!(
             "{KEPT_SESSION_SETUP_SQL}; \
-             INSERT INTO horsies.horsies_queue_permit_pools \
+             INSERT INTO perennial.perennial_queue_permit_pools \
                  (pool_id, permit_limit, queue_id, kind, stripe_count) VALUES (900, 1, NULL, 2, 1); \
-             INSERT INTO horsies.horsies_queue_permit_stripes \
+             INSERT INTO perennial.perennial_queue_permit_stripes \
                  (pool_id, stripe, capacity, free) VALUES (900, 0, 1, 1); \
              PREPARE claim (int4[], int2[], int2[], int4[], int4, int4, int8, int2[], int4[], \
                             int2[], int4[], int2[], int2[], int2[], int2, bool, uuid[]) AS {}",
@@ -363,7 +363,7 @@ async fn the_look_of_a_claim_reads_few_pages_of_each_route_beside_dead_entries()
 
     let from_the_oldest = measured_plan(
         &client,
-        "SELECT due_at FROM horsies.horsies_attempt_queue \
+        "SELECT due_at FROM perennial.perennial_attempt_queue \
          WHERE route_id = 9001 AND priority = 50 AND claimed_at IS NULL AND parked_at IS NULL \
            AND due_at <= now() ORDER BY due_at LIMIT 1",
     )
@@ -374,7 +374,7 @@ async fn the_look_of_a_claim_reads_few_pages_of_each_route_beside_dead_entries()
         "the dead entries are not in the way: {pages} pages: {from_the_oldest:#}"
     );
     client
-        .batch_execute("DELETE FROM horsies.horsies_attempt_queue WHERE task_name_id = 3")
+        .batch_execute("DELETE FROM perennial.perennial_attempt_queue WHERE task_name_id = 3")
         .await
         .expect("the due entries go, the delayed ones stay");
     let plan = measured_plan(&client, &format!("EXECUTE claim ({values})")).await;

@@ -36,7 +36,7 @@ use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves}
 /// segment of a durable function run come.
 static LOCATE_RUN: TypedStatement = TypedStatement::new(
     "step_times_locate_run",
-    "SELECT retention_class_id, segment_first_seq FROM horsies.horsies_workflow_runs \
+    "SELECT retention_class_id, segment_first_seq FROM perennial.perennial_workflow_runs \
       WHERE id = $1",
     &[ParameterType::Uuid],
 );
@@ -225,22 +225,22 @@ impl TimedRun<'_> {
                     coalesce(q.begun_at, e.began_at, s.inline_attempt_began_at) AS began_at, \
                     coalesce(q.worker_id, e.worker_id) AS worker_id, \
                     e.ended_at, e.outcome, ec.code AS error_code \
-             FROM horsies.{steps} s \
+             FROM perennial.{steps} s \
              JOIN LATERAL ( \
-                 SELECT r.due_at FROM horsies.horsies_task_runs r \
+                 SELECT r.due_at FROM perennial.perennial_task_runs r \
                   WHERE r.id = s.task_run_id LIMIT 1) t ON true \
-             LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+             LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = s.task_run_id \
              LEFT JOIN LATERAL ( \
                  SELECT x.final_attempt, x.claimed_at, x.began_at, x.ended_at, x.worker_id, \
                         x.outcome, x.error_code_id \
-                   FROM horsies.horsies_task_run_ends x \
+                   FROM perennial.perennial_task_run_ends x \
                   WHERE x.task_run_id = s.task_run_id LIMIT 1) e ON true \
              LEFT JOIN LATERAL ( \
                  SELECT a.attempt, a.retry_due_at \
-                   FROM horsies.horsies_task_run_superseded_attempts a \
+                   FROM perennial.perennial_task_run_superseded_attempts a \
                   WHERE a.task_run_id = s.task_run_id \
                   ORDER BY a.attempt DESC LIMIT 1) retried ON true \
-             LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+             LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
              WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 AND s.step_seq > $3 \
                AND s.kind IN (1, 2, 3) \
              ORDER BY s.step_seq",
@@ -261,12 +261,12 @@ impl TimedRun<'_> {
         let sql = format!(
             "SELECT s.step_seq, a.attempt, a.claimed_at, a.began_at, a.ended_at, \
                     a.retry_due_at, a.worker_id, ec.code AS error_code \
-             FROM horsies.{steps} s \
+             FROM perennial.{steps} s \
              JOIN LATERAL ( \
-                 SELECT x.* FROM horsies.horsies_task_run_superseded_attempts x \
+                 SELECT x.* FROM perennial.perennial_task_run_superseded_attempts x \
                   WHERE x.task_run_id = s.task_run_id \
                   ORDER BY x.attempt DESC LIMIT $4) a ON true \
-             JOIN horsies.horsies_error_codes ec ON ec.error_code_id = a.error_code_id \
+             JOIN perennial.perennial_error_codes ec ON ec.error_code_id = a.error_code_id \
              WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 AND s.step_seq > $3 \
                AND s.kind IN (1, 2, 3) \
              ORDER BY s.step_seq DESC, a.attempt DESC LIMIT $4",

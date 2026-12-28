@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import Mode, facts_of, worker_app
 from tests.e2e.scenarios.programs.seats import SharedSeats, build_worker
@@ -60,9 +60,9 @@ class Stepped:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    chain3: horsies.DurableFunction[ChainIn, Chained, None]
-    work: horsies.Task[StepIn, Stepped, None]
+    definitions: perennial.Definitions
+    chain3: perennial.DurableFunction[ChainIn, Chained, None]
+    work: perennial.Task[StepIn, Stepped, None]
 
 
 def step_key(run: str, number: int) -> str:
@@ -74,51 +74,51 @@ def program(mode: Mode) -> Program:
     execution = mode.execution
     if mode.blocking:
 
-        @horsies.task('mod04_work', execution=execution, timeout=STEP_TIMEOUT)
-        def work(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Stepped]:
+        @perennial.task('mod04_work', execution=execution, timeout=STEP_TIMEOUT)
+        def work(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[Stepped]:
             key = step_key(value.run, value.number)
             ledger.record_start('step', key, facts_of(attempt))
             time.sleep(STEP_WORK.total_seconds())
             ledger.apply_effect('step', key, facts_of(attempt))
-            return horsies.Ok(Stepped(run=value.run, number=value.number))
+            return perennial.Ok(Stepped(run=value.run, number=value.number))
 
-        @horsies.durable_function('mod04_chain3', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        def chain3(ctx: horsies.WorkflowContext, value: ChainIn) -> horsies.WorkflowResult[Chained]:
+        @perennial.durable_function('mod04_chain3', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def chain3(ctx: perennial.WorkflowContext, value: ChainIn) -> perennial.WorkflowResult[Chained]:
             for number in range(1, STEPS_PER_RUN + 1):
                 match ctx.run_step(work, StepIn(run=value.run, number=number)):
-                    case horsies.Completed():
+                    case perennial.Completed():
                         pass
-                    case horsies.NotCompleted() as failure:
+                    case perennial.NotCompleted() as failure:
                         return failure
-            return horsies.Ok(Chained(run=value.run, steps=STEPS_PER_RUN))
+            return perennial.Ok(Chained(run=value.run, steps=STEPS_PER_RUN))
 
     else:
 
-        @horsies.task('mod04_work', execution=execution, timeout=STEP_TIMEOUT)
-        async def work(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Stepped]:
+        @perennial.task('mod04_work', execution=execution, timeout=STEP_TIMEOUT)
+        async def work(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[Stepped]:
             key = step_key(value.run, value.number)
             await ledger.record_start_async('step', key, facts_of(attempt))
             await asyncio.sleep(STEP_WORK.total_seconds())
             await ledger.apply_effect_async('step', key, facts_of(attempt))
-            return horsies.Ok(Stepped(run=value.run, number=value.number))
+            return perennial.Ok(Stepped(run=value.run, number=value.number))
 
-        @horsies.durable_function('mod04_chain3', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        async def chain3(ctx: horsies.AsyncWorkflowContext, value: ChainIn) -> horsies.WorkflowResult[Chained]:
+        @perennial.durable_function('mod04_chain3', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        async def chain3(ctx: perennial.AsyncWorkflowContext, value: ChainIn) -> perennial.WorkflowResult[Chained]:
             for number in range(1, STEPS_PER_RUN + 1):
                 match await ctx.run_step(work, StepIn(run=value.run, number=number)):
-                    case horsies.Completed():
+                    case perennial.Completed():
                         pass
-                    case horsies.NotCompleted() as failure:
+                    case perennial.NotCompleted() as failure:
                         return failure
-            return horsies.Ok(Chained(run=value.run, steps=STEPS_PER_RUN))
+            return perennial.Ok(Chained(run=value.run, steps=STEPS_PER_RUN))
 
-    definitions = horsies.Definitions(tasks=(work,), workflows=(chain3,))
+    definitions = perennial.Definitions(tasks=(work,), workflows=(chain3,))
     return Program(mode=mode, definitions=definitions, chain3=chain3, work=work)
 
 
-def one_seat_worker(mode: Mode) -> horsies.Worker:
+def one_seat_worker(mode: Mode) -> perennial.Worker:
     """A worker with exactly one seat, of the kind that `mode` names."""
-    policy = horsies.WorkflowPolicy(
+    policy = perennial.WorkflowPolicy(
         wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, wake_up_time_limit=WAKE_UP_TIME_LIMIT,
         wake_up_time_slice=WAKE_UP_TIME_SLICE, linger=LINGER,
     )
@@ -137,7 +137,7 @@ def one_seat_worker(mode: Mode) -> horsies.Worker:
             )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the worker app of one mode with one seat (locator `...programs.one_seat:app_isolated`)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

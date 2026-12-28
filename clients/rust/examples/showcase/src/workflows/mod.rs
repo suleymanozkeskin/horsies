@@ -2,9 +2,9 @@
 //!
 //! Ten workflows are graphs. `returns_review` and `fraud_review` are durable
 //! functions: they decide at run time whether to wait for a person. Each graph
-//! has a check input, so `horsies::check` builds it.
+//! has a check input, so `perennial::check` builds it.
 
-use horsies::PublishedValue;
+use perennial::PublishedValue;
 use serde::{Deserialize, Serialize};
 
 pub mod catalog_import;

@@ -26,10 +26,10 @@ const NOT_STARTED_EVENTS: &str = "end_hook_outcomes_not_started";
 
 static STARTED_RUNS: TypedStatement = TypedStatement::new(
     "end_hook_outcomes_started",
-    "SELECT t.id FROM horsies.horsies_task_runs t \
+    "SELECT t.id FROM perennial.perennial_task_runs t \
      WHERE t.id = ANY($1::uuid[]) AND t.retention_class_id = $2 \
      UNION ALL \
-     SELECT w.id FROM horsies.horsies_workflow_runs w \
+     SELECT w.id FROM perennial.perennial_workflow_runs w \
      WHERE w.id = ANY($1::uuid[]) AND w.retention_class_id = $2",
     &[ParameterType::UuidArray, ParameterType::Int2],
 );
@@ -155,15 +155,15 @@ async fn declared_hooks_in(
                 r.run_trace_id, r.run_span_id, \
                 v.wake_up_priority, declared.place::int2 AS hook_index, \
                 tn.name AS task_name, wf.name AS workflow_name, wv.version AS workflow_version \
-         FROM horsies.{} r \
-         JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
+         FROM perennial.{} r \
+         JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
          CROSS JOIN LATERAL unnest(v.hook_target_ids) WITH ORDINALITY \
            AS declared(hook_target_id, place) \
-         JOIN horsies.horsies_hook_targets t ON t.hook_target_id = declared.hook_target_id \
-         LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-         LEFT JOIN horsies.horsies_workflow_versions wv \
+         JOIN perennial.perennial_hook_targets t ON t.hook_target_id = declared.hook_target_id \
+         LEFT JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
+         LEFT JOIN perennial.perennial_workflow_versions wv \
            ON wv.workflow_version_id = t.workflow_version_id \
-         LEFT JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         LEFT JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
          WHERE r.id = $1 AND r.retention_class_id = $2 \
          ORDER BY declared.place",
         leaves.run
@@ -252,7 +252,7 @@ async fn not_started_causes_in(
     deadline: WorkDeadline,
 ) -> Result<BTreeMap<i16, HookNotStartedCause>, BrokerError> {
     let sql = format!(
-        "SELECT e.code, e.data FROM horsies.{} e \
+        "SELECT e.code, e.data FROM perennial.{} e \
          WHERE e.workflow_run_id = $1 AND e.retention_class_id = $2 AND e.kind = $3 \
            AND e.step_seq IS NULL",
         leaves.events

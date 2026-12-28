@@ -1,4 +1,4 @@
-//! Partition catalog reads, range admission (`horsies_id_range_admit`), range
+//! Partition catalog reads, range admission (`perennial_id_range_admit`), range
 //! absence attribution, and `pg_inherits` leaf inspection.
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -16,21 +16,21 @@ use crate::core::history::outcomes::RangeAbsenceReason;
 use crate::core::history::outcomes::{PartitionRangeRow, RangeState};
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection, Row,
-    StatementFailure, Transaction, TypedStatement, WorkDeadline, HORSIES_SCHEMA,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
 };
 
 /// Maximum retry attempts when two concurrent coverage passes race on
-/// `max(range_id) + 1` in `horsies_partition_ranges`.
+/// `max(range_id) + 1` in `perennial_partition_ranges`.
 const RANGE_ID_ALLOC_MAX_ATTEMPTS: usize = 8;
 
-/// Retention duration mode decoded from `horsies_retention_classes`.
+/// Retention duration mode decoded from `perennial_retention_classes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetentionClassKind {
     Period { period_days: i16, leaf_days: u16 },
     Forever,
 }
 
-/// One decoded row of `horsies_retention_classes`.
+/// One decoded row of `perennial_retention_classes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionClassRow {
     pub retention_class_id: i16,
@@ -41,7 +41,7 @@ pub struct RetentionClassRow {
 /// Physical attachment state of a relation in `pg_class` / `pg_inherits`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeafAttachState {
-    /// No relation with this name exists in [`HORSIES_SCHEMA`].
+    /// No relation with this name exists in [`PERENNIAL_SCHEMA`].
     Absent,
     /// Relation exists as a standalone plain table (not attached to any parent).
     Detached,
@@ -54,21 +54,21 @@ pub enum LeafAttachState {
 
 static CURRENT_UTC_DATE: TypedStatement = TypedStatement::new(
     "partition_current_utc_date",
-    "SELECT to_char((horsies.horsies_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS today",
+    "SELECT to_char((perennial.perennial_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS today",
     &[],
 );
 
 static LIST_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "partition_list_retention_classes",
     "SELECT retention_class_id, family, kind, period_days, leaf_days \
-     FROM horsies.horsies_retention_classes \
+     FROM perennial.perennial_retention_classes \
      ORDER BY retention_class_id",
     &[],
 );
 #[cfg(test)]
 static ADMIT_ID_RANGES: TypedStatement = TypedStatement::new(
     "partition_admit_id_ranges",
-    "SELECT horsies.horsies_id_range_admit($1::integer[]) AS not_open",
+    "SELECT perennial.perennial_id_range_admit($1::integer[]) AS not_open",
     &[ParameterType::Int4Array],
 );
 #[cfg(test)]
@@ -76,7 +76,7 @@ static LOOKUP_RANGE_FOR_ID: TypedStatement = TypedStatement::new(
     "partition_lookup_range_for_id",
     "SELECT range_id, retention_class_id, lower_id, upper_id, \
             state, closed_at, purged_at, dropped_at \
-     FROM horsies.horsies_partition_ranges \
+     FROM perennial.perennial_partition_ranges \
      WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
     &[ParameterType::Int2, ParameterType::Uuid],
 );
@@ -85,17 +85,17 @@ static LOOKUP_RANGE_BY_LOWER: TypedStatement = TypedStatement::new(
     "partition_lookup_range_by_lower",
     "SELECT range_id, retention_class_id, lower_id, upper_id, \
             state, closed_at, purged_at, dropped_at \
-     FROM horsies.horsies_partition_ranges \
+     FROM perennial.perennial_partition_ranges \
      WHERE retention_class_id = $1 AND lower_id = $2",
     &[ParameterType::Int2, ParameterType::Uuid],
 );
 
 static INSERT_PARTITION_RANGE: TypedStatement = TypedStatement::new(
     "partition_insert_range",
-    "INSERT INTO horsies.horsies_partition_ranges \
+    "INSERT INTO perennial.perennial_partition_ranges \
          (lower_id, upper_id, closed_at, purged_at, dropped_at, range_id, retention_class_id, state) \
      SELECT $1, $2, NULL, NULL, NULL, \
-            coalesce((SELECT max(range_id) FROM horsies.horsies_partition_ranges), 0) + 1, \
+            coalesce((SELECT max(range_id) FROM perennial.perennial_partition_ranges), 0) + 1, \
             $3, 1 \
      ON CONFLICT (retention_class_id, lower_id) DO NOTHING \
      RETURNING range_id",
@@ -147,13 +147,13 @@ static HAS_CONSTRAINT: TypedStatement = TypedStatement::new(
 
 static RELATION_EXISTS: TypedStatement = TypedStatement::new(
     "partition_relation_exists",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS rel_exists",
+    "SELECT to_regclass('perennial.' || $1) IS NOT NULL AS rel_exists",
     &[ParameterType::Text],
 );
 
 static FEED_COUNTER_EXISTS: TypedStatement = TypedStatement::new(
     "partition_feed_counter_exists",
-    "SELECT EXISTS (SELECT 1 FROM horsies.horsies_feed_counter) AS has_row",
+    "SELECT EXISTS (SELECT 1 FROM perennial.perennial_feed_counter) AS has_row",
     &[],
 );
 
@@ -173,7 +173,7 @@ pub(crate) async fn checkout_maintenance(
         })
 }
 
-/// Reads the current UTC calendar date from the database clock (`horsies_now()`).
+/// Reads the current UTC calendar date from the database clock (`perennial_now()`).
 pub async fn current_utc_date(
     pool: &CorePool,
     log: StatementLog,
@@ -284,7 +284,7 @@ pub(crate) fn no_open_range_text(retention_class_id: i16, closed_range: Option<i
 }
 
 #[cfg(test)]
-/// Calls `horsies_id_range_admit($1::integer[])` inside `tx`.
+/// Calls `perennial_id_range_admit($1::integer[])` inside `tx`.
 ///
 /// Takes shared transaction-scoped advisory locks `(1213354825, range_id)` in
 /// ascending `range_id` order and checks each range's state in a post-lock
@@ -308,7 +308,7 @@ pub async fn admit_id_ranges(
 }
 
 #[cfg(test)]
-/// Looks up the `horsies_partition_ranges` row covering `(retention_class_id, id)`.
+/// Looks up the `perennial_partition_ranges` row covering `(retention_class_id, id)`.
 pub async fn lookup_range_for_id(
     pool: &CorePool,
     log: StatementLog,
@@ -329,7 +329,7 @@ pub async fn lookup_range_for_id(
 }
 
 #[cfg(test)]
-/// Looks up the `horsies_partition_ranges` row for `(retention_class_id, id)`
+/// Looks up the `perennial_partition_ranges` row for `(retention_class_id, id)`
 /// and translates its state into a typed [`RangeAbsenceReason`].
 pub async fn range_absence_reason(
     pool: &CorePool,
@@ -393,7 +393,7 @@ pub(crate) async fn inspect_leaf_attachment_on(
     deadline: WorkDeadline,
 ) -> Result<LeafAttachState, HistoryError> {
     let name = leaf_name.to_owned();
-    let schema = HORSIES_SCHEMA;
+    let schema = PERENNIAL_SCHEMA;
     let bound = INSPECT_LEAF_ATTACHMENT
         .bind()
         .value(&name)
@@ -412,7 +412,7 @@ pub(crate) async fn inspect_leaf_attachment_in(
     deadline: WorkDeadline,
 ) -> Result<LeafAttachState, HistoryError> {
     let name = leaf_name.to_owned();
-    let schema = HORSIES_SCHEMA;
+    let schema = PERENNIAL_SCHEMA;
     let bound = INSPECT_LEAF_ATTACHMENT
         .bind()
         .value(&name)
@@ -433,7 +433,7 @@ pub(crate) async fn pending_detach_leaves_of_parent_on(
     deadline: WorkDeadline,
 ) -> Result<Vec<String>, HistoryError> {
     let name = parent_name.to_owned();
-    let schema = HORSIES_SCHEMA;
+    let schema = PERENNIAL_SCHEMA;
     let bound = PENDING_DETACH_LEAVES_OF_PARENT
         .bind()
         .value(&name)
@@ -469,7 +469,7 @@ fn decode_leaf_attach_state(rows: Vec<Row>) -> Result<LeafAttachState, HistoryEr
 }
 
 /// Checks whether constraint `constraint_name` already exists on `table_name`
-/// in [`HORSIES_SCHEMA`].
+/// in [`PERENNIAL_SCHEMA`].
 pub(crate) async fn has_constraint_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -479,7 +479,7 @@ pub(crate) async fn has_constraint_in(
 ) -> Result<bool, HistoryError> {
     let table = table_name.to_owned();
     let constraint = constraint_name.to_owned();
-    let schema = HORSIES_SCHEMA;
+    let schema = PERENNIAL_SCHEMA;
     let bound = HAS_CONSTRAINT
         .bind()
         .value(&table)
@@ -491,7 +491,7 @@ pub(crate) async fn has_constraint_in(
     Ok(column(&row, &HAS_CONSTRAINT, "has_constraint")?)
 }
 
-/// Checks whether a relation exists in [`HORSIES_SCHEMA`] inside `tx`.
+/// Checks whether a relation exists in [`PERENNIAL_SCHEMA`] inside `tx`.
 pub(crate) async fn relation_exists_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -505,7 +505,7 @@ pub(crate) async fn relation_exists_in(
     Ok(column(&row, &RELATION_EXISTS, "rel_exists")?)
 }
 
-/// Checks whether `horsies_feed_counter` has been initialized with its single row.
+/// Checks whether `perennial_feed_counter` has been initialized with its single row.
 pub(crate) async fn feed_counter_exists(
     pool: &CorePool,
     log: StatementLog,
@@ -523,7 +523,7 @@ pub(crate) async fn feed_counter_exists(
     Ok(column(&row, &FEED_COUNTER_EXISTS, "has_row")?)
 }
 
-/// Ensures a `horsies_partition_ranges` row exists for
+/// Ensures a `perennial_partition_ranges` row exists for
 /// `(retention_class_id, lower_id, upper_id)` in `state = 1`.
 ///
 /// Allocates `range_id = coalesce(max(range_id), 0) + 1`, retrying on primary

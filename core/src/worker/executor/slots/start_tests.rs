@@ -56,7 +56,7 @@ fn baseline(class: ExecutionMode, rss: RssReading) -> ChildBaseline {
 
 /// A listing of no thread: a start with shared CPUs never reads it.
 fn no_threads() -> WorkerThreads {
-    WorkerThreads::listed_in(std::path::PathBuf::from("/nonexistent/horsies-threads"))
+    WorkerThreads::listed_in(std::path::PathBuf::from("/nonexistent/perennial-threads"))
 }
 
 async fn first_generation(board: &PoolBoard) -> Result<Vec<ChildBaseline>, StartEnd> {

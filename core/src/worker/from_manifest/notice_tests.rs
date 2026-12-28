@@ -118,7 +118,7 @@ fn notice_bound() -> Duration {
 async fn database_now(database: &TestDatabase) -> DateTime<Utc> {
     database
         .client()
-        .query_one("SELECT horsies.horsies_now()", &[])
+        .query_one("SELECT perennial.perennial_now()", &[])
         .await
         .expect("read the database clock")
         .get(0)
@@ -129,7 +129,7 @@ async fn claimed_at(database: &TestDatabase, task_run_id: Uuid) -> DateTime<Utc>
     database
         .client()
         .query_one(
-            "SELECT claimed_at FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT claimed_at FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -212,7 +212,7 @@ async fn attempt_entry(database: &TestDatabase, task_run_id: Uuid) -> (i16, Opti
     let row = database
         .client()
         .query_one(
-            "SELECT state, claimed_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, claimed_at FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -302,7 +302,7 @@ async fn a_send_to_a_paused_queue_waits_while_another_queue_claims_and_its_resum
     database.drop().await;
 }
 
-/// Sends `item` in a caller's transaction on the horsies database and commits
+/// Sends `item` in a caller's transaction on the Perennial database and commits
 /// it; returns its task run and what the call did.
 async fn commit_send_in_caller_tx(
     pool: &CorePool,
@@ -332,7 +332,7 @@ async fn commit_send_in_caller_tx(
 }
 
 /// Holds one keyed send of [`TASK_NAME`] in a caller's transaction on the
-/// horsies database and commits it; returns its task run.
+/// Perennial database and commits it; returns its task run.
 async fn commit_held_send(pool: &CorePool, class: i16) -> Uuid {
     let mut item = TaskSendItem::new(TASK_NAME, class, br#"{"held":1}"#.to_vec());
     item.once = Some(SendOnce::forever("a-held-send").expect("a key"));
@@ -349,7 +349,7 @@ async fn applied_at(database: &TestDatabase, command_id: Uuid) -> DateTime<Utc> 
     database
         .client()
         .query_one(
-            "SELECT applied_at FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            "SELECT applied_at FROM perennial.perennial_caller_commands WHERE command_id = $1",
             &[&command_id],
         )
         .await
@@ -413,7 +413,7 @@ async fn commit_held_send_of_a_client(url: &str, class: i16) -> (Uuid, Connected
     assert!(
         matches!(
             answer,
-            CallerSendAnswer::Horsies(CallerSendOutcome::Deferred { .. })
+            CallerSendAnswer::Engine(CallerSendOutcome::Deferred { .. })
         ),
         "a keyed send is held: {answer:?}"
     );
@@ -433,8 +433,8 @@ async fn until_quiet(database: &TestDatabase) {
             let left: i64 = database
                 .client()
                 .query_one(
-                    "SELECT (SELECT count(*) FROM horsies.horsies_feed_pending) \
-                          + (SELECT count(*) FROM horsies.horsies_notice_outbox)",
+                    "SELECT (SELECT count(*) FROM perennial.perennial_feed_pending) \
+                          + (SELECT count(*) FROM perennial.perennial_notice_outbox)",
                     &[],
                 )
                 .await
@@ -552,7 +552,10 @@ async fn until_owed_notices_sent(database: &TestDatabase) {
     until("the owed notices are sent", END_WAIT, || async {
         let owed: i64 = database
             .client()
-            .query_one("SELECT count(*) FROM horsies.horsies_notice_outbox", &[])
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_notice_outbox",
+                &[],
+            )
             .await
             .expect("read the owed notices")
             .get(0);
@@ -566,7 +569,7 @@ async fn is_queued(database: &TestDatabase, command_id: Uuid) -> bool {
     database
         .client()
         .query_one(
-            "SELECT applied_at IS NULL FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            "SELECT applied_at IS NULL FROM perennial.perennial_caller_commands WHERE command_id = $1",
             &[&command_id],
         )
         .await
@@ -775,7 +778,7 @@ async fn commit_changes_with_waiters(database: &TestDatabase, class: i16, count:
     let transaction = client.transaction().await.expect("begin");
     let _registered = transaction
         .execute(
-            "INSERT INTO horsies.horsies_run_change_waiters ( \
+            "INSERT INTO perennial.perennial_run_change_waiters ( \
                  target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq, \
                  seen_publish_count, waiter_retention_class_id, target_kind, fact_kind \
              ) \
@@ -787,7 +790,7 @@ async fn commit_changes_with_waiters(database: &TestDatabase, class: i16, count:
         .expect("the waiter rows");
     let _noticed = transaction
         .execute(
-            "INSERT INTO horsies.horsies_run_change_notices ( \
+            "INSERT INTO perennial.perennial_run_change_notices ( \
                  target_id, noticed_at, value_name_id, target_kind, fact_kind \
              ) \
              SELECT target, now(), 0, 2, 1 FROM unnest($1::uuid[]) AS target",
@@ -797,7 +800,7 @@ async fn commit_changes_with_waiters(database: &TestDatabase, class: i16, count:
         .expect("the change notices");
     let _owed = transaction
         .execute(
-            "SELECT horsies.horsies_owe_run_change(target) FROM unnest($1::uuid[]) AS target",
+            "SELECT perennial.perennial_owe_run_change(target) FROM unnest($1::uuid[]) AS target",
             &[&targets],
         )
         .await
@@ -825,8 +828,8 @@ async fn the_waiters_of_more_changes_than_one_pass_takes_are_woken_at_the_notice
             let left: i64 = database
                 .client()
                 .query_one(
-                    "SELECT (SELECT count(*) FROM horsies.horsies_run_change_waiters) \
-                          + (SELECT count(*) FROM horsies.horsies_run_change_notices)",
+                    "SELECT (SELECT count(*) FROM perennial.perennial_run_change_waiters) \
+                          + (SELECT count(*) FROM perennial.perennial_run_change_notices)",
                     &[],
                 )
                 .await
@@ -900,7 +903,7 @@ enum StopNotice {
 }
 
 /// The name of the trigger that refuses the owed notices of a channel.
-const BLOCK_NOTICES_TRIGGER: &str = "horsies_test_block_notices";
+const BLOCK_NOTICES_TRIGGER: &str = "perennial_test_block_notices";
 
 /// Installs on `database` a trigger that drops each owed notice of `channel`
 /// before it is recorded in the outbox, so that no drain ever sends a notice
@@ -909,15 +912,15 @@ async fn block_the_notices_of(database: &TestDatabase, channel: &str) {
     let client = database.connect().await;
     client
         .batch_execute(&format!(
-            "CREATE FUNCTION horsies.{BLOCK_NOTICES_TRIGGER}() RETURNS trigger \
+            "CREATE FUNCTION perennial.{BLOCK_NOTICES_TRIGGER}() RETURNS trigger \
                  LANGUAGE plpgsql AS $$ \
              BEGIN \
                  IF NEW.channel = '{channel}' THEN RETURN NULL; END IF; \
                  RETURN NEW; \
              END $$; \
              CREATE TRIGGER {BLOCK_NOTICES_TRIGGER} BEFORE INSERT \
-                 ON horsies.horsies_notice_outbox \
-                 FOR EACH ROW EXECUTE FUNCTION horsies.{BLOCK_NOTICES_TRIGGER}();"
+                 ON perennial.perennial_notice_outbox \
+                 FOR EACH ROW EXECUTE FUNCTION perennial.{BLOCK_NOTICES_TRIGGER}();"
         ))
         .await
         .unwrap_or_else(|error| panic!("refuse the owed notices of {channel}: {error}"));
@@ -929,7 +932,7 @@ async fn owed_stop_notices(database: &TestDatabase) -> i64 {
         .connect()
         .await
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
+            "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1",
             &[&CANCEL_CHANNEL],
         )
         .await

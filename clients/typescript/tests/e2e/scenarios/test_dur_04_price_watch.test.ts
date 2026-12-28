@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -361,9 +361,9 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           assert.ok(lostAttempt !== undefined && lostAttempt.kind === "ENDED", JSON.stringify(lostAttempts));
 
           if (lostAttempt !== undefined && lostAttempt.kind === "ENDED") {
-            assert.equal(lostAttempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(lostAttempt));
+            assert.equal(lostAttempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(lostAttempt));
 
-            if (lostAttempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+            if (lostAttempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
               assert.equal(lostAttempt.end.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(lostAttempt));
               assert.equal(lostAttempt.end.endedBy, "RECOVERY", JSON.stringify(lostAttempt));
             }

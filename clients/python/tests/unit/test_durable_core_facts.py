@@ -11,12 +11,12 @@ from typing import Any, Literal, Never, cast
 
 import pytest
 
-import horsies
-from horsies import ChildStepKeptRunning, HorsiesDefect, NameKind, NotCompleted, RunOfAnotherDefinition, WorkflowRunId
-from horsies._catalog import wire_context as wc
-from horsies.core.durable import DurableContextEngine, decode_step_outcome_fields
+import perennial
+from perennial import ChildStepKeptRunning, PerennialDefect, NameKind, NotCompleted, RunOfAnotherDefinition, WorkflowRunId
+from perennial._catalog import wire_context as wc
+from perennial.core.durable import DurableContextEngine, decode_step_outcome_fields
 # SAFETY: the test pins the private result helper `_ended_failure_of`; no public name exposes it
-from horsies.core.durable import _ended_failure_of  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+from perennial.core.durable import _ended_failure_of  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
 PARENT_ENDED_AT = datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc)
 
@@ -51,7 +51,7 @@ def test_a_failed_run_with_a_message_not_given_gives_no_text() -> None:
 
 
 def test_a_failed_run_whose_fact_holds_no_failure_is_a_defect() -> None:
-    with pytest.raises(HorsiesDefect):
+    with pytest.raises(PerennialDefect):
         _ended_failure_of(None)
 
 
@@ -63,16 +63,16 @@ def test_new_segment_naming_another_workflow_is_a_defect_before_any_core_call() 
     engine._ended_by = None  # pyright: ignore[reportPrivateUsage]
     # SAFETY: `new_segment` reads only `name` and `version` of its first argument before any core call; the namespace has both
     other = cast('Any', SimpleNamespace(name='orders.refund', version=1))
-    with pytest.raises(HorsiesDefect) as raised:
+    with pytest.raises(PerennialDefect) as raised:
         engine.new_segment(other, {})
     assert 'orders.refund' in str(raised.value)
     assert 'orders.process' in str(raised.value)
 
 
 def test_a_refused_read_of_a_run_of_another_definition_names_the_definition_that_the_run_has() -> None:
-    from horsies import CallName
+    from perennial import CallName
     # SAFETY: the test pins the private refusal decoder `_decode_read_refusal`; no public name exposes it
-    from horsies.core.durable import _decode_read_refusal  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+    from perennial.core.durable import _decode_read_refusal  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
     refusal = wc.CtxReadOtherRunAnsRefusedRefusalRunOfAnotherDefinition(found='wf.other')
     decoded = _decode_read_refusal(refusal, NameKind.WORKFLOW, CallName.STATE)
@@ -84,8 +84,8 @@ def test_a_refused_read_of_a_run_of_another_definition_names_the_definition_that
 def test_a_run_ref_that_names_no_retention_is_sent_with_the_default_retention_of_definitions() -> None:
     from dataclasses import dataclass
 
-    from horsies import Retention
-    from horsies.core.durable import encode_ctx_retention
+    from perennial import Retention
+    from perennial.core.durable import encode_ctx_retention
 
     @dataclass(frozen=True)
     class Days:
@@ -107,25 +107,25 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
     from dataclasses import dataclass
     from datetime import timedelta
 
-    import horsies
-    from horsies import Retention
-    from horsies.core.durable import DurableContextEngine
+    import perennial
+    from perennial import Retention
+    from perennial.core.durable import DurableContextEngine
 
-    @horsies.signal('sos_ret_ping', buffer_limit=8)
+    @perennial.signal('sos_ret_ping', buffer_limit=8)
     @dataclass(frozen=True)
-    class _Ping(horsies.Signal[str]):
+    class _Ping(perennial.Signal[str]):
         value: str
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'sos_ret_receiver',
         version=1,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         deadline=timedelta(minutes=5),
         signals=(_Ping,),
     )
-    async def _receiver(ctx: horsies.AsyncWorkflowContext, inp: int) -> horsies.WorkflowResult[int]:
+    async def _receiver(ctx: perennial.AsyncWorkflowContext, inp: int) -> perennial.WorkflowResult[int]:
         _ = ctx
-        return horsies.Ok(inp)
+        return perennial.Ok(inp)
 
     # The definition has no explicit retention (falls back to 7d default); the core answer names 30d and Forever.
     engine = object.__new__(DurableContextEngine)
@@ -146,7 +146,7 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
         ),
     )
     started = engine.decode_signal_or_start_answer(started_ans, _receiver, _Ping(value='a'))
-    assert isinstance(started, horsies.StartedWithSignal), started
+    assert isinstance(started, perennial.StartedWithSignal), started
     # SAFETY: the test reads the stored retention of the signal receipt; no public reader exists
     assert started.sent._retention == Retention.days(30)  # pyright: ignore[reportPrivateUsage]
 
@@ -166,14 +166,14 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
         ),
     )
     signaled_open = engine.decode_signal_or_start_answer(open_ans, _receiver, _Ping(value='b'))
-    assert isinstance(signaled_open, horsies.SignaledOpenRun), signaled_open
+    assert isinstance(signaled_open, perennial.SignaledOpenRun), signaled_open
     # SAFETY: the test reads the stored retention of the signal receipt; no public reader exists
     assert signaled_open.sent._retention == Retention.forever()  # pyright: ignore[reportPrivateUsage]
 
 
-@horsies.signal('buffered_count_ping', buffer_limit=8)
+@perennial.signal('buffered_count_ping', buffer_limit=8)
 @dataclass(frozen=True)
-class _CountedPing(horsies.Signal[Never]):
+class _CountedPing(perennial.Signal[Never]):
     value: str
 
 
@@ -193,7 +193,7 @@ def test_a_signal_of_a_body_names_the_buffered_count_only_when_it_is_buffered(
         ),
     )
     engine = object.__new__(DurableContextEngine)
-    target = horsies.DurableRunRef.of_id(WorkflowRunId(run))
+    target = perennial.DurableRunRef.of_id(WorkflowRunId(run))
     signaled = engine.decode_signal_answer(answer, target, _CountedPing(value='a'))
-    assert isinstance(signaled, horsies.Signaled), signaled
+    assert isinstance(signaled, perennial.Signaled), signaled
     assert signaled.sent.buffered == expected

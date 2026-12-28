@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -40,24 +40,24 @@ class Charged:
     ref: str
 
 
-def effect_key(ref: str, task_run: horsies.TaskRunId) -> str:
+def effect_key(ref: str, task_run: perennial.TaskRunId) -> str:
     return f'{ref}:{task_run}'
 
 
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    charge: horsies.Task[OrderIn, Charged, Any]
-    fulfil_node: horsies.Task[OrderIn, Charged, Any]
-    checkout_step: horsies.Task[OrderIn, Charged, Any]
-    fulfil: horsies.Graph[OrderIn, Charged]
-    checkout: horsies.DurableFunction[OrderIn, Charged, Any]
+    definitions: perennial.Definitions
+    charge: perennial.Task[OrderIn, Charged, Any]
+    fulfil_node: perennial.Task[OrderIn, Charged, Any]
+    checkout_step: perennial.Task[OrderIn, Charged, Any]
+    fulfil: perennial.Graph[OrderIn, Charged]
+    checkout: perennial.DurableFunction[OrderIn, Charged, Any]
 
 
-def _body(effect: str, execution: horsies.Execution, name: str) -> horsies.Task[OrderIn, Charged, Never]:
-    @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT)
-    async def body(attempt: horsies.AsyncAttempt, value: OrderIn) -> horsies.TaskResult[Charged]:
+def _body(effect: str, execution: perennial.Execution, name: str) -> perennial.Task[OrderIn, Charged, Never]:
+    @perennial.task(name, execution=execution, timeout=BODY_TIMEOUT)
+    async def body(attempt: perennial.AsyncAttempt, value: OrderIn) -> perennial.TaskResult[Charged]:
         key = effect_key(value.ref, attempt.run_id)
         await ledger.record_start_async(effect, key, facts_of(attempt))
         if value.hold:
@@ -65,7 +65,7 @@ def _body(effect: str, execution: horsies.Execution, name: str) -> horsies.Task[
             if closed is not None:
                 raise RuntimeError(f'{name} {value.ref}: gate {closed.gate} timed out')
         await ledger.apply_effect_async(effect, key, facts_of(attempt))
-        return horsies.Ok(Charged(ref=value.ref))
+        return perennial.Ok(Charged(ref=value.ref))
 
     return body
 
@@ -78,34 +78,34 @@ def program(mode: Mode) -> Program:
     fulfil_node = _body('fulfil', execution, 'lim03_fulfil_node')
     checkout_step = _body('checkout', execution, 'lim03_checkout_step')
 
-    @horsies.graph(
+    @perennial.graph(
         'lim03_fulfil', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(OrderIn(ref='check'),)
     )
-    def fulfil(g: horsies.GraphBuilder, value: OrderIn) -> horsies.GraphEnd[Charged]:
+    def fulfil(g: perennial.GraphBuilder, value: OrderIn) -> perennial.GraphEnd[Charged]:
         pay = g.task('pay', fulfil_node, value)
-        return g.end(output=pay, completes_when=horsies.AllOf(pay))
+        return g.end(output=pay, completes_when=perennial.AllOf(pay))
 
-    @horsies.durable_function('lim03_checkout', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def checkout(ctx: horsies.AsyncWorkflowContext, value: OrderIn) -> horsies.WorkflowResult[Charged]:
+    @perennial.durable_function('lim03_checkout', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def checkout(ctx: perennial.AsyncWorkflowContext, value: OrderIn) -> perennial.WorkflowResult[Charged]:
         match await ctx.run_step(checkout_step, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failed:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failed:
                 return failed
 
-    definitions = horsies.Definitions(tasks=(charge, fulfil_node, checkout_step), workflows=(fulfil, checkout))
+    definitions = perennial.Definitions(tasks=(charge, fulfil_node, checkout_step), workflows=(fulfil, checkout))
     return Program(
         mode=mode, definitions=definitions, charge=charge, fulfil_node=fulfil_node, checkout_step=checkout_step,
         fulfil=fulfil, checkout=checkout,
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker('lim03-shared-async', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == 'app_shared_async':
         return _app(Mode.SHARED_ASYNC)
     raise AttributeError(name)

@@ -1,6 +1,6 @@
 // The waits of a durable function on another run (`ChangeOf`), on the test runtime: the end of a run that failed, and the
-// change tokens that cross between the app and a body. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database
-// (HORSIES_TEST_DATABASE_URL).
+// change tokens that cross between the app and a body. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database
+// (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -27,8 +27,8 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import type { NotRead, Reason, Seen, WaitMember } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { NotRead, Reason, Seen, WaitMember } from "../../perennial/src/index.ts";
 import { assertCame, assertDone, assertKind, assertOk, quarantineOf, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

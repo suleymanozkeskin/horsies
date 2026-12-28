@@ -199,7 +199,7 @@ async fn code_of_refused_end_request(
 /// The runs that hold an end window.
 async fn runs_with_an_end_window(harness: &GraphTestHarness) -> i64 {
     sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE end_window_ends_at IS NOT NULL",
+        "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE end_window_ends_at IS NOT NULL",
     )
     .fetch_one(harness.db.client())
     .await
@@ -229,7 +229,7 @@ async fn an_end_request_whose_reason_passes_the_stored_value_limit_is_refused_an
     let run = harness.start_graph("dur.wire", 1, b"{}").await;
     let client = client_on(harness.db.url(), IdClock::Wall);
     let _changed =
-        sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+        sql::query("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024")
             .execute(harness.db.client())
             .await
             .expect("register the smallest stored value limit");
@@ -373,7 +373,7 @@ async fn the_definition_check_of_a_task_cancel_reads_no_value_so_an_unreadable_k
     let fixture = WireFixture::new().await;
     let run = fixture.send_task_run("plain_task", b"{}").await;
     let rows = crate::test_support::sql::query(
-        "UPDATE horsies.horsies_task_runs SET key_text = $2, key_digest = $3 WHERE id = $1",
+        "UPDATE perennial.perennial_task_runs SET key_text = $2, key_digest = $3 WHERE id = $1",
     )
     .bind(run.uuid())
     .bind(KEY_TEXT_OF_A_CUSTOM_CODEC)
@@ -402,7 +402,7 @@ async fn the_definition_check_of_a_workflow_command_reads_no_value_so_an_unreada
     let stored = crate::test_support::connect(harness.db.url())
         .await
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET key_text = $2, key_digest = $3 WHERE id = $1",
+            "UPDATE perennial.perennial_workflow_runs SET key_text = $2, key_digest = $3 WHERE id = $1",
             &[&run, &KEY_TEXT_OF_A_CUSTOM_CODEC, &uuid::Uuid::from_u128(5)],
         )
         .await

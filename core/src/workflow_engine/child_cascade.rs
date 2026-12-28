@@ -79,7 +79,7 @@ static LOCK_CHILDREN_SHARED: TypedStatement = TypedStatement::new(
     "child_cascade_lock_children_shared",
     "SELECT pg_advisory_xact_lock_shared($1, k) \
      FROM ( \
-         SELECT DISTINCT horsies.horsies_workflow_run_lock_key(id) AS k \
+         SELECT DISTINCT perennial.perennial_workflow_run_lock_key(id) AS k \
          FROM unnest($2::uuid[]) AS u(id) \
          ORDER BY 1 \
      ) s",
@@ -90,7 +90,7 @@ static LOCK_CHILDREN_SHARED: TypedStatement = TypedStatement::new(
 /// follow-up of an applied pause (1) and resume (2).
 static KEEP_CARRIED_ITEMS: TypedStatement = TypedStatement::new(
     "child_cascade_keep_carried_items",
-    "UPDATE horsies.horsies_workflow_run_inbox \
+    "UPDATE perennial.perennial_workflow_run_inbox \
      SET command = CASE command WHEN 8 THEN 1::smallint ELSE 2::smallint END \
      WHERE workflow_run_id = $1 \
        AND seq = ANY($2::int8[]) \
@@ -100,7 +100,7 @@ static KEEP_CARRIED_ITEMS: TypedStatement = TypedStatement::new(
 
 static HOLD_CARRIED_ITEMS: TypedStatement = TypedStatement::new(
     "child_cascade_hold_carried_items",
-    "SELECT seq FROM horsies.horsies_workflow_run_inbox \
+    "SELECT seq FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND seq = ANY($2::int8[]) \
      ORDER BY seq \
@@ -110,7 +110,7 @@ static HOLD_CARRIED_ITEMS: TypedStatement = TypedStatement::new(
 
 static DELETE_CARRIED_ITEMS: TypedStatement = TypedStatement::new(
     "child_cascade_delete_carried_items",
-    "DELETE FROM horsies.horsies_workflow_run_inbox \
+    "DELETE FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND seq = ANY($2::int8[]) \
      RETURNING seq",
@@ -119,11 +119,11 @@ static DELETE_CARRIED_ITEMS: TypedStatement = TypedStatement::new(
 
 static INSERT_COMMANDS: TypedStatement = TypedStatement::new(
     "child_cascade_insert_commands",
-    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+    "INSERT INTO perennial.perennial_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
      ) \
-     SELECT u.child_run_id, nextval('horsies.horsies_workflow_run_inbox_seq'), \
+     SELECT u.child_run_id, nextval('perennial.perennial_workflow_run_inbox_seq'), \
             NULL::uuid, NULL::bigint, NULL::integer, \
             4::smallint, NULL::smallint, u.command, NULL::smallint, u.ending_task_policy \
      FROM unnest($1::uuid[], $2::int2[], $3::int2[]) \
@@ -139,11 +139,11 @@ static INSERT_COMMANDS: TypedStatement = TypedStatement::new(
 /// that arrives at its limit when due (state 7) has none.
 static REMOVE_LIMIT_WAITERS: TypedStatement = TypedStatement::new(
     "child_cascade_remove_limit_waiters",
-    "SELECT horsies.horsies_run_limit_remove_waiter_locked( \
+    "SELECT perennial.perennial_run_limit_remove_waiter_locked( \
                 s.run_limit_id, s.limit_key_digest, s.workflow_run_id) \
      FROM ( \
          SELECT q.run_limit_id, q.limit_key_digest, q.workflow_run_id \
-         FROM horsies.horsies_wake_up_queue q \
+         FROM perennial.perennial_wake_up_queue q \
          WHERE q.workflow_run_id = ANY($1::uuid[]) \
            AND q.state = 6 \
          ORDER BY q.run_limit_id, q.limit_key_digest, q.workflow_run_id \
@@ -154,14 +154,14 @@ static REMOVE_LIMIT_WAITERS: TypedStatement = TypedStatement::new(
 static ENTRIES_LEAVE_THEIR_LIMIT: TypedStatement = TypedStatement::new(
     "child_cascade_entries_leave_their_limit",
     "WITH moved AS ( \
-         UPDATE horsies.horsies_wake_up_queue q \
+         UPDATE perennial.perennial_wake_up_queue q \
          SET state = 1::smallint, due_at = $2, parked_at = NULL, limit_wait_seq = NULL, \
              arrives_at = NULL, deadline = NULL \
          WHERE q.workflow_run_id = ANY($1::uuid[]) \
            AND q.state IN (6, 7) \
          RETURNING q.workflow_run_id, q.route_id \
      ) \
-     SELECT horsies.horsies_owe_notice('horsies_route_' || m.route_id, m.workflow_run_id::text) \
+     SELECT perennial.perennial_owe_notice('perennial_route_' || m.route_id, m.workflow_run_id::text) \
      FROM moved m",
     &[ParameterType::UuidArray, ParameterType::Timestamptz],
 );
@@ -171,7 +171,7 @@ static ENTRIES_LEAVE_THEIR_LIMIT: TypedStatement = TypedStatement::new(
 static READ_WAITING_CANCEL: TypedStatement = TypedStatement::new(
     "child_cascade_read_waiting_cancel",
     "SELECT max(ending_task_policy) AS waiting_cancel_policy \
-     FROM horsies.horsies_workflow_run_inbox \
+     FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 \
        AND kind = 4 \
        AND command = 3",
@@ -180,7 +180,7 @@ static READ_WAITING_CANCEL: TypedStatement = TypedStatement::new(
 
 static ENTER_ENDING: TypedStatement = TypedStatement::new(
     "child_cascade_enter_ending",
-    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5, \
+    "SELECT perennial.perennial_enter_workflow_ending($1, $2, $3, $4, $5, \
          p_run_locked_at => $6) AS status",
     &[
         ParameterType::Uuid,
@@ -779,11 +779,11 @@ async fn read_children_in(
                 c.wake_up_generation IS NOT NULL AS began, \
                 q.run_limit_id AS waits_at_limit_id, q.limit_key_digest AS waits_at_key, \
                 (SELECT max(i.ending_task_policy) \
-                 FROM horsies.horsies_workflow_run_inbox i \
+                 FROM perennial.perennial_workflow_run_inbox i \
                  WHERE i.workflow_run_id = c.id AND i.kind = 4 AND i.command = 3) \
                     AS waiting_cancel_policy \
-         FROM horsies.{} c \
-         LEFT JOIN horsies.horsies_wake_up_queue q \
+         FROM perennial.{} c \
+         LEFT JOIN perennial.perennial_wake_up_queue q \
            ON q.workflow_run_id = c.id AND q.state IN (6, 7) \
          WHERE c.id = ANY($1::uuid[]) AND c.retention_class_id = $2",
         parent.run_leaf
@@ -833,7 +833,7 @@ fn decode_child_facts(child: Uuid, row: &Row) -> Result<ChildFacts, RowDecodeErr
                     statement: READ_CHILDREN,
                     reason: format!(
                         "the wake-up entry of child run {child} waits at the limit {limit_id:?} \
-                         with the key {limit_key:?} (CHECK horsies_wake_up_queue_limit_pair)"
+                         with the key {limit_key:?} (CHECK perennial_wake_up_queue_limit_pair)"
                     ),
                 })
             }
@@ -905,16 +905,16 @@ async fn wake_runs_in(
 ) -> Result<(), BrokerError> {
     let sql = format!(
         "SELECT s.id, \
-                horsies.horsies_arm_wake_up(s.id, s.retention_class_id, s.route_id, \
+                perennial.perennial_arm_wake_up(s.id, s.retention_class_id, s.route_id, \
                     s.wake_up_priority, $3, s.run_limit_id, s.limit_key_digest) AS status \
          FROM ( \
              SELECT w.id, w.retention_class_id, r.route_id, \
                     coalesce(w.start_priority, v.wake_up_priority) AS wake_up_priority, \
                     w.run_limit_id, w.limit_key_digest \
-             FROM horsies.{run_leaf} w \
-             JOIN horsies.horsies_workflow_versions v \
+             FROM perennial.{run_leaf} w \
+             JOIN perennial.perennial_workflow_versions v \
                ON v.workflow_version_id = coalesce(w.pending_version_id, w.workflow_version_id) \
-             JOIN horsies.horsies_claim_routes r \
+             JOIN perennial.perennial_claim_routes r \
                ON r.kind = 2 \
               AND r.workflow_version_id = v.workflow_version_id \
               AND r.queue_id = v.wake_up_queue_id \
@@ -1088,9 +1088,9 @@ pub(crate) async fn children_held_by_the_parent_in(
     }
     let sql = format!(
         "SELECT c.id \
-         FROM horsies.{} c \
+         FROM perennial.{} c \
          LEFT JOIN LATERAL ( \
-             SELECT i.command FROM horsies.horsies_workflow_run_inbox i \
+             SELECT i.command FROM perennial.perennial_workflow_run_inbox i \
              WHERE i.workflow_run_id = c.id AND i.kind = 4 AND i.command IN (7, 8) \
              ORDER BY i.seq DESC LIMIT 1 \
          ) last ON true \
@@ -1179,7 +1179,7 @@ pub(crate) async fn write_change_by_parent_in(
         ChangeByParent::Resume => (None, None),
     };
     let sql = format!(
-        "UPDATE horsies.{run_leaf} \
+        "UPDATE perennial.{run_leaf} \
          SET state = $3, state_change_seq = state_change_seq + 1, \
              pause_reason = $4, pause_event_seq = $5 \
          WHERE id = $1 AND retention_class_id = $2"

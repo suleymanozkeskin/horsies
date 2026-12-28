@@ -19,7 +19,7 @@ use crate::core::defaults::{
     BATCHES_AT_ONCE_MAXIMUM, DEFAULT_BATCHES_AT_ONCE, DEFAULT_CLAIM_LEASE_MICROS,
     DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS, MAX_CLAIM_RENEW_AGE_MICROS,
 };
-use crate::core::error::HorsiesError;
+use crate::core::error::PerennialError;
 use crate::core::history::identity::key_horizon::KeyHorizon;
 
 /// Application configuration.
@@ -115,7 +115,7 @@ pub struct AppConfig {
     #[serde(default = "default_batches_at_once")]
     pub batches_at_once: u32,
 
-    /// Shared lock table entries reserved for non-horsies applications sharing
+    /// Shared lock table entries reserved for non-perennial applications sharing
     /// the PostgreSQL server (default `1_000`).
     #[serde(default = "default_lock_entries_for_other_apps")]
     pub lock_entries_for_other_apps: u32,
@@ -125,7 +125,7 @@ pub struct AppConfig {
     /// manifest of the app's handle carries them, so the handle of a worker
     /// child (a copy of that manifest) resolves the same names. Default:
     /// none, and every send in a caller's transaction is refused. The JSON
-    /// form is the manifest map, `{"core": {"kind": "SAME_AS_HORSIES_DATABASE"}}`.
+    /// form is the manifest map, `{"core": {"kind": "SAME_AS_ENGINE_DATABASE"}}`.
     #[serde(default)]
     pub app_databases: AppDatabases,
 }
@@ -148,7 +148,7 @@ pub enum ClusterCapSetting {
 
 impl ClusterCapSetting {
     /// The cap as the nullable parameter of the claim statement and of the
-    /// `horsies_worker_states.cluster_wide_cap` column: `None` for
+    /// `perennial_worker_states.cluster_wide_cap` column: `None` for
     /// [`Self::NoClusterCap`]. Pure.
     pub const fn claim_parameter(self) -> Option<u32> {
         match self {
@@ -220,7 +220,7 @@ pub enum AppConfigError {
     /// A worker profile refusal. The message names the field path; the
     /// error also carries Python's notes and help.
     #[error("{}", .0.message)]
-    InvalidWorkerProfile(HorsiesError),
+    InvalidWorkerProfile(PerennialError),
 }
 
 impl AppConfigError {
@@ -229,27 +229,27 @@ impl AppConfigError {
     /// Every refusal has a code. `InvalidPayload` has `CONFIG_INVALID_PAYLOAD`;
     /// Python refuses the same thresholds through a field bound
     /// (`Field(ge=1)`).
-    pub fn error_code(&self) -> Option<crate::core::error::HorsiesErrorCode> {
-        use crate::core::error::HorsiesErrorCode;
+    pub fn error_code(&self) -> Option<crate::core::error::EngineErrorCode> {
+        use crate::core::error::EngineErrorCode;
         match self {
-            Self::InvalidQueueMode(_) => Some(HorsiesErrorCode::ConfigInvalidQueueMode),
-            Self::InvalidClusterCap(_) => Some(HorsiesErrorCode::ConfigInvalidClusterCap),
-            Self::InvalidPrefetch(_) => Some(HorsiesErrorCode::ConfigInvalidPrefetch),
-            Self::DatabaseInvalidUrl(_) => Some(HorsiesErrorCode::DatabaseInvalidUrl),
-            Self::InvalidKeepalive(_) => Some(HorsiesErrorCode::ConfigInvalidKeepalive),
-            Self::InvalidRecovery(_) => Some(HorsiesErrorCode::ConfigInvalidRecovery),
-            Self::InvalidRetention(_) => Some(HorsiesErrorCode::ConfigInvalidRetention),
-            Self::InvalidSchedule(_) => Some(HorsiesErrorCode::ConfigInvalidSchedule),
-            Self::InvalidPayload(_) => Some(HorsiesErrorCode::ConfigInvalidPayload),
-            Self::InvalidWorkerProfile(_) => Some(HorsiesErrorCode::ConfigInvalidWorkerProfile),
+            Self::InvalidQueueMode(_) => Some(EngineErrorCode::ConfigInvalidQueueMode),
+            Self::InvalidClusterCap(_) => Some(EngineErrorCode::ConfigInvalidClusterCap),
+            Self::InvalidPrefetch(_) => Some(EngineErrorCode::ConfigInvalidPrefetch),
+            Self::DatabaseInvalidUrl(_) => Some(EngineErrorCode::DatabaseInvalidUrl),
+            Self::InvalidKeepalive(_) => Some(EngineErrorCode::ConfigInvalidKeepalive),
+            Self::InvalidRecovery(_) => Some(EngineErrorCode::ConfigInvalidRecovery),
+            Self::InvalidRetention(_) => Some(EngineErrorCode::ConfigInvalidRetention),
+            Self::InvalidSchedule(_) => Some(EngineErrorCode::ConfigInvalidSchedule),
+            Self::InvalidPayload(_) => Some(EngineErrorCode::ConfigInvalidPayload),
+            Self::InvalidWorkerProfile(_) => Some(EngineErrorCode::ConfigInvalidWorkerProfile),
         }
     }
 
-    /// The refusal as a [`crate::core::error::HorsiesError`] that carries
+    /// The refusal as a [`crate::core::error::PerennialError`] that carries
     /// its catalog code.
     ///
     /// A worker profile refusal keeps its notes and help.
-    pub fn to_horsies_error(&self) -> HorsiesError {
+    pub fn to_perennial_error(&self) -> PerennialError {
         match self {
             Self::InvalidWorkerProfile(refusal) => refusal.clone(),
             Self::InvalidQueueMode(_)
@@ -261,7 +261,7 @@ impl AppConfigError {
             | Self::InvalidRetention(_)
             | Self::InvalidSchedule(_)
             | Self::InvalidPayload(_) => {
-                let converted = HorsiesError::new(self.to_string());
+                let converted = PerennialError::new(self.to_string());
                 match self.error_code() {
                     Some(code) => converted.with_code(code),
                     None => converted,
@@ -280,7 +280,7 @@ impl AppConfig {
     /// Override specific fields with struct update syntax when needed.
     ///
     /// ```rust
-    /// use horsies_core::{AppConfig, CustomQueueConfig, KeyHorizon, QueueMode};
+    /// use perennial_core::{AppConfig, CustomQueueConfig, KeyHorizon, QueueMode};
     ///
     /// let config = AppConfig {
     ///     queue_mode: QueueMode::Custom,
@@ -730,7 +730,7 @@ mod tests {
 
     /// Retention overrides must name declared queues ("default" in DEFAULT
     /// mode, custom_queues names in CUSTOM); a typo'd key would otherwise be
-    /// a silent no-op. Parity with horsies PR #207.
+    /// a silent no-op. Parity with Perennial PR #207.
     #[test]
     fn queue_retention_override_must_name_declared_queue() {
         let overrides = |queue: &str| RetentionConfig {
@@ -1297,7 +1297,7 @@ mod tests {
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(
             errors[0].error_code(),
-            Some(crate::core::error::HorsiesErrorCode::ConfigInvalidKeepalive)
+            Some(crate::core::error::EngineErrorCode::ConfigInvalidKeepalive)
         );
         assert!(errors[0]
             .to_string()
@@ -1449,51 +1449,51 @@ mod tests {
             .contains("max_claim_renew_age_micros must be positive"));
         assert_eq!(
             errors[0].error_code(),
-            Some(crate::core::error::HorsiesErrorCode::ConfigInvalidPrefetch),
+            Some(crate::core::error::EngineErrorCode::ConfigInvalidPrefetch),
         );
     }
 
     /// Every config refusal carries Python's catalog code.
     #[test]
     fn every_refusal_carries_its_catalog_code() {
-        use crate::core::error::HorsiesErrorCode;
+        use crate::core::error::EngineErrorCode;
         let cases = [
             (
                 AppConfigError::InvalidQueueMode(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidQueueMode),
+                Some(EngineErrorCode::ConfigInvalidQueueMode),
             ),
             (
                 AppConfigError::InvalidClusterCap(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidClusterCap),
+                Some(EngineErrorCode::ConfigInvalidClusterCap),
             ),
             (
                 AppConfigError::InvalidPrefetch(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidPrefetch),
+                Some(EngineErrorCode::ConfigInvalidPrefetch),
             ),
             (
                 AppConfigError::DatabaseInvalidUrl(String::new()),
-                Some(HorsiesErrorCode::DatabaseInvalidUrl),
+                Some(EngineErrorCode::DatabaseInvalidUrl),
             ),
             (
                 AppConfigError::InvalidRecovery(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidRecovery),
+                Some(EngineErrorCode::ConfigInvalidRecovery),
             ),
             (
                 AppConfigError::InvalidRetention(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidRetention),
+                Some(EngineErrorCode::ConfigInvalidRetention),
             ),
             (
                 AppConfigError::InvalidSchedule(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidSchedule),
+                Some(EngineErrorCode::ConfigInvalidSchedule),
             ),
             (
                 AppConfigError::InvalidPayload(String::new()),
-                Some(HorsiesErrorCode::ConfigInvalidPayload),
+                Some(EngineErrorCode::ConfigInvalidPayload),
             ),
         ];
         for (error, code) in cases {
             assert_eq!(error.error_code(), code, "{error:?}");
-            assert_eq!(error.to_horsies_error().code, code, "{error:?}");
+            assert_eq!(error.to_perennial_error().code, code, "{error:?}");
         }
 
         let mut config = default_config();
@@ -1505,11 +1505,11 @@ mod tests {
             .map(AppConfigError::error_code)
             .collect();
         assert!(
-            codes.contains(&Some(HorsiesErrorCode::ConfigInvalidClusterCap)),
+            codes.contains(&Some(EngineErrorCode::ConfigInvalidClusterCap)),
             "{codes:?}"
         );
         assert!(
-            codes.contains(&Some(HorsiesErrorCode::ConfigInvalidRecovery)),
+            codes.contains(&Some(EngineErrorCode::ConfigInvalidRecovery)),
             "{codes:?}"
         );
     }
@@ -1996,7 +1996,7 @@ EXTRA
     ];
 
     /// Python `test_config_models_forbid_extra.py::test_every_reachable_config_model_forbids_extra`,
-    /// read from TOML as `horsies web <CONFIG>` reads the config: each config
+    /// read from TOML as `perennial web <CONFIG>` reads the config: each config
     /// level that `AppConfig` reaches ([`CONFIG_LEVELS`]) refuses one unknown
     /// key, and the error names the key. The document without the key loads.
     /// The variants of the tagged schedule enums are in
@@ -2065,12 +2065,12 @@ EXTRA
         );
         assert_eq!(
             errors[0].error_code(),
-            Some(crate::core::error::HorsiesErrorCode::ConfigInvalidWorkerProfile),
+            Some(crate::core::error::EngineErrorCode::ConfigInvalidWorkerProfile),
         );
-        let refusal = errors[0].to_horsies_error();
+        let refusal = errors[0].to_perennial_error();
         assert_eq!(
             refusal.code,
-            Some(crate::core::error::HorsiesErrorCode::ConfigInvalidWorkerProfile),
+            Some(crate::core::error::EngineErrorCode::ConfigInvalidWorkerProfile),
         );
         assert_eq!(
             refusal.notes,
@@ -2081,8 +2081,8 @@ EXTRA
             .as_deref()
             .is_some_and(|help| help.contains("isolated=IsolatedChildren(count=4)")));
         assert_eq!(
-            crate::core::error::HorsiesErrorCode::ConfigInvalidWorkerProfile.to_string(),
-            "HRS-218"
+            crate::core::error::EngineErrorCode::ConfigInvalidWorkerProfile.to_string(),
+            "CONFIG_INVALID_WORKER_PROFILE"
         );
     }
 
@@ -2132,7 +2132,7 @@ EXTRA
             ],
         );
         assert!(errors.iter().all(|error| error.error_code()
-            == Some(crate::core::error::HorsiesErrorCode::ConfigInvalidWorkerProfile)));
+            == Some(crate::core::error::EngineErrorCode::ConfigInvalidWorkerProfile)));
     }
 
     /// Python `test_worker_profile.py::TestAppConfigProfileChecks::test_log_config_lists_each_profile`.
@@ -2164,32 +2164,32 @@ EXTRA
     }
 
     /// The refusal of `config` as a client folds `AppConfig::validate` into
-    /// one error: each refusal through `to_horsies_error`, collected by a
+    /// one error: each refusal through `to_perennial_error`, collected by a
     /// `ValidationReport`.
-    fn config_refusal(config: &AppConfig) -> HorsiesError {
+    fn config_refusal(config: &AppConfig) -> PerennialError {
         let mut report = crate::core::error::ValidationReport::new("config");
         for refusal in config.validate() {
-            report.add(refusal.to_horsies_error());
+            report.add(refusal.to_perennial_error());
         }
         report.into_result().expect_err("the config is refused")
     }
 
-    /// One retention refusal keeps `HRS-216`; two are collected into one
-    /// error that keeps `HRS-216`, with a note each.
+    /// One retention refusal keeps `CONFIG_INVALID_RETENTION`; two are collected into one
+    /// error that keeps `CONFIG_INVALID_RETENTION`, with a note each.
     #[test]
     fn retention_refusals_keep_hrs_216_for_single_and_collected_errors() {
-        use crate::core::error::HorsiesErrorCode;
+        use crate::core::error::EngineErrorCode;
 
         let mut single = default_config();
         single.retention.worker_snapshot_days = 0;
         let error = config_refusal(&single);
-        assert_eq!(error.code, Some(HorsiesErrorCode::ConfigInvalidRetention));
+        assert_eq!(error.code, Some(EngineErrorCode::ConfigInvalidRetention));
 
         let mut collected = default_config();
         collected.retention.worker_snapshot_days = 0;
         collected.retention.incident_record_days = 0;
         let error = config_refusal(&collected);
-        assert_eq!(error.code, Some(HorsiesErrorCode::ConfigInvalidRetention));
+        assert_eq!(error.code, Some(EngineErrorCode::ConfigInvalidRetention));
         assert_eq!(error.notes.len(), 2);
     }
 
@@ -2241,7 +2241,7 @@ EXTRA
             .expect("the app databases have a default");
         assert_eq!(without.app_databases, AppDatabases::none());
         let declared = serde_json::from_str::<AppConfig>(&format!(
-            r#"{{{base}, "app_databases": {{"core": {{"kind": "SAME_AS_HORSIES_DATABASE"}}}}}}"#
+            r#"{{{base}, "app_databases": {{"core": {{"kind": "SAME_AS_ENGINE_DATABASE"}}}}}}"#
         ))
         .expect("a declared set reads");
         assert_eq!(
@@ -2254,7 +2254,7 @@ EXTRA
             "core"
         );
         let refused = serde_json::from_str::<AppConfig>(&format!(
-            r#"{{{base}, "app_databases": {{"Core": {{"kind": "SAME_AS_HORSIES_DATABASE"}}}}}}"#
+            r#"{{{base}, "app_databases": {{"Core": {{"kind": "SAME_AS_ENGINE_DATABASE"}}}}}}"#
         ));
         assert!(refused.is_err(), "a name outside the rule is refused");
     }
@@ -2290,7 +2290,7 @@ EXTRA
         assert!(errors[0].to_string().contains("CLUSTER_CAP_WITH_PREFETCH"));
         assert_eq!(
             errors[0].error_code(),
-            Some(crate::core::error::HorsiesErrorCode::ConfigInvalidClusterCap)
+            Some(crate::core::error::EngineErrorCode::ConfigInvalidClusterCap)
         );
     }
 

@@ -137,7 +137,7 @@ pub(crate) enum ConnectedScope {
         pools: Arc<OpenPools>,
         log: StatementLog,
     },
-    /// No horsies connection: an outbox call before any connect touches only
+    /// No Perennial connection: an outbox call before any connect touches only
     /// the app database through the caller's transaction. Holds the app codec.
     Detached,
 }
@@ -151,7 +151,7 @@ enum KnownInstallation {
     NotRead,
 }
 
-/// The horsies database that a caller's transaction is on, for a client.
+/// The Perennial database that a caller's transaction is on, for a client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallerInstallation {
     /// The installation of the client.
@@ -317,7 +317,7 @@ impl Connected {
             ConnectedScope::Client(connection) => connection.core().pools(),
             ConnectedScope::WakeUpChild { pools, .. }
             | ConnectedScope::WorkerParent { pools, .. } => Ok(Arc::clone(pools)),
-            ConnectedScope::Detached => unreachable!("an outbox call has no horsies pools"),
+            ConnectedScope::Detached => unreachable!("an outbox call has no Perennial pools"),
         }
     }
 
@@ -418,7 +418,7 @@ impl Connected {
         }
     }
 
-    /// A scope with no horsies connection: an outbox call uses the caller's
+    /// A scope with no Perennial connection: an outbox call uses the caller's
     /// connection only and the app codec `codec`.
     pub(crate) fn detached(codec: Arc<dyn ValueCodec>, name_capacity: usize) -> Connected {
         Connected::new(ConnectedScope::Detached, codec, name_capacity)

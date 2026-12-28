@@ -1,9 +1,9 @@
-//! Unified task-run end batch persistence via `horsies_end_task_run_batch`.
+//! Unified task-run end batch persistence via `perennial_end_task_run_batch`.
 //!
 //! Every terminal task-run end and every retried attempt transition flows
-//! through `horsies_end_task_run_batch(...)` in
+//! through `perennial_end_task_run_batch(...)` in
 //! `core/baseline/0004_task_functions.sql` (the sole SQL writer to
-//! `horsies_task_run_ends` and `horsies_task_run_superseded_attempts`).
+//! `perennial_task_run_ends` and `perennial_task_run_superseded_attempts`).
 //!
 //! Up to [`END_BATCH_MAXIMUM`] (64) items execute in one synchronous
 //! `READ COMMITTED` transaction with:
@@ -73,7 +73,7 @@ use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
 static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
     "terminalization_call_end_direct_step_task_batch",
     "SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at \
-     FROM horsies.horsies_end_task_run_batch( \
+     FROM perennial.perennial_end_task_run_batch( \
          p_task_run_ids => $1, \
          p_retention_class_ids => $2, \
          p_ended_bys => $3, \
@@ -134,7 +134,7 @@ static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
 /// The stored value limit that the last worker start registered.
 static READ_REGISTERED_LIMIT: TypedStatement = TypedStatement::new(
     "terminalization_read_registered_limit",
-    "SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1",
+    "SELECT stored_value_limit FROM perennial.perennial_cluster_settings LIMIT 1",
     &[],
 );
 
@@ -143,19 +143,19 @@ static READ_REGISTERED_LIMIT: TypedStatement = TypedStatement::new(
 static LOCK_ENTRIES_OF_SEVERAL_BATCHES: TypedStatement = TypedStatement::new(
     "terminalization_lock_entries_of_several_batches",
     "SELECT task_run_id \
-     FROM horsies.horsies_attempt_queue \
+     FROM perennial.perennial_attempt_queue \
      WHERE task_run_id = ANY($1::uuid[]) \
      ORDER BY task_run_id \
      FOR UPDATE",
     &[ParameterType::UuidArray],
 );
 
-/// The SQLSTATE that `horsies_end_task_run_batch` raises for an item whose
-/// error code has no row in `horsies_error_codes`: no registered definition
+/// The SQLSTATE that `perennial_end_task_run_batch` raises for an item whose
+/// error code has no row in `perennial_error_codes`: no registered definition
 /// declares the code. Nothing of the call is written.
 pub(crate) const ERROR_CODE_NOT_REGISTERED_SQLSTATE: &str = "22H02";
 
-/// Retry scheduling fields passed to `horsies_end_task_run` when an attempt
+/// Retry scheduling fields passed to `perennial_end_task_run` when an attempt
 /// requests a retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndTaskRunRetry {
@@ -589,7 +589,7 @@ pub struct EndTaskRunBatchOutcome {
     /// True if at least one item applied a write that may have owed notices.
     pub emitted_notices: bool,
     /// True if at least one item returned `AlreadyApplied`, triggering
-    /// `horsies_commit_waits_for_replication()` before `COMMIT`.
+    /// `perennial_commit_waits_for_replication()` before `COMMIT`.
     pub waited_for_replication: bool,
 }
 
@@ -1404,7 +1404,7 @@ pub async fn end_task_run(
 }
 
 /// Direct (inline or database) step attempt end descriptor persisted through
-/// `horsies_end_task_run_batch` inside the owning wake-up transaction.
+/// `perennial_end_task_run_batch` inside the owning wake-up transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DirectStepTaskEnd {
     pub task_run_id: Uuid,
@@ -1547,7 +1547,7 @@ impl<'a> DirectEndColumns<'a> {
 }
 
 /// Records an inline (`invocation = 2`) or database (`invocation = 3`) step
-/// attempt end or superseded attempt via `horsies_end_task_run_batch` inside
+/// attempt end or superseded attempt via `perennial_end_task_run_batch` inside
 /// an existing caller/wake-up transaction.
 pub(crate) async fn end_direct_step_task_in_tx(
     tx: &mut Transaction<'_>,
@@ -1661,7 +1661,7 @@ fn direct_end_outcome(
     let row = rows.first().ok_or_else(|| {
         ContractBreach::impossible(
             format!("the end of the direct step task run {task_run_id}"),
-            "horsies_end_task_run_batch answered no row",
+            "perennial_end_task_run_batch answered no row",
         )
     })?;
     let decoded =
@@ -1738,7 +1738,7 @@ mod tests {
         for (idx, code) in codes.iter().enumerate() {
             let id = 2000 + idx as i32;
             sql::query(
-                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+                "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
                  VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
             )
             .bind(id)
@@ -1796,13 +1796,13 @@ mod tests {
     /// Begins the first attempt of a task run that no worker claimed.
     pub(super) async fn begin_sent(fx: &TaskSendFixture, task_run_id: Uuid) -> AttemptFence {
         let gen: i64 = sql::query_scalar(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), \
-                 begun_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), \
+                 begun_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 AND state = 1 \
              RETURNING claim_generation",
@@ -1824,7 +1824,7 @@ mod tests {
 
         let queue_id = fx.ids.queues["default"];
         let isolated_route_id: i32 = sql::query_scalar(
-            "SELECT route_id FROM horsies.horsies_claim_routes \
+            "SELECT route_id FROM perennial.perennial_claim_routes \
              WHERE queue_id = $1 AND execution_mode = 1",
         )
         .bind(queue_id)
@@ -1852,9 +1852,9 @@ mod tests {
         // Mark item 30 as stop-requested (state = 5) so state-5 cancel override triggers.
         let state5_id = fences[30].task_run_id;
         sql::query(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 5, stop_cause = 3, \
-                 stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
+                 stop_requested_at = greatest(perennial.perennial_clock_timestamp(), begun_at) \
              WHERE task_run_id = $1",
         )
         .bind(state5_id)
@@ -1959,7 +1959,7 @@ mod tests {
 
         // Verify item 0 result decoded through XorCodec matches plaintext.
         let stored_res: Vec<u8> = sql::query_scalar(
-            "SELECT result FROM horsies.horsies_task_run_ends \
+            "SELECT result FROM perennial.perennial_task_run_ends \
              WHERE task_run_id = $1 AND retention_class_id = $2",
         )
         .bind(fences[0].task_run_id)
@@ -1981,7 +1981,7 @@ mod tests {
         // Verify item 20 moved onto ISOLATED route with suspect_count = 1.
         let (state, attempt, route_id, suspect_count): (i16, i16, i32, i16) = sql::query_as(
             "SELECT state, attempt, route_id, suspect_count \
-             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+             FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(fences[20].task_run_id)
         .fetch_one(&fx.pool)
@@ -1996,8 +1996,8 @@ mod tests {
         let (outcome_code, ended_by_code, err_code, res_opt): (i16, i16, String, Option<Vec<u8>>) =
             sql::query_as(
                 "SELECT e.outcome, e.ended_by, c.code, e.result \
-                 FROM horsies.horsies_task_run_ends e \
-                 JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                 FROM perennial.perennial_task_run_ends e \
+                 JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
                  WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
             )
             .bind(state5_id)
@@ -2013,7 +2013,7 @@ mod tests {
         // Verify Once.forever keys have expires_at = 'infinity' and Once(timed) have finite expires_at.
         let forever_inf: bool = sql::query_scalar(
             "SELECT expires_at = 'infinity'::timestamptz AND state = 2 AND end_kind = 1 \
-             FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
+             FROM perennial.perennial_idempotency_keys WHERE subject_id = $1",
         )
         .bind(fences[60].task_run_id)
         .fetch_one(&fx.pool)
@@ -2023,7 +2023,7 @@ mod tests {
 
         let timed_finite: bool = sql::query_scalar(
             "SELECT expires_at < 'infinity'::timestamptz AND state = 2 AND end_kind = 1 \
-             FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
+             FROM perennial.perennial_idempotency_keys WHERE subject_id = $1",
         )
         .bind(fences[62].task_run_id)
         .fetch_one(&fx.pool)
@@ -2074,7 +2074,7 @@ mod tests {
         registered: i64,
         text: usize,
     ) -> bool {
-        sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = $1")
+        sql::query("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = $1")
             .bind(registered)
             .execute(&fx.pool)
             .await
@@ -2166,8 +2166,8 @@ mod tests {
             let (outcome, code, message, has_value): (i16, String, String, bool) = sql::query_as(
                 "SELECT e.outcome, c.code, e.error_message, \
                         e.result IS NOT NULL OR e.error_data IS NOT NULL \
-                 FROM horsies.horsies_task_run_ends e \
-                 JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                 FROM perennial.perennial_task_run_ends e \
+                 JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
                  WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
             )
             .bind(fence.task_run_id)
@@ -2209,7 +2209,7 @@ mod tests {
         .await
         .expect("the end");
         let bytes: i32 = sql::query_scalar(
-            "SELECT octet_length(error_message) FROM horsies.horsies_task_run_ends \
+            "SELECT octet_length(error_message) FROM perennial.perennial_task_run_ends \
              WHERE task_run_id = $1",
         )
         .bind(fence.task_run_id)
@@ -2311,12 +2311,12 @@ mod tests {
     /// Drops every leaf of the end table that belongs to retention class
     /// `retention_class_id`, so an end of that class finds no leaf.
     pub(super) async fn drop_end_leaves_of_class(fx: &TaskSendFixture, retention_class_id: i16) {
-        let exact = format!("horsies_task_run_ends_c{retention_class_id}");
-        let pattern = format!("horsies\\_task\\_run\\_ends\\_c{retention_class_id}\\_%");
+        let exact = format!("perennial_task_run_ends_c{retention_class_id}");
+        let pattern = format!("perennial\\_task\\_run\\_ends\\_c{retention_class_id}\\_%");
         let leaves: Vec<String> = sql::query_scalar(
             "SELECT c.relname::text FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' AND c.relkind = 'r' \
+             WHERE n.nspname = 'perennial' AND c.relkind = 'r' \
                AND (c.relname = $1 OR c.relname LIKE $2)",
         )
         .bind(exact)
@@ -2326,7 +2326,7 @@ mod tests {
         .unwrap();
         assert!(!leaves.is_empty(), "class {retention_class_id} has leaves");
         for leaf in leaves {
-            sql::raw_sql(&format!("DROP TABLE horsies.{leaf}"))
+            sql::raw_sql(&format!("DROP TABLE perennial.{leaf}"))
                 .execute(&fx.pool)
                 .await
                 .unwrap();
@@ -2334,16 +2334,18 @@ mod tests {
     }
 
     async fn live_state_of(fx: &TaskSendFixture, task_run_id: Uuid) -> Option<i16> {
-        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
-            .bind(task_run_id)
-            .fetch_optional(&fx.pool)
-            .await
-            .unwrap()
+        sql::query_scalar(
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(task_run_id)
+        .fetch_optional(&fx.pool)
+        .await
+        .unwrap()
     }
 
     async fn end_rows_of(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
         sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
         )
         .bind(task_run_id)
         .fetch_one(&fx.pool)
@@ -2393,7 +2395,7 @@ mod tests {
             matches!(
                 outcomes[1],
                 EndTaskRunItemOutcome::LeafNotMade { leaf_name }
-                    if leaf_name.starts_with("horsies_task_run_ends_c")
+                    if leaf_name.starts_with("perennial_task_run_ends_c")
             ),
             "{:?}",
             outcomes[1]
@@ -2430,7 +2432,7 @@ mod tests {
         drop_end_leaves_of_class(&fx, fx.forever_class).await;
 
         let range_id: i32 = sql::query_scalar(
-            "SELECT range_id FROM horsies.horsies_partition_ranges \
+            "SELECT range_id FROM perennial.perennial_partition_ranges \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
         )
         .bind(fx.period_30d_class)
@@ -2459,32 +2461,32 @@ mod tests {
         // Today's window across every range state.
         for (sql_update, expect_gone) in [
             (
-                "UPDATE horsies.horsies_partition_ranges \
-                 SET state = 5, closed_at = NULL, purged_at = horsies.horsies_now(), dropped_at = NULL \
+                "UPDATE perennial.perennial_partition_ranges \
+                 SET state = 5, closed_at = NULL, purged_at = perennial.perennial_now(), dropped_at = NULL \
                  WHERE range_id = $1",
                 false,
             ),
             (
-                "UPDATE horsies.horsies_partition_ranges \
-                 SET state = 2, closed_at = horsies.horsies_now(), purged_at = NULL, dropped_at = NULL \
+                "UPDATE perennial.perennial_partition_ranges \
+                 SET state = 2, closed_at = perennial.perennial_now(), purged_at = NULL, dropped_at = NULL \
                  WHERE range_id = $1",
                 false,
             ),
             (
-                "UPDATE horsies.horsies_partition_ranges \
-                 SET state = 2, closed_at = horsies.horsies_now(), purged_at = horsies.horsies_now(), dropped_at = NULL \
+                "UPDATE perennial.perennial_partition_ranges \
+                 SET state = 2, closed_at = perennial.perennial_now(), purged_at = perennial.perennial_now(), dropped_at = NULL \
                  WHERE range_id = $1",
                 true,
             ),
             (
-                "UPDATE horsies.horsies_partition_ranges \
-                 SET state = 3, closed_at = horsies.horsies_now(), purged_at = NULL, dropped_at = NULL \
+                "UPDATE perennial.perennial_partition_ranges \
+                 SET state = 3, closed_at = perennial.perennial_now(), purged_at = NULL, dropped_at = NULL \
                  WHERE range_id = $1",
                 true,
             ),
             (
-                "UPDATE horsies.horsies_partition_ranges \
-                 SET state = 4, closed_at = horsies.horsies_now(), purged_at = NULL, dropped_at = horsies.horsies_now() \
+                "UPDATE perennial.perennial_partition_ranges \
+                 SET state = 4, closed_at = perennial.perennial_now(), purged_at = NULL, dropped_at = perennial.perennial_now() \
                  WHERE range_id = $1",
                 true,
             ),
@@ -2517,7 +2519,7 @@ mod tests {
         }
 
         // Delete range row in today's window -> covered (LeafNotMade); advance clock past upper_date -> LeafGone.
-        sql::query("DELETE FROM horsies.horsies_partition_ranges WHERE range_id = $1")
+        sql::query("DELETE FROM perennial.perennial_partition_ranges WHERE range_id = $1")
             .bind(range_id)
             .execute(&fx.pool)
             .await
@@ -2561,7 +2563,7 @@ mod tests {
             matches!(
                 &batch.results[1].1,
                 EndTaskRunItemOutcome::LeafGone { leaf_name }
-                    if leaf_name.starts_with("horsies_task_run_ends_c")
+                    if leaf_name.starts_with("perennial_task_run_ends_c")
             ),
             "{:?}",
             batch.results[1]
@@ -2598,7 +2600,7 @@ mod tests {
         client.batch_execute("BEGIN").await.unwrap();
         let taken = client
             .query(
-                "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 \
+                "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 \
                  FOR UPDATE NOWAIT",
                 &[&task_run_id],
             )
@@ -2637,7 +2639,7 @@ mod tests {
         holder.batch_execute("BEGIN").await.unwrap();
         holder
             .query(
-                "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+                "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
                 &[&middle.task_run_id],
             )
             .await
@@ -2701,24 +2703,24 @@ mod tests {
             let pool = &fx.pool;
             async move {
                 let count: i64 =
-                    sql::query_scalar(&format!("SELECT count(*) FROM horsies.{table}"))
+                    sql::query_scalar(&format!("SELECT count(*) FROM perennial.{table}"))
                         .fetch_one(pool)
                         .await
                         .unwrap();
                 count
             }
         };
-        let outbox_before = rows_written("horsies_notice_outbox").await;
-        let feed_before = rows_written("horsies_feed_pending").await;
+        let outbox_before = rows_written("perennial_notice_outbox").await;
+        let feed_before = rows_written("perennial_feed_pending").await;
 
         for relation in [
-            "horsies_attempt_queue",
-            "horsies_task_run_ends",
-            "horsies_feed_pending",
-            "horsies_notice_outbox",
+            "perennial_attempt_queue",
+            "perennial_task_run_ends",
+            "perennial_feed_pending",
+            "perennial_notice_outbox",
         ] {
             sql::raw_sql(&format!(
-                "CREATE TRIGGER fault_probe BEFORE INSERT OR DELETE ON horsies.{relation} \
+                "CREATE TRIGGER fault_probe BEFORE INSERT OR DELETE ON perennial.{relation} \
                  FOR EACH ROW EXECUTE FUNCTION public.fault_probe()"
             ))
             .execute(&fx.pool)
@@ -2743,16 +2745,16 @@ mod tests {
             );
             assert_eq!(end_rows_of(&fx, fence.task_run_id).await, 0, "{relation}");
             assert_eq!(
-                rows_written("horsies_notice_outbox").await,
+                rows_written("perennial_notice_outbox").await,
                 outbox_before,
                 "{relation}"
             );
             assert_eq!(
-                rows_written("horsies_feed_pending").await,
+                rows_written("perennial_feed_pending").await,
                 feed_before,
                 "{relation}"
             );
-            sql::raw_sql(&format!("DROP TRIGGER fault_probe ON horsies.{relation}"))
+            sql::raw_sql(&format!("DROP TRIGGER fault_probe ON perennial.{relation}"))
                 .execute(&fx.pool)
                 .await
                 .unwrap();
@@ -2779,7 +2781,7 @@ mod tests {
         seed_error_codes(&fx).await;
         let fence = send_and_begin(&fx, "evidence", 1, None, None).await;
         sql::raw_sql(&format!(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET begun_at = claimed_at + interval '3 seconds' \
              WHERE task_run_id = '{}'",
             fence.task_run_id
@@ -2788,7 +2790,7 @@ mod tests {
         .await
         .unwrap();
         let (claimed_at, begun_at): (DateTime<Utc>, DateTime<Utc>) = sql::query_as(
-            "SELECT claimed_at, begun_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT claimed_at, begun_at FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(fence.task_run_id)
         .fetch_one(&fx.pool)
@@ -2809,7 +2811,7 @@ mod tests {
 
         let kept: (i32, i64, DateTime<Utc>, DateTime<Utc>) = sql::query_as(
             "SELECT worker_id, claim_generation, claimed_at, began_at \
-             FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+             FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
         )
         .bind(fence.task_run_id)
         .fetch_one(&fx.pool)
@@ -2861,7 +2863,7 @@ mod tests {
             panic!("expected Applied, got {applied:?}");
         };
         let stored: DateTime<Utc> = sql::query_scalar(
-            "SELECT ended_at FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT ended_at FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
         )
         .bind(fence.task_run_id)
         .fetch_one(&fx.pool)
@@ -3002,7 +3004,7 @@ mod tests {
         holder.batch_execute("BEGIN").await.unwrap();
         holder
             .query(
-                "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+                "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
                 &[&fence.task_run_id],
             )
             .await
@@ -3066,9 +3068,9 @@ mod tests {
         for code in BuiltInCode::ALL {
             h.db.client()
                 .execute(
-                    "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+                    "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
                      SELECT coalesce(max(error_code_id), 0) + 1, $1 \
-                     FROM horsies.horsies_error_codes \
+                     FROM perennial.perennial_error_codes \
                      ON CONFLICT (code) DO NOTHING",
                     &[&code.as_str()],
                 )
@@ -3131,7 +3133,7 @@ mod tests {
 
         let ended_by: Vec<i16> = observer
             .query(
-                "SELECT ended_by FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+                "SELECT ended_by FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
                 &[&fence.task_run_id],
             )
             .await
@@ -3229,7 +3231,7 @@ mod tests {
         let entry = &claimed.claimed[0];
         assert_eq!(entry.task_run_id, capped_id);
         let held_stripe: Option<i16> = sql::query_scalar(
-            "SELECT queue_stripe FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT queue_stripe FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(capped_id)
         .fetch_one(&fx.pool)
@@ -3250,7 +3252,7 @@ mod tests {
         .await
         .expect("begin capped attempt");
 
-        sql::query("DELETE FROM horsies.horsies_notice_outbox")
+        sql::query("DELETE FROM perennial.perennial_notice_outbox")
             .execute(&fx.pool)
             .await
             .expect("clear outbox before capped end");
@@ -3276,12 +3278,13 @@ mod tests {
             EndTaskRunItemOutcome::Applied { .. }
         ));
 
-        let notices: Vec<(String, String)> =
-            sql::query_as("SELECT channel, payload FROM horsies.horsies_notice_outbox ORDER BY id")
-                .fetch_all(&fx.pool)
-                .await
-                .expect("read outbox after capped end");
-        let expected_channel = format!("horsies_permits_queue_{}", fx.ids.queues["capped"]);
+        let notices: Vec<(String, String)> = sql::query_as(
+            "SELECT channel, payload FROM perennial.perennial_notice_outbox ORDER BY id",
+        )
+        .fetch_all(&fx.pool)
+        .await
+        .expect("read outbox after capped end");
+        let expected_channel = format!("perennial_permits_queue_{}", fx.ids.queues["capped"]);
         let permit_notices: Vec<&(String, String)> = notices
             .iter()
             .filter(|(ch, _)| ch == &expected_channel)
@@ -3294,7 +3297,7 @@ mod tests {
         assert_eq!(permit_notices[0].1, "permit");
 
         let uncapped_fence = send_and_begin(&fx, "uncapped", 1, None, None).await;
-        sql::query("DELETE FROM horsies.horsies_notice_outbox")
+        sql::query("DELETE FROM perennial.perennial_notice_outbox")
             .execute(&fx.pool)
             .await
             .expect("clear outbox before uncapped end");
@@ -3317,8 +3320,8 @@ mod tests {
             EndTaskRunItemOutcome::Applied { .. }
         ));
         let uncapped_notices: Vec<(String, String)> = sql::query_as(
-            "SELECT channel, payload FROM horsies.horsies_notice_outbox \
-             WHERE channel LIKE 'horsies\\_route\\_%' OR channel LIKE 'horsies\\_permits\\_%'",
+            "SELECT channel, payload FROM perennial.perennial_notice_outbox \
+             WHERE channel LIKE 'perennial\\_route\\_%' OR channel LIKE 'perennial\\_permits\\_%'",
         )
         .fetch_all(&fx.pool)
         .await
@@ -3355,7 +3358,7 @@ mod tests {
         let qid = h.default_queue_id();
         client
             .execute(
-                "INSERT INTO horsies.horsies_queue_permit_pools \
+                "INSERT INTO perennial.perennial_queue_permit_pools \
                  (pool_id, permit_limit, queue_id, kind, stripe_count) VALUES (1, 2, $1, 1, 1)",
                 &[&qid],
             )
@@ -3363,7 +3366,7 @@ mod tests {
             .expect("insert permit pool");
         client
             .execute(
-                "INSERT INTO horsies.horsies_queue_permit_stripes \
+                "INSERT INTO perennial.perennial_queue_permit_stripes \
                  (pool_id, stripe, capacity, free) VALUES (1, 0, 2, 2)",
                 &[],
             )
@@ -3378,7 +3381,7 @@ mod tests {
             .expect("claim and begin step task");
         let task_route_id: i32 = client
             .query_one(
-                "SELECT route_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                "SELECT route_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
                 &[&running.claimed.task_run_id],
             )
             .await
@@ -3386,7 +3389,7 @@ mod tests {
             .get(0);
         let held_stripe: Option<i16> = client
             .query_one(
-                "SELECT queue_stripe FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                "SELECT queue_stripe FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
                 &[&running.claimed.task_run_id],
             )
             .await
@@ -3400,8 +3403,8 @@ mod tests {
         let wake_up_route_id: i32 = client
             .query_one(
                 "SELECT r.route_id \
-                 FROM horsies.horsies_claim_routes r \
-                 JOIN horsies.horsies_workflow_versions v \
+                 FROM perennial.perennial_claim_routes r \
+                 JOIN perennial.perennial_workflow_versions v \
                    ON v.workflow_version_id = r.workflow_version_id \
                   AND v.wake_up_queue_id = r.queue_id \
                   AND v.execution_mode = r.execution_mode \
@@ -3414,7 +3417,7 @@ mod tests {
         assert_ne!(task_route_id, wake_up_route_id);
 
         client
-            .execute("DELETE FROM horsies.horsies_notice_outbox", &[])
+            .execute("DELETE FROM perennial.perennial_notice_outbox", &[])
             .await
             .expect("clear outbox");
 
@@ -3446,7 +3449,7 @@ mod tests {
 
         let notices: Vec<(String, String)> = client
             .query(
-                "SELECT channel, payload FROM horsies.horsies_notice_outbox ORDER BY id",
+                "SELECT channel, payload FROM perennial.perennial_notice_outbox ORDER BY id",
                 &[],
             )
             .await
@@ -3454,8 +3457,8 @@ mod tests {
             .into_iter()
             .map(|row| (row.get(0), row.get(1)))
             .collect();
-        let permit_channel = format!("horsies_permits_queue_{qid}");
-        let wake_up_channel = format!("horsies_route_{wake_up_route_id}");
+        let permit_channel = format!("perennial_permits_queue_{qid}");
+        let wake_up_channel = format!("perennial_route_{wake_up_route_id}");
         assert!(
             notices
                 .iter()

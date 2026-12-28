@@ -54,72 +54,78 @@ use uuid::Uuid;
 use crate::text_forms::{TaskRunIdText, WorkerIdText, WorkflowRunIdText};
 
 /// The logger names of the records: the names of the Python and TypeScript
-/// clients, `horsies.<component>`. Pure and total: a target that is one of
+/// clients, `perennial.<component>`. Pure and total: a target that is one of
 /// the names goes to it; a module path or named target of the core goes
 /// through the routes; another target is no record of this process.
 const LOGGER_NAMES: [&str; 19] = [
-    "horsies.app",
-    "horsies.bridge",
-    "horsies.broker",
-    "horsies.cli",
-    "horsies.codec",
-    "horsies.core",
-    "horsies.db",
-    "horsies.lifecycle",
-    "horsies.listener",
-    "horsies.monitoring",
-    "horsies.scheduler",
-    "horsies.scheduler.state",
-    "horsies.sql",
-    "horsies.telemetry",
-    "horsies.web",
-    "horsies.worker",
-    "horsies.workflow.engine",
-    "horsies.workflow.handle",
-    "horsies.workflow.recovery",
+    "perennial.app",
+    "perennial.bridge",
+    "perennial.broker",
+    "perennial.cli",
+    "perennial.codec",
+    "perennial.core",
+    "perennial.db",
+    "perennial.lifecycle",
+    "perennial.listener",
+    "perennial.monitoring",
+    "perennial.scheduler",
+    "perennial.scheduler.state",
+    "perennial.sql",
+    "perennial.telemetry",
+    "perennial.web",
+    "perennial.worker",
+    "perennial.workflow.engine",
+    "perennial.workflow.handle",
+    "perennial.workflow.recovery",
 ];
 
 /// Target prefixes and their logger names. A prefix matches a target that
 /// equals it or continues with `::`. The first match wins.
 const TARGET_ROUTES: [(&str, &str); 20] = [
-    ("horsies_core::broker::process_listener", "horsies.listener"),
-    ("horsies_core::broker::listener", "horsies.listener"),
-    ("horsies_core::broker", "horsies.broker"),
-    ("horsies_core::core::lifecycle", "horsies.lifecycle"),
-    ("horsies_core::core::codec", "horsies.codec"),
-    ("horsies_core::core::config", "horsies.app"),
-    ("horsies_core::monitoring", "horsies.monitoring"),
-    ("horsies_core::web", "horsies.web"),
     (
-        "horsies_core::worker::scheduler::state",
-        "horsies.scheduler.state",
+        "perennial_core::broker::process_listener",
+        "perennial.listener",
     ),
-    ("horsies_core::worker::scheduler", "horsies.scheduler"),
-    ("horsies_core::worker::cli", "horsies.cli"),
-    ("horsies_core::worker", "horsies.worker"),
+    ("perennial_core::broker::listener", "perennial.listener"),
+    ("perennial_core::broker", "perennial.broker"),
+    ("perennial_core::core::lifecycle", "perennial.lifecycle"),
+    ("perennial_core::core::codec", "perennial.codec"),
+    ("perennial_core::core::config", "perennial.app"),
+    ("perennial_core::monitoring", "perennial.monitoring"),
+    ("perennial_core::web", "perennial.web"),
     (
-        "horsies_core::workflow_engine::recovery",
-        "horsies.workflow.recovery",
+        "perennial_core::worker::scheduler::state",
+        "perennial.scheduler.state",
     ),
+    ("perennial_core::worker::scheduler", "perennial.scheduler"),
+    ("perennial_core::worker::cli", "perennial.cli"),
+    ("perennial_core::worker", "perennial.worker"),
     (
-        "horsies_core::workflow_engine::recovery_limit",
-        "horsies.workflow.recovery",
-    ),
-    (
-        "horsies_core::workflow_engine::phase2_recovery",
-        "horsies.workflow.recovery",
+        "perennial_core::workflow_engine::recovery",
+        "perennial.workflow.recovery",
     ),
     (
-        "horsies_core::workflow_engine::query",
-        "horsies.workflow.handle",
+        "perennial_core::workflow_engine::recovery_limit",
+        "perennial.workflow.recovery",
     ),
-    ("horsies_core::workflow_engine", "horsies.workflow.engine"),
-    ("horsies::claim", "horsies.worker"),
-    ("horsies.listener", "horsies.listener"),
-    ("horsies_core", "horsies.core"),
+    (
+        "perennial_core::workflow_engine::phase2_recovery",
+        "perennial.workflow.recovery",
+    ),
+    (
+        "perennial_core::workflow_engine::query",
+        "perennial.workflow.handle",
+    ),
+    (
+        "perennial_core::workflow_engine",
+        "perennial.workflow.engine",
+    ),
+    ("perennial::claim", "perennial.worker"),
+    ("perennial.listener", "perennial.listener"),
+    ("perennial_core", "perennial.core"),
 ];
 
-/// The logger name of an event target: a `horsies.*` name, or `None` for a
+/// The logger name of an event target: a `perennial.*` name, or `None` for a
 /// target of another crate. Pure.
 pub fn logger_name(target: &str) -> Option<&'static str> {
     if let Some(name) = LOGGER_NAMES.into_iter().find(|name| *name == target) {

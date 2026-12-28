@@ -83,14 +83,14 @@ async fn let_ten_minutes_pass(h: &GraphTestHarness) -> DateTime<Utc> {
     let client = h.db.client();
     client
         .batch_execute(
-            "CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz \
+            "CREATE OR REPLACE FUNCTION perennial.perennial_clock_timestamp() RETURNS timestamptz \
              LANGUAGE sql VOLATILE PARALLEL SAFE \
              AS 'SELECT clock_timestamp() + interval ''10 minutes'''",
         )
         .await
         .expect("move the clock of the database");
     client
-        .query_one("SELECT horsies.horsies_clock_timestamp()", &[])
+        .query_one("SELECT perennial.perennial_clock_timestamp()", &[])
         .await
         .expect("read the clock of the database")
         .get(0)
@@ -108,7 +108,7 @@ async fn after_a_long_wait<T>(
             format!("BEGIN; SELECT pg_advisory_xact_lock({LOCK_NS_REGISTRY_ORDER}, 0)")
         }
         Held::ScheduleRows => {
-            "BEGIN; SELECT schedule_name_id FROM horsies.horsies_schedule_state FOR UPDATE"
+            "BEGIN; SELECT schedule_name_id FROM perennial.perennial_schedule_state FOR UPDATE"
                 .to_owned()
         }
     };
@@ -196,8 +196,8 @@ async fn declare(h: &GraphTestHarness, names: &[&str]) {
 async fn next_fire_of(h: &GraphTestHarness, name: &str) -> DateTime<Utc> {
     h.db.client()
         .query_one(
-            "SELECT s.next_fire_at FROM horsies.horsies_schedule_state AS s \
-             JOIN horsies.horsies_schedule_names AS n USING (schedule_name_id) WHERE n.name = $1",
+            "SELECT s.next_fire_at FROM perennial.perennial_schedule_state AS s \
+             JOIN perennial.perennial_schedule_names AS n USING (schedule_name_id) WHERE n.name = $1",
             &[&name],
         )
         .await

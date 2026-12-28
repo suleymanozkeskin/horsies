@@ -1,5 +1,5 @@
 // The cases of `no-dropped-result`, one per outcome of the rule. Each case is linted as tests/fixtures/file.ts in the
-// project of tests/fixtures/tsconfig.json, where `horsies` is the source of the client. Runs on Node (`node --test`).
+// project of tests/fixtures/tsconfig.json, where `perennial` is the source of the client. Runs on Node (`node --test`).
 
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -35,11 +35,11 @@ import {
   Queue,
   Retention,
   Retry,
-  type Horsies,
+  type Perennial,
   type NotSent,
   type Ok,
   type TaskRunRef,
-} from "horsies";
+} from "perennial-engine";
 
 const queue = Queue("default", { priority: 50 });
 const report = defineTask({
@@ -54,7 +54,7 @@ const report = defineTask({
 });
 
 type CountResult = Ok<number> | NotSent;
-declare const app: Horsies;
+declare const app: Perennial;
 declare const ref: TaskRunRef<{ readonly n: number }, number, never>;
 declare function parseCount(text: string): CountResult;
 declare const flag: boolean;
@@ -94,11 +94,11 @@ ruleTester.run("no-dropped-result", noDroppedResult, {
     },
     {
       name: "the brand text under a computed key that is a text",
-      code: `declare const key: "brand";\ndeclare function marked(): { readonly [key]?: "horsies.Result" };\nmarked();`,
+      code: `declare const key: "brand";\ndeclare function marked(): { readonly [key]?: "perennial.Result" };\nmarked();`,
     },
     {
       name: "the brand text under a named key",
-      code: `declare function marked(): { readonly brand?: "horsies.Result" };\nmarked();`,
+      code: `declare function marked(): { readonly brand?: "perennial.Result" };\nmarked();`,
     },
   ],
   invalid: [
@@ -183,8 +183,8 @@ ruleTester.run("no-dropped-result", noDroppedResult, {
       errors: [{ messageId: "droppedPromisedResult" }],
     },
     {
-      name: "the brand of a second copy of horsies",
-      code: `declare const copyBrand: unique symbol;\ndeclare function copied(): { readonly ok: true; readonly [copyBrand]?: "horsies.Result" };\ncopied();`,
+      name: "the brand of a second copy of Perennial",
+      code: `declare const copyBrand: unique symbol;\ndeclare function copied(): { readonly ok: true; readonly [copyBrand]?: "perennial.Result" };\ncopied();`,
       errors: [{ messageId: "droppedResult" }],
     },
   ],

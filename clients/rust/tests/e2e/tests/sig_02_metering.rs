@@ -4,25 +4,25 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, Once, Origin, PageRequest, RunEndKind, RunEnded, RunFilter,
     RunSummary, SignalOrStartOutcome, SignalOutcome, StepFacts, StepKind, TaskRunId, TaskRunState,
     WaitAnswer, WorkflowRef, WorkflowRunEvent,
     sets::{SignalOrStartReason, SignalReason},
 };
-use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{
     self, EffectSet, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, task_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::metering::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::metering::{
     self as program, Billed, Close, KEEP, MeterIn, MeterRunRef, Metered, SessionGraphRunRef, USAGE,
     Usage,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CONCURRENT_CALLERS: usize = 8;
@@ -429,7 +429,7 @@ async fn scenario(mode: Mode) {
     let sessions = match app
         .ops()
         .list_runs(
-            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+            RunFilter::ended_workflow_runs(perennial::ChildRuns::Included)
                 .name("sig02_meter_session"),
             PageRequest::first(PAGE_SIZE),
         )
@@ -451,7 +451,7 @@ async fn scenario(mode: Mode) {
     let graphs = match app
         .ops()
         .list_runs(
-            RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+            RunFilter::ended_workflow_runs(perennial::ChildRuns::Included)
                 .name("sig02_session_graph"),
             PageRequest::first(PAGE_SIZE),
         )

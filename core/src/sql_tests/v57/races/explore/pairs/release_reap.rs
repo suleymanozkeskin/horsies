@@ -4,7 +4,7 @@
 //! worker does once the heartbeat of a frozen worker stops. Session `worker`
 //! runs the turn; session `reaper` reaps the dead worker
 //! (`reap_unreaped_workers`), which releases the same wake-up with the same
-//! server function (`horsies_release_wake_up`). Both take the run's lock X.
+//! server function (`perennial_release_wake_up`). Both take the run's lock X.
 //!
 //! - With no freeze, both end in every order and the wake-up is released.
 //! - With one session frozen inside its transaction (a stopped process
@@ -170,7 +170,7 @@ async fn wake_up_failures(
     let mut failed = Vec::new();
     let row = observer
         .query_one(
-            "SELECT state, worker_id FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state, worker_id FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -183,7 +183,7 @@ async fn wake_up_failures(
     }
     let worker_reaped: bool = observer
         .query_one(
-            "SELECT reaped_at IS NOT NULL FROM horsies.horsies_workers WHERE worker_id = $1",
+            "SELECT reaped_at IS NOT NULL FROM perennial.perennial_workers WHERE worker_id = $1",
             &[&worker_id],
         )
         .await
@@ -210,7 +210,7 @@ async fn set_up() -> (
         .db
         .client()
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1 AND dead_at IS NULL",
             &[&h.ids.worker_id],
         )

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-import horsies
+import perennial
 from tests.e2e.generated.program_text import entry_text
 from tests.e2e.generated.palette_types import GenAsk, GenError, GenNote, GenTight, NodeValue, RunIn, RunSummary
 
@@ -15,7 +15,7 @@ JsonEntry = dict[str, object]
 
 
 class FunctionBehindAnObject[**P, R]:
-    """A function that an object calls: the scan of `horsies check` follows functions, not objects, so it does not see the
+    """A function that an object calls: the scan of `perennial check` follows functions, not objects, so it does not see the
     calls that the function makes on the builder. Only `other_targets` can list their targets."""
 
     def __init__(self, function: Callable[P, R]) -> None:
@@ -66,7 +66,7 @@ class SendRecord:
     sender: str
     work_path: str
     task_name: str
-    run: horsies.TaskRunRef[object, object, object]
+    run: perennial.TaskRunRef[object, object, object]
 
 
 class SendLog:
@@ -117,7 +117,7 @@ class HookRecord:
 
     path: str
     subject: str
-    run: horsies.TaskRunRef[object, object, object]
+    run: perennial.TaskRunRef[object, object, object]
 
 
 class HookLog:
@@ -149,9 +149,9 @@ class RunState:
 class WorkflowSet:
     """The workflow definitions of one palette."""
 
-    durable_v1: horsies.DurableFunction[RunIn, RunSummary, GenError]
-    durable_v2: horsies.DurableFunction[RunIn, RunSummary, GenError]
-    graph: horsies.Graph[RunIn, NodeValue]
+    durable_v1: perennial.DurableFunction[RunIn, RunSummary, GenError]
+    durable_v2: perennial.DurableFunction[RunIn, RunSummary, GenError]
+    graph: perennial.Graph[RunIn, NodeValue]
 
 
 def payload_text(payload: object) -> str:  # SAFETY: the value is the payload or the answer of an app call, of any type; the function checks its type before it reads it

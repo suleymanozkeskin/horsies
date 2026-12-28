@@ -15,7 +15,7 @@ from typing import Final, LiteralString
 import psycopg
 from psycopg.rows import TupleRow
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.harness import wait_until
 from tests.e2e.scenarios.helpers_a import STEP_BOUND
@@ -25,7 +25,7 @@ STAND_IDLE: Final = "SET LOCAL idle_in_transaction_session_timeout = '0'"
 """The first statement of a session of the test: its transaction may stand idle while the test waits for a timer. A
 scenario database ends a session that is idle in its transaction for 2 s (`IDLE_IN_TRANSACTION_SESSION_TIMEOUT` of
 `harness.py`)."""
-TAKE_THE_LOCK: Final = 'SELECT pg_advisory_xact_lock(1213354823, horsies.horsies_workflow_run_lock_key(%s::uuid))'
+TAKE_THE_LOCK: Final = 'SELECT pg_advisory_xact_lock(1213354823, perennial.perennial_workflow_run_lock_key(%s::uuid))'
 """Lock X of a workflow run until the end of the transaction, as a command, a signal and a wake-up take it
 (`LOCK_NS_WORKFLOW_RUN` of the core)."""
 HOLDS_THE_LOCK: Final = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = %s AND locktype = 'advisory' AND granted)"
@@ -40,19 +40,19 @@ STANDING_BEFORE: Final = 'SELECT cardinality(pg_blocking_pids(%s))'
 
 
 async def wait_for_step_at_rest(
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, kind: horsies.StepKind, *, what: str
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, kind: perennial.StepKind, *, what: str
 ) -> None:
     """Wait until the last step of `kind` in `run` is open, and the wake-up that opened it has ended: no transaction of
     the run is on its way to the lock. The history shows both; the counts of `ops.health` can be 30 s old."""
 
     async def at_rest() -> bool | None:
         events = [event for _, event in await inv.history(app, run)]
-        records = [(i, e.state) for i, e in enumerate(events) if isinstance(e, horsies.StepRecordedEvent) and e.kind is kind]
-        wake_up_ends = [i for i, e in enumerate(events) if isinstance(e, horsies.WakeUpEndedEvent)]
+        records = [(i, e.state) for i, e in enumerate(events) if isinstance(e, perennial.StepRecordedEvent) and e.kind is kind]
+        wake_up_ends = [i for i, e in enumerate(events) if isinstance(e, perennial.WakeUpEndedEvent)]
         if not records or not wake_up_ends:
             return None
         recorded_at, state = records[-1]
-        return True if state is horsies.StepStateCode.STARTED and wake_up_ends[-1] > recorded_at else None
+        return True if state is perennial.StepStateCode.STARTED and wake_up_ends[-1] > recorded_at else None
 
     await wait_until(at_rest, bound=STEP_BOUND, what=what)
 
@@ -121,7 +121,7 @@ class HeldRunLock:
 
 
 @contextlib.asynccontextmanager
-async def run_lock_held(url: str, run: horsies.AnyWorkflowRunRef) -> AsyncGenerator[HeldRunLock]:
+async def run_lock_held(url: str, run: perennial.AnyWorkflowRunRef) -> AsyncGenerator[HeldRunLock]:
     """Hold the lock of `run` until the end of the block, or until its `release`."""
     held = uuid_of(run)
     holder = await _begin_session(url)

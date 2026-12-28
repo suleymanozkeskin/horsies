@@ -17,7 +17,7 @@ import {
   type Origin,
   type TaskDefinition,
   type TaskImplementation,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import { BODY_TIMEOUT, RETENTION, factsOf, type WorkerProfileOptions, scenarioDefinitions } from "./common.ts";

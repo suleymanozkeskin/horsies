@@ -1,5 +1,5 @@
 //! The checks of the live check that read the settings of the server of the
-//! horsies database: synchronous replication, the default isolation level, the
+//! Perennial database: synchronous replication, the default isolation level, the
 //! idle transaction timeout and the compression of the stored values.
 
 #![deny(
@@ -181,7 +181,7 @@ pub(super) fn findings_of_settings(
     findings
 }
 
-/// Reads the settings of the server of the horsies database.
+/// Reads the settings of the server of the Perennial database.
 ///
 /// Errors: [`BrokerError`] for a failed read or a row outside the statement.
 pub(super) async fn read_server_settings(

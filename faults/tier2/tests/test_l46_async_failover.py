@@ -17,7 +17,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from faults.tier1.app.instance import (
     L4DiamondInput,
     app,
@@ -112,7 +112,7 @@ def _lsn_caught_up(primary_db: str, standby_db: str, *, timeout_s: float = 15.0)
 def _feed_count(db_url: str) -> int:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
-            cur.execute('SELECT COUNT(*)::int FROM horsies.horsies_feed_events')
+            cur.execute('SELECT COUNT(*)::int FROM perennial.perennial_feed_events')
             row = cur.fetchone()
     return int(row[0]) if row is not None and row[0] is not None else 0
 
@@ -129,7 +129,7 @@ def _lease_points(db_url: str, task_id: str) -> tuple[int, str, str] | None:
         with conn.cursor() as cur:
             cur.execute(
                 'SELECT state, lease_until::text, claimed_at::text '
-                'FROM horsies.horsies_attempt_queue WHERE task_run_id = %s::uuid',
+                'FROM perennial.perennial_attempt_queue WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
             row = cur.fetchone()
@@ -142,8 +142,8 @@ def _task_end_row(db_url: str, task_id: str) -> tuple[int, int | None, str | Non
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT outcome, error_code_id, (SELECT code FROM horsies.horsies_error_codes c '
-                'WHERE c.error_code_id = e.error_code_id) FROM horsies.horsies_task_run_ends e '
+                'SELECT outcome, error_code_id, (SELECT code FROM perennial.perennial_error_codes c '
+                'WHERE c.error_code_id = e.error_code_id) FROM perennial.perennial_task_run_ends e '
                 'WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
@@ -167,8 +167,8 @@ async def _wait_async_ready(primary_db: str, timeout_s: float = 20.0) -> bool:
 
 
 async def _cancel_task(run: Any) -> bool:
-    outcome = await app.cancel(run, scope=horsies.CancelScope.ONLY_IF_NOT_RUNNING, reason='l46')
-    return isinstance(outcome, (horsies.Applied, horsies.AlreadyInTargetState))
+    outcome = await app.cancel(run, scope=perennial.CancelScope.ONLY_IF_NOT_RUNNING, reason='l46')
+    return isinstance(outcome, (perennial.Applied, perennial.AlreadyInTargetState))
 
 
 async def _disable_proxies(tier2_env: Tier2FaultEnv) -> bool:
@@ -270,22 +270,22 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
             if base_detail.task_row.status != 'COMPLETED':
                 raise RuntimeError('baseline echo did not complete')
 
-            key_base = horsies.Once(baseline_key, keep=timedelta(seconds=120))
+            key_base = perennial.Once(baseline_key, keep=timedelta(seconds=120))
             keyed_base = await app.send_keyed(fault_echo, {'label': baseline_echo_label}, key=key_base)
-            if not isinstance(keyed_base, horsies.Sent):
+            if not isinstance(keyed_base, perennial.Sent):
                 raise RuntimeError(f'baseline keyed send failed: {keyed_base}')
             baseline_keyed_ref = keyed_base.run
             baseline_keyed_id = db_uuid_of(keyed_base.run)
             expected_task_ids.append(baseline_keyed_id)
             await wait_task_detail(app, baseline_keyed_ref, timeout_s=TASK_TIMEOUT_S)
-            keyed_replay = await app.send_keyed(fault_echo, {'label': baseline_echo_label}, key=horsies.Once(baseline_key, keep=timedelta(seconds=120)))
+            keyed_replay = await app.send_keyed(fault_echo, {'label': baseline_echo_label}, key=perennial.Once(baseline_key, keep=timedelta(seconds=120)))
             baseline_keyed_replay_preserved = (
-                isinstance(keyed_replay, horsies.AlreadySent)
+                isinstance(keyed_replay, perennial.AlreadySent)
                 and db_uuid_of(keyed_replay.run) == baseline_keyed_id
             )
 
             started_base = await app.start(fault_l4_diamond, L4DiamondInput(wf_label='l46_base', sleep_ms=10))
-            if not isinstance(started_base, horsies.Started):
+            if not isinstance(started_base, perennial.Started):
                 raise RuntimeError(f'baseline workflow start failed: {started_base}')
             baseline_wf_ref = started_base.run
             baseline_wf_id = db_uuid_of(baseline_wf_ref)
@@ -294,7 +294,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
             baseline_workflow_preserved = base_wf_detail.run.status == 'COMPLETED'
 
             base_cancel_sent = await app.send(fault_echo, {'label': 'l46_base_cancel'}, delay=DELAY_LONG)
-            if not isinstance(base_cancel_sent, horsies.Sent):
+            if not isinstance(base_cancel_sent, perennial.Sent):
                 raise RuntimeError(f'baseline cancel target send failed: {base_cancel_sent}')
             baseline_cancel_ref = base_cancel_sent.run
             expected_task_ids.append(db_uuid_of(baseline_cancel_ref))
@@ -303,13 +303,13 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
 
             # Pre-cut targets for lost outcomes, all replicated before the cut.
             cancel_sent = await app.send(fault_echo, {'label': 'l46_cancel_target'}, delay=DELAY_LONG)
-            if not isinstance(cancel_sent, horsies.Sent):
+            if not isinstance(cancel_sent, perennial.Sent):
                 raise RuntimeError(f'cancel target send failed: {cancel_sent}')
             cancel_ref = cancel_sent.run
             expected_task_ids.append(db_uuid_of(cancel_ref))
 
             lease_sent = await app.send(fault_echo, {'label': 'l46_lease_target'}, delay=DELAY_LONG)
-            if not isinstance(lease_sent, horsies.Sent):
+            if not isinstance(lease_sent, perennial.Sent):
                 raise RuntimeError(f'lease target send failed: {lease_sent}')
             lease_ref = lease_sent.run
             lease_task_id = db_uuid_of(lease_ref)
@@ -322,9 +322,9 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
             with psycopg.connect(primary_db, autocommit=True) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
-                        'UPDATE horsies.horsies_attempt_queue SET state = 2, worker_id = %s, claims = 1, '
-                        'claim_generation = 424242, claimed_at = horsies.horsies_now(), '
-                        "lease_until = horsies.horsies_now() + interval '%s seconds' "
+                        'UPDATE perennial.perennial_attempt_queue SET state = 2, worker_id = %s, claims = 1, '
+                        'claim_generation = 424242, claimed_at = perennial.perennial_now(), '
+                        "lease_until = perennial.perennial_now() + interval '%s seconds' "
                         'WHERE task_run_id = %s::uuid AND state = 1',
                         (lease_worker_id, LEASE_OLD_S, lease_task_id),
                     )
@@ -338,7 +338,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                 {'run_id': run_id, 'label': 'l46_marker'},
                 delay=DELAY_SHORT,
             )
-            if not isinstance(marker_sent, horsies.Sent):
+            if not isinstance(marker_sent, perennial.Sent):
                 raise RuntimeError(f'marker task send failed: {marker_sent}')
             marker_ref = marker_sent.run
             lost_claim_task_id = db_uuid_of(marker_ref)
@@ -349,7 +349,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                 L4DiamondInput(wf_label='l46_lost_progress', sleep_ms=20),
                 delay=DELAY_SHORT,
             )
-            if not isinstance(wf_progress_start, horsies.Started):
+            if not isinstance(wf_progress_start, perennial.Started):
                 raise RuntimeError(f'lost-progress workflow start failed: {wf_progress_start}')
             lost_progress_wf_ref = wf_progress_start.run
             lost_progress_wf_id = db_uuid_of(lost_progress_wf_ref)
@@ -391,27 +391,27 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                 lost_keyed = await app.send_keyed(
                     fault_echo,
                     {'label': lost_keyed_label},
-                    key=horsies.Once(lost_key, keep=timedelta(seconds=120)),
+                    key=perennial.Once(lost_key, keep=timedelta(seconds=120)),
                 )
-                if not isinstance(lost_keyed, horsies.Sent):
+                if not isinstance(lost_keyed, perennial.Sent):
                     raise RuntimeError(f'lost keyed send failed: {lost_keyed}')
                 lost_keyed_ref = lost_keyed.run
                 lost_keyed_id = db_uuid_of(lost_keyed.run)
                 lost_keyed_local_replay = await app.send_keyed(
                     fault_echo,
                     {'label': lost_keyed_label},
-                    key=horsies.Once(lost_key, keep=timedelta(seconds=120)),
+                    key=perennial.Once(lost_key, keep=timedelta(seconds=120)),
                 )
-                if not (isinstance(lost_keyed_local_replay, horsies.AlreadySent)
+                if not (isinstance(lost_keyed_local_replay, perennial.AlreadySent)
                         and db_uuid_of(lost_keyed_local_replay.run) == lost_keyed_id):
                     raise RuntimeError('lost keyed send did not replay on the old primary')
                 lost_wf = await app.start_keyed(
                     fault_l4_diamond,
                     L4DiamondInput(wf_label='l46_lost_start', sleep_ms=10),
-                    key=horsies.Once(lost_wf_key, keep=timedelta(seconds=120)),
+                    key=perennial.Once(lost_wf_key, keep=timedelta(seconds=120)),
                     delay=DELAY_SHORT,
                 )
-                if not isinstance(lost_wf, horsies.Started):
+                if not isinstance(lost_wf, perennial.Started):
                     raise RuntimeError(f'lost workflow start failed: {lost_wf}')
                 lost_wf_ref = lost_wf.run
                 lost_wf_id = db_uuid_of(lost_wf.run)
@@ -421,7 +421,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                 with psycopg.connect(primary_db, autocommit=True) as conn:
                     with conn.cursor() as cur:
                         cur.execute(
-                            'SELECT horsies.horsies_renew_attempt_leases(%s, ARRAY[%s::uuid], '
+                            'SELECT perennial.perennial_renew_attempt_leases(%s, ARRAY[%s::uuid], '
                             'ARRAY[424242::bigint], make_interval(secs => %s))',
                             (lease_worker_id, lease_task_id, LEASE_RENEW_S),
                         )
@@ -481,10 +481,10 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                 baseline_echo_preserved = base_detail_after.task_row.status == 'COMPLETED'
                 keyed_replay_after = await app.send_keyed(
                     fault_echo, {'label': baseline_echo_label},
-                    key=horsies.Once(baseline_key, keep=timedelta(seconds=120)),
+                    key=perennial.Once(baseline_key, keep=timedelta(seconds=120)),
                 )
                 baseline_keyed_replay_preserved = (
-                    isinstance(keyed_replay_after, horsies.AlreadySent)
+                    isinstance(keyed_replay_after, perennial.AlreadySent)
                     and db_uuid_of(keyed_replay_after.run) == baseline_keyed_id
                 )
                 base_wf_after = await read_workflow_detail(app, baseline_wf_ref)
@@ -531,9 +531,9 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                 await tier2_env.start_reaper_ready()
                 lost_keyed_repeat = await app.send_keyed(
                     fault_echo, {'label': lost_keyed_label},
-                    key=horsies.Once(lost_key, keep=timedelta(seconds=120)),
+                    key=perennial.Once(lost_key, keep=timedelta(seconds=120)),
                 )
-                if isinstance(lost_keyed_repeat, (horsies.Sent, horsies.AlreadySent)):
+                if isinstance(lost_keyed_repeat, (perennial.Sent, perennial.AlreadySent)):
                     new_keyed_ref = lost_keyed_repeat.run
                     new_keyed_id = db_uuid_of(lost_keyed_repeat.run)
                     expected_task_ids.append(new_keyed_id)
@@ -542,9 +542,9 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                 lost_wf_repeat = await app.start_keyed(
                     fault_l4_diamond,
                     L4DiamondInput(wf_label='l46_lost_start_repeat', sleep_ms=10),
-                    key=horsies.Once(lost_wf_key, keep=timedelta(seconds=120)),
+                    key=perennial.Once(lost_wf_key, keep=timedelta(seconds=120)),
                 )
-                if isinstance(lost_wf_repeat, (horsies.Started, horsies.AlreadyStarted)):
+                if isinstance(lost_wf_repeat, (perennial.Started, perennial.AlreadyStarted)):
                     new_wf_ref = lost_wf_repeat.run
                     new_wf_id = db_uuid_of(lost_wf_repeat.run)
                     expected_workflow_ids.append(new_wf_id)
@@ -581,7 +581,7 @@ async def test_l46_async_failover(tier2_env: Tier2FaultEnv) -> None:
                 with psycopg.connect(standby_db, autocommit=True) as conn:
                     with conn.cursor() as cur:
                         cur.execute(
-                            'SELECT horsies.horsies_release_attempt(%s::uuid, %s, 424242, NULL::interval)',
+                            'SELECT perennial.perennial_release_attempt(%s::uuid, %s, 424242, NULL::interval)',
                             (lease_task_id, lease_worker_id),
                         )
                 if await _cancel_task(lease_ref):

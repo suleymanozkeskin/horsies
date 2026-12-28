@@ -17,8 +17,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     Completed,
     Err,
     Execution,
@@ -68,7 +68,7 @@ class ReturnChoice(Enum):
     KEEP_OPEN = 'keep_open'
 
 
-@horsies.signal('return_decision', buffer_limit=1)
+@perennial.signal('return_decision', buffer_limit=1)
 @dataclass(frozen=True)
 class ReturnDecision(Signal):
     """The decision about one damaged item. A run takes one."""
@@ -76,7 +76,7 @@ class ReturnDecision(Signal):
     choice: ReturnChoice
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'returns_review',
     version=1,
     execution=Execution.SHARED,

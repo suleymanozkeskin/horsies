@@ -59,7 +59,7 @@ pub(crate) fn groups_by_leaf(
 static HOLD_LEAVES: TypedStatement = TypedStatement::new(
     "change_waiters_hold_leaves",
     "SELECT l.leaf FROM unnest($1::text[]) AS l(leaf) \
-     WHERE horsies.horsies_hold_leaf(l.leaf)",
+     WHERE perennial.perennial_hold_leaf(l.leaf)",
     &[ParameterType::TextArray],
 );
 
@@ -111,7 +111,7 @@ mod tests {
             (next_day, 2),
             (next_day, 9),
         ];
-        let groups = groups_by_leaf("horsies_task_runs", runs, &classes).expect("the leaves");
+        let groups = groups_by_leaf("perennial_task_runs", runs, &classes).expect("the leaves");
         let found: Vec<(i16, Vec<Uuid>)> = groups
             .iter()
             .map(|group| (group.retention_class_id, group.ids.clone()))

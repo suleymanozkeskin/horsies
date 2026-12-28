@@ -1,6 +1,6 @@
-// horsies declarations and the plain records of acme-billing. Pure values; no app.
+// Perennial declarations and the plain records of acme-billing. Pure values; no app.
 
-import { defineError, definePublishedValue, defineSignal, h, Queue, RunLimit } from "horsies";
+import { defineError, definePublishedValue, defineSignal, h, Queue, RunLimit } from "perennial-engine";
 
 // Queues (priority 1 is the highest). A definition that names no queue uses the default queue.
 export const PAYMENTS = Queue("payments", { priority: 1 });
@@ -156,7 +156,7 @@ export const FinanceApproval = defineSignal({
   matchKey: "REQUIRED",
 });
 
-// Declared errors: a code and its data are one fact. `horsies check` refuses a code that is the name of a built-in
+// Declared errors: a code and its data are one fact. `perennial check` refuses a code that is the name of a built-in
 // code. h.infer<typeof X> is the type of the error X.
 
 export const CardDeclined = defineError("CARD_DECLINED", h.object({ declineCode: h.string() }));

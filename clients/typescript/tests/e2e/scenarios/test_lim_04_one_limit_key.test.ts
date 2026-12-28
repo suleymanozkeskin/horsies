@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -23,7 +23,7 @@ const MODES: readonly Mode[] = ["isolated", "shared_async"];
 type Role = "HOLDS_PLACE" | "WAITS_FOR_PLACE";
 
 /** The ids of the runs that hold or wait for a place of the key `key`, in list order, as text. */
-async function runsAt(app: H.Horsies, role: Role, key: string): Promise<string[]> {
+async function runsAt(app: H.Perennial, role: Role, key: string): Promise<string[]> {
   const found = await app.limits.listRuns(TENANT_NAME, { role, key, pageSize: invariants.PAGE_SIZE });
 
   // guarantee: R08p
@@ -33,7 +33,7 @@ async function runsAt(app: H.Horsies, role: Role, key: string): Promise<string[]
 }
 
 /** Wait until `count` runs wait for the place of `KEY`; answer them in arrival order. */
-async function waitWaiting(app: H.Horsies, count: number, what: string): Promise<string[]> {
+async function waitWaiting(app: H.Perennial, count: number, what: string): Promise<string[]> {
   return await harness.waitUntil(
     async () => {
       const waiting = await runsAt(app, "WAITS_FOR_PLACE", KEY);

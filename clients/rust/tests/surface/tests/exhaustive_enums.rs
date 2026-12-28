@@ -95,7 +95,7 @@ fn read_crate(relative: &str) -> Found {
 
 #[test]
 fn no_enum_of_the_client_or_of_its_spec_is_non_exhaustive() {
-    for relative in ["../../horsies/src", "../../../../spec/rust/horsies/src"] {
+    for relative in ["../../perennial/src", "../../../../spec/rust/perennial/src"] {
         let found = read_crate(relative);
         assert_eq!(found.marked, Vec::<String>::new(), "{relative}");
         assert!(
@@ -108,7 +108,7 @@ fn no_enum_of_the_client_or_of_its_spec_is_non_exhaustive() {
 
 #[test]
 fn the_files_of_the_folders_below_the_source_are_read() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../horsies/src");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../perennial/src");
     assert!(source_files(&source).contains(&source.join("runs/json_form.rs")));
 }
 

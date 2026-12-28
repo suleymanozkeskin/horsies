@@ -1,5 +1,5 @@
 [package]
-name = "horsies-program-test-support"
+name = "perennial-program-test-support"
 version = "0.9.0"
 edition = "2024"
 rust-version = "1.91"
@@ -9,7 +9,7 @@ description = "Scratch databases and live worker processes of the program tests 
 [workspace]
 
 [dependencies]
-horsies = { path = "../../horsies", features = ["tokio-postgres"] }
+perennial-engine = { path = "../../perennial", features = ["tokio-postgres"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tokio-postgres = { version = "=0.7.18", features = ["with-uuid-1", "with-chrono-0_4"] }
 url = "2"

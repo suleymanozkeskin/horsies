@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { h } from "../../horsies/src/index.ts";
-import type { Schema } from "../../horsies/src/index.ts";
-import { decodeSchemaBytes, encodeSchemaBytes } from "../../horsies/src/engine/schema.ts";
+import { h } from "../../perennial/src/index.ts";
+import type { Schema } from "../../perennial/src/index.ts";
+import { decodeSchemaBytes, encodeSchemaBytes } from "../../perennial/src/engine/schema.ts";
 
 const TEXT = "secretMARKER";
 const NUMBER = 7_316_498_205;

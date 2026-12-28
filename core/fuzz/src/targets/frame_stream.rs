@@ -1,7 +1,7 @@
 //! The frame header and stream step parsers: no panic, bounded steps, and the
 //! read-plan preconditions that the reader relies on.
 
-use horsies_core::frame_protocol::{
+use perennial_core::frame_protocol::{
     decode_parent_frame, next_step, parse_header, plan_read, FrameStep, DIRECT_BODY_BYTES,
     HEADER_BYTES, MAX_BODY_BYTES, MAX_META_BYTES, READ_BUFFER_BOUND,
 };

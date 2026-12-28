@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -50,7 +50,7 @@ function rerunOk<R>(outcome: { readonly kind: string; readonly run?: R }): R {
 }
 
 async function runSources(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   url: string,
   options: { readonly withTask: boolean; readonly withWorkflows: boolean },
@@ -112,7 +112,7 @@ async function runSources(
   return runs;
 }
 
-async function checkEnded(app: H.Horsies, run: invariants.AnyWorkflowRunRef, end: H.RunEndKind): Promise<void> {
+async function checkEnded(app: H.Perennial, run: invariants.AnyWorkflowRunRef, end: H.RunEndKind): Promise<void> {
   const state = await app.state(run);
 
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
@@ -124,7 +124,7 @@ async function checkEnded(app: H.Horsies, run: invariants.AnyWorkflowRunRef, end
 }
 
 async function checkListed(
-  app: H.Horsies,
+  app: H.Perennial,
   source: invariants.AnyWorkflowRunRef,
   reruns: ReadonlySet<string>,
 ): Promise<void> {

@@ -12,7 +12,7 @@
 //!   ([`EventLink::offer`]). An offer never waits: a full queue (at its
 //!   event count or at its wire bytes) drops the event and counts
 //!   `queue_full`, a closed queue drops it and counts
-//!   `child_down` (`horsies.telemetry.events.dropped{cause}`). An event of
+//!   `child_down` (`perennial.telemetry.events.dropped{cause}`). An event of
 //!   a type that the child does not take is not built.
 //!
 //! A point never fails and never changes what the worker does. A sample
@@ -320,7 +320,7 @@ impl TelemetryOn {
     /// The writer of the handler child reads the queue that this returns.
     ///
     /// Errors: as [`TelemetryOn::metrics_only`], and when `registry` does
-    /// not hold `horsies.telemetry.events.dropped`. Nothing is changed.
+    /// not hold `perennial.telemetry.events.dropped`. Nothing is changed.
     pub fn with_event_queue(
         registry: Arc<Registry>,
         capacity: NonZeroUsize,

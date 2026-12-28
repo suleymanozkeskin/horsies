@@ -168,7 +168,7 @@ fn a_reason_of_an_active_run_that_meets_a_paused_or_ending_run_keeps_the_state()
     }
 }
 
-/// An answer that `horsies_quarantine_workflow_run` never gives is refused with
+/// An answer that `perennial_quarantine_workflow_run` never gives is refused with
 /// its run and what is wrong with it.
 #[test]
 fn an_answer_outside_the_contract_of_the_quarantine_function_is_refused_with_its_run() {
@@ -189,13 +189,13 @@ fn an_answer_outside_the_contract_of_the_quarantine_function_is_refused_with_its
         (
             QuarantineReason::SegmentFull,
             answer("QUARANTINED_SOMEHOW", None, None, None),
-            "horsies_quarantine_workflow_run answered the unknown status \"QUARANTINED_SOMEHOW\"",
+            "perennial_quarantine_workflow_run answered the unknown status \"QUARANTINED_SOMEHOW\"",
         ),
         // Only a call with a crash limit gets this answer, and it reads it before.
         (
             QuarantineReason::RecordUnreadable,
             answer(BELOW_THE_CRASH_LIMIT, Some(1), None, None),
-            "horsies_quarantine_workflow_run answered the unknown status \"BELOW_THE_CRASH_LIMIT\"",
+            "perennial_quarantine_workflow_run answered the unknown status \"BELOW_THE_CRASH_LIMIT\"",
         ),
     ] {
         let req = request(reason);

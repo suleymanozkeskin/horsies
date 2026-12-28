@@ -174,7 +174,7 @@ async fn an_overflow_of_the_stop_notice_queue_polls_the_held_attempts() {
         .expect("subscribe the stop notices");
     let marker = listener
         .subscribe_wake(
-            fixed_channel("horsies_router_marker"),
+            fixed_channel("perennial_router_marker"),
             PayloadFilter::AnyPayload,
         )
         .await
@@ -189,7 +189,7 @@ async fn an_overflow_of_the_stop_notice_queue_polls_the_held_attempts() {
     }
     let _sent = database
         .client()
-        .execute("SELECT pg_notify('horsies_router_marker', 'x')", &[])
+        .execute("SELECT pg_notify('perennial_router_marker', 'x')", &[])
         .await
         .expect("send the marker");
     assert_eq!(

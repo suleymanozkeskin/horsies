@@ -4,12 +4,12 @@
 // The blocked-loop tests run their worker on Node: Node's Promise hooks mark the run at each continuation, so the
 // host-loop watch names the run whose code blocks the loop after an await (TASK_BLOCKED_EVENT_LOOP) and its neighbours
 // (NEIGHBOUR_BLOCKED_LOOP). Bun has no Promise hooks; there only a block before the first await of a body is named
-// (horsies/src/engine/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
+// (perennial/src/engine/loop_marks.ts). Regression test: test_ts_bug_blocked_loop_culprit.test.ts.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -55,7 +55,7 @@ function allBooksEffects(period: string): Record<string, Set<string>> {
 }
 
 async function booksNodeRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   root: invariants.AnyWorkflowRunRef,
 ): Promise<Record<string, invariants.AnyTaskRunRef>> {
   const prog = program();
@@ -77,7 +77,7 @@ async function booksNodeRuns(
 
 async function booksAtTheirGates(
   url: string,
-  app: H.Horsies,
+  app: H.Perennial,
   period: string,
   options: { readonly blockSeconds?: number; readonly deadline?: H.Duration | undefined } = {},
 ): Promise<{
@@ -186,7 +186,7 @@ async function runBlockedBooksEvent(
 }
 
 async function checkUnstartedReconcile(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   root: invariants.AnyWorkflowRunRef,
   period: string,
@@ -306,9 +306,9 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
         assert.equal(attempts.length, 2, JSON.stringify(attempts));
         const lost = helpersM.endedAttempt(attempts, 0, "transform");
 
-        assert.equal(lost.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(lost));
+        assert.equal(lost.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(lost));
 
-        if (lost.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+        if (lost.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
           assert.ok(
             SHARED_CHILD_DEATH_CODES.has(lost.end.code),
             `${String(lost.end.code)} (${JSON.stringify(lost)})`,
@@ -443,9 +443,9 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
       const found = await runBlockedBooksEvent(url, workers, "2026-08");
       const end = found.culpritFirstAttempt.end;
 
-      assert.equal(end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(found.culpritFirstAttempt));
+      assert.equal(end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(found.culpritFirstAttempt));
 
-      if (end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+      if (end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
         assert.equal(end.code, "TASK_BLOCKED_EVENT_LOOP", JSON.stringify(found.culpritFirstAttempt));
       }
     });
@@ -456,9 +456,9 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
       const found = await runBlockedBooksEvent(url, workers, "2026-07");
       const end = found.culpritFirstAttempt.end;
 
-      assert.equal(end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(found.culpritFirstAttempt));
+      assert.equal(end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(found.culpritFirstAttempt));
 
-      if (end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+      if (end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
         assert.equal(end.code, "TASK_BLOCKED_EVENT_LOOP", JSON.stringify(found.culpritFirstAttempt));
       }
     });

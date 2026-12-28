@@ -9,7 +9,7 @@ tags: [typescript, quick start, durable function, signal, workflow, tutorial]
 
 A durable function is a workflow that you write as an `async` function. The body runs tasks, waits and branches with ordinary code. The run suspends at a wait and resumes at a later wake-up. Every call on the context is recorded and replayed.
 
-This page builds a signup. The function creates an account, waits at most two days for a confirmation signal, and sends a welcome message. The page assumes the setup of [Getting Started](/horsies/typescript/quick-start/getting-started/).
+This page builds a signup. The function creates an account, waits at most two days for a confirmation signal, and sends a welcome message. The page assumes the setup of [Getting Started](/perennial/typescript/quick-start/getting-started/).
 
 ## 1. Define the Signal, the Tasks and the Function
 
@@ -29,7 +29,7 @@ import {
   ok,
   type TaskResult,
   type WorkflowResult,
-} from "horsies";
+} from "perennial-engine";
 
 export const emailConfirmed = defineSignal({
   name: "email_confirmed",
@@ -110,18 +110,18 @@ export const definitions = Definitions({
 - `defineError("SIGNUP_EXPIRED", schema)` declares an error. `errors: [SignupExpired]` lists the errors of the function. `WorkflowResult<Output, SignupExpired>` is the contract of the run: a value, or the declared error.
 - `ctx.runStep(task, input)` runs a task as a step and waits for its end. It returns `COMPLETED` with the value, a declared error of the task, or `NOT_COMPLETED`. The function returns a `NOT_COMPLETED` as it is. The run then ends as failed, and the step is the cause.
 - `ctx.wait(emailConfirmed.arrival({ matchKey }), { until })` waits for the first of two events: a signal with the match key, or two days. It returns `SIGNAL_RECEIVED` or `TIME_REACHED`.
-- Every call on the context is recorded and replayed. The body reads no clock, randomness, file, network or database directly. Put such work in a task, or read it through the context (`await ctx.now()`). `horsies check` scans the body for direct reads.
+- Every call on the context is recorded and replayed. The body reads no clock, randomness, file, network or database directly. Put such work in a task, or read it through the context (`await ctx.now()`). `perennial check` scans the body for direct reads.
 
 ## 2. Build the App
 
 `app.ts`:
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./workflow.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "docs-worker",
@@ -131,7 +131,7 @@ const created = Horsies.create(definitions, {
 });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 export { definitions };
@@ -139,8 +139,8 @@ export const app = created.value;
 ```
 
 ```bash
-horsies check app.ts
-horsies worker app.ts
+perennial check app.ts
+perennial worker app.ts
 ```
 
 ```text
@@ -165,14 +165,14 @@ check passed: 3 definitions, 0 builders
 `producer.ts`:
 
 ```ts title="producer.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions, emailConfirmed, signup } from "./workflow.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 
 if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
+  throw new Error(`invalid Perennial config: ${JSON.stringify(created.error.problems)}`);
 }
 
 const app = created.value;
@@ -242,6 +242,6 @@ welcome-u-1
 
 ## Next Steps
 
-- [First Graph](/horsies/typescript/quick-start/first-graph/): the other form of workflow, with nodes known at the start.
-- [Running a Worker](/horsies/typescript/quick-start/running-a-worker/): the child processes of a worker.
-- [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/): states and rules of a workflow run.
+- [First Graph](/perennial/typescript/quick-start/first-graph/): the other form of workflow, with nodes known at the start.
+- [Running a Worker](/perennial/typescript/quick-start/running-a-worker/): the child processes of a worker.
+- [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/): states and rules of a workflow run.

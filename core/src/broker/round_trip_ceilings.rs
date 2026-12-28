@@ -119,22 +119,22 @@ pub(crate) struct Written {
 /// entry here needs a promise too.
 pub(crate) const ONE_SEND_WRITES: [Written; 4] = [
     Written {
-        table: "horsies_task_runs",
+        table: "perennial_task_runs",
         rows: 1,
         index_entries: 1,
     },
     Written {
-        table: "horsies_attempt_queue",
+        table: "perennial_attempt_queue",
         rows: 1,
         index_entries: 2,
     },
     Written {
-        table: "horsies_feed_pending",
+        table: "perennial_feed_pending",
         rows: 1,
         index_entries: 0,
     },
     Written {
-        table: "horsies_route_priorities",
+        table: "perennial_route_priorities",
         rows: 0,
         index_entries: 0,
     },
@@ -144,7 +144,7 @@ pub(crate) const ONE_SEND_WRITES: [Written; 4] = [
 /// list, and each send through a transaction pooler. The notice wakes a worker; a drain
 /// sends it after the commit and deletes the row.
 pub(crate) const NOTICE_OWED_BY_ONE_SEND: Written = Written {
-    table: "horsies_notice_outbox",
+    table: "perennial_notice_outbox",
     rows: 1,
     index_entries: 1,
 };
@@ -153,7 +153,7 @@ pub(crate) const NOTICE_OWED_BY_ONE_SEND: Written = Written {
 /// no row. The second statement of the send rings the doorbell
 /// ([`SEND_OF_ONE_ITEM_STATEMENTS`]).
 pub(crate) const NOTICE_RUNG_WITH_ONE_SEND: Written = Written {
-    table: "horsies_notice_outbox",
+    table: "perennial_notice_outbox",
     rows: 0,
     index_entries: 0,
 };

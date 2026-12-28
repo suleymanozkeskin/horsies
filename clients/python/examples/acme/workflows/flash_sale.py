@@ -17,8 +17,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-import horsies
-from horsies import AllOf, AnyOf, Execution, GraphBuilder, GraphEnd
+import perennial
+from perennial import AllOf, AnyOf, Execution, GraphBuilder, GraphEnd
 
 from ..domain import CacheWarm
 from ..tasks.promotions import (
@@ -43,7 +43,7 @@ _CHECK_PARAMS: Final[CampaignParams] = CampaignParams(
 )
 
 
-@horsies.graph(
+@perennial.graph(
     'flash_sale',
     version=1,
     execution=Execution.SHARED,

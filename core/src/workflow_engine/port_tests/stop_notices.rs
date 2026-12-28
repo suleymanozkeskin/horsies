@@ -68,7 +68,7 @@ async fn harness() -> GraphTestHarness {
                  RETURN NEW; \
              END $$; \
              CREATE TRIGGER keep_the_stop_notice AFTER INSERT \
-                 ON horsies.horsies_notice_outbox \
+                 ON perennial.perennial_notice_outbox \
                  FOR EACH ROW WHEN (NEW.channel = '{CANCEL_CHANNEL}') \
                  EXECUTE FUNCTION public.keep_the_stop_notice();"
         ))

@@ -96,7 +96,7 @@ async fn stored_installation(database: &TestDatabase) -> InstallationId {
     let id: uuid::Uuid = database
         .client()
         .query_one(
-            "SELECT installation_id FROM horsies.horsies_installation",
+            "SELECT installation_id FROM perennial.perennial_installation",
             &[],
         )
         .await
@@ -112,7 +112,7 @@ async fn baseline_rows(database: &TestDatabase) -> (i64, chrono::DateTime<chrono
         .client()
         .query_one(
             "SELECT count(*), max(installed_on) FILTER (WHERE version = $1) \
-             FROM horsies.horsies_migrations",
+             FROM perennial.perennial_migrations",
             &[&BASELINE_MIGRATION_VERSION],
         )
         .await
@@ -120,11 +120,11 @@ async fn baseline_rows(database: &TestDatabase) -> (i64, chrono::DateTime<chrono
     (row.get(0), row.get(1))
 }
 
-/// Whether `database` holds the schema `horsies`.
+/// Whether `database` holds the schema `perennial`.
 async fn holds_the_schema(database: &TestDatabase) -> bool {
     database
         .client()
-        .query_one("SELECT to_regnamespace('horsies') IS NOT NULL", &[])
+        .query_one("SELECT to_regnamespace('perennial') IS NOT NULL", &[])
         .await
         .expect("read the catalog")
         .get(0)
@@ -286,7 +286,7 @@ fn each_step_error_keeps_the_retry_rule_of_its_cause() {
     }
 }
 
-/// A database with no schema `horsies` (or an empty one) is
+/// A database with no schema `perennial` (or an empty one) is
 /// `DATABASE_SCHEMA_OBJECT_MISSING`; a schema that is not this build's chain
 /// at the install, and a schema that records no client family at the family
 /// read, are `DATABASE_SCHEMA_NOT_OWN_CHAIN`; a database that records
@@ -438,7 +438,7 @@ async fn a_worker_connect_on_a_fresh_database_installs_admits_the_family_reads_t
     );
     let family: String = database
         .client()
-        .query_one("SELECT family FROM horsies.horsies_client_family", &[])
+        .query_one("SELECT family FROM perennial.perennial_client_family", &[])
         .await
         .expect("read the family row")
         .get(0);
@@ -481,7 +481,7 @@ async fn a_database_with_a_newer_chain_refuses_the_connect_at_the_install() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, $1)",
@@ -525,7 +525,7 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
     database
         .client()
         .execute(
-            "UPDATE horsies.horsies_client_family SET family = 'PYTHON'",
+            "UPDATE perennial.perennial_client_family SET family = 'PYTHON'",
             &[],
         )
         .await
@@ -571,7 +571,7 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
     );
     let family: String = database
         .client()
-        .query_one("SELECT family FROM horsies.horsies_client_family", &[])
+        .query_one("SELECT family FROM perennial.perennial_client_family", &[])
         .await
         .expect("read the family row")
         .get(0);
@@ -580,7 +580,7 @@ async fn a_database_of_another_family_refuses_the_install_and_the_family_read() 
 }
 
 /// An app handle that does not install is refused on a database that was
-/// never installed (no schema `horsies`) as `DATABASE_SCHEMA_OBJECT_MISSING`,
+/// never installed (no schema `perennial`) as `DATABASE_SCHEMA_OBJECT_MISSING`,
 /// not retryable, and creates nothing.
 #[tokio::test]
 async fn an_app_that_does_not_install_is_refused_on_a_database_that_was_never_installed() {
@@ -604,16 +604,17 @@ async fn an_app_that_does_not_install_is_refused_on_a_database_that_was_never_in
     database.drop().await;
 }
 
-/// An app handle that does not install treats an empty schema `horsies`
+/// An app handle that does not install treats an empty schema `perennial`
 /// (created by a DBA before any install) as a missing schema: it is refused
 /// as `DATABASE_SCHEMA_OBJECT_MISSING`, not retryable, and the schema stays
 /// empty.
 #[tokio::test]
-async fn an_app_that_does_not_install_is_refused_on_an_empty_schema_horsies_as_a_missing_schema() {
+async fn an_app_that_does_not_install_is_refused_on_an_empty_schema_perennial_as_a_missing_schema()
+{
     let database = TestDatabase::create_empty().await;
     database
         .client()
-        .batch_execute("CREATE SCHEMA horsies")
+        .batch_execute("CREATE SCHEMA perennial")
         .await
         .expect("create the empty schema");
 
@@ -635,7 +636,7 @@ async fn an_app_that_does_not_install_is_refused_on_an_empty_schema_horsies_as_a
     database.drop().await;
 }
 
-/// The relations, functions and types of the schema `horsies`; `None` when
+/// The relations, functions and types of the schema `perennial`; `None` when
 /// the schema does not exist.
 async fn schema_objects(database: &TestDatabase) -> Option<i64> {
     database
@@ -644,20 +645,20 @@ async fn schema_objects(database: &TestDatabase) -> Option<i64> {
             "SELECT (SELECT count(*) FROM pg_class c WHERE c.relnamespace = n.oid) \
                   + (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = n.oid) \
                   + (SELECT count(*) FROM pg_type t WHERE t.typnamespace = n.oid) \
-             FROM pg_namespace n WHERE n.nspname = 'horsies'",
+             FROM pg_namespace n WHERE n.nspname = 'perennial'",
             &[],
         )
         .await
-        .expect("read the schema horsies")
+        .expect("read the schema perennial")
         .map(|row| row.get(0))
 }
 
-/// The rows of `horsies_client_family`; `None` when the table is gone.
+/// The rows of `perennial_client_family`; `None` when the table is gone.
 async fn family_rows(database: &TestDatabase) -> Option<i64> {
     let present: bool = database
         .client()
         .query_one(
-            "SELECT to_regclass('horsies.horsies_client_family') IS NOT NULL",
+            "SELECT to_regclass('perennial.perennial_client_family') IS NOT NULL",
             &[],
         )
         .await
@@ -668,7 +669,10 @@ async fn family_rows(database: &TestDatabase) -> Option<i64> {
         true => Some(
             database
                 .client()
-                .query_one("SELECT count(*) FROM horsies.horsies_client_family", &[])
+                .query_one(
+                    "SELECT count(*) FROM perennial.perennial_client_family",
+                    &[],
+                )
                 .await
                 .expect("count the family rows")
                 .get(0),
@@ -729,7 +733,7 @@ async fn a_chain_with_no_family_row_or_no_family_table_is_refused_as_not_own_cha
     let database = TestDatabase::create().await;
     database
         .client()
-        .execute("DELETE FROM horsies.horsies_client_family", &[])
+        .execute("DELETE FROM perennial.perennial_client_family", &[])
         .await
         .expect("delete the family row");
     assert_no_family_is_not_own_chain(&database, "no family row").await;
@@ -737,7 +741,7 @@ async fn a_chain_with_no_family_row_or_no_family_table_is_refused_as_not_own_cha
 
     database
         .client()
-        .batch_execute("DROP TABLE horsies.horsies_client_family")
+        .batch_execute("DROP TABLE perennial.perennial_client_family")
         .await
         .expect("drop the family table");
     assert_no_family_is_not_own_chain(&database, "no family table").await;
@@ -754,9 +758,9 @@ async fn a_stored_family_that_its_check_refuses_fails_each_connect_loud() {
     database
         .client()
         .batch_execute(
-            "ALTER TABLE horsies.horsies_client_family \
-                 DROP CONSTRAINT horsies_client_family_family_known; \
-             UPDATE horsies.horsies_client_family SET family = 'COBOL'",
+            "ALTER TABLE perennial.perennial_client_family \
+                 DROP CONSTRAINT perennial_client_family_family_known; \
+             UPDATE perennial.perennial_client_family SET family = 'COBOL'",
         )
         .await
         .expect("store a family that the CHECK refuses");
@@ -786,7 +790,7 @@ async fn an_app_that_does_not_install_waits_for_a_concurrent_install_and_then_co
     let database = TestDatabase::create_empty().await;
     let blocker = crate::test_support::connect(database.url()).await;
     blocker
-        .batch_execute("BEGIN; CREATE SCHEMA horsies")
+        .batch_execute("BEGIN; CREATE SCHEMA perennial")
         .await
         .expect("hold an uncommitted schema of the same name");
     let url = database.url().to_owned();
@@ -874,7 +878,7 @@ async fn an_app_on_an_installed_database_runs_no_schema_statement_and_holds_a_li
     let subscription = connection
         .listener()
         .subscribe_wake(
-            fixed_channel("horsies_connect_test"),
+            fixed_channel("perennial_connect_test"),
             PayloadFilter::AnyPayload,
         )
         .await;
@@ -888,7 +892,7 @@ async fn an_app_on_an_installed_database_runs_no_schema_statement_and_holds_a_li
 /// check: the next step of the connect names the fault, and nothing names it before.
 #[tokio::test]
 async fn an_app_with_no_answer_of_its_main_database_starts_no_listener() {
-    let config = small_config("postgresql://postgres@127.0.0.1:1/horsies");
+    let config = small_config("postgresql://postgres@127.0.0.1:1/perennial");
     let plan = ProcessPlan::of(ConnectingProcess::App);
     let core = CoreHandle::open(&config, plan.profile, plan.loops).expect("the settings are valid");
     let open = core.pools().expect("the pools open no connection yet");
@@ -924,7 +928,7 @@ async fn an_app_connect_logs_no_statement_that_writes_the_schema() {
     let statements: Vec<String> = capture
         .events()
         .into_iter()
-        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.target == "perennial.sql")
         .map(|event| event.message)
         .collect();
     assert!(!statements.is_empty(), "the statement log is on");
@@ -949,7 +953,7 @@ async fn an_app_on_a_newer_chain_is_refused_as_newer_than_the_client() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, $1)",
@@ -991,7 +995,7 @@ async fn an_app_on_an_edited_chain_is_refused_as_differing_from_the_client() {
     database
         .client()
         .execute(
-            "UPDATE horsies.horsies_migrations SET checksum = '\\x00'::bytea",
+            "UPDATE perennial.perennial_migrations SET checksum = '\\x00'::bytea",
             &[],
         )
         .await
@@ -1026,9 +1030,9 @@ async fn an_app_on_versions_that_are_not_its_chain_is_refused_as_not_own_chain()
     database
         .client()
         .batch_execute(
-            "ALTER TABLE horsies.horsies_migrations \
-                 DROP CONSTRAINT horsies_migrations_min_compatible_range; \
-             UPDATE horsies.horsies_migrations SET version = 0 WHERE version = 1",
+            "ALTER TABLE perennial.perennial_migrations \
+                 DROP CONSTRAINT perennial_migrations_min_compatible_range; \
+             UPDATE perennial.perennial_migrations SET version = 0 WHERE version = 1",
         )
         .await
         .expect("record a version below the baseline");
@@ -1064,7 +1068,7 @@ async fn an_app_admission_against_a_longer_chain_than_the_database_holds_is_olde
     let database = TestDatabase::create().await;
     let stored: Vec<u8> = database
         .client()
-        .query_one("SELECT checksum FROM horsies.horsies_migrations", &[])
+        .query_one("SELECT checksum FROM perennial.perennial_migrations", &[])
         .await
         .expect("read the checksum of the baseline row")
         .get(0);

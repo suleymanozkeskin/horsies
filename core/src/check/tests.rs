@@ -119,7 +119,7 @@ fn the_first_problems_of_a_longer_list_are_kept_and_the_rest_is_counted() {
 fn the_four_new_live_check_codes_of_the_live_check_are_members() {
     let wanted = [
         "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS",
-        "APP_DATABASE_IS_HORSIES_DATABASE",
+        "APP_DATABASE_IS_ENGINE_DATABASE",
         "APP_DATABASE_UNREADABLE",
         "SERVER_CONNECTION_LIMIT_UNREADABLE",
     ];
@@ -330,7 +330,7 @@ fn the_body_scan_bounds_are_the_named_values() {
 
 #[test]
 fn the_rule_table_holds_a_rule_for_each_client_check_code_and_for_no_other() {
-    let mut in_table: Vec<&str> = horsies_check_rules::RULES
+    let mut in_table: Vec<&str> = perennial_check_rules::RULES
         .iter()
         .map(|rule| rule.code)
         .collect();

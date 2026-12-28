@@ -6,16 +6,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { createWorkflowContext, encodeCtxRetention } from "../../horsies/src/engine/context.ts";
+import { createWorkflowContext, encodeCtxRetention } from "../../perennial/src/engine/context.ts";
 import {
   defineDurableFunction,
   defineSignal,
   defineTask,
   Once,
   Retention,
-} from "../../horsies/src/engine/definitions.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+} from "../../perennial/src/engine/definitions.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 
 // `Definitions.default_retention` of the spec: spec/model/definitions.toml.
 const SPEC_DEFAULT_RETENTION_DAYS = 7;

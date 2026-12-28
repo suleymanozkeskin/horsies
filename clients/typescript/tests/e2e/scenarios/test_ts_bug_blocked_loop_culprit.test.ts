@@ -1,7 +1,7 @@
 // Regression test of the TypeScript defect that MOD-02 and MIX-01 to -03 found: the client marks the task run that holds
 // the host event loop, so a shared async task that blocks the loop ends TASK_BLOCKED_EVENT_LOOP. The blocker blocks
 // after an await, so the worker runs on Node, whose Promise hooks mark the run at each continuation (Bun has none:
-// horsies/src/engine/loop_marks.ts). A body that blocks before its first await is named on Bun too: the client holds the
+// perennial/src/engine/loop_marks.ts). A body that blocks before its first await is named on Bun too: the client holds the
 // run for the synchronous part of each body call.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from "../../../perennial/src/index.ts";
 import { BIN_PATH, endedWithin, spawnWorker, untilLive, workerModuleSource } from "../../support/cli_worker.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
@@ -41,9 +41,9 @@ describe("a blocked shared event loop names its culprit", () => {
         assert.equal(attempts.length, 2, JSON.stringify(attempts));
         const first = helpersM.endedAttempt(attempts, 0, "blocker");
 
-        assert.equal(first.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(first));
+        assert.equal(first.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(first));
 
-        if (first.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+        if (first.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
           assert.equal(first.end.code, "TASK_BLOCKED_EVENT_LOOP", JSON.stringify(first));
         }
       });
@@ -80,7 +80,7 @@ const SYNC_BLOCKER = defineTask({
 
 describe("a blocked shared event loop names its culprit on the runtime of the tests", () => {
   test("a body that blocks the loop before its first await ends with TASK_BLOCKED_EVENT_LOOP", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-sync-blocker-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-sync-blocker-"));
 
     try {
       await withTempDatabase("ts_bug_sync_blocker", async (url) => {
@@ -90,7 +90,7 @@ describe("a blocked shared event loop names its culprit on the runtime of the te
 
         const worker = spawnWorker([BIN_PATH, "worker", modulePath], url);
 
-        const created = Horsies.create(Definitions({ tasks: [implement(SYNC_BLOCKER, async () => ok(0))] }), {
+        const created = Perennial.create(Definitions({ tasks: [implement(SYNC_BLOCKER, async () => ok(0))] }), {
           database: { url },
         });
 

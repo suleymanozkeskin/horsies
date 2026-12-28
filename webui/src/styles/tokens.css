@@ -1,4 +1,4 @@
-/* Canonical horsies palette. Every color value in the web UI is defined here and
+/* Canonical Perennial palette. Every color value in the web UI is defined here and
    nowhere else — components reference tokens only, so a palette swap is a
    single-file change.
 

@@ -16,7 +16,7 @@ import type { ReactNode } from 'react';
 import { AlertTriangle, Database, ShieldOff } from 'lucide-react';
 import { Link, Outlet } from '@tanstack/react-router';
 
-import logoUrl from '@/assets/horsies-logo.svg';
+import logoUrl from '@/assets/perennial-logo.svg';
 import { ErrorState } from '@/components/views/error-state';
 import { errorText } from '@/components/views/shared';
 import { ThemeToggle } from '@/components/theme-toggle';
@@ -151,7 +151,7 @@ function TopBar({ version }: { version: string }): ReactNode {
       >
         <img src={logoUrl} alt="" className="size-8" />
         <span className="font-mono text-sm font-semibold max-sm:sr-only">
-          horsies
+          perennial
         </span>
       </Link>
       <nav aria-label="Pages">
@@ -192,7 +192,7 @@ function gateScreen(meta: Meta): ReactNode {
       return null;
     case 'absent':
       return (
-        <FullScreen icon={Database} title="No horsies schema">
+        <FullScreen icon={Database} title="No Perennial schema">
           <p className="text-sm text-muted-foreground">{NO_SCHEMA_MESSAGE}</p>
         </FullScreen>
       );
@@ -259,7 +259,7 @@ export function AppShell(): ReactNode {
   return (
     <>
       <Backdrop />
-      <TopBar version={meta.horsies_version} />
+      <TopBar version={meta.perennial_version} />
       <div className="window-surface fixed inset-x-(--shell-gap) top-(--shell-header) bottom-(--shell-gap) flex flex-col overflow-hidden rounded-2xl">
         <div className="relative flex min-h-0 flex-1 flex-col">
           <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-(--shell-pad-inline) py-(--shell-pad-block)">

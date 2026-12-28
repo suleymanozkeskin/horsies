@@ -9,8 +9,8 @@ import {
   Definitions,
   Duration,
   EndHook,
-  Horsies,
-  HorsiesDefect,
+  Perennial,
+  PerennialDefect,
   Once,
   Queue,
   Retention,
@@ -30,12 +30,12 @@ import {
   h,
   implement,
   ok,
-} from "horsies";
-import type { HeldKeyedStart, SentOnCommit, StartedOnCommit, TaskRunRef } from "horsies";
+} from "perennial-engine";
+import type { HeldKeyedStart, SentOnCommit, StartedOnCommit, TaskRunRef } from "perennial-engine";
 
 import { assertKind, assertOk, quarantineOf, assertDone, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
-import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
+import { isInstant } from "../../perennial/src/engine/value_kinds.ts";
 
 const WORK_QUEUE = Queue("sub_work", { priority: 50 });
 const PAUSABLE_QUEUE = Queue("sub_pausable", { priority: 40 });
@@ -336,18 +336,18 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         assert.ok(inlineSent !== undefined && inlineStarted !== undefined && heldKeyedStart !== undefined);
 
-        // Zero rows committed in app table and horsies tables
+        // Zero rows committed in app table and Perennial tables
         const appCount = await pg.query<{ readonly c: string }>("SELECT count(*)::text AS c FROM app_rb_items");
         assert.equal(appCount.rows[0]?.c, "0");
 
         const taskCount = await pg.query<{ readonly c: string }>(
-          "SELECT count(*)::text AS c FROM horsies.horsies_task_runs",
+          "SELECT count(*)::text AS c FROM perennial.perennial_task_runs",
         );
 
         assert.equal(taskCount.rows[0]?.c, "0");
 
         const cmdCount = await pg.query<{ readonly c: string }>(
-          "SELECT count(*)::text AS c FROM horsies.horsies_caller_commands",
+          "SELECT count(*)::text AS c FROM perennial.perennial_caller_commands",
         );
 
         assert.equal(cmdCount.rows[0]?.c, "0");
@@ -371,7 +371,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         // Close open partition ranges (simulating range-close maintenance) -> CALL_NOT_COMMITTED
         await pg.query(
-          "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() WHERE state = 1 AND purged_at IS NULL",
+          "UPDATE perennial.perennial_partition_ranges SET state = 2, closed_at = perennial.perennial_now() WHERE state = 1 AND purged_at IS NULL",
         );
 
         // SAFETY: the test narrows the type of this value by the kind checked next to it.
@@ -1237,7 +1237,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         await runIdle(rt);
 
         // --- 5. ops.webUi({ allowCommands: false }) via standalone client handling real HTTP GET ---
-        const standalone = assertOk(Horsies.create(defs, { database: { url: dbUrl } }));
+        const standalone = assertOk(Perennial.create(defs, { database: { url: dbUrl } }));
 
         try {
           const webUi = standalone.ops.webUi({ allowCommands: false });
@@ -1334,7 +1334,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       try {
         const roClient = assertOk(
-          Horsies.create(defs, {
+          Perennial.create(defs, {
             database: { url: dbUrl },
             refuseSendsAndStarts: true,
           }),
@@ -1402,10 +1402,10 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
           const defect = await call.then(
             () => undefined,
-            (rejection: HorsiesDefect) => rejection,
+            (rejection: PerennialDefect) => rejection,
           );
 
-          assert.ok(defect instanceof HorsiesDefect);
+          assert.ok(defect instanceof PerennialDefect);
           assert.equal(defect.subject, "tx.afterCommit.sendBatchKeyed");
           assert.match(defect.cause, /item 0 has no key/);
 

@@ -1,9 +1,9 @@
 // The test export of the addon: `probeCallback`. Only a build with the cargo feature `test-probes`
 // exports it (`bun run --cwd bridge build:dev`); a published addon does not.
 
-import { requireAddon } from "../../horsies/src/native/call/addon.ts";
-import type { NotRunCause } from "../../horsies/src/native/call/callback.ts";
-import type { NativeEnvelope } from "../../horsies/src/native/call/envelope.ts";
+import { requireAddon } from "../../perennial/src/native/call/addon.ts";
+import type { NotRunCause } from "../../perennial/src/native/call/callback.ts";
+import type { NativeEnvelope } from "../../perennial/src/native/call/envelope.ts";
 
 /** How long a call of `probeCallback` waits for the settle call. */
 export type ProbeWait =

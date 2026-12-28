@@ -3,26 +3,26 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptEnded, BuiltInCode, Client, ReasonCode, RunDeadline, RunEndKind, StepFacts,
     WaitAnswer, WakeUpEndCode,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer};
+use perennial_e2e::invariants::{
     self, BodyKey, StepAddress, Waited, body_key, completed_text, effect_set,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::mix;
-use horsies_e2e::mix_helpers::{
+use perennial_e2e::ledger;
+use perennial_e2e::mix;
+use perennial_e2e::mix_helpers::{
     check_thread_step_ended_between, has_reason_code, start_pid, stop_run_while_thread_body_runs,
     wait_step_run_id,
 };
-use horsies_e2e::mod_helpers::{end_code, ended_attempt};
-use horsies_e2e::programs::books::{
+use perennial_e2e::mod_helpers::{end_code, ended_attempt};
+use perennial_e2e::programs::books::{
     self as program, Books, CloseBooksRef, Closed, EXTRACT_GATE, ExtractRef, LOAD_GATE, LoadRef,
     ROWS_DROPPED, ROWS_EXTRACTED, ROWS_LOADED_PER_ROW, TRANSFORM_GATE, TransformRef,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const BOOKS_DEADLINE: Duration = Duration::from_secs(6);
@@ -42,7 +42,7 @@ fn expected_closed(period: &str) -> Closed {
     }
 }
 
-fn all_books_effects(period: &str) -> horsies_e2e::invariants::EffectSet {
+fn all_books_effects(period: &str) -> perennial_e2e::invariants::EffectSet {
     effect_set(&[
         ("extract", &[period]),
         ("transform", &[period]),
@@ -261,7 +261,7 @@ async fn mix_02_the_kill_of_the_shared_async_child_costs_only_its_node() {
     for gate in [EXTRACT_GATE, TRANSFORM_GATE, LOAD_GATE] {
         open_gate(&url, gate).await;
     }
-    let end = match app.wait(&root, horsies_e2e::liveness::STEP_BOUND).await {
+    let end = match app.wait(&root, perennial_e2e::liveness::STEP_BOUND).await {
         Ok(WaitAnswer::Completed(end)) => end,
         other => panic!(
             "the graph did not complete: {}",

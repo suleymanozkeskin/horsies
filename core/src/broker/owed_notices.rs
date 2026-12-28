@@ -1,8 +1,8 @@
-//! The drain of the owed notices (`horsies_send_owed_notices`) and the watch of the
+//! The drain of the owed notices (`perennial_send_owed_notices`) and the watch of the
 //! commits of the caller's transactions.
 //!
-//! A write owes its notices in `horsies_notice_outbox` (`horsies_owe_notice`)
-//! in its own transaction. A drain (`horsies_send_owed_notices`) sends the
+//! A write owes its notices in `perennial_notice_outbox` (`perennial_owe_notice`)
+//! in its own transaction. A drain (`perennial_send_owed_notices`) sends the
 //! committed ones in a transaction of its own that commits with
 //! `synchronous_commit` off, so it holds PostgreSQL's notify lock for its
 //! queue insert and its commit record only, never across a WAL flush or a
@@ -64,7 +64,7 @@ const NOTICE_PAYLOAD_LIMIT_BYTES: usize = 8_000;
 pub(crate) const DRAIN_ROW_LIMIT: i32 =
     (DRAIN_MEMORY_BOUND_BYTES / NOTICE_PAYLOAD_LIMIT_BYTES) as i32;
 
-/// The most owed rows (the bound of `horsies_owe_notice`).
+/// The most owed rows (the bound of `perennial_owe_notice`).
 pub(crate) const OUTBOX_ROW_BOUND: u32 = 65_536;
 
 /// The drains of one run: the outbox bound over [`DRAIN_ROW_LIMIT`],
@@ -86,7 +86,7 @@ pub(crate) const MAX_WATCHED_COMMITS: usize = 1_024;
 /// The drain: `$1` the most rows to take.
 static SEND_OWED_NOTICES: TypedStatement = TypedStatement::new(
     "send_owed_notices",
-    "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices($1)",
+    "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices($1)",
     &[ParameterType::Int4],
 );
 
@@ -121,7 +121,7 @@ pub(crate) enum DrainError {
     #[error("the drain of the owed notices failed: {0}")]
     Statement(#[from] StatementFailure),
     /// The drain committed, but its row is outside the contract of
-    /// `horsies_send_owed_notices`.
+    /// `perennial_send_owed_notices`.
     #[error("the drain of the owed notices answered a row outside its contract: {0}")]
     Row(#[from] RowDecodeError),
 }

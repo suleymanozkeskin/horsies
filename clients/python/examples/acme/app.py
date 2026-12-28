@@ -1,10 +1,10 @@
 # clients/python/examples/acme/app.py
-"""The Acme Clothing horsies app and its worker.
+"""The Acme Clothing Perennial app and its worker.
 
 Run from `clients/python`:
 
-    uv run horsies check examples.acme.app:app
-    uv run horsies worker examples.acme.app:app
+    uv run perennial check examples.acme.app:app
+    uv run perennial worker examples.acme.app:app
 
 The worker also runs the schedules. Building the app opens no connection.
 """
@@ -14,10 +14,10 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Final
 
-from horsies import (
+from perennial import (
     Database,
     Err,
-    Horsies,
+    Perennial,
     IsolatedProcesses,
     Ok,
     Scheduler,
@@ -44,9 +44,9 @@ WORKER: Final[Worker] = Worker(
 )
 
 
-def _build_app() -> Horsies:
+def _build_app() -> Perennial:
     """The app of the Acme database. Exits with the problems of an invalid config."""
-    match Horsies.create(
+    match Perennial.create(
         DEFINITIONS,
         database=Database(url=DATABASE.url),
         worker=WORKER,
@@ -55,7 +55,7 @@ def _build_app() -> Horsies:
         case Ok(built):
             return built
         case Err(error):
-            raise SystemExit(f'invalid horsies config: {error.problems}')
+            raise SystemExit(f'invalid Perennial config: {error.problems}')
 
 
-app: Final[Horsies] = _build_app()
+app: Final[Perennial] = _build_app()

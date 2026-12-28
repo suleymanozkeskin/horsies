@@ -4,17 +4,17 @@
 use super::*;
 
 const BASE_TEXT: &str = "\
-attribute horsies_outcome.1 status text
-column horsies_tasks.id text NOT NULL NO DEFAULT
-column horsies_tasks.note text NULL NO DEFAULT
-constraint horsies_tasks.horsies_tasks_pkey PRIMARY KEY (id)
-function horsies_claim(p_queue text) -> SETOF horsies_tasks
+attribute perennial_outcome.1 status text
+column perennial_tasks.id text NOT NULL NO DEFAULT
+column perennial_tasks.note text NULL NO DEFAULT
+constraint perennial_tasks.perennial_tasks_pkey PRIMARY KEY (id)
+function perennial_claim(p_queue text) -> SETOF perennial_tasks
 protocol input_envelope version 1
 ";
 
 /// The files of the embedded baseline chain of this build, with its version.
 fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
-    horsies_core::BASELINE_SQL_FILE_TEXTS
+    perennial_core::BASELINE_SQL_FILE_TEXTS
         .iter()
         .map(|(name, text)| (1, *name, *text))
         .collect()
@@ -136,8 +136,8 @@ fn a_repeated_item_is_refused() {
 #[test]
 fn each_kind_of_item_parses_from_its_line() {
     for text in [
-        "function horsies_f(a integer, b text) -> TABLE(x integer, y text)",
-        "function horsies_g() -> void",
+        "function perennial_f(a integer, b text) -> TABLE(x integer, y text)",
+        "function perennial_g() -> void",
         "column t.a timestamp with time zone NOT NULL DEFAULT",
         "constraint t.c CHECK ((a > 0))",
         "constraint t.u UNIQUE (a, b)",
@@ -146,8 +146,8 @@ fn each_kind_of_item_parses_from_its_line() {
         "protocol notify x payload task_id",
         "unique_index t.t_a_key CREATE UNIQUE INDEX t_a_key ON public.t USING btree (a)",
         "trigger t.t_notify CREATE TRIGGER t_notify AFTER INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION f()",
-        "attribute horsies_outcome.2 code integer",
-        "function horsies_p(a integer DEFAULT 1) -> PROCEDURE",
+        "attribute perennial_outcome.2 code integer",
+        "function perennial_p(a integer DEFAULT 1) -> PROCEDURE",
     ] {
         let item = ContractItem::parse(text).expect(text);
         assert_eq!(item.render(), text);
@@ -188,8 +188,8 @@ fn rule_1_a_fresh_snapshot_passes() {
 fn each_change_of_the_contract_is_found() {
     let base = snapshot(BASE_TEXT);
     let table_constraint =
-        "constraint horsies_tasks.horsies_tasks_note_check CHECK ((note <> ''::text))";
-    let required_column = "column horsies_tasks.owner text NOT NULL NO DEFAULT";
+        "constraint perennial_tasks.perennial_tasks_note_check CHECK ((note <> ''::text))";
+    let required_column = "column perennial_tasks.owner text NOT NULL NO DEFAULT";
     let cases: [(Snapshot, ChangeMatcher); 9] = [
         (base_without("function"), |change| {
             matches!(
@@ -211,27 +211,27 @@ fn each_change_of_the_contract_is_found() {
             |change| matches!(change, ContractChange::ProtocolItemAdded(_)),
         ),
         (
-            base_with(&["constraint horsies_tasks.horsies_tasks_second_pkey PRIMARY KEY (note)"]),
+            base_with(&["constraint perennial_tasks.perennial_tasks_second_pkey PRIMARY KEY (note)"]),
             |change| matches!(change, ContractChange::ConstraintAddedToExistingTable(_)),
         ),
         (
             base_with(&[
-                "unique_index horsies_tasks.horsies_tasks_note_idx CREATE UNIQUE INDEX horsies_tasks_note_idx ON public.horsies_tasks USING btree (note)",
+                "unique_index perennial_tasks.perennial_tasks_note_idx CREATE UNIQUE INDEX perennial_tasks_note_idx ON public.perennial_tasks USING btree (note)",
             ]),
             |change| matches!(change, ContractChange::UniqueIndexAddedToExistingTable(_)),
         ),
         (
             base_with(&[
-                "trigger horsies_tasks.horsies_tasks_notify CREATE TRIGGER horsies_tasks_notify AFTER INSERT ON public.horsies_tasks FOR EACH ROW EXECUTE FUNCTION f()",
+                "trigger perennial_tasks.perennial_tasks_notify CREATE TRIGGER perennial_tasks_notify AFTER INSERT ON public.perennial_tasks FOR EACH ROW EXECUTE FUNCTION f()",
             ]),
             |change| matches!(change, ContractChange::TriggerAdded(_)),
         ),
         (
-            base_with(&["attribute horsies_outcome.2 code integer"]),
+            base_with(&["attribute perennial_outcome.2 code integer"]),
             |change| matches!(change, ContractChange::AttributeAddedToExistingType(_)),
         ),
         (
-            base_with(&["constraint horsies_tasks.horsies_tasks_id_key UNIQUE (id)"]),
+            base_with(&["constraint perennial_tasks.perennial_tasks_id_key UNIQUE (id)"]),
             |change| matches!(change, ContractChange::ConstraintAddedToExistingTable(_)),
         ),
     ];
@@ -255,14 +255,14 @@ fn a_changed_item_is_a_removal_and_an_addition() {
 fn a_change_that_older_builds_do_not_read_is_no_contract_change() {
     let base = snapshot(BASE_TEXT);
     let computed = base_with(&[
-        "function horsies_new(p integer) -> integer",
-        "column horsies_tasks.extra text NULL NO DEFAULT",
-        "column horsies_tasks.counter integer NOT NULL DEFAULT",
-        "column horsies_new_table.id text NOT NULL NO DEFAULT",
-        "constraint horsies_new_table.horsies_new_table_pkey PRIMARY KEY (id)",
-        "constraint horsies_new_table.horsies_new_table_id_check CHECK ((id <> ''::text))",
-        "unique_index horsies_new_table.horsies_new_table_id_idx CREATE UNIQUE INDEX horsies_new_table_id_idx ON public.horsies_new_table USING btree (id)",
-        "attribute horsies_new_outcome.1 status text",
+        "function perennial_new(p integer) -> integer",
+        "column perennial_tasks.extra text NULL NO DEFAULT",
+        "column perennial_tasks.counter integer NOT NULL DEFAULT",
+        "column perennial_new_table.id text NOT NULL NO DEFAULT",
+        "constraint perennial_new_table.perennial_new_table_pkey PRIMARY KEY (id)",
+        "constraint perennial_new_table.perennial_new_table_id_check CHECK ((id <> ''::text))",
+        "unique_index perennial_new_table.perennial_new_table_id_idx CREATE UNIQUE INDEX perennial_new_table_id_idx ON public.perennial_new_table USING btree (id)",
+        "attribute perennial_new_outcome.1 status text",
     ]);
     assert_eq!(contract_changes(&base, &computed), Vec::new());
 }
@@ -273,7 +273,7 @@ fn a_patch_release_keeps_the_contract_of_the_previous_release() {
         check_contract(&input(snapshot(BASE_TEXT), patch_release())),
         Ok(())
     );
-    let harmless = base_with(&["column horsies_tasks.extra text NULL NO DEFAULT"]);
+    let harmless = base_with(&["column perennial_tasks.extra text NULL NO DEFAULT"]);
     assert_eq!(check_contract(&input(harmless, patch_release())), Ok(()));
     let changed = base_with(&["protocol notify x payload task_id"]);
     let failed = violations(check_contract(&input(changed, patch_release())));
@@ -302,13 +302,13 @@ fn every_failed_rule_is_reported() {
 // ---- the cross-build protocol ----
 
 /// The calls that name a notification channel: `pg_notify` sends the notice
-/// at the commit of its transaction, and `horsies_owe_notice` owes it to the drain, which sends it after the commit.
-const NOTICE_CALLS: [&str; 2] = ["pg_notify(", "horsies_owe_notice("];
+/// at the commit of its transaction, and `perennial_owe_notice` owes it to the drain, which sends it after the commit.
+const NOTICE_CALLS: [&str; 2] = ["pg_notify(", "perennial_owe_notice("];
 
-/// The `pg_notify` call of the drain `horsies_send_owed_notices` that sends the gap notice of each overflowed channel.
+/// The `pg_notify` call of the drain `perennial_send_owed_notices` that sends the gap notice of each overflowed channel.
 const DRAIN_GAP_SEND: &str = "pg_notify(v_gap.channel,";
 
-/// The `pg_notify` calls of the drain `horsies_send_owed_notices`. They send again the channels of the owed rows and of the
+/// The `pg_notify` calls of the drain `perennial_send_owed_notices`. They send again the channels of the owed rows and of the
 /// overflowed channels, so they name no channel of their own.
 const DRAIN_SENDS: [&str; 2] = ["pg_notify(v_notice.channel,", DRAIN_GAP_SEND];
 
@@ -322,8 +322,8 @@ fn next_notice_call(text: &str) -> Option<(usize, &'static str)> {
 
 /// The channel of each notice call ([`NOTICE_CALLS`]) in `sql`, with
 /// comments removed. A channel built as `'prefix' || ...` is a queue
-/// prefix. A definition of `horsies_owe_notice` (`FUNCTION
-/// horsies_owe_notice(`) and the two sends of the drain ([`DRAIN_SENDS`])
+/// prefix. A definition of `perennial_owe_notice` (`FUNCTION
+/// perennial_owe_notice(`) and the two sends of the drain ([`DRAIN_SENDS`])
 /// name no channel.
 fn notify_channels(sql: &str) -> Vec<NotifyChannel> {
     let code: String = sql
@@ -780,7 +780,7 @@ fn constants_of_the_core(ending: &str) -> Vec<(String, String)> {
 
 /// The channels on which a build notifies only itself.
 const CHANNELS_OF_ONE_PROCESS: [(&str, &str); 1] = [(
-    "horsies_check_",
+    "perennial_check_",
     "the session check of a worker boot listens to its own notice",
 )];
 
@@ -927,11 +927,11 @@ fn the_scanner_reads_a_channel_on_the_next_line_and_a_prefixed_channel() {
 
 #[test]
 fn the_scanner_reads_an_owed_notice_and_skips_the_definition_and_the_drain() {
-    let sql = "CREATE FUNCTION horsies_owe_notice(p_channel text, p_payload text)\n\
+    let sql = "CREATE FUNCTION perennial_owe_notice(p_channel text, p_payload text)\n\
                PERFORM pg_notify(v_notice.channel, v_notice.payload);\n\
                PERFORM pg_notify(v_gap.channel, '');\n\
-               PERFORM horsies_owe_notice(\n  'b_channel',\n  x::text);\n\
-               PERFORM horsies_owe_notice('r_' || name, 'w');\n";
+               PERFORM perennial_owe_notice(\n  'b_channel',\n  x::text);\n\
+               PERFORM perennial_owe_notice('r_' || name, 'w');\n";
     assert_eq!(
         notify_channels(sql),
         vec![

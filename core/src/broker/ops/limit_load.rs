@@ -53,7 +53,7 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
     "WITH newest AS MATERIALIZED ( \
          SELECT t.id, t.retention_class_id, t.run_limit_id, t.limit_key_digest, t.due_at, \
                 t.sent_at \
-           FROM horsies.horsies_task_runs t \
+           FROM perennial.perennial_task_runs t \
           ORDER BY t.id DESC, t.retention_class_id DESC LIMIT $1 \
      ), \
      recent AS MATERIALIZED ( \
@@ -70,13 +70,13 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
      newest_workflows AS MATERIALIZED ( \
          SELECT t.id, t.run_limit_id, t.limit_key_digest, t.due_at, t.ended_at, \
                 t.limit_place_taken_at \
-           FROM horsies.horsies_workflow_runs t \
+           FROM perennial.perennial_workflow_runs t \
           ORDER BY t.id DESC, t.retention_class_id DESC LIMIT $1 \
      ), \
      workflows AS MATERIALIZED ( \
          SELECT n.* \
            FROM newest_workflows n \
-           JOIN horsies.horsies_run_limits m ON m.run_limit_id = n.run_limit_id \
+           JOIN perennial.perennial_run_limits m ON m.run_limit_id = n.run_limit_id \
           CROSS JOIN read_window w \
           WHERE n.ended_at IS NULL \
              OR greatest(n.ended_at, \
@@ -91,22 +91,22 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
                 p.taken_from, coalesce(q.claimed_at, e.claimed_at) AS claimed_at, e.ended_at, \
                 NULL::int8 AS in_line, NULL::bytea AS change \
            FROM recent r \
-           LEFT JOIN LATERAL (SELECT x.state, x.claimed_at FROM horsies.horsies_attempt_queue x \
+           LEFT JOIN LATERAL (SELECT x.state, x.claimed_at FROM perennial.perennial_attempt_queue x \
                                WHERE x.task_run_id = r.id LIMIT 1) q ON true \
-           LEFT JOIN LATERAL (SELECT x.taken_from FROM horsies.horsies_run_limit_places x \
+           LEFT JOIN LATERAL (SELECT x.taken_from FROM perennial.perennial_run_limit_places x \
                                WHERE q.state IS NOT NULL AND x.holder_id = r.id LIMIT 1) p ON true \
            LEFT JOIN LATERAL (SELECT x.claimed_at, x.ended_at \
-                                FROM horsies.horsies_task_run_ends x \
+                                FROM perennial.perennial_task_run_ends x \
                                WHERE x.task_run_id = r.id \
                                  AND x.retention_class_id = r.retention_class_id LIMIT 1) e ON true \
           WHERE r.run_limit_id IS NOT NULL \
          UNION ALL \
          (SELECT 2::int2, h.run_limit_id, h.key_digest, h.holder_id, h.holder_kind = 2, false, \
                  CASE WHEN h.holder_kind = 1 THEN w.read_since \
-                      ELSE least(h.taken_from, horsies.horsies_now()) END, \
+                      ELSE least(h.taken_from, perennial.perennial_now()) END, \
                  NULL::int2, h.taken_from, NULL::timestamptz, NULL::timestamptz, NULL::int8, \
                  NULL::bytea \
-            FROM horsies.horsies_run_limit_places h CROSS JOIN read_window w \
+            FROM perennial.perennial_run_limit_places h CROSS JOIN read_window w \
            WHERE h.holder_id IS NOT NULL \
              AND NOT EXISTS (SELECT 1 FROM recent r WHERE r.id = h.holder_id) \
              AND NOT EXISTS (SELECT 1 FROM workflows r WHERE r.id = h.holder_id) \
@@ -115,44 +115,44 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
          (SELECT 3::int2, k.run_limit_id, k.key_digest, NULL::uuid, false, false, \
                  NULL::timestamptz, NULL::int2, NULL::timestamptz, NULL::timestamptz, \
                  NULL::timestamptz, k.waiters::int8, NULL::bytea \
-            FROM horsies.horsies_run_limit_keys k WHERE k.waiters > 0 LIMIT $3) \
+            FROM perennial.perennial_run_limit_keys k WHERE k.waiters > 0 LIMIT $3) \
          UNION ALL \
          (SELECT 4::int2, c.run_limit_id, c.key_digest, NULL::uuid, false, false, \
                  coalesce(c.taken_from, c.reuse_from) - m.place_reuse_after, \
                  NULL::int2, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz, \
                  NULL::int8, NULL::bytea \
-            FROM horsies.horsies_run_limits m \
-            JOIN horsies.horsies_run_limit_places c ON c.run_limit_id = m.run_limit_id \
+            FROM perennial.perennial_run_limits m \
+            JOIN perennial.perennial_run_limit_places c ON c.run_limit_id = m.run_limit_id \
            WHERE m.place_reuse_after IS NOT NULL \
-             AND coalesce(c.taken_from, c.reuse_from) > horsies.horsies_now() \
+             AND coalesce(c.taken_from, c.reuse_from) > perennial.perennial_now() \
            LIMIT $3) \
          UNION ALL \
          SELECT 5::int2, r.run_limit_id, r.limit_key_digest, r.id, true, false, r.due_at, \
                 q.state, p.taken_from, r.limit_place_taken_at, r.ended_at, NULL::int8, \
                 NULL::bytea \
            FROM workflows r \
-           LEFT JOIN LATERAL (SELECT x.state FROM horsies.horsies_wake_up_queue x \
+           LEFT JOIN LATERAL (SELECT x.state FROM perennial.perennial_wake_up_queue x \
                                WHERE r.ended_at IS NULL AND x.workflow_run_id = r.id LIMIT 1) q \
                   ON true \
-           LEFT JOIN LATERAL (SELECT x.taken_from FROM horsies.horsies_run_limit_places x \
+           LEFT JOIN LATERAL (SELECT x.taken_from FROM perennial.perennial_run_limit_places x \
                                WHERE r.ended_at IS NULL AND x.holder_id = r.id LIMIT 1) p ON true \
          UNION ALL \
          (SELECT 6::int2, o.subject_number, NULL::uuid, NULL::uuid, false, false, \
                  o.applied_at, NULL::int2, NULL::timestamptz, NULL::timestamptz, \
                  NULL::timestamptz, NULL::int8, o.answer_detail \
             FROM read_window w \
-            JOIN horsies.horsies_operator_commands o ON o.applied_at >= w.oldest_sent_at \
+            JOIN perennial.perennial_operator_commands o ON o.applied_at >= w.oldest_sent_at \
            WHERE o.kind = 19 \
            ORDER BY o.applied_at DESC LIMIT $3) \
      ) \
-     SELECT w.runs, w.oldest_sent_at, horsies.horsies_now() AS as_of, \
+     SELECT w.runs, w.oldest_sent_at, perennial.perennial_now() AS as_of, \
             l.name AS limit_name, l.max_open, \
             round(extract(epoch FROM l.place_reuse_after) * 1000000)::int8 AS reuse_micros, \
             l.place_reuse_from, \
             s.part, s.key_digest, s.is_workflow, s.is_drawn, s.due_at, s.live_state, s.taken_from, \
             s.claimed_at, s.ended_at, s.in_line, s.change \
        FROM read_window w \
-       LEFT JOIN (parts s JOIN horsies.horsies_run_limits l \
+       LEFT JOIN (parts s JOIN perennial.perennial_run_limits l \
                     ON l.run_limit_id = s.run_limit_id) ON true \
       ORDER BY l.name, s.part, s.id",
     &[

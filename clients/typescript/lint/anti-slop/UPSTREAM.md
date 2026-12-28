@@ -13,9 +13,9 @@ contain, and the one local rule change. Until #2354 installs that package, the b
 | Rule | Note |
 |---|---|
 | `no-module-mocking` | Local change: also reports `mock.module(...)` and `<namespace>.mock.module(...)` when `mock` or the namespace comes from `bun:test`. A `mock(fn)` function mock stays allowed |
-| `no-runtime-typeof` | Off in `horsies/src/codec/**` (`oxlint.config.ts`): the codec parses unparsed input |
+| `no-runtime-typeof` | Off in `perennial/src/codec/**` (`oxlint.config.ts`): the codec parses unparsed input |
 | `no-shape-in-symbol-names` | |
-| `no-unknown-parameters` | Off in `horsies/src/codec/**`, for the same reason. A parameter named `cause` and the subject of a type predicate stay allowed |
+| `no-unknown-parameters` | Off in `perennial/src/codec/**`, for the same reason. A parameter named `cause` and the subject of a type predicate stay allowed |
 | `require-readable-spacing` | Whitespace-only autofix (`oxlint --fix`) |
 | `require-safety-comment-for-type-assertion` | Marker `SAFETY:` |
 

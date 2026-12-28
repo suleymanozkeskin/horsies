@@ -17,7 +17,7 @@ use billing::tasks::payments::{
     ChargeCard, EmitInvoiceMetrics, PostPayment, RefundCharge, SendInvoiceEmail,
 };
 use billing::workflows::invoice_lifecycle::{APPROVAL_WINDOW, CHARGE_NOTICE, InvoiceLifecycle};
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, CallName, CrashPoint, DurableFunction, DurableRunRef, NoError,
     ReplyWaitAnswer, RunEndHookInput, SignalOutcome, StartOutcome, TestRuntime, TestSettings,
     WaitAnswer, WaitError,
@@ -86,7 +86,7 @@ async fn period_closed(
 /// The settings of a test runtime on the test database that the environment names.
 fn settings() -> TestResult<TestSettings> {
     Ok(TestSettings::new(std::env::var(
-        "HORSIES_TEST_DATABASE_URL",
+        "PERENNIAL_TEST_DATABASE_URL",
     )?))
 }
 
@@ -98,7 +98,7 @@ fn with_stand_ins(rt: &TestRuntime) {
     rt.with_body::<PostPayment, _, _>(payment_posted);
 }
 
-/// Moves the database clock (horsies_now()) with no real sleep, then runs the work that became
+/// Moves the database clock (perennial_now()) with no real sleep, then runs the work that became
 /// due.
 async fn advance_clock(rt: &TestRuntime, by: Duration) -> TestResult {
     rt.clock().advance(by).await?;
@@ -119,9 +119,9 @@ async fn start_invoice(rt: &TestRuntime, input: InvoiceInput) -> TestResult<Invo
 
 #[test]
 fn definitions_pass_the_check() -> TestResult {
-    // `horsies check` with no worker and no database. It prints every default that a definition
+    // `perennial check` with no worker and no database. It prints every default that a definition
     // uses.
-    let passed = horsies::check(&definitions())?;
+    let passed = perennial::check(&definitions())?;
     println!("{passed}");
     Ok(())
 }

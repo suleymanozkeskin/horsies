@@ -10,10 +10,10 @@ import uuid
 import pytest
 from opentelemetry import propagate, trace
 
-from horsies._catalog import wire_context as wc
-from horsies._catalog import wire_ops as wo
-from horsies.core import telemetry
-from horsies.core.telemetry import context_trace_of, trace_of
+from perennial._catalog import wire_context as wc
+from perennial._catalog import wire_ops as wo
+from perennial.core import telemetry
+from perennial.core.telemetry import context_trace_of, trace_of
 
 _TRACE_ID = 0x4BF92F3577B34DA6A3CE929D0E0E4736
 _SPAN_ID = 0x00F067AA0BA902B7
@@ -57,10 +57,10 @@ def test_a_propagator_that_raises_gives_no_trace_and_is_logged(
 
     monkeypatch.setattr(propagate, 'inject', failing_inject)
     monkeypatch.setattr(telemetry, '_propagator_failures', itertools.count())
-    with caplog.at_level(logging.ERROR, logger='horsies'), trace.use_span(_span()):
+    with caplog.at_level(logging.ERROR, logger='perennial'), trace.use_span(_span()):
         assert trace_of(wo.SendTaskReqTrace) is None
         assert context_trace_of(wc.CtxSendReqTrace) is None
     # The second failure is not logged: a program that sends often must not fill its log.
-    [record] = [record for record in caplog.records if record.name == 'horsies']
+    [record] = [record for record in caplog.records if record.name == 'perennial']
     assert record.exc_info is not None
     assert 'the propagator of the program failed' in str(record.exc_info[1])

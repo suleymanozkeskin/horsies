@@ -14,7 +14,7 @@ fn later(version: i64, minimum: i64) -> LaterMigration {
         version,
         min_compatible_version: minimum,
         description: "a later migration of the test",
-        sql: "CREATE TABLE horsies_test_later (id integer NOT NULL);",
+        sql: "CREATE TABLE perennial_test_later (id integer NOT NULL);",
     }
 }
 
@@ -23,13 +23,13 @@ async fn insert_worker(database: &TestDatabase, worker_id: i32, schema_version: 
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_workers ( \
+            "INSERT INTO perennial.perennial_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, \
                  capabilities, schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
-                 $1, 0, horsies.horsies_now(), horsies.horsies_now(), \
-                 CASE WHEN $3 THEN horsies.horsies_now() END, NULL, NULL, NULL, \
+                 $1, 0, perennial.perennial_now(), perennial.perennial_now(), \
+                 CASE WHEN $3 THEN perennial.perennial_now() END, NULL, NULL, NULL, \
                  4000 + $1, 'host-' || $1::text, 'worker', '\\x00'::bytea, $2, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              )",
             &[&worker_id, &schema_version, &dead],
@@ -70,7 +70,7 @@ async fn later_table_exists(database: &TestDatabase) -> bool {
     database
         .client()
         .query_one(
-            "SELECT to_regclass('horsies.horsies_test_later') IS NOT NULL",
+            "SELECT to_regclass('perennial.perennial_test_later') IS NOT NULL",
             &[],
         )
         .await
@@ -82,7 +82,7 @@ async fn migration_rows(database: &TestDatabase) -> Vec<(i64, i64)> {
     database
         .client()
         .query(
-            "SELECT version, min_compatible_version FROM horsies.horsies_migrations ORDER BY version",
+            "SELECT version, min_compatible_version FROM perennial.perennial_migrations ORDER BY version",
             &[],
         )
         .await
@@ -102,7 +102,7 @@ async fn the_baseline_row_serves_every_build_and_the_check_bounds_the_minimum() 
         async move {
             client
                 .execute(
-                    "INSERT INTO horsies.horsies_migrations \
+                    "INSERT INTO perennial.perennial_migrations \
                          (version, description, installed_on, checksum, execution_time, \
                           min_compatible_version) \
                      VALUES ($1, 'bounds', now(), '\\x00'::bytea, 0, $2)",
@@ -132,7 +132,7 @@ async fn a_worker_row_carries_a_schema_version_that_cannot_be_null() {
         .client()
         .query_one(
             "SELECT is_nullable FROM information_schema.columns \
-             WHERE table_schema = 'horsies' AND table_name = 'horsies_workers' \
+             WHERE table_schema = 'perennial' AND table_name = 'perennial_workers' \
                AND column_name = 'schema_version'",
             &[],
         )
@@ -172,7 +172,7 @@ async fn a_later_migration_applies_beside_a_stopped_worker_of_an_older_schema_ve
     database
         .client()
         .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = alive_at WHERE worker_id = 7",
+            "UPDATE perennial.perennial_workers SET stopped_at = alive_at WHERE worker_id = 7",
             &[],
         )
         .await
@@ -308,7 +308,7 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (3, 'breaking', now(), '\\x00'::bytea, 0, 3)",
@@ -377,7 +377,7 @@ fn minimal_worker_registration_request() -> crate::broker::registries::Registrat
 }
 
 /// Registration takes the shared schema-registration lock and re-reads
-/// `horsies_migrations`: while a breaking migration holds the exclusive lock
+/// `perennial_migrations`: while a breaking migration holds the exclusive lock
 /// across its check and commit, a concurrent registration blocks until commit
 /// and is then refused with `SchemaIncompatible` without writing a worker row.
 #[tokio::test]
@@ -397,7 +397,7 @@ async fn a_worker_registration_waits_for_a_breaking_migration_and_is_refused_aft
         .expect("acquire exclusive schema-registration lock");
     mig_tx
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
@@ -433,7 +433,7 @@ async fn a_worker_registration_waits_for_a_breaking_migration_and_is_refused_aft
     let live_workers: i64 = database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workers WHERE dead_at IS NULL",
+            "SELECT count(*) FROM perennial.perennial_workers WHERE dead_at IS NULL",
             &[],
         )
         .await
@@ -464,12 +464,12 @@ async fn a_breaking_migration_waits_for_an_in_flight_registration_and_refuses_af
         .expect("acquire shared schema-registration lock");
     reg_tx
         .execute(
-            "INSERT INTO horsies.horsies_workers ( \
+            "INSERT INTO perennial.perennial_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, \
                  capabilities, schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
-                 42, 0, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, NULL, NULL, \
+                 42, 0, perennial.perennial_now(), perennial.perennial_now(), NULL, NULL, NULL, NULL, \
                  4242, 'race-host', 'race-worker', '\\x00'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              )",
             &[],

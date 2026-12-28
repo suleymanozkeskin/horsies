@@ -34,7 +34,8 @@ use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::convert::worker_boot::{interruption_failure, refused_after_the_check};
 use crate::refusal::convert::{Failure, RefusalOf};
 use crate::refusal::{
-    BoundedText, ContractDefect, CoreComponent, DefectCause, HorsiesDefect, RefusalKind, StoredWhat,
+    BoundedText, ContractDefect, CoreComponent, DefectCause, PerennialDefect, RefusalKind,
+    StoredWhat,
 };
 use crate::worker::backoff::DatabaseStartFailed;
 use crate::worker::config::ServedQueuesRefused;
@@ -371,7 +372,7 @@ impl RefusalOf for WorkerStartRefused {
                     cause = %refusal,
                     "the worker did not start, and no code of serve names the cause"
                 );
-                Failure::Defect(HorsiesDefect {
+                Failure::Defect(PerennialDefect {
                     subject: defect.subject,
                     cause: cause_with_text(defect.cause, &refusal),
                 })
@@ -423,8 +424,8 @@ pub(super) fn start_failure(refusal: WorkerStartRefused, site: &CallSite) -> Fai
         ),
         WorkerStartRefused::PartitionCoverage(error) => error.failure(site),
         WorkerStartRefused::AppOutboxRelays(refused) => refused.failure(site),
-        WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase { .. } => deploy(
-            DeployCode::AppDatabaseIsHorsiesDatabase,
+        WorkerStartRefused::SeparateAppDatabaseIsEngineDatabase { .. } => deploy(
+            DeployCode::AppDatabaseIsEngineDatabase,
             &refusal.to_string(),
         ),
         WorkerStartRefused::AppOutboxOfAnotherInstallation { .. } => deploy(

@@ -7,7 +7,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until
@@ -28,17 +28,17 @@ EXPECTED_BODY_STARTS: Final = {('drain', RETRIED_LABEL): 1, ('drain', DEFAULT_LA
 
 def is_cancelled_by_operator(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return (
-        isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.Cancelled)
-        and outcome.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR
+        isinstance(outcome, perennial.NotCompleted) and isinstance(outcome.reason, perennial.Cancelled)
+        and outcome.reason.code is perennial.CancelCause.CANCELLED_BY_OPERATOR
     )
 
 
-async def wait_ending(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, *, subject: str) -> None:
+async def wait_ending(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, *, subject: str) -> None:
     async def read() -> bool | None:
         state = await app.state(run)
         # guarantee: G9
-        assert isinstance(state, horsies.Found), state
-        return True if state.value.state == horsies.WorkflowRunOpen(code=horsies.WorkflowRunStateCode.ENDING) else None
+        assert isinstance(state, perennial.Found), state
+        return True if state.value.state == perennial.WorkflowRunOpen(code=perennial.WorkflowRunStateCode.ENDING) else None
 
     await wait_until(read, bound=STEP_BOUND, what=f'{subject} ENDING')
 
@@ -60,10 +60,10 @@ async def test_flt_02_a_cancelled_graph_with_a_draining_node_that_loses_its_work
             await wait_body_starts(scenario.url, 'drain', label, 1)
         for run in (retried, default):
             applied = await app.cancel(
-                run, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='flt02: let the node finish'
+                run, running_steps=perennial.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='flt02: let the node finish'
             )
             # guarantee: G4
-            assert isinstance(applied, horsies.Applied), applied
+            assert isinstance(applied, perennial.Applied), applied
         for subject, run in (('drain_retried', retried), ('drain_default', default)):
             await wait_ending(app, run, subject=subject)
         first.kill_tree()
@@ -78,7 +78,7 @@ async def test_flt_02_a_cancelled_graph_with_a_draining_node_that_loses_its_work
         for subject, run in (('drain_retried', retried), ('drain_default', default)):
             # guarantee: R10
             assert is_cancelled_by_operator(ends[subject]), f'{subject}: {ends[subject]}: {await describe_run(app, run)}'
-            await inv.check_end_reads(app, run, horsies.RunEndKind.CANCELLED, is_cancelled_by_operator, subject=subject)
+            await inv.check_end_reads(app, run, perennial.RunEndKind.CANCELLED, is_cancelled_by_operator, subject=subject)
 
         # The nodes: both end failed as lost; the retry policy starts no attempt in an ending run.
         retried_read = await node_read(app, retried, 'node', prog.retried_node)
@@ -87,10 +87,10 @@ async def test_flt_02_a_cancelled_graph_with_a_draining_node_that_loses_its_work
         # guarantee: R32p
         for read in (retried_read, default_read):
             assert is_lost_with_worker(read.outcome), read
-            assert isinstance(read.facts, horsies.StepEnded) and read.facts.end is horsies.RunEndKind.FAILED
+            assert isinstance(read.facts, perennial.StepEnded) and read.facts.end is perennial.RunEndKind.FAILED
         for run in (retried, default):
             facts = [s for s in await inv.steps(app, run)]
-            assert len(facts) == 1 and not isinstance(facts[0], horsies.StepOpen), f'{run.id}: {facts}'
+            assert len(facts) == 1 and not isinstance(facts[0], perennial.StepOpen), f'{run.id}: {facts}'
 
         # effects_once, bodies_bounded: no effect (the gates stayed closed); no retry attempt of the cancelled run began.
         inv.check_effects_once(scenario.url, {})
@@ -113,8 +113,8 @@ async def test_flt_02_a_cancelled_graph_with_a_draining_node_that_loses_its_work
 
 
 async def node_run_id(
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, definition: inv.AnyDefinition
-) -> horsies.TaskRunId:
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, definition: inv.AnyDefinition
+) -> perennial.TaskRunId:
     made = await inv.step_run_id(app, run, 'node', definition)
-    assert isinstance(made, horsies.TaskRunId), f'{run.id}: the node made no task run ({made})'
+    assert isinstance(made, perennial.TaskRunId), f'{run.id}: the node made no task run ({made})'
     return made

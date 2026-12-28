@@ -1,5 +1,5 @@
 //! Direct 0.9.0 task rerun execution against PostgreSQL (`origin = 3`,
-//! `horsies_operator_commands` `kind = 10`).
+//! `perennial_operator_commands` `kind = 10`).
 
 use std::sync::Arc;
 
@@ -38,10 +38,10 @@ use super::steps::{
     TaskRerunError, TaskRerunRefusal, TaskRerunRequest,
 };
 
-/// `horsies_operator_commands.kind` for a direct task rerun (`10`).
+/// `perennial_operator_commands.kind` for a direct task rerun (`10`).
 pub const OPERATOR_COMMAND_TASK_RERUN: i16 = 10;
 
-/// `horsies_operator_commands.answer` for a created/replayed rerun (`3`).
+/// `perennial_operator_commands.answer` for a created/replayed rerun (`3`).
 pub const OPERATOR_ANSWER_RUN_CREATED: i16 = 3;
 
 const RERUN_OPERATOR_DETAIL_VERSION: u8 = 1;
@@ -52,11 +52,11 @@ static READ_RERUN_SOURCE_CHECKOUT: TypedStatement =
 
 static INSERT_RERUN_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
     "rerun_insert_operator_command",
-    "INSERT INTO horsies.horsies_operator_commands ( \
+    "INSERT INTO perennial.perennial_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, \
          subject_number, issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) \
-     VALUES ($1, $2, NULL, horsies.horsies_now(), NULL, NULL, 10::smallint, 3::smallint, $3, $4)",
+     VALUES ($1, $2, NULL, perennial.perennial_now(), NULL, NULL, 10::smallint, 3::smallint, $3, $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Uuid,
@@ -68,7 +68,7 @@ static INSERT_RERUN_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
 /// The retention class of a registered task: none for a task with no queue.
 static READ_CLASS_OF_TASK: TypedStatement = TypedStatement::new(
     "rerun_read_class_of_task",
-    "SELECT retention_class_id FROM horsies.horsies_task_names WHERE name = $1",
+    "SELECT retention_class_id FROM perennial.perennial_task_names WHERE name = $1",
     &[ParameterType::Text],
 );
 
@@ -96,7 +96,7 @@ pub enum TaskRerunAnswer {
         end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
-    /// Repeated `command_id` found an existing committed `horsies_operator_commands`
+    /// Repeated `command_id` found an existing committed `perennial_operator_commands`
     /// row (`kind = 10`).
     AlreadyApplied {
         command_id: Uuid,
@@ -298,9 +298,9 @@ fn class_of_registered_task(rows: Vec<Row>, task_name: &str) -> Result<i16, Task
 }
 
 /// Executes a direct task rerun (`origin = 3`) in a single synchronous
-/// PostgreSQL transaction, recording `horsies_operator_commands` (`kind = 10`,
-/// `answer = 3`) alongside the new `horsies_task_runs`, `horsies_feed_pending`,
-/// and `horsies_attempt_queue` rows.
+/// PostgreSQL transaction, recording `perennial_operator_commands` (`kind = 10`,
+/// `answer = 3`) alongside the new `perennial_task_runs`, `perennial_feed_pending`,
+/// and `perennial_attempt_queue` rows.
 ///
 /// A marked repeat first looks for the recorded command of its first copy. A
 /// first copy that still commits then is met by the write

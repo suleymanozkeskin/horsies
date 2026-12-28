@@ -1,7 +1,7 @@
-//! A Rust program that gives its command line to `horsies::cli::create_and_run`: the commands `worker` and `check [--live]`.
+//! A Rust program that gives its command line to `perennial::cli::create_and_run`: the commands `worker` and `check [--live]`.
 //!
 //! The database is `DATABASE_URL`. `E2E_CLI_WORKER` selects the worker and the definitions
-//! (`horsies_e2e::programs::command_line::WorkerChoice`): `none` builds the client with no worker, so `worker` is
+//! (`perennial_e2e::programs::command_line::WorkerChoice`): `none` builds the client with no worker, so `worker` is
 //! refused; `shared_and_isolated` adds an isolated child process and an isolated task; any other value, or none,
 //! builds the client with one shared async worker.
 //!
@@ -11,9 +11,9 @@
 
 use std::process::ExitCode;
 
-use horsies::WorkerExitCode;
-use horsies_e2e::ledger::DATABASE_URL_VARIABLE;
-use horsies_e2e::programs::command_line::{self, WORKER_VARIABLE, WorkerChoice};
+use perennial::WorkerExitCode;
+use perennial_e2e::ledger::DATABASE_URL_VARIABLE;
+use perennial_e2e::programs::command_line::{self, WORKER_VARIABLE, WorkerChoice};
 
 fn main() -> ExitCode {
     let url = match std::env::var(DATABASE_URL_VARIABLE) {
@@ -27,5 +27,5 @@ fn main() -> ExitCode {
     let choice = WorkerChoice::of_value(value.as_deref());
     let config = command_line::config(choice, &url);
     let definitions = command_line::definitions(choice);
-    horsies::cli::create_and_run(definitions, config)
+    perennial::cli::create_and_run(definitions, config)
 }

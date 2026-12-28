@@ -11,8 +11,8 @@ from typing import ClassVar, Optional
 import pydantic
 import pytest
 
-import horsies
-from horsies.core.codec import check_wire_type
+import perennial
+from perennial.core.codec import check_wire_type
 from tests.codec_support import decode_bytes, encode_value
 
 
@@ -83,18 +83,18 @@ def test_a_class_var_does_not_stop_a_type_from_passing_the_check_of_the_wire_typ
 
 
 def test_a_task_whose_input_record_has_a_class_var_is_a_valid_definition() -> None:
-    @horsies.task(
+    @perennial.task(
         'pt_class_var',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timedelta(seconds=5),
         cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(1),
+        retry=perennial.Retry.none(),
+        retention=perennial.Retention.days(1),
     )
-    async def task(attempt: horsies.AsyncAttempt, value: _WithClassVar) -> horsies.TaskResult[int]:
-        return horsies.Ok(value.n)
+    async def task(attempt: perennial.AsyncAttempt, value: _WithClassVar) -> perennial.TaskResult[int]:
+        return perennial.Ok(value.n)
 
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(task,)), database=horsies.Database(url='postgresql://u@h/d')
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(tasks=(task,)), database=perennial.Database(url='postgresql://u@h/d')
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created

@@ -409,7 +409,7 @@ impl ErrorCodeValue {
     }
 }
 
-/// A value of the `error_code` label of `horsies.task.retries`: a built-in
+/// A value of the `error_code` label of `perennial.task.retries`: a built-in
 /// code, a declared custom code, or `undeclared`. Never the empty text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CauseCodeValue(u32);

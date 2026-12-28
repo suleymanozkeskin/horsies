@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { Client } from "pg";
 
-import { Definitions, defineDurableFunction, defineTask, Duration, h, ignore, implement, ok, TestRuntime } from "../../horsies/src/index.ts";
+import { Definitions, defineDurableFunction, defineTask, Duration, h, ignore, implement, ok, TestRuntime } from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const work = defineTask({ name: "keys_work", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10) });

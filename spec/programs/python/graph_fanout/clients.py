@@ -1,4 +1,4 @@
-"""Outside file processor client for graph_fanout. Declared, not implemented. No horsies name."""
+"""Outside file processor client for graph_fanout. Declared, not implemented. No Perennial name."""
 
 from dataclasses import dataclass
 from typing import Protocol

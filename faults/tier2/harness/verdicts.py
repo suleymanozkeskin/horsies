@@ -2035,7 +2035,7 @@ def classify_l28_send_error(
     ``NoReplyWithinBound`` / ``OutcomeUnknown`` (``CoreConnectionError``) without parsing
     English error text.
     """
-    from horsies import CoreConnectionError, CoreServerError
+    from perennial import CoreConnectionError, CoreServerError
 
     if not is_enqueue_failed:
         return L28SendErrorClassification(
@@ -2072,7 +2072,7 @@ def classify_l28_send_error(
 
 def classify_l28_send_outcome(outcome: object) -> L28SendErrorClassification:
     """Classify a 0.9.0 ``send()`` outcome without parsing English error text. Pure."""
-    from horsies import LostReply, MaybeSent, NotSent, RetryCondition, TransientError
+    from perennial import LostReply, MaybeSent, NotSent, RetryCondition, TransientError
 
     if isinstance(outcome, NotSent):
         reason = outcome.reason
@@ -3511,13 +3511,13 @@ def classify_l26_send_error(
     retryable: bool,
     cause: object,
 ) -> L26SendErrorClassification:
-    """Classify an L26 probe send error using typed ``horsies`` core causes. Pure.
+    """Classify an L26 probe send error using typed ``perennial`` core causes. Pure.
 
     Separates refusal after cancel (``CoreServerError`` with SQLSTATE ``57014``) from
     ``OutcomeUnknown`` / no-reply / connect timeout (``CoreConnectionError``) without
     reading error text or falling back to ``getattr``.
     """
-    from horsies import CoreConnectionError, CoreServerError
+    from perennial import CoreConnectionError, CoreServerError
 
     cause_class = type(cause).__name__
     if not is_enqueue_failed:
@@ -3554,7 +3554,7 @@ def classify_l26_send_error(
 
 def classify_l26_send_outcome(outcome: object) -> L26SendErrorClassification:
     """Classify a 0.9.0 ``send()`` outcome for L26 without parsing error text. Pure."""
-    from horsies import LostReply, MaybeSent, NotSent, RetryCondition, TransientError
+    from perennial import LostReply, MaybeSent, NotSent, RetryCondition, TransientError
 
     if isinstance(outcome, NotSent):
         reason = outcome.reason
@@ -3653,7 +3653,7 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
       seat stops waiting for it at ``FINALIZING_MARKER_TIMEOUT_S`` (10 s, within the core
       bound), the run reports its end, and the parent's read of the end reserves it in the
       held ends. The gauge
-      ``horsies_finalize_held_ends`` is set in the same critical section as the reservation and
+      ``perennial_finalize_held_ends`` is set in the same critical section as the reservation and
       ``/metrics`` renders the registry at each scrape, so a scrape that starts at or after
       ``gates_written + held_ends_due_after_gates_s`` reads every held end.
     - ``held_ends_sample_before_s`` = ``target_worker_outage_s``: the worker and reaper proxies
@@ -5168,7 +5168,7 @@ def prove_oversized_send(
     """Classify the proof that one oversized end's send ended (failed) before the repoint. Pure.
 
     ``unheld_counted_at_mono`` is when a scrape that returned saw the worker's
-    ``horsies_finalize_unheld_ends_total`` above its baseline (``None``: never seen before the
+    ``perennial_finalize_unheld_ends_total`` above its baseline (``None``: never seen before the
     repoint). The end was read before that scrape returned, and its one send ends within
     ``min(I, F) + E`` of the read; so a repoint at least that long after the scrape comes after
     the send ended, inside the outage.

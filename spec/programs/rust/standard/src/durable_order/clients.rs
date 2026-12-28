@@ -1,4 +1,4 @@
-//! Outside inventory, shipping and payment clients. Declared, not implemented. No horsies name.
+//! Outside inventory, shipping and payment clients. Declared, not implemented. No Perennial name.
 
 #[derive(Debug, Clone)]
 pub struct InventoryReserveOutcome {

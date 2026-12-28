@@ -164,7 +164,7 @@ async fn a_repeated_send_that_meets_the_late_commit_of_its_first_copy_at_a_run_l
 fn lock_leaves_of(table: &str, class: i16) -> String {
     let class_part = class_partition_name(table, class).expect("the name of a class");
     format!(
-        "LOCK TABLE horsies.{} IN ACCESS EXCLUSIVE MODE",
+        "LOCK TABLE perennial.{} IN ACCESS EXCLUSIVE MODE",
         class_part.as_str()
     )
 }
@@ -183,7 +183,7 @@ async fn a_repeated_batch_that_reads_one_leaf_before_the_commit_of_its_first_cop
             .map(|class| TaskSendItem::new("plain_task", class, b"{}".to_vec()))
             .to_vec(),
     );
-    let locks = lock_leaves_of("horsies_task_runs", later);
+    let locks = lock_leaves_of("perennial_task_runs", later);
     let repeated = repeated_sends(&fx, &batch, &locks).await;
     assert!(
         answers_first_copy_of_sends(&repeated, &batch),
@@ -347,7 +347,7 @@ async fn a_repeated_start_batch_that_reads_one_leaf_before_the_commit_of_its_fir
             .map(|class| WorkflowStartItem::new("wf.main", Some(1), class, b"{}".to_vec()))
             .to_vec(),
     );
-    let locks = lock_leaves_of("horsies_workflow_runs", h.workflow_class_id);
+    let locks = lock_leaves_of("perennial_workflow_runs", h.workflow_class_id);
     let repeated = repeated_starts(&h, &batch, &locks, 0).await;
     assert!(
         answers_first_copy_of_starts(&repeated, &batch),
@@ -370,7 +370,7 @@ async fn both_copies<A, B>(
     let observer = crate::test_support::connect(url).await;
     let gate = Holder::connect(url).await;
     gate.begin().await;
-    gate.batch("LOCK TABLE horsies.horsies_operator_commands IN SHARE MODE")
+    gate.batch("LOCK TABLE perennial.perennial_operator_commands IN SHARE MODE")
         .await;
     let (first, repeat, ()) = tokio::join!(
         first,
@@ -517,7 +517,7 @@ async fn rerun_beside_the_drop_of_its_source(dropped_by: DroppedBy) -> WorkflowA
     let observer = crate::test_support::connect(h.db.url()).await;
     let leaf: String = observer
         .query_one(
-            "SELECT tableoid::regclass::text FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT tableoid::regclass::text FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&source],
         )
         .await
@@ -526,7 +526,7 @@ async fn rerun_beside_the_drop_of_its_source(dropped_by: DroppedBy) -> WorkflowA
     if dropped_by == DroppedBy::Retention {
         let changed = observer
             .execute(
-                "UPDATE horsies.horsies_partition_ranges SET state = 3, closed_at = now() \
+                "UPDATE perennial.perennial_partition_ranges SET state = 3, closed_at = now() \
                  WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
                 &[&h.workflow_class_id, &source],
             )

@@ -102,7 +102,7 @@ pub enum TaskRunEndCause {
 pub(crate) enum WorkflowRunEndCause {
     /// The run completed: no cause.
     NoCause,
-    /// The run failed with a code that horsies wrote.
+    /// The run failed with a code that Perennial wrote.
     BuiltIn(BuiltInCode),
     /// The run failed with a code that its code declared.
     DeclaredError(DeclaredErrorCode),

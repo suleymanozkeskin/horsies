@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.dependencies]
-horsies = { path = "../../horsies", features = ["tokio-postgres"] }
+perennial-engine = { path = "../../perennial", features = ["tokio-postgres"] }
 serde = { version = "1", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }

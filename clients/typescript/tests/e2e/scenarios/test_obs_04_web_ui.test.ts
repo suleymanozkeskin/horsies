@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -30,7 +30,7 @@ const WEB_UI_LOCATOR = "web_ui:shared_async";
 
 type JsonObject = Record<string, unknown>;
 
-type WebUi = ReturnType<H.Horsies["ops"]["webUi"]>;
+type WebUi = ReturnType<H.Perennial["ops"]["webUi"]>;
 
 function jsonObject(value: unknown, subject: string): JsonObject {
   assert.ok(
@@ -68,7 +68,7 @@ async function getJson(web: WebUi, path: string): Promise<JsonObject> {
 }
 
 /** The load of the worker process `pid` over the last hour holds its snapshots: each has the seats of its facts. */
-async function assertWorkerLoad(app: H.Horsies, web: WebUi, pid: number): Promise<void> {
+async function assertWorkerLoad(app: H.Perennial, web: WebUi, pid: number): Promise<void> {
   const health = await app.ops.health();
 
   assert.equal(health.kind, "FOUND", JSON.stringify(health));
@@ -193,16 +193,16 @@ test("obs_04_published_values_read_with_no_worker_through_app_sql_and_the_task_r
       const sql = await withClient(url, async (client) => {
         const workflowRows = await client.query(
           "SELECT vn.name, pv.publish_count, pv.step_seq "
-            + "FROM horsies.horsies_workflow_run_published_values pv "
-            + "JOIN horsies.horsies_value_names vn USING (value_name_id) "
+            + "FROM perennial.perennial_workflow_run_published_values pv "
+            + "JOIN perennial.perennial_value_names vn USING (value_name_id) "
             + "WHERE pv.workflow_run_id = $1",
           [runUuid],
         );
 
         const taskRows = await client.query(
           "SELECT vn.name, pv.publish_count, octet_length(pv.value) AS bytes "
-            + "FROM horsies.horsies_task_run_published_values pv "
-            + "JOIN horsies.horsies_value_names vn USING (value_name_id) "
+            + "FROM perennial.perennial_task_run_published_values pv "
+            + "JOIN perennial.perennial_value_names vn USING (value_name_id) "
             + "WHERE pv.task_run_id = $1",
           [feedUuid],
         );
@@ -344,7 +344,7 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
       const times = await withClient(url, async (client) =>
         (await client.query<{ readonly same: boolean; readonly span: string }>(
           "SELECT deadline = $2::timestamptz AS same, (EXTRACT(EPOCH FROM deadline - due_at) * 1000000)::bigint AS span "
-            + "FROM horsies.horsies_workflow_runs WHERE id = $1",
+            + "FROM perennial.perennial_workflow_runs WHERE id = $1",
           [runUuid, shown],
         )).rows
       );
@@ -451,7 +451,7 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
       const dueBySeq = await withClient(url, async (client) => {
         const rows = await client.query(
           "SELECT step_seq, (EXTRACT(EPOCH FROM date_trunc('milliseconds', due_at)) * 1000)::bigint AS due_ms "
-            + "FROM horsies.horsies_workflow_run_steps "
+            + "FROM perennial.perennial_workflow_run_steps "
             + "WHERE workflow_run_id = $1 AND step_seq = ANY($2::int[])",
           [runUuid, waitSeqs],
         );

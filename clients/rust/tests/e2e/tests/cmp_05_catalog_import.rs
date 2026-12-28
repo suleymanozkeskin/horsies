@@ -4,37 +4,37 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, CommandOutcome, Origin, Quarantine, QuarantineId,
     QuarantineReason, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps, SignalOutcome,
     StartOutcome, StateChangeCause, StepFacts, TaskRunOpenCode, TaskRunState, WaitAnswer,
     WaitError, WorkflowRef, WorkflowRunEvent, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunState,
     sets::{DurableRunEndReason, UnblockReason, WorkflowRunEndCancel},
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{
     AttemptsOfBody, check_attempts_match_ledger, child_run, wait_body_keys, wait_for_end,
 };
-use horsies_e2e::invariants::{
+use perennial_e2e::invariants::{
     self, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::{check_fresh_app_reads, task_run_refs, wait_quarantined};
-use horsies_e2e::programs::catalog_import::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::obs_ver_helpers::{check_fresh_app_reads, task_run_refs, wait_quarantined};
+use perennial_e2e::programs::catalog_import::{
     self as program, Catalog, EXPLODE_SHARDS, FRONTIER, FrontierRef, FrontierSignal, Item,
     Normalized, Rebuild, Rebuilt, Report, ShardIn, ShardPart, Sharded, normalize_definition,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(120);
 const SKUS: [&str; 3] = ["A1", "X2", "X3"];
 const SHARDS: u32 = 3;
 
-type NormalizeRunRef = horsies::DurableRunRef<Item, Normalized, horsies::NoError>;
-type ShardRunRef = horsies::GraphRunRef<ShardIn, Sharded>;
+type NormalizeRunRef = perennial::DurableRunRef<Item, Normalized, perennial::NoError>;
+type ShardRunRef = perennial::GraphRunRef<ShardIn, Sharded>;
 
 const QUARANTINED: [(&str, QuarantineReason); 5] = [
     ("import/X2", QuarantineReason::WorkflowCodeRaised),
@@ -166,7 +166,7 @@ impl Child {
         }
     }
 
-    async fn history(&self, app: &Client) -> Vec<horsies::HistoryRow> {
+    async fn history(&self, app: &Client) -> Vec<perennial::HistoryRow> {
         match self {
             Child::Graph(run) => invariants::history(app, run).await,
             Child::Durable(run) => invariants::history(app, run).await,
@@ -181,14 +181,14 @@ impl Child {
     }
 }
 
-fn task_run_id_of_step(facts: &StepFacts, subject: &str) -> horsies::TaskRunId {
+fn task_run_id_of_step(facts: &StepFacts, subject: &str) -> perennial::TaskRunId {
     let run = match facts {
         StepFacts::Open(open) => match &open.run {
-            horsies::OpenStepRun::StepHasRun(made) => made.run_id.clone(),
+            perennial::OpenStepRun::StepHasRun(made) => made.run_id.clone(),
             other => panic!("{subject}: step run {other:?}"),
         },
         StepFacts::Ended(ended) => match &ended.run {
-            horsies::StepRun::StepHasRun(made) => made.run_id.clone(),
+            perennial::StepRun::StepHasRun(made) => made.run_id.clone(),
             other => panic!("{subject}: step run {other:?}"),
         },
         other => panic!("{subject}: step has no run: {other:?}"),
@@ -358,7 +358,7 @@ async fn scenario(mode: Mode) {
         .ops()
         .list_runs(
             RunFilter::quarantined_workflow_runs(),
-            horsies::PageRequest::first(PAGE_SIZE),
+            perennial::PageRequest::first(PAGE_SIZE),
         )
         .await
     {
@@ -382,7 +382,7 @@ async fn scenario(mode: Mode) {
     let quarantined_runs = async |filter: RunFilter| -> HashSet<WorkflowRunId> {
         let page = app
             .ops()
-            .list_runs(filter, horsies::PageRequest::first(PAGE_SIZE))
+            .list_runs(filter, perennial::PageRequest::first(PAGE_SIZE))
             .await
             .unwrap_or_else(|reason| panic!("list quarantined runs: {reason}"));
         page.items

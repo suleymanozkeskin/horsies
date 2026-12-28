@@ -29,12 +29,12 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use chrono_tz::UTC;
-use horsies::{
+use perennial::{
     AllOf, AppDatabase, Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BoundedWaitAnswer,
     CancelScope, Client, CommandOutcome, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, EndHook, EndRequest, Execution, Graph, GraphBuilder,
-    GraphEnd, GraphSpec, HorsiesError, InvalidConfig, MatchKeyRequired, NoError, Reason, RelayWake,
-    Retention, RunLimit, RunStop, Schedule, SchedulePattern, ScheduleSet, Scheduler,
+    GraphEnd, GraphSpec, InvalidConfig, MatchKeyRequired, NoError, PerennialError, Reason,
+    RelayWake, Retention, RunLimit, RunStop, Schedule, SchedulePattern, ScheduleSet, Scheduler,
     SharedProcessSpec, SharedThreadProcesses, Signal, SignalReceived, StepEndHookInput,
     StepOutcome, StopRequestAnswer, Task, TaskCall, TaskSpec, WhenFull, Worker, WorkflowContext,
     WorkflowPolicy, blocking, wait_first,
@@ -58,7 +58,7 @@ pub const THREAD_STUCK_SLEEP: Duration = Duration::from_secs(120);
 /// The `max_drain_time` of the shared thread child of the drain-clock worker: above one snapshot interval.
 pub const DRAIN_DEADLINE: Duration = Duration::from_secs(45);
 pub const OUTBOX_NAME: &str = "surface_outbox";
-pub const OUTBOX_URL_VARIABLE: &str = "HORSIES_SURFACE_OUTBOX_URL";
+pub const OUTBOX_URL_VARIABLE: &str = "PERENNIAL_SURFACE_OUTBOX_URL";
 pub const OUTBOX_POLL: Duration = Duration::from_millis(100);
 /// How often the scheduler polls due fire times: below the 1 s interval of the shortest schedule.
 const SCHEDULER_CHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -118,15 +118,15 @@ pub struct OwnReport {
     pub subject_call: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum SrDeclined {
-    #[horsies(code = "SR_DECLINED")]
+    #[perennial(code = "SR_DECLINED")]
     Declined { label: String },
 }
 
 pub struct SrEcho;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SrEcho {
     const NAME: &'static str = "sr_echo";
     type Input = Label;
@@ -144,7 +144,7 @@ impl Task for SrEcho {
 
 pub struct SrDecline;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SrDecline {
     const NAME: &'static str = "sr_decline";
     type Input = Label;
@@ -162,7 +162,7 @@ impl Task for SrDecline {
 
 pub struct SrGated;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SrGated {
     const NAME: &'static str = "sr_gated";
     type Input = Label;
@@ -182,7 +182,7 @@ impl Task for SrGated {
 
 pub struct SrRaiseTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SrRaiseTask {
     const NAME: &'static str = "sr_raise_task";
     type Input = Label;
@@ -200,7 +200,7 @@ impl Task for SrRaiseTask {
 
 pub struct SrCooperate;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SrCooperate {
     const NAME: &'static str = "sr_cooperate";
     type Input = Label;
@@ -227,7 +227,7 @@ impl Task for SrCooperate {
 
 pub struct SrThreadStuck;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for SrThreadStuck {
     const NAME: &'static str = "sr_thread_stuck";
     type Input = Label;
@@ -247,7 +247,7 @@ impl BlockingTask for SrThreadStuck {
 
 pub struct SrThreadNeighbour;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for SrThreadNeighbour {
     const NAME: &'static str = "sr_thread_neighbour";
     type Input = Label;
@@ -267,7 +267,7 @@ impl BlockingTask for SrThreadNeighbour {
 
 pub struct SrOwnCommand;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SrOwnCommand {
     const NAME: &'static str = "sr_own_command";
     type Input = Label;
@@ -302,7 +302,7 @@ impl Task for SrOwnCommand {
 
 pub struct SrOtherTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SrOtherTask {
     const NAME: &'static str = "sr_other_task";
     type Input = Label;
@@ -320,7 +320,7 @@ impl Task for SrOtherTask {
 
 pub struct SrPauseKill;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SrPauseKill {
     const NAME: &'static str = "sr_pause_kill";
     type Input = Label;
@@ -342,7 +342,7 @@ impl Task for SrPauseKill {
 /// Not in the definitions: the target of the unlisted send.
 pub struct SrGhostTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SrGhostTask {
     const NAME: &'static str = "sr_ghost_task";
     type Input = Label;
@@ -361,7 +361,7 @@ impl Task for SrGhostTask {
 /// Not in the definitions: the target of the unlisted end hook.
 pub struct SrGhostHook;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SrGhostHook {
     const NAME: &'static str = "sr_ghost_hook";
     type Input = StepEndHookInput<Label, Done, NoError>;
@@ -411,7 +411,7 @@ fn new_segment_stop(ctx: &WorkflowContext, value: Label) -> RunStop<NoError> {
 
 pub struct SrSendMissing;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrSendMissing {
     const NAME: &'static str = "sr_send_missing";
     const VERSION: u16 = 1;
@@ -438,7 +438,7 @@ impl DurableFunction for SrSendMissing {
 
 pub struct SrEndHookMissing;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrEndHookMissing {
     const NAME: &'static str = "sr_end_hook_missing";
     const VERSION: u16 = 1;
@@ -459,7 +459,7 @@ impl DurableFunction for SrEndHookMissing {
 
 pub struct SrStepDeploy;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrStepDeploy {
     const NAME: &'static str = "sr_step_deploy";
     const VERSION: u16 = 1;
@@ -487,7 +487,7 @@ impl DurableFunction for SrStepDeploy {
 /// Version 2 of `sr_segmenter`. It is not in the definitions.
 pub struct SrSegmenterNext;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrSegmenterNext {
     const NAME: &'static str = "sr_segmenter";
     const VERSION: u16 = 2;
@@ -506,7 +506,7 @@ impl DurableFunction for SrSegmenterNext {
 
 pub struct SrSegmenter;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrSegmenter {
     const NAME: &'static str = "sr_segmenter";
     const VERSION: u16 = 1;
@@ -537,7 +537,7 @@ async fn wait_for_go(ctx: &WorkflowContext, label: &str) {
 
 pub struct SrWaitGo;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrWaitGo {
     const NAME: &'static str = "sr_wait_go";
     const VERSION: u16 = 1;
@@ -580,7 +580,7 @@ fn nothing_seen(outcome: &str) -> WaitSeen {
 
 pub struct SrWaitRank;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrWaitRank {
     const NAME: &'static str = "sr_wait_rank";
     const VERSION: u16 = 1;
@@ -611,7 +611,7 @@ impl DurableFunction for SrWaitRank {
 
 pub struct SrWaitTimeout;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrWaitTimeout {
     const NAME: &'static str = "sr_wait_timeout";
     const VERSION: u16 = 1;
@@ -636,7 +636,7 @@ impl DurableFunction for SrWaitTimeout {
 
 pub struct SrWaitEnd;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrWaitEnd {
     const NAME: &'static str = "sr_wait_end";
     const VERSION: u16 = 1;
@@ -671,7 +671,7 @@ macro_rules! versioned_function {
     ($struct:ident, $name:literal, $version:literal, $spec:expr) => {
         pub struct $struct;
 
-        #[horsies::workflow]
+        #[perennial::workflow]
         impl DurableFunction for $struct {
             const NAME: &'static str = $name;
             const VERSION: u16 = $version;
@@ -735,7 +735,7 @@ versioned_function!(
 
 pub struct Keyed;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Keyed {
     const NAME: &'static str = "sr_keyed";
     const VERSION: u16 = 1;
@@ -761,7 +761,7 @@ impl DurableFunction for Keyed {
 
 pub struct SrChild;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrChild {
     const NAME: &'static str = "sr_child";
     const VERSION: u16 = 1;
@@ -780,7 +780,7 @@ impl DurableFunction for SrChild {
 
 pub struct SrParent;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrParent {
     const NAME: &'static str = "sr_parent";
     const VERSION: u16 = 1;
@@ -805,7 +805,7 @@ impl DurableFunction for SrParent {
 
 pub struct SrReturnDeclared;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrReturnDeclared {
     const NAME: &'static str = "sr_return_declared";
     const VERSION: u16 = 1;
@@ -826,7 +826,7 @@ impl DurableFunction for SrReturnDeclared {
 
 pub struct SrReturnFailed;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrReturnFailed {
     const NAME: &'static str = "sr_return_failed";
     const VERSION: u16 = 1;
@@ -847,7 +847,7 @@ impl DurableFunction for SrReturnFailed {
 
 pub struct SrReturnNested;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrReturnNested {
     const NAME: &'static str = "sr_return_nested";
     const VERSION: u16 = 1;
@@ -872,7 +872,7 @@ impl DurableFunction for SrReturnNested {
 
 pub struct SrGraph;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for SrGraph {
     const NAME: &'static str = "sr_graph";
     const VERSION: u16 = 1;
@@ -897,7 +897,7 @@ impl Graph for SrGraph {
 
 pub struct SrAlwaysRaise;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrAlwaysRaise {
     const NAME: &'static str = "sr_always_raise";
     const VERSION: u16 = 1;
@@ -916,7 +916,7 @@ impl DurableFunction for SrAlwaysRaise {
 
 pub struct SrPausePoison;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for SrPausePoison {
     const NAME: &'static str = "sr_pause_poison";
     const VERSION: u16 = 1;

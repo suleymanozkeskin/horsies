@@ -1,11 +1,11 @@
 // What the commands read of the module that they name: the app is the one source of its definitions, and the export
-// `definitions` counts for a module that exports no app. No addon: an app stands for one that `Horsies.create` returned.
+// `definitions` counts for a module that exports no app. No addon: an app stands for one that `Perennial.create` returned.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Definitions } from "../../horsies/src/index.ts";
-import { appExportOf, definitionsExportOf } from "../../horsies/src/tools/module-exports.ts";
+import { Definitions } from "../../perennial/src/index.ts";
+import { appExportOf, definitionsExportOf } from "../../perennial/src/tools/module-exports.ts";
 
 const OF_THE_APP = Definitions({ tasks: [] });
 const BESIDE_THE_APP = Definitions({ tasks: [] });
@@ -23,7 +23,7 @@ test("the app of a module is its export app, else its default export, with the d
   assert.equal(appExportOf({ app: APP, definitions: BESIDE_THE_APP })?.definitions, OF_THE_APP);
 });
 
-test("an export app that Horsies.create did not return is no app, and the default export counts then", () => {
+test("an export app that Perennial.create did not return is no app, and the default export counts then", () => {
   const webApp = { fetch: () => undefined, serve: () => undefined };
 
   assert.equal(appExportOf({ app: webApp }), undefined);

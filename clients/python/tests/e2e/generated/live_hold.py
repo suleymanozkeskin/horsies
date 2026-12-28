@@ -1,6 +1,6 @@
 """Holds of palette bodies on live workers (design 6.3: a body takes a gate only on a live worker).
 
-The harness names the gates to hold in the process variable `HORSIES_GEN_HOLD`, a JSON list of `[stage, path]` pairs, before it
+The harness names the gates to hold in the process variable `PERENNIAL_GEN_HOLD`, a JSON list of `[stage, path]` pairs, before it
 starts a worker. A held body waits at the ledger gate of each pair that names its path: `before_effect` (after its start is
 recorded, before its effect) or `after_effect` (after its effect, only when it applied one). The harness kills the worker tree
 or one child process while the body stands at its gate, then opens the gate, so a retry passes. Without the variable no body
@@ -18,7 +18,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, GATED_BODY_TIMEOUT
 from tests import environment
 
-HOLD_VARIABLE: Final = 'HORSIES_GEN_HOLD'
+HOLD_VARIABLE: Final = 'PERENNIAL_GEN_HOLD'
 """The process variable that holds the JSON list of the held gates."""
 
 HoldStage = Literal['before_effect', 'after_effect']
@@ -27,11 +27,11 @@ HeldGate = tuple[HoldStage, str]
 
 
 class HoldTextError(Exception):
-    """`HORSIES_GEN_HOLD` is not a JSON list of `[stage, path]` pairs. The message names the variable and the cause."""
+    """`PERENNIAL_GEN_HOLD` is not a JSON list of `[stage, path]` pairs. The message names the variable and the cause."""
 
 
 def hold_text(gates: frozenset[HeldGate]) -> str:
-    """The value of `HORSIES_GEN_HOLD` for the held `gates` (sorted, so equal sets give equal text)."""
+    """The value of `PERENNIAL_GEN_HOLD` for the held `gates` (sorted, so equal sets give equal text)."""
     return json.dumps(sorted([stage, path] for stage, path in gates))
 
 
@@ -45,7 +45,7 @@ def _gate_of(item: object, text: str) -> HeldGate:  # SAFETY: the value is read 
 
 
 def held_gates() -> frozenset[HeldGate]:
-    """The gates named in `HORSIES_GEN_HOLD`; none when the variable is not set."""
+    """The gates named in `PERENNIAL_GEN_HOLD`; none when the variable is not set."""
     text = environment.optional_variable(HOLD_VARIABLE)
     if text is None:
         return frozenset()
@@ -90,7 +90,7 @@ async def hold_async(stage: HoldStage, path: str) -> None:
         raise HoldGateNeverOpened(f'{path}: gate {timed_out.gate} not opened within {ledger.GATE_BOUND}')
 
 
-PLANT_VARIABLE: Final = 'HORSIES_GEN_PLANT'
+PLANT_VARIABLE: Final = 'PERENNIAL_GEN_PLANT'
 """The process variable that plants a product-like bug in the palette of a live worker (the proof that the live layer can fail)."""
 
 
@@ -103,11 +103,11 @@ class PlantedBug(Enum):
 
 
 class PlantTextError(Exception):
-    """`HORSIES_GEN_PLANT` names no planted bug. The message names the variable and the text."""
+    """`PERENNIAL_GEN_PLANT` names no planted bug. The message names the variable and the text."""
 
 
 def planted_bug() -> PlantedBug:
-    """The bug named in `HORSIES_GEN_PLANT`; `NONE` when the variable is not set."""
+    """The bug named in `PERENNIAL_GEN_PLANT`; `NONE` when the variable is not set."""
     text = environment.optional_variable(PLANT_VARIABLE)
     if text is None:
         return PlantedBug.NONE

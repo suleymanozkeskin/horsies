@@ -1,26 +1,26 @@
 //! Scenario OBS-01 JSON logs: JSON log lines of a live worker name the task run, its step, the wake-up and the worker.
 
-use horsies::{
+use perennial::{
     CommandOutcome, RunId, StartOutcome, StepFacts, StepKind, StepRun, TaskRunId, WakeUpEndCode,
     WorkflowRunEvent,
 };
-use horsies_core::text_forms::TaskRunIdText;
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{
+use perennial_core::text_forms::TaskRunIdText;
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{
     Scenario, WORKER_STOP_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
     when_range_open,
 };
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::wait_quarantined;
-use horsies_e2e::programs::observed_logs::{self as program, LogIn, LogOut};
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::obs_ver_helpers::wait_quarantined;
+use perennial_e2e::programs::observed_logs::{self as program, LogIn, LogOut};
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const LABEL: &str = "e13p";
 const CLEAN_EXIT: i32 = 0;
-const WORKER_LOGGER: &str = "horsies.worker";
+const WORKER_LOGGER: &str = "perennial.worker";
 const BOOT_LINE_START: &str = "worker boot: ";
 /// The boot line that is no step: it names the stop grace that the process supervisor has to give.
 const STOP_GRACE_LINE_START: &str = "worker boot: a graceful stop takes at most ";

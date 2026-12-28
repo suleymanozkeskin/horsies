@@ -175,7 +175,7 @@ async fn assert_relayed(seen: Seen) {
         .database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_run_published_values \
+            "SELECT count(*) FROM perennial.perennial_task_run_published_values \
              WHERE task_run_id = $1",
             &[&seen.run],
         )
@@ -364,7 +364,7 @@ async fn run_app_in(kind: Kind) -> Seen {
     }
 }
 
-/// The kind of an inline step in `horsies_workflow_run_steps`.
+/// The kind of an inline step in `perennial_workflow_run_steps`.
 const INLINE_STEP_KIND: i16 = 2;
 
 /// An inline step that runs the `attempt.app` script: the mode of the wake-ups
@@ -462,7 +462,10 @@ async fn workflow_runs_of(worker: &TestWorker) -> i64 {
     worker
         .database
         .client()
-        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_workflow_runs",
+            &[],
+        )
         .await
         .expect("count the workflow runs")
         .get(0)
@@ -481,7 +484,7 @@ async fn assert_app_rows(seen: &Seen) {
     assert_eq!(
         count_of(
             &seen.worker,
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1",
             &sent
         )
         .await,
@@ -491,7 +494,7 @@ async fn assert_app_rows(seen: &Seen) {
     assert_eq!(
         count_of(
             &seen.worker,
-            "SELECT count(*) FROM horsies.horsies_operator_commands \
+            "SELECT count(*) FROM perennial.perennial_operator_commands \
              WHERE subject_id = $1 AND kind = 9 AND issued_by_run_id IS NOT NULL",
             &sent
         )
@@ -504,7 +507,7 @@ async fn assert_app_rows(seen: &Seen) {
         .database
         .client()
         .query_one(
-            "SELECT issued_by_run_id FROM horsies.horsies_operator_commands WHERE subject_id = $1",
+            "SELECT issued_by_run_id FROM perennial.perennial_operator_commands WHERE subject_id = $1",
             &[&sent],
         )
         .await
@@ -517,7 +520,7 @@ async fn assert_app_rows(seen: &Seen) {
     assert_eq!(
         count_of(
             &seen.worker,
-            "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1",
+            "SELECT count(*) FROM perennial.perennial_operator_commands WHERE subject_id = $1",
             &seen.run
         )
         .await,

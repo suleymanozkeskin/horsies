@@ -1,6 +1,6 @@
 """The drain worker of ``claim-finish`` finds its app from the repository root.
 
-The ``horsies`` script puts its own folder first on ``sys.path``, not its
+The ``perennial`` script puts its own folder first on ``sys.path``, not its
 working directory, and the CLI adds the working directory only when that
 folder holds a ``pyproject.toml``. The repository root holds none (the Python
 project is ``clients/python/``), so the environment that the harness gives the

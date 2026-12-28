@@ -344,7 +344,7 @@ async fn step_rows(h: &GraphTestHarness, run: Uuid) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -371,7 +371,7 @@ async fn a_quarantine_that_its_run_row_does_not_hold_refuses_the_page() {
     let client = h.db.client();
     let quarantine: i64 = client
         .query_one(
-            "SELECT quarantine_event_seq FROM horsies.horsies_workflow_run_quarantines \
+            "SELECT quarantine_event_seq FROM perennial.perennial_workflow_run_quarantines \
              WHERE workflow_run_id = $1",
             &[&run],
         )
@@ -380,14 +380,14 @@ async fn a_quarantine_that_its_run_row_does_not_hold_refuses_the_page() {
         .get(0);
     lift_checks(
         client,
-        "horsies_workflow_runs",
-        &["horsies_workflow_runs_quarantine_by_state"],
+        "perennial_workflow_runs",
+        &["perennial_workflow_runs_quarantine_by_state"],
     )
     .await;
 
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_runs SET state = 1 WHERE id = $1",
+        "UPDATE perennial.perennial_workflow_runs SET state = 1 WHERE id = $1",
         &[&run],
     )
     .await;
@@ -401,7 +401,7 @@ async fn a_quarantine_that_its_run_row_does_not_hold_refuses_the_page() {
     let another = quarantine + 1;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_runs SET quarantine_event_seq = $2 WHERE id = $1",
+        "UPDATE perennial.perennial_workflow_runs SET quarantine_event_seq = $2 WHERE id = $1",
         &[&run, &another],
     )
     .await;

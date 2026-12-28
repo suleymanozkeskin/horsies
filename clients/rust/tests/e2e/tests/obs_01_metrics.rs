@@ -6,27 +6,27 @@ use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
-use horsies::{
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
+use perennial::{
     Client, CommandOutcome, RunningSteps, SignalOutcome, StartOutcome, StepFacts, StepKind,
     WaitError, WebUi, WorkflowRef,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, StepAddress};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::fulfilment::{
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, StepAddress};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::fulfilment::{
     self, Approved, Batch, BatchReport, FulfilBatchRef, FulfilOrderRef, Order, PACK_GATE, Plan,
     Prices, UNIT_PRICE_CENTS, order_input,
 };
-use horsies_e2e::programs::observed_metrics::{
+use perennial_e2e::programs::observed_metrics::{
     self, LETTER, Letter, METRICS_PORT_VARIABLE, ReceiverIn, ReceiverOut,
 };
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
-use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
-use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const APPROVER: &str = "obs01metricsapprover";
@@ -168,17 +168,19 @@ fn scrape(port: u16) -> Option<Series> {
         return None;
     }
     let parsed = parse_metrics(&String::from_utf8_lossy(&body));
-    parsed.contains_key("horsies_worker_info").then_some(parsed)
+    parsed
+        .contains_key("perennial_worker_info")
+        .then_some(parsed)
 }
 
 /// The open waits by kind that the metrics route of the web UI gives. The route reads the database at the first
 /// request, and then at most once in 15 seconds.
 async fn open_waits(web: &WebUi) -> BTreeMap<String, f64> {
-    let answer = web.handle(horsies::WebUiRequest::get("/metrics")).await;
+    let answer = web.handle(perennial::WebUiRequest::get("/metrics")).await;
     let body = String::from_utf8_lossy(&answer.body);
     assert_eq!(answer.status, 200, "{body}");
     parse_metrics(&body)
-        .remove("horsies_workflow_open_waits")
+        .remove("perennial_workflow_open_waits")
         .unwrap_or_default()
         .into_iter()
         .map(|(mut labels, value)| (labels.remove("kind").unwrap_or_default(), value))
@@ -422,14 +424,14 @@ async fn obs_01_the_worker_metrics_match_the_history_of_a_composed_run() {
     provider.force_flush().expect("the producer metrics");
     // guarantee: E10p
     assert_eq!(
-        producer_counts(&exporter, "horsies.workflow.started"),
+        producer_counts(&exporter, "perennial.workflow.started"),
         vec![(
             BTreeMap::from([
                 (
-                    "horsies.workflow.name".to_owned(),
+                    "perennial.workflow.name".to_owned(),
                     "cmp01_fulfil_batch".to_owned()
                 ),
-                ("horsies.result".to_owned(), "ok".to_owned()),
+                ("perennial.result".to_owned(), "ok".to_owned()),
             ]),
             1
         )],
@@ -466,8 +468,8 @@ async fn obs_01_the_worker_metrics_match_the_history_of_a_composed_run() {
     wait_until(
         async || {
             let parsed = scrape(port)?;
-            let ready = metric_total(&parsed, "horsies_runs_ended_total", &[]) >= 9.0
-                && metric_total(&parsed, "horsies_feed_pending_groups", &[]) == 0.0;
+            let ready = metric_total(&parsed, "perennial_runs_ended_total", &[]) >= 9.0
+                && metric_total(&parsed, "perennial_feed_pending_groups", &[]) == 0.0;
             ready.then_some(())
         },
         STEP_BOUND,
@@ -480,7 +482,7 @@ async fn obs_01_the_worker_metrics_match_the_history_of_a_composed_run() {
     assert_eq!(
         metric_total(
             &metrics,
-            "horsies_task_attempts_total",
+            "perennial_task_attempts_total",
             &[
                 ("task", "cmp01_price_batch"),
                 ("outcome", "FAILED"),
@@ -489,18 +491,18 @@ async fn obs_01_the_worker_metrics_match_the_history_of_a_composed_run() {
         ),
         1.0,
         "{:?}",
-        metrics.get("horsies_task_attempts_total")
+        metrics.get("perennial_task_attempts_total")
     );
     // guarantee: E10p
     assert_eq!(
         metric_total(
             &metrics,
-            "horsies_task_attempts_total",
+            "perennial_task_attempts_total",
             &[("task", "cmp01_price_batch"), ("outcome", "COMPLETED")]
         ),
         1.0,
         "{:?}",
-        metrics.get("horsies_task_attempts_total")
+        metrics.get("perennial_task_attempts_total")
     );
     for task_name in [
         "cmp01_reserve_stock",
@@ -513,19 +515,19 @@ async fn obs_01_the_worker_metrics_match_the_history_of_a_composed_run() {
         assert_eq!(
             metric_total(
                 &metrics,
-                "horsies_task_attempts_total",
+                "perennial_task_attempts_total",
                 &[("task", task_name), ("outcome", "COMPLETED")]
             ),
             1.0,
             "{task_name}: {:?}",
-            metrics.get("horsies_task_attempts_total")
+            metrics.get("perennial_task_attempts_total")
         );
     }
     // guarantee: E10p
     assert_eq!(
         metric_total(
             &metrics,
-            "horsies_task_retries_total",
+            "perennial_task_retries_total",
             &[
                 ("task", "cmp01_price_batch"),
                 ("error_code", "PRICING_BUSY")
@@ -533,35 +535,35 @@ async fn obs_01_the_worker_metrics_match_the_history_of_a_composed_run() {
         ),
         1.0,
         "{:?}",
-        metrics.get("horsies_task_retries_total")
+        metrics.get("perennial_task_retries_total")
     );
     // guarantee: E10p
     assert_eq!(
         metric_total(
             &metrics,
-            "horsies_runs_ended_total",
+            "perennial_runs_ended_total",
             &[("family", "workflow"), ("end", "COMPLETED")]
         ),
         3.0,
         "{:?}",
-        metrics.get("horsies_runs_ended_total")
+        metrics.get("perennial_runs_ended_total")
     );
     // guarantee: E10p
     assert_eq!(
         metric_total(
             &metrics,
-            "horsies_runs_ended_total",
+            "perennial_runs_ended_total",
             &[("family", "task"), ("end", "COMPLETED")]
         ),
         6.0,
         "{:?}",
-        metrics.get("horsies_runs_ended_total")
+        metrics.get("perennial_runs_ended_total")
     );
 
     let client = ledger::connect(&url).await.expect("connect for counters");
     let wake_ups_row = client
         .query_one(
-            "SELECT count(*), coalesce(sum(steps_recorded), 0) FROM horsies.horsies_workflow_run_wake_ups",
+            "SELECT count(*), coalesce(sum(steps_recorded), 0) FROM perennial.perennial_workflow_run_wake_ups",
             &[],
         )
         .await
@@ -569,18 +571,18 @@ async fn obs_01_the_worker_metrics_match_the_history_of_a_composed_run() {
     let wake_ups: i64 = wake_ups_row.get(0);
     let steps_recorded: i64 = wake_ups_row.get(1);
     let feed_events_row = client
-        .query_one("SELECT count(*) FROM horsies.horsies_feed_events", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_feed_events", &[])
         .await
         .expect("the feed event rows");
     let feed_events: i64 = feed_events_row.get(0);
     // guarantee: E10p
     assert_eq!(
-        metric_total(&metrics, "horsies_workflow_wake_ups_total", &[]),
+        metric_total(&metrics, "perennial_workflow_wake_ups_total", &[]),
         wake_ups as f64,
         "{:?}",
-        metrics.get("horsies_workflow_wake_ups_total")
+        metrics.get("perennial_workflow_wake_ups_total")
     );
-    let recorded_steps = metric_total(&metrics, "horsies_workflow_steps_recorded_total", &[]);
+    let recorded_steps = metric_total(&metrics, "perennial_workflow_steps_recorded_total", &[]);
     // guarantee: E10p
     assert!(
         recorded_steps > 0.0 && recorded_steps <= steps_recorded as f64,
@@ -590,64 +592,64 @@ async fn obs_01_the_worker_metrics_match_the_history_of_a_composed_run() {
     assert!(
         metric_total(
             &metrics,
-            "horsies_workflow_wake_up_duration_seconds_count",
+            "perennial_workflow_wake_up_duration_seconds_count",
             &[]
         ) >= 1.0,
         "{:?}",
-        metrics.get("horsies_workflow_wake_up_duration_seconds_count")
+        metrics.get("perennial_workflow_wake_up_duration_seconds_count")
     );
     // guarantee: E10p
     assert_eq!(
-        metric_total(&metrics, "horsies_feed_events_total", &[]),
+        metric_total(&metrics, "perennial_feed_events_total", &[]),
         feed_events as f64,
         "{:?}",
-        metrics.get("horsies_feed_events_total")
+        metrics.get("perennial_feed_events_total")
     );
     // guarantee: E10p
     assert_eq!(
-        metric_total(&metrics, "horsies_workflow_quarantines_total", &[]),
+        metric_total(&metrics, "perennial_workflow_quarantines_total", &[]),
         0.0,
         "{:?}",
-        metrics.get("horsies_workflow_quarantines_total")
+        metrics.get("perennial_workflow_quarantines_total")
     );
     // guarantee: E10p
     assert_eq!(
-        metric_total(&metrics, "horsies_workflow_hooks_not_started_total", &[]),
+        metric_total(&metrics, "perennial_workflow_hooks_not_started_total", &[]),
         0.0,
         "{:?}",
-        metrics.get("horsies_workflow_hooks_not_started_total")
+        metrics.get("perennial_workflow_hooks_not_started_total")
     );
     // guarantee: E10p
     assert_eq!(
-        metric_total(&metrics, "horsies_feed_pending_groups", &[]),
+        metric_total(&metrics, "perennial_feed_pending_groups", &[]),
         0.0,
         "{:?}",
-        metrics.get("horsies_feed_pending_groups")
+        metrics.get("perennial_feed_pending_groups")
     );
     // guarantee: E10p
     assert_eq!(
-        metric_total(&metrics, "horsies_retention_pinned_ranges", &[]),
+        metric_total(&metrics, "perennial_retention_pinned_ranges", &[]),
         0.0,
         "{:?}",
-        metrics.get("horsies_retention_pinned_ranges")
+        metrics.get("perennial_retention_pinned_ranges")
     );
     // guarantee: E10p
     assert_eq!(
-        metric_total(&metrics, "horsies_worker_info", &[]),
+        metric_total(&metrics, "perennial_worker_info", &[]),
         1.0,
         "{:?}",
-        metrics.get("horsies_worker_info")
+        metrics.get("perennial_worker_info")
     );
     // guarantee: E10p
     assert_eq!(
         metric_total(
             &metrics,
-            "horsies_task_run_duration_seconds_count",
+            "perennial_task_run_duration_seconds_count",
             &[("task", "cmp01_summarize")]
         ),
         1.0,
         "{:?}",
-        metrics.get("horsies_task_run_duration_seconds_count")
+        metrics.get("perennial_task_run_duration_seconds_count")
     );
 
     // One catalog: every served metric and label is in it, and a closed label has only its listed values.
@@ -774,10 +776,10 @@ async fn obs_01_ended_runs_are_counted_by_their_end() {
             let parsed = scrape(port)?;
             let ready = metric_total(
                 &parsed,
-                "horsies_runs_ended_total",
+                "perennial_runs_ended_total",
                 &[("family", "workflow")],
             ) >= 4.0
-                && metric_total(&parsed, "horsies_feed_pending_groups", &[]) == 0.0;
+                && metric_total(&parsed, "perennial_feed_pending_groups", &[]) == 0.0;
             ready.then_some(parsed)
         },
         STEP_BOUND,
@@ -789,12 +791,12 @@ async fn obs_01_ended_runs_are_counted_by_their_end() {
         assert_eq!(
             metric_total(
                 &counted,
-                "horsies_runs_ended_total",
+                "perennial_runs_ended_total",
                 &[("family", "workflow"), ("end", end)]
             ),
             count,
             "ended runs by their end: {end}: {:?}",
-            counted.get("horsies_runs_ended_total")
+            counted.get("perennial_runs_ended_total")
         );
     }
     app.close().await;
@@ -871,8 +873,8 @@ async fn obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_o
     wait_until(
         async || {
             let parsed = scrape(port)?;
-            let ready = metric_total(&parsed, "horsies_runs_ended_total", &[]) >= 2.0
-                && metric_total(&parsed, "horsies_feed_pending_groups", &[]) == 0.0;
+            let ready = metric_total(&parsed, "perennial_runs_ended_total", &[]) >= 2.0
+                && metric_total(&parsed, "perennial_feed_pending_groups", &[]) == 0.0;
             ready.then_some(())
         },
         STEP_BOUND,
@@ -882,22 +884,22 @@ async fn obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_o
     let metrics = scrape(port).expect("the metrics of the worker");
     for (name, label, expected) in [
         (
-            "horsies_workflow_signals_total",
+            "perennial_workflow_signals_total",
             ("outcome", "CONSUMED"),
             1.0,
         ),
         (
-            "horsies_workflow_signals_total",
+            "perennial_workflow_signals_total",
             ("outcome", "NOT_CONSUMED_AT_END"),
             1.0,
         ),
         (
-            "horsies_workflow_hooks_started_total",
+            "perennial_workflow_hooks_started_total",
             ("family", "task"),
             1.0,
         ),
         (
-            "horsies_workflow_hooks_started_total",
+            "perennial_workflow_hooks_started_total",
             ("family", "workflow"),
             0.0,
         ),
@@ -912,7 +914,7 @@ async fn obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_o
     }
     // guarantee: E10p
     assert_eq!(
-        metric_total(&metrics, "horsies_workflow_hooks_not_started_total", &[]),
+        metric_total(&metrics, "perennial_workflow_hooks_not_started_total", &[]),
         0.0
     );
     wait_until(

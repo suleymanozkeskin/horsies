@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Execution, NoError, NodeOutcome, PROCESS_LOSS_CODES, Retention, Retry,
     Task, TaskSpec,
 };
@@ -15,7 +15,7 @@ use crate::shared::{
 
 pub struct VerifyLedgerRow;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for VerifyLedgerRow {
     const NAME: &'static str = "verify_ledger_row";
     type Input = LedgerRowInput;
@@ -55,7 +55,7 @@ impl Task for VerifyLedgerRow {
 
 pub struct FinalizeReconciliation;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FinalizeReconciliation {
     const NAME: &'static str = "finalize_reconciliation";
     type Input = FinalizeReconcileInput;

@@ -14,22 +14,23 @@ use crate::test_support::queue_plans::{fill_attempt_queue, PLANNERS};
 const TAKEN: usize = 250;
 
 /// The queue was never analysed: the server has no count and no value of its rows.
-const NEVER_READ: &str = "CREATE TEMP TABLE kept AS SELECT * FROM horsies.horsies_attempt_queue; \
-     TRUNCATE horsies.horsies_attempt_queue; \
-     DELETE FROM pg_statistic WHERE starelid = 'horsies.horsies_attempt_queue'::regclass; \
-     INSERT INTO horsies.horsies_attempt_queue SELECT * FROM kept";
+const NEVER_READ: &str =
+    "CREATE TEMP TABLE kept AS SELECT * FROM perennial.perennial_attempt_queue; \
+     TRUNCATE perennial.perennial_attempt_queue; \
+     DELETE FROM pg_statistic WHERE starelid = 'perennial.perennial_attempt_queue'::regclass; \
+     INSERT INTO perennial.perennial_attempt_queue SELECT * FROM kept";
 
 /// The statistics are of the empty queue; then all entries wait.
-const REFILL: &str = "CREATE TEMP TABLE kept AS SELECT * FROM horsies.horsies_attempt_queue; \
-     TRUNCATE horsies.horsies_attempt_queue; ANALYZE horsies.horsies_attempt_queue; \
-     INSERT INTO horsies.horsies_attempt_queue SELECT * FROM kept";
+const REFILL: &str = "CREATE TEMP TABLE kept AS SELECT * FROM perennial.perennial_attempt_queue; \
+     TRUNCATE perennial.perennial_attempt_queue; ANALYZE perennial.perennial_attempt_queue; \
+     INSERT INTO perennial.perennial_attempt_queue SELECT * FROM kept";
 
 /// The statistics say that every entry is claimed; then all of them wait again.
-const ALL_CLAIMED: &str = "UPDATE horsies.horsies_attempt_queue SET state = 2, worker_id = 1, \
-         claim_generation = nextval('horsies.horsies_claim_generation'), claims = 1, \
+const ALL_CLAIMED: &str = "UPDATE perennial.perennial_attempt_queue SET state = 2, worker_id = 1, \
+         claim_generation = nextval('perennial.perennial_claim_generation'), claims = 1, \
          claimed_at = now(), lease_until = now() + interval '1 hour'; \
-     ANALYZE horsies.horsies_attempt_queue; \
-     UPDATE horsies.horsies_attempt_queue SET state = 1, worker_id = NULL, \
+     ANALYZE perennial.perennial_attempt_queue; \
+     UPDATE perennial.perennial_attempt_queue SET state = 1, worker_id = NULL, \
          claim_generation = NULL, claims = 0, claimed_at = NULL, lease_until = NULL";
 
 /// The nodes at `node` and below it that refused rows, by a join filter or by a filter,
@@ -97,7 +98,7 @@ fn queue_rows_read(node: &Value) -> f64 {
         .and_then(Value::as_str)
         .is_some_and(|name| name.ends_with("Scan"));
     let of_the_queue =
-        node.get("Relation Name").and_then(Value::as_str) == Some("horsies_attempt_queue");
+        node.get("Relation Name").and_then(Value::as_str) == Some("perennial_attempt_queue");
     let here = match is_scan && of_the_queue {
         true => number("Actual Rows") * number("Actual Loops"),
         false => 0.0,
@@ -157,7 +158,7 @@ async fn plan_of_a_claim(
         .expect("run the claim");
     let placed: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_attempt_queue \
+            "SELECT count(*) FROM perennial.perennial_attempt_queue \
              WHERE state = 2 AND queue_stripe = route_id - 9001 AND cluster_stripe = 3",
             &[],
         )
@@ -180,7 +181,7 @@ async fn a_claim_works_in_proportion_to_what_it_takes_in_every_state_of_the_stat
     fill_attempt_queue(&client).await;
     client
         .batch_execute(
-            "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+            "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
              SELECT 9000 + g, 50 FROM generate_series(1, 10) g",
         )
         .await
@@ -217,7 +218,7 @@ async fn a_claim_works_in_proportion_to_what_it_takes_in_every_state_of_the_stat
         }
         let lookup = update_lookup(&plan, "").expect("the update scans the queue");
         if (lookup.join.as_str(), lookup.index.as_str())
-            != ("Nested Loop", "horsies_attempt_queue_pkey")
+            != ("Nested Loop", "perennial_attempt_queue_pkey")
         {
             failures.push(format!(
                 "statistics {state}: the update reads by {lookup:?}"

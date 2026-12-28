@@ -3,8 +3,8 @@
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Definitions,
     Err,
@@ -27,9 +27,9 @@ WORKER = Worker(
 )
 
 
-def build_app() -> Ok[AsyncHorsies] | Err[InvalidConfig]:
+def build_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
     """The app of this program: it sends, and its worker serves."""
-    return AsyncHorsies.create(
+    return AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,

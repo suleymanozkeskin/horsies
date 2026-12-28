@@ -5,26 +5,26 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests import environment
 from tests.e2e.statement_costs import programs
 
 SEATS: Final = 32
 """The most seats that still give one thread each to the executor of the event loop."""
-DEFINITIONS: Final = horsies.Definitions(tasks=(programs.echo,), workflows=())
+DEFINITIONS: Final = perennial.Definitions(tasks=(programs.echo,), workflows=())
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """The worker app `app`, made at its first use: only a worker process has a database in its environment."""
     if name != 'app':
         raise AttributeError(name)
-    worker = horsies.Worker(
+    worker = perennial.Worker(
         'wide',
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=SEATS, max_drain_time=timedelta(seconds=5)),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=SEATS, max_drain_time=timedelta(seconds=5)),
         shutdown_wait_limit=timedelta(seconds=10),
     )
-    created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=environment.app_database_url()), worker=worker
+    created = perennial.AsyncPerennial.create(
+        DEFINITIONS, database=perennial.Database(url=environment.app_database_url()), worker=worker
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value

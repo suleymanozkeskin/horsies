@@ -65,7 +65,7 @@ pub(crate) enum TreeRootRead {
 pub(crate) fn task_run_tree_facts_sql(task_runs_leaf: &str) -> String {
     format!(
         "SELECT t.workflow_run_id, t.rerun_root_task_run_id, t.step_seq \
-         FROM horsies.{task_runs_leaf} t \
+         FROM perennial.{task_runs_leaf} t \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
 }
@@ -75,7 +75,7 @@ pub(crate) fn task_run_tree_facts_sql(task_runs_leaf: &str) -> String {
 pub(crate) fn workflow_run_root_sql(workflow_runs_leaf: &str) -> String {
     format!(
         "SELECT w.root_workflow_run_id \
-         FROM horsies.{workflow_runs_leaf} w \
+         FROM perennial.{workflow_runs_leaf} w \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
@@ -226,7 +226,7 @@ pub(crate) async fn read_task_run_tree_root_on(
         format_args!("task run {task_run_id}"),
     )?;
     let task_runs_leaf =
-        retention_leaf_name("horsies_task_runs", task_run_id, retention_class_id, meta)?;
+        retention_leaf_name("perennial_task_runs", task_run_id, retention_class_id, meta)?;
     let facts = match read_tree_facts_on(
         conn,
         log,
@@ -249,7 +249,7 @@ pub(crate) async fn read_task_run_tree_root_on(
         )));
     };
     let workflow_runs_leaf = retention_leaf_name(
-        "horsies_workflow_runs",
+        "perennial_workflow_runs",
         workflow_run_id,
         retention_class_id,
         meta,
@@ -308,12 +308,12 @@ pub(crate) async fn codec_root_of_task_run_on(
         TreeRootRead::LeafMissing { leaf_name } => Ok(CodecRootRead::LeafMissing { leaf_name }),
         TreeRootRead::RunMissing => Err(ContractBreach::row_missing(
             format!("task run {task_run_id}, which has a stored value,"),
-            "horsies_task_runs",
+            "perennial_task_runs",
         )
         .into()),
         TreeRootRead::OwnerMissing { workflow_run_id } => {
             let owner = owner_of_task_run(workflow_run_id, task_run_id);
-            Err(ContractBreach::row_missing(owner, "horsies_workflow_runs").into())
+            Err(ContractBreach::row_missing(owner, "perennial_workflow_runs").into())
         }
     }
 }
@@ -337,7 +337,7 @@ pub(crate) async fn owner_root_of_facts_on(
         return Ok(root_of_task_run(task_run_id, facts, None));
     };
     let workflow_runs_leaf = retention_leaf_name(
-        "horsies_workflow_runs",
+        "perennial_workflow_runs",
         workflow_run_id,
         retention_class_id,
         meta,

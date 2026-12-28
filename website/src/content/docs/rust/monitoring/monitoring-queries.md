@@ -10,15 +10,15 @@ tags: [rust, monitoring, runs, RunFilter, PageRequest, Feed, queues, limits, Com
 Every read and command gives its outcome as a value. A read gives `Result<value, reason>`; `?` passes a failure on and
 never an answer. A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`,
 `NotApplied(reason)` or `MaybeApplied(maybe)`. No call panics. Only a defect of the program panics, with a
-`HorsiesDefect` payload.
+`PerennialDefect` payload.
 
 ## Read One Run
 
 ```rust
-use horsies::Reason;
-use horsies::{Client, TaskRunQueue, TaskRunRef};
+use perennial::Reason;
+use perennial::{Client, TaskRunQueue, TaskRunRef};
 
-pub async fn describe(app: &Client, run: &TaskRunRef<String, (), horsies::NoError>) -> String {
+pub async fn describe(app: &Client, run: &TaskRunRef<String, (), perennial::NoError>) -> String {
     match app.state(run).await {
         Ok(state) => {
             let queue = match &state.queue {
@@ -53,15 +53,15 @@ States: a task run is `TaskRunState::Open(TaskRunOpen { code })` with code `Wait
 `RunEnded.end` is `RunEndKind::Completed`, `Failed`, `Cancelled` or `DeadlinePassed`. A state has a text form such
 as `OPEN RUNNING` or `ENDED COMPLETED`.
 
-Waits that read changes are on [Retrieving Results](/horsies/rust/tasks/retrieving-results/#wait-for-other-changes): `wait`,
+Waits that read changes are on [Retrieving Results](/perennial/rust/tasks/retrieving-results/#wait-for-other-changes): `wait`,
 `wait_change`, `wait_change_after`, `wait_published`, `wait_published_after`, `wait_reply` and `wait_output`.
 `Duration::ZERO` reads the current answer once. A pause never ends a wait.
 
 ## List Runs
 
 ```rust
-use horsies::Reason;
-use horsies::{Client, NOT_COMPLETED_ENDS, PageRequest, RunFilter, RunSummary};
+use perennial::Reason;
+use perennial::{Client, NOT_COMPLETED_ENDS, PageRequest, RunFilter, RunSummary};
 
 const PAGE_SIZE: u32 = 100;
 const MAX_PAGES: usize = 100;
@@ -101,8 +101,8 @@ acknowledges every event up to it, and retention may drop those events.
 ```rust
 use std::time::Duration;
 
-use horsies::Reason;
-use horsies::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, FeedRegisterOutcome, TaskRunEvent};
+use perennial::Reason;
+use perennial::{Client, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, FeedRegisterOutcome, TaskRunEvent};
 
 pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<FeedPosition, String> {
     let registered = app.feed().register("audit", FeedStart::Oldest, Duration::from_secs(6 * 3_600)).await;
@@ -130,26 +130,26 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 
 - `read` gives at most 1,000 events. Every event has its own `position`. `NotRead(FeedGap)`: the reader lagged past `max_lag` and events were lost. `NotRead(FeedReaderNotRegistered)`: register first.
 - A feed write (`register`, `unregister`, `read`) has a `Maybe` outcome that the same call again repairs.
-- `app.ops().on_notice(handler)` is a best-effort local callback for the events of this worker process. Use the feed for durable delivery. See [Event Handlers](/horsies/rust/monitoring/event-handlers/).
+- `app.ops().on_notice(handler)` is a best-effort local callback for the events of this worker process. Use the feed for durable delivery. See [Event Handlers](/perennial/rust/monitoring/event-handlers/).
 
 ## Queues, Limits and Schedules
 
 - `app.queues().state("name")` gives `Ok(QueueState { state, waiting, claimed })` with `QueueStateCode::Claiming` or `Paused`. `app.queues().pause("name", reason)` stops new claims; running attempts go on; `resume` reverses it. A run that waits in a paused queue can pass its deadline (`DEADLINE_PASSED_WHILE_QUEUE_PAUSED`).
 - `app.limits().state("name")` gives the live and initial `max_open`. `app.limits().set_max_open("name", n, reason)` sets the live bound (1 to 10,000) and gives `LimitSetMaxOpenOutcome::MaxOpenChanged(..)`, `NotApplied(..)` or `MaybeApplied(..)`.
 - `app.limits().list_runs("name", LimitKey::All, Some(LimitRole::WaitsForPlace), PageRequest::first(n))` lists runs that hold or wait for a place.
-- `app.schedules().state("name")`, `pause`, `resume`, `fire` and `fires(name, from, to, page)` work on schedules. See [Schedule Config](/horsies/rust/scheduling/schedule-config/).
+- `app.schedules().state("name")`, `pause`, `resume`, `fire` and `fires(name, from, to, page)` work on schedules. See [Schedule Config](/perennial/rust/scheduling/schedule-config/).
 
 ## Commands, Cancel and Rerun
 
-A command whose reply was lost gives `MaybeApplied` with `SameCallReadsTheState`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+A command whose reply was lost gives `MaybeApplied` with `SameCallReadsTheState`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
 ```rust
-use horsies::Reason;
-use horsies::{CancelScope, Client, CommandOutcome, RerunOutcome};
+use perennial::Reason;
+use perennial::{CancelScope, Client, CommandOutcome, RerunOutcome};
 
 pub async fn cancel_then_rerun(
     app: &Client,
-    run: &horsies::TaskRunRef<String, (), horsies::NoError>,
+    run: &perennial::TaskRunRef<String, (), perennial::NoError>,
 ) -> String {
     match app.cancel(run, CancelScope::StopIfRunning, "customer cancelled").await {
         CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => {}
@@ -166,7 +166,7 @@ pub async fn cancel_then_rerun(
 
 - `CancelScope::StopIfRunning` stops a running attempt (it gets a stop request). `CancelScope::OnlyIfNotRunning` cancels only a waiting run.
 - `app.rerun(&run, reason)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin::RerunOf`. `app.rerun_keyed(&run, key, reason)` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source. A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
-- Workflow commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel: a `fail` or a `resume` gives `NotApplied` with `COMMAND_NOT_ALLOWED_IN_STATE`. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
+- Workflow commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel: a `fail` or a `resume` gives `NotApplied` with `COMMAND_NOT_ALLOWED_IN_STATE`. See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/).
 
 ## Quarantine
 
@@ -175,8 +175,8 @@ a wake-up crashed too many times. A quarantined run is not failed. It waits for 
 cause, then command the run.
 
 ```rust
-use horsies::Reason;
-use horsies::{CommandOutcome, DurableRunRef, QuarantineReason, WorkflowRunState};
+use perennial::Reason;
+use perennial::{CommandOutcome, DurableRunRef, QuarantineReason, WorkflowRunState};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,7 +186,7 @@ pub struct Job {
 
 pub async fn repair_if_quarantined(
     app: &Client,
-    run: &DurableRunRef<Job, i64, horsies::NoError>,
+    run: &DurableRunRef<Job, i64, perennial::NoError>,
 ) -> String {
     let state = match app.state(run).await {
         Ok(state) => state,
@@ -215,5 +215,5 @@ pub async fn repair_if_quarantined(
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end.
 - Find quarantined runs with `RunFilter::quarantined_workflow_runs().name("name")`. Find them before a deploy with `app.ops().replay_test(max_runs)`.
 
-The health reads are on [Health Reads](/horsies/rust/monitoring/health-reads/). The web UI handle is on
-[Web UI Mount](/horsies/rust/monitoring/web-ui-mount/).
+The health reads are on [Health Reads](/perennial/rust/monitoring/health-reads/). The web UI handle is on
+[Web UI Mount](/perennial/rust/monitoring/web-ui-mount/).

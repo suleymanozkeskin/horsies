@@ -138,21 +138,21 @@ fn the_feed_position_text_form_has_golden_vectors() {
                 group: 0,
                 within: FeedPositionWithin::EndOfGroup,
             },
-            "fp_AQUAAAAAAAAAAAIAAGITzvM",
+            "fp_AQUAAAAAAAAAAAIAANvmfOE",
         ),
         (
             FeedPositionText {
                 group: 987_654_321,
                 within: FeedPositionWithin::Event { index: 3 },
             },
-            "fp_AQUAAAAAOt5osQEAAx-T2OQ",
+            "fp_AQUAAAAAOt5osQEAA3Wzqsg",
         ),
         (
             FeedPositionText {
                 group: i64::MAX,
                 within: FeedPositionWithin::Event { index: u16::MAX },
             },
-            "fp_AQV__________wH__zVL3D0",
+            "fp_AQV__________wH__ypkEbI",
         ),
     ];
     for (position, text) in vectors {

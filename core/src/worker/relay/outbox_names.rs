@@ -1,4 +1,4 @@
-//! Resolves the names of an outbox row (payload version 4) on the horsies
+//! Resolves the names of an outbox row (payload version 4) on the Perennial
 //! database when the relay applies it. An unknown name is an apply refusal;
 //! the row stays until its answer is committed.
 //!
@@ -66,7 +66,7 @@ use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
 
 static READ_STORED_LIMIT: TypedStatement = TypedStatement::new(
     "outbox_names_read_stored_limit",
-    "SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1",
+    "SELECT stored_value_limit FROM perennial.perennial_cluster_settings LIMIT 1",
     &[],
 );
 
@@ -75,7 +75,7 @@ static READ_STORED_LIMIT: TypedStatement = TypedStatement::new(
 pub(super) enum ResolveError {
     /// The answer of the call: the command row stores it.
     Refused(CallRefusedAtApply),
-    /// A read of the horsies database failed. The call stays queued.
+    /// A read of the Perennial database failed. The call stays queued.
     Database(BrokerError),
     /// Another failure that is no answer of the call. The call stays queued.
     StaysQueued(RelayError),

@@ -103,20 +103,20 @@ const SIGNAL_SEND_LEAVES_MINIMUM: i64 = 20;
 /// The statement log of the measured paths.
 const LOG: StatementLog = StatementLog::Info;
 /// The target of the statement events.
-const STATEMENT_TARGET: &str = "horsies.sql";
+const STATEMENT_TARGET: &str = "perennial.sql";
 /// The tables whose writes the census notes.
 const NOTED_TABLES: [&str; 11] = [
-    "horsies_workflow_runs",
-    "horsies_workflow_run_steps",
-    "horsies_workflow_run_step_outcomes",
-    "horsies_workflow_run_inbox",
-    "horsies_workflow_run_signals",
-    "horsies_wake_up_queue",
-    "horsies_attempt_queue",
-    "horsies_task_runs",
-    "horsies_task_run_ends",
-    "horsies_feed_pending",
-    "horsies_caller_commands",
+    "perennial_workflow_runs",
+    "perennial_workflow_run_steps",
+    "perennial_workflow_run_step_outcomes",
+    "perennial_workflow_run_inbox",
+    "perennial_workflow_run_signals",
+    "perennial_wake_up_queue",
+    "perennial_attempt_queue",
+    "perennial_task_runs",
+    "perennial_task_run_ends",
+    "perennial_feed_pending",
+    "perennial_caller_commands",
 ];
 
 fn census_config() -> HarnessConfig {
@@ -533,7 +533,7 @@ fn signal_send_transaction(
                 written.iter().any(|table| {
                     table
                         .as_str()
-                        .is_some_and(|name| name.contains("horsies_workflow_run_signals_c"))
+                        .is_some_and(|name| name.contains("perennial_workflow_run_signals_c"))
                 })
             })
         })
@@ -571,10 +571,10 @@ async fn signal_send_relation_entries_bound(observer: &Client, run: Uuid) -> i64
     let relations_of_leaves: i64 = observer
         .query_one(
             "WITH leaves AS ( \
-                 SELECT tableoid AS leaf FROM horsies.horsies_workflow_runs WHERE id = $1 \
-                 UNION SELECT tableoid FROM horsies.horsies_workflow_run_steps \
+                 SELECT tableoid AS leaf FROM perennial.perennial_workflow_runs WHERE id = $1 \
+                 UNION SELECT tableoid FROM perennial.perennial_workflow_run_steps \
                      WHERE workflow_run_id = $1 \
-                 UNION SELECT tableoid FROM horsies.horsies_workflow_run_signals \
+                 UNION SELECT tableoid FROM perennial.perennial_workflow_run_signals \
                      WHERE workflow_run_id = $1) \
              SELECT coalesce(sum(1 + (SELECT count(*) FROM pg_index WHERE indrelid = leaf)), 0)::int8 \
              FROM leaves",
@@ -600,7 +600,7 @@ async fn a_signal_send_takes_the_lock_entries_of_its_own_leaves_on_a_database_wi
     let observer = h.db.connect().await;
     let leaves: i64 = observer
         .query_one(
-            "SELECT count(*) FROM pg_partition_tree('horsies.horsies_workflow_runs'::regclass) WHERE isleaf",
+            "SELECT count(*) FROM pg_partition_tree('perennial.perennial_workflow_runs'::regclass) WHERE isleaf",
             &[],
         )
         .await

@@ -6,12 +6,12 @@ check. Type-checked, never run. `run_negatives.py` checks each case alone and pr
 from datetime import timedelta
 from typing import assert_never
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AlreadySent,
     AsyncAttempt,
     AsyncDbConnection,
-    AsyncHorsies,
+    AsyncPerennial,
     AsyncWorkflowContext,
     AttemptEnded,
     AttemptFacts,
@@ -103,14 +103,14 @@ from horsies import (
     WorkflowRunQuarantinedEvent,
     ignore,
 )
-from horsies.sets import ChangeWaitOutcome, EndHooksReadOutcome
+from perennial.sets import ChangeWaitOutcome, EndHooksReadOutcome
 
 from fixtures import KEY, PROGRESS, QUEUE, UTC, Ack, Approval, Declined, In, MailRejected, Out, PayError, Ping, Unavailable, batch, notify, notify_with_error, order, pay
 
 # --- Typing test N1 to N7 (the outcome shape)
 
 
-async def n1a_missing_key_conflict(app: AsyncHorsies, data: In) -> None:
+async def n1a_missing_key_conflict(app: AsyncPerennial, data: In) -> None:
     match await app.send_keyed(pay, data, key=KEY):  # pyright: ignore[reportMatchNotExhaustive]  # NEG N1a: a match that leaves out KeyConflict
         case Sent() | AlreadySent():
             pass
@@ -118,7 +118,7 @@ async def n1a_missing_key_conflict(app: AsyncHorsies, data: In) -> None:
             pass
 
 
-async def n1b_missing_reason(app: AsyncHorsies, data: In) -> None:
+async def n1b_missing_reason(app: AsyncPerennial, data: In) -> None:
     match await app.send(pay, data):  # pyright: ignore[reportMatchNotExhaustive]  # NEG N1b: a match over every reason that leaves RunLimitFull out
         case Sent():
             pass
@@ -138,11 +138,11 @@ def reply_for_send(outcome: Sent | NotSent | MaybeSent) -> int:
             return 202
 
 
-async def n1c_answer_in_light_reply(app: AsyncHorsies, data: In) -> int:
+async def n1c_answer_in_light_reply(app: AsyncPerennial, data: In) -> int:
     return reply_for_send(await app.send_keyed(pay, data, key=KEY))  # pyright: ignore[reportArgumentType]  # NEG N1c: KeyConflict has no answer in the unkeyed helper
 
 
-async def n2a_one_arm_answer_and_failure(app: AsyncHorsies, data: In) -> None:
+async def n2a_one_arm_answer_and_failure(app: AsyncPerennial, data: In) -> None:
     match await app.send_keyed(pay, data, key=KEY):
         case Sent() | AlreadySent():
             pass
@@ -150,7 +150,7 @@ async def n2a_one_arm_answer_and_failure(app: AsyncHorsies, data: In) -> None:
             print(other.reason.retry)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownArgumentType, reportUnknownMemberType]  # NEG N2a: an answer and a failure share no `reason`
 
 
-async def n2b_reason_arm_takes_no_outcome(app: AsyncHorsies, data: In) -> None:
+async def n2b_reason_arm_takes_no_outcome(app: AsyncPerennial, data: In) -> None:
     match await app.send_keyed(pay, data, key=KEY):
         case Sent() | AlreadySent():
             pass
@@ -160,18 +160,18 @@ async def n2b_reason_arm_takes_no_outcome(app: AsyncHorsies, data: In) -> None:
             pass
 
 
-async def n3a_dropped_send(app: AsyncHorsies, data: In) -> None:
+async def n3a_dropped_send(app: AsyncPerennial, data: In) -> None:
     await app.send(pay, data)  # pyright: ignore[reportUnusedCallResult]  # NEG N3a: a dropped outcome
 
 
-@horsies.durable_function("n3b", version=1, execution=Execution.SHARED, deadline=timedelta(days=1), published=(PROGRESS,))
+@perennial.durable_function("n3b", version=1, execution=Execution.SHARED, deadline=timedelta(days=1), published=(PROGRESS,))
 async def n3b_dropped_step(ctx: AsyncWorkflowContext, to: str) -> WorkflowResult[str]:
     await ctx.publish(PROGRESS, 1)
     await ctx.run_step(notify, to)  # pyright: ignore[reportUnusedCallResult]  # NEG N3b: a dropped step outcome (the progress write beside it passes)
     return Ok("done")
 
 
-@horsies.durable_function("n4", version=1, execution=Execution.SHARED, deadline=timedelta(days=1))
+@perennial.durable_function("n4", version=1, execution=Execution.SHARED, deadline=timedelta(days=1))
 async def n4_short_form_new_error(ctx: AsyncWorkflowContext, to: str) -> WorkflowResult[str]:
     notice = await ctx.run_step(notify_with_error, to)
     if not isinstance(notice, Completed):
@@ -179,15 +179,15 @@ async def n4_short_form_new_error(ctx: AsyncWorkflowContext, to: str) -> Workflo
     return Ok("done")
 
 
-async def n5_request_end_on_graph_run(app: AsyncHorsies, run: GraphRunRef[In, Out]) -> None:
+async def n5_request_end_on_graph_run(app: AsyncPerennial, run: GraphRunRef[In, Out]) -> None:
     ignore(await app.request_end(run, window=timedelta(hours=1), reason="stop"))  # pyright: ignore[reportArgumentType]  # NEG N5: a graph run takes no end request
 
 
-async def n6a_keyed_item_in_send_batch(app: AsyncHorsies, data: In) -> None:
+async def n6a_keyed_item_in_send_batch(app: AsyncPerennial, data: In) -> None:
     ignore(await app.send_batch(pay, [KeyedSendItem(data, key=KEY)]))  # pyright: ignore[reportArgumentType]  # NEG N6a: a keyed item goes to send_batch_keyed
 
 
-async def n6b_send_item_takes_no_key(app: AsyncHorsies, data: In) -> None:
+async def n6b_send_item_takes_no_key(app: AsyncPerennial, data: In) -> None:
     ignore(await app.send_batch(pay, [SendItem(data, key=KEY)]))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG N6b: an unkeyed item takes no key
 
 
@@ -195,7 +195,7 @@ def nothing_was_written(outcome: NotSent) -> str:
     return outcome.reason.retry
 
 
-async def n7_maybe_where_not_required(app: AsyncHorsies, data: In) -> None:
+async def n7_maybe_where_not_required(app: AsyncPerennial, data: In) -> None:
     match await app.send(pay, data):
         case MaybeSent() as maybe:
             print(nothing_was_written(maybe))  # pyright: ignore[reportArgumentType]  # NEG N7: a Maybe is never a Not
@@ -206,7 +206,7 @@ async def n7_maybe_where_not_required(app: AsyncHorsies, data: In) -> None:
 # --- v10 rules beyond the typing test
 
 
-def v1_declared_error_is_an_error(x: In) -> TaskResult[Out, str]:  # pyright: ignore[reportInvalidTypeForm, reportUnknownParameterType]  # NEG V1: TaskResult takes only horsies.Error subclasses
+def v1_declared_error_is_an_error(x: In) -> TaskResult[Out, str]:  # pyright: ignore[reportInvalidTypeForm, reportUnknownParameterType]  # NEG V1: TaskResult takes only perennial.Error subclasses
     return Ok(Out(id=x.customer))
 
 
@@ -214,23 +214,23 @@ def v2_retry_takes_declared_errors() -> Retry:
     return Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(ValueError,))  # pyright: ignore[reportArgumentType]  # NEG V2: Retry.on takes only declared errors and built-in codes
 
 
-def retry_names_a_code_that_horsies_writes() -> Retry:
-    return Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(BuiltInCode.WORKER_CRASHED,))  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownArgumentType]  # NEG removed code: BuiltInCode holds only the codes that horsies writes
+def retry_names_a_code_that_perennial_writes() -> Retry:
+    return Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(BuiltInCode.WORKER_CRASHED,))  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownArgumentType]  # NEG removed code: BuiltInCode holds only the codes that Perennial writes
 
 
 def v3_ignore_takes_outcomes() -> None:
     ignore(3)  # pyright: ignore[reportArgumentType]  # NEG V3: ignore() takes an outcome or a declared error
 
 
-async def v4_repeat_takes_no_unknowable_write(app: AsyncHorsies, held: MaybeKeyedSent[TaskRunRef[In, Out, PayError], horsies.OutcomeUnknowable]) -> None:
+async def v4_repeat_takes_no_unknowable_write(app: AsyncPerennial, held: MaybeKeyedSent[TaskRunRef[In, Out, PayError], perennial.OutcomeUnknowable]) -> None:
     ignore(await app.repeat(held))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V4: only a lost reply is repeatable; the record of a held write that could tell is gone
 
 
-async def v5_move_to_version_on_graph_run(app: AsyncHorsies, run: GraphRunRef[In, Out]) -> None:
+async def v5_move_to_version_on_graph_run(app: AsyncPerennial, run: GraphRunRef[In, Out]) -> None:
     ignore(await app.move_to_version(run, version=2, reason="move"))  # pyright: ignore[reportArgumentType]  # NEG V5: a graph run takes no version move
 
 
-@horsies.task("v6", execution=Execution.SHARED, timeout=timedelta(seconds=5), on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY)  # pyright: ignore[reportArgumentType]  # NEG V6: only an isolated task takes on_stop_request
+@perennial.task("v6", execution=Execution.SHARED, timeout=timedelta(seconds=5), on_stop_request=perennial.OnStopRequest.LEAVE_TO_BODY)  # pyright: ignore[reportArgumentType]  # NEG V6: only an isolated task takes on_stop_request
 async def v6_stop_request_choice_on_shared(attempt: AsyncAttempt, input: In) -> TaskResult[None]:
     return Ok(None)
 
@@ -243,7 +243,7 @@ async def v7_publish_gives_no_outcome(ctx: AsyncWorkflowContext) -> None:
             pass
 
 
-class V8NoCode(horsies.Error):  # pyright: ignore[reportCallIssue, reportGeneralTypeIssues]  # NEG V8: a declared error names its code
+class V8NoCode(perennial.Error):  # pyright: ignore[reportCallIssue, reportGeneralTypeIssues]  # NEG V8: a declared error names its code
     detail: str
 
 
@@ -259,7 +259,7 @@ async def step_never_answers_ok(ctx: AsyncWorkflowContext, data: In) -> None:
             pass
 
 
-async def v11_caller_transaction_has_no_maybe(app: AsyncHorsies, conn: AsyncDbConnection, data: In) -> None:
+async def v11_caller_transaction_has_no_maybe(app: AsyncPerennial, conn: AsyncDbConnection, data: In) -> None:
     match await app.transaction(conn).now.send(pay, data):
         case SentOnCommit():
             pass
@@ -270,18 +270,18 @@ async def v11_caller_transaction_has_no_maybe(app: AsyncHorsies, conn: AsyncDbCo
 
 
 def v12_signal_ended_has_one_name() -> object:
-    return horsies.SignalRefusedWorkflowRunEnded  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V12: RunAlreadyEnded is the one name for an ended run
+    return perennial.SignalRefusedWorkflowRunEnded  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG V12: RunAlreadyEnded is the one name for an ended run
 
 
 async def v13_no_wait_app_has_no_wait(attempt: AsyncAttempt, run: TaskRunRef[In, Out, PayError]) -> None:
     ignore(await attempt.app.wait(run, max_wait=timedelta(seconds=1)))  # pyright: ignore[reportAttributeAccessIssue, reportUnknownArgumentType, reportUnknownMemberType]  # NEG V13: a task body holds no seat to wait
 
 
-async def v14_reply_signal_to_graph_run(app: AsyncHorsies, run: GraphRunRef[In, Out]) -> None:
+async def v14_reply_signal_to_graph_run(app: AsyncPerennial, run: GraphRunRef[In, Out]) -> None:
     ignore(await app.signal(run, Approval(approved=True)))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V14: a signal with a reply type goes only to a durable-function run
 
 
-@horsies.durable_function("v15", version=1, execution=Execution.SHARED, deadline=timedelta(days=1))
+@perennial.durable_function("v15", version=1, execution=Execution.SHARED, deadline=timedelta(days=1))
 async def v15_step_error_is_not_a_run_error(ctx: AsyncWorkflowContext, data: In) -> WorkflowResult[Out]:
     match await ctx.run_step(pay, data):
         case Completed(out):
@@ -292,7 +292,7 @@ async def v15_step_error_is_not_a_run_error(ctx: AsyncWorkflowContext, data: In)
             return failure
 
 
-async def v16_exact_deploy_codes(app: AsyncHorsies, data: In) -> None:
+async def v16_exact_deploy_codes(app: AsyncPerennial, data: In) -> None:
     match await app.send(pay, data):
         case NotSent(DeployError(code=DeployCode.WORKER_HOST_NAME_INVALID)):  # pyright: ignore[reportUnnecessaryComparison]  # NEG V16: a send never gives a worker-start code
             pass
@@ -300,7 +300,7 @@ async def v16_exact_deploy_codes(app: AsyncHorsies, data: In) -> None:
             pass
 
 
-async def v17_task_wait_never_end_join(app: AsyncHorsies, run: TaskRunRef[In, Out, PayError]) -> None:
+async def v17_task_wait_never_end_join(app: AsyncPerennial, run: TaskRunRef[In, Out, PayError]) -> None:
     match await app.wait(run, max_wait=timedelta(seconds=1)):
         case NotCompleted(EndJoinNotMet()):  # pyright: ignore[reportUnnecessaryComparison]  # NEG V17: a task run never ends EndJoinNotMet
             pass
@@ -308,7 +308,7 @@ async def v17_task_wait_never_end_join(app: AsyncHorsies, run: TaskRunRef[In, Ou
             pass
 
 
-async def v18_command_has_no_ok(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+async def v18_command_has_no_ok(app: AsyncPerennial, run: DurableRunRef[In, Out, PayError]) -> None:
     match await app.pause(run, reason="r"):
         case Ok():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V18: a command answers Applied, never Ok
             pass
@@ -336,7 +336,7 @@ def v21_ended_state_has_no_quarantine(quarantine: Quarantine) -> RunEnded:
 
 
 async def v22_held_send_never_answers_key_conflict(
-    app: AsyncHorsies, held: SendHeld[TaskRunRef[In, Out, PayError], HeldSend[TaskRunRef[In, Out, PayError]]]
+    app: AsyncPerennial, held: SendHeld[TaskRunRef[In, Out, PayError], HeldSend[TaskRunRef[In, Out, PayError]]]
 ) -> None:
     match await app.held_answer(held.call):
         case KeyConflict():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V22: a held unkeyed send answers with its own verb's outcomes, never KeyConflict
@@ -345,7 +345,7 @@ async def v22_held_send_never_answers_key_conflict(
             pass
 
 
-async def v23_dedup_keyed_signal_has_no_unkeyed_maybe(app: AsyncHorsies, maybe: MaybeSignaled[SignalSent, LostReplyCallAgain]) -> None:
+async def v23_dedup_keyed_signal_has_no_unkeyed_maybe(app: AsyncPerennial, maybe: MaybeSignaled[SignalSent, LostReplyCallAgain]) -> None:
     ignore(await app.repeat(maybe))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG V23: a lost signal with a dedup key is MaybeKeyedSignaled; no call gives a MaybeSignaled with that reply
 
 
@@ -399,7 +399,7 @@ def v32_run_not_made_yet_has_no_run(run: OpenStepRun) -> TaskRunId | WorkflowRun
             return None
 
 
-@horsies.task("v29", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+@perennial.task("v29", execution=Execution.SHARED, timeout=timedelta(seconds=5))
 async def v29_task_returns_unkeyed_maybe(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
     match await attempt.app.send(pay, input):
         case Sent():
@@ -410,7 +410,7 @@ async def v29_task_returns_unkeyed_maybe(attempt: AsyncAttempt, input: In) -> Ta
             return maybe  # pyright: ignore[reportReturnType]  # NEG V29: a task body returns no Maybe of an unkeyed call; the next attempt would send twice
 
 
-@horsies.task("v30", execution=Execution.SHARED, timeout=timedelta(seconds=5))
+@perennial.task("v30", execution=Execution.SHARED, timeout=timedelta(seconds=5))
 async def v30_task_returns_keyed_maybe(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
     """Positive control of V29: the Maybe of a keyed call is safe to repeat, so a task body may return it."""
     match await attempt.app.send_keyed(pay, input, key=KEY):
@@ -445,12 +445,12 @@ def v33_released_attempt_has_no_end(attempt: AttemptFacts) -> object:
 # --- v9 negative cases that still hold
 
 
-@horsies.task("undeclared", execution=Execution.SHARED, timeout=timedelta(seconds=1))
+@perennial.task("undeclared", execution=Execution.SHARED, timeout=timedelta(seconds=1))
 async def undeclared_error(attempt: AsyncAttempt, input: In) -> TaskResult[Out]:
     return Err(Unavailable(provider="x"))  # pyright: ignore[reportReturnType]  # NEG P1: the body returns an error that its return type does not declare
 
 
-async def wrong_values(attempt: AsyncAttempt, app: AsyncHorsies, data: In) -> None:
+async def wrong_values(attempt: AsyncAttempt, app: AsyncPerennial, data: In) -> None:
     await attempt.publish(PROGRESS, "fifty")  # pyright: ignore[reportArgumentType]  # NEG P2: a published value of the wrong type
     ignore(await app.send(pay, Out(id="x")))  # pyright: ignore[reportArgumentType]  # NEG P3: a send of the input of another task
     ignore(await app.start(order, "x"))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P4: a start with the wrong input
@@ -461,18 +461,18 @@ def task_run_has_no_state_wait(task_run: TaskRunRef[In, Out, PayError]) -> None:
     print(ignore_member)
 
 
-async def task_run_has_no_caller_state_wait(app: AsyncHorsies, task_run: TaskRunRef[In, Out, PayError]) -> None:
+async def task_run_has_no_caller_state_wait(app: AsyncPerennial, task_run: TaskRunRef[In, Out, PayError]) -> None:
     ignore(await app.wait_change(task_run, max_wait=timedelta(seconds=1)))  # pyright: ignore[reportArgumentType]  # NEG P6: a task run has no state wait
 
 
-async def no_reply_signal(ctx: AsyncWorkflowContext, app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+async def no_reply_signal(ctx: AsyncWorkflowContext, app: AsyncPerennial, run: DurableRunRef[In, Out, PayError]) -> None:
     match await ctx.wait(Ping.arrival(), until=timedelta(minutes=1)):
         case SignalReceived() as ping:
             await ctx.reply(ping, None)  # pyright: ignore[reportArgumentType]  # NEG P7: a reply to a signal with no reply type
         case _:
             pass
     match await app.signal(run, Ping(note="x")):
-        case horsies.Signaled(sent):
+        case perennial.Signaled(sent):
             ignore(await app.wait_reply(sent, max_wait=timedelta(seconds=1)))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P8: a reply wait for a signal with no reply type
         case _:
             pass
@@ -483,7 +483,7 @@ async def no_reply_signal(ctx: AsyncWorkflowContext, app: AsyncHorsies, run: Dur
             pass
 
 
-async def unkeyed_send_has_no_key_conflict(app: AsyncHorsies, data: In) -> None:
+async def unkeyed_send_has_no_key_conflict(app: AsyncPerennial, data: In) -> None:
     match await app.send(pay, data):
         case KeyConflict():  # pyright: ignore[reportUnnecessaryComparison]  # NEG P10: an unkeyed send never answers KeyConflict
             pass
@@ -495,21 +495,21 @@ def graph_end_request(g: GraphBuilder, input: In) -> GraphEnd[Out]:
     print(g.signal_wait("end", EndRequest, until=timedelta(minutes=1)))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P11: a graph cannot wait for the end request
     print(g.signal_wait("approve", Approval, until=timedelta(minutes=1)))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P12: a graph signal takes no reply
     node = g.task("n", pay, input)
-    return g.end(output=node, completes_when=horsies.AllOf(node))
+    return g.end(output=node, completes_when=perennial.AllOf(node))
 
 
-async def commands_need_their_arguments(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+async def commands_need_their_arguments(app: AsyncPerennial, run: DurableRunRef[In, Out, PayError]) -> None:
     ignore(await app.request_end(run, window=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P13: `reason` is required on every command
-    ignore(await app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason="r"))  # pyright: ignore[reportArgumentType]  # NEG P14: a workflow run cancel takes `running_steps`
+    ignore(await app.cancel(run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason="r"))  # pyright: ignore[reportArgumentType]  # NEG P14: a workflow run cancel takes `running_steps`
 
 
 def no_wrappers() -> None:
-    print(horsies.Once("k", keep=1))  # pyright: ignore[reportArgumentType]  # NEG P15: a key window is a timedelta, never a bare number
-    print(horsies.Queue("q", priority=1, cap=10))  # pyright: ignore[reportArgumentType]  # NEG P16: `cap` is a Cap, never a bare int
-    print(horsies.Queue("q", priority=1, cap=None))  # pyright: ignore[reportArgumentType]  # NEG P17: no cap is Cap.UNLIMITED, never None
-    print(horsies.Cluster(cluster_cap=10))  # pyright: ignore[reportArgumentType]  # NEG P18: `cluster_cap` is a Cap
-    print(horsies.Cluster(cluster_cap=None))  # pyright: ignore[reportArgumentType]  # NEG P52: no cluster cap is Cap.UNLIMITED, never None
-    print(horsies.RunLimit("l", initial_max_open=1, when_full="WAIT"))  # pyright: ignore[reportArgumentType]  # NEG P19: `when_full` is the closed enum WhenFull
+    print(perennial.Once("k", keep=1))  # pyright: ignore[reportArgumentType]  # NEG P15: a key window is a timedelta, never a bare number
+    print(perennial.Queue("q", priority=1, cap=10))  # pyright: ignore[reportArgumentType]  # NEG P16: `cap` is a Cap, never a bare int
+    print(perennial.Queue("q", priority=1, cap=None))  # pyright: ignore[reportArgumentType]  # NEG P17: no cap is Cap.UNLIMITED, never None
+    print(perennial.Cluster(cluster_cap=10))  # pyright: ignore[reportArgumentType]  # NEG P18: `cluster_cap` is a Cap
+    print(perennial.Cluster(cluster_cap=None))  # pyright: ignore[reportArgumentType]  # NEG P52: no cluster cap is Cap.UNLIMITED, never None
+    print(perennial.RunLimit("l", initial_max_open=1, when_full="WAIT"))  # pyright: ignore[reportArgumentType]  # NEG P19: `when_full` is the closed enum WhenFull
     print(EveryAttempt(3600))  # pyright: ignore[reportArgumentType]  # NEG P20: a start bound is a timedelta or an aware datetime
 
 
@@ -523,20 +523,20 @@ def batch_ref_takes_a_parsed_id() -> None:
     print(batch.ref("not an id"))  # pyright: ignore[reportArgumentType]  # NEG P23: a ref is made from a parsed id, never from text
 
 
-@horsies.graph("bad_check", version=1, execution=Execution.SHARED, deadline=None, check_inputs=(Out(id="x"),))  # pyright: ignore[reportArgumentType]  # NEG P24: check inputs of another type than the builder's input
+@perennial.graph("bad_check", version=1, execution=Execution.SHARED, deadline=None, check_inputs=(Out(id="x"),))  # pyright: ignore[reportArgumentType]  # NEG P24: check inputs of another type than the builder's input
 def check_input_mismatch(g: GraphBuilder, input: In) -> GraphEnd[Out]:
     node = g.task("n", pay, input)
-    return g.end(output=node, completes_when=horsies.AllOf(node))
+    return g.end(output=node, completes_when=perennial.AllOf(node))
 
 
-async def bounds(ctx: AsyncWorkflowContext, app: AsyncHorsies, data: In) -> None:
+async def bounds(ctx: AsyncWorkflowContext, app: AsyncPerennial, data: In) -> None:
     p = Ping.arrival()
-    m = horsies.Named("ping", p)
+    m = perennial.Named("ping", p)
     print(await ctx.wait_first(m, m, m, m, m, m, m, m, m, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P25: a wait of 9 members (at most 8)
     print(ctx.new_segment(order, Out(id="x")))  # pyright: ignore[reportArgumentType]  # NEG P26: a new segment with another input
     print(ctx.new_segment(batch, data))  # pyright: ignore[reportArgumentType]  # NEG P27: a graph has no segments
-    print(horsies.Schedule("s", pay, Out(id="x"), pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # NEG P28: a schedule input of another type
-    print(horsies.Schedule("s", order, data, pattern=horsies.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1, priority=1))  # pyright: ignore[reportArgumentType]  # NEG P29: a workflow schedule takes no priority
+    print(perennial.Schedule("s", pay, Out(id="x"), pattern=perennial.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1))  # pyright: ignore[reportArgumentType, reportCallIssue]  # NEG P28: a schedule input of another type
+    print(perennial.Schedule("s", order, data, pattern=perennial.SchedulePattern.hourly(minute=0), timezone=UTC, catch_up=1, priority=1))  # pyright: ignore[reportArgumentType]  # NEG P29: a workflow schedule takes no priority
     print(EndHook.workflow(order, start_within=timedelta(hours=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P30: a workflow end hook takes no start bound
     ignore(await app.start_batch(order, [StartItem(data, deadline=FirstAttempt(timedelta(hours=1)))]))  # pyright: ignore[reportArgumentType]  # NEG P31: the deadline of a start item is a length, not the start bound of a task
     print(StartItem(data, queue=QUEUE))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P32: a start item has no queue
@@ -549,10 +549,10 @@ async def bounds(ctx: AsyncWorkflowContext, app: AsyncHorsies, data: In) -> None
             pass
 
 
-@horsies.graph("bad_signal", version=1, execution=Execution.SHARED, deadline=None, check_inputs=(In(customer="c", amount=1),), signals=(Approval,))  # pyright: ignore[reportArgumentType]  # NEG P36: graph signals declare no reply type
+@perennial.graph("bad_signal", version=1, execution=Execution.SHARED, deadline=None, check_inputs=(In(customer="c", amount=1),), signals=(Approval,))  # pyright: ignore[reportArgumentType]  # NEG P36: graph signals declare no reply type
 def reply_signal_on_graph(g: GraphBuilder, input: In) -> GraphEnd[Out]:
     node = g.task("n", pay, input)
-    return g.end(output=node, completes_when=horsies.AllOf(node))
+    return g.end(output=node, completes_when=perennial.AllOf(node))
 
 
 def workflow_end_cause_has_built_in_code(ended: WorkflowRunEndedEvent) -> str:
@@ -567,8 +567,8 @@ def workflow_end_cause_has_built_in_code(ended: WorkflowRunEndedEvent) -> str:
             assert_never(ended.cause)  # pyright: ignore[reportArgumentType]  # NEG P37: a workflow run end cause also holds the other causes
 
 
-async def limit_key_is_a_closed_choice(app: AsyncHorsies, refused: DeployError) -> None:
-    ignore(await app.limits.list_runs("l", key=horsies.FeedStart.NOW, page_size=1))  # pyright: ignore[reportArgumentType]  # NEG P38: the key is text, an int, a run id or CreatedByNoRun.NO_RUN
+async def limit_key_is_a_closed_choice(app: AsyncPerennial, refused: DeployError) -> None:
+    ignore(await app.limits.list_runs("l", key=perennial.FeedStart.NOW, page_size=1))  # pyright: ignore[reportArgumentType]  # NEG P38: the key is text, an int, a run id or CreatedByNoRun.NO_RUN
     ignore(await app.limits.list_runs("l", key=CreatedByNoRun, page_size=1))  # pyright: ignore[reportArgumentType]  # NEG P39: the member CreatedByNoRun.NO_RUN, never the class
     print(refused.code == InvalidCallCode.RUN_LIMIT_HAS_NO_KEY_FIELD)  # pyright: ignore[reportUnnecessaryComparison]  # NEG P40: a key refusal is an InvalidCall code, never a DeployError code
 
@@ -577,7 +577,7 @@ def quarantine_lift_cause_is_per_source(cause: StateChangeCause) -> bool:
     return cause == StateChangeCause.QUARANTINE_LIFTED_BY_CANCEL  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P41: the lift names its source
 
 
-async def caller_transaction_fault_is_a_cause(app: AsyncHorsies, conn: AsyncDbConnection, data: In) -> None:
+async def caller_transaction_fault_is_a_cause(app: AsyncPerennial, conn: AsyncDbConnection, data: In) -> None:
     match await app.transaction(conn).now.send(pay, data):
         case NotSent(CallerTransactionFailed(cause=CallerTransactionCode.TRANSACTION_ALREADY_ABORTED)):
             pass
@@ -592,39 +592,39 @@ def settings_cause_is_a_deploy_code(refused: InvalidCall) -> bool:
 
 
 def settings_cause_is_not_a_check_code() -> object:
-    return horsies.CheckProblemCode.DATABASE_CONNECTION_SETTINGS_UNREADABLE  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P44: the live check has no such code
+    return perennial.CheckProblemCode.DATABASE_CONNECTION_SETTINGS_UNREADABLE  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P44: the live check has no such code
 
 
-async def step_form_of_end_hooks_has_step_reasons(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+async def step_form_of_end_hooks_has_step_reasons(app: AsyncPerennial, run: DurableRunRef[In, Out, PayError]) -> None:
     run_answer: EndHooksReadOutcome = await app.end_hooks(run, step=1)  # pyright: ignore[reportAssignmentType]  # NEG P45: a step read can give a step reason
     print(run_answer)
 
 
-async def token_form_of_wait_change(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError], token: ChangeToken) -> None:
+async def token_form_of_wait_change(app: AsyncPerennial, run: DurableRunRef[In, Out, PayError], token: ChangeToken) -> None:
     plain: ChangeWaitOutcome = await app.wait_change(run, after=token, max_wait=timedelta(seconds=1))  # pyright: ignore[reportAssignmentType]  # NEG P46: a wait after a token can give TokenOfAnotherRun
     print(plain)
 
 
-async def key_kept_forever_is_an_answer(app: AsyncHorsies, data: In) -> None:
+async def key_kept_forever_is_an_answer(app: AsyncPerennial, data: In) -> None:
     match await app.signal_or_start(order, data, Ping(note="n"), key=Once("k", keep=timedelta(days=1)), dedup_key="n"):  # pyright: ignore[reportMatchNotExhaustive]  # NEG P47: signal_or_start can give KeyRunEndedKeyKeptForever
         case SignaledOpenRun() | StartedWithSignal() | MaybeSignaledOrStarted():
             pass
         case NotSignaledOrStarted(KeyRunEnding()) | NotSignaledOrStarted(KeyRunEndedInsideWindow()):
             pass
-        case NotSignaledOrStarted(RunLimitFull()) | NotSignaledOrStarted(horsies.SignalBufferFull()):
+        case NotSignaledOrStarted(RunLimitFull()) | NotSignaledOrStarted(perennial.SignalBufferFull()):
             pass
-        case NotSignaledOrStarted(horsies.SignalDedupKeyConflict()) | NotSignaledOrStarted(InvalidCall()):
+        case NotSignaledOrStarted(perennial.SignalDedupKeyConflict()) | NotSignaledOrStarted(InvalidCall()):
             pass
         case NotSignaledOrStarted(DeployError()) | NotSignaledOrStarted(TransientError()):
             pass
 
 
-def key_kept_forever_has_no_window(kept: horsies.KeyRunEndedKeyKeptForever) -> object:
+def key_kept_forever_has_no_window(kept: perennial.KeyRunEndedKeyKeptForever) -> object:
     return kept.window_ends_at  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P48: a key kept forever has no window end
 
 
-def key_kept_forever_is_a_call_change_retry(kept: horsies.KeyRunEndedKeyKeptForever) -> bool:
-    return kept.retry == horsies.RetryCondition.AFTER_TARGET_STATE_CHANGE  # pyright: ignore[reportUnnecessaryComparison]  # NEG P49: its retry is AFTER_CALL_CHANGE
+def key_kept_forever_is_a_call_change_retry(kept: perennial.KeyRunEndedKeyKeptForever) -> bool:
+    return kept.retry == perennial.RetryCondition.AFTER_TARGET_STATE_CHANGE  # pyright: ignore[reportUnnecessaryComparison]  # NEG P49: its retry is AFTER_CALL_CHANGE
 
 
 def wait_still_open_is_a_state(outcome: StillOpen[TaskRunStateCode]) -> int:
@@ -635,28 +635,28 @@ def read_failure_is_not_read(outcome: NotRead) -> NotSent:
     return outcome  # pyright: ignore[reportReturnType]  # NEG P51: a failed read is NotRead, never NotSent
 
 
-async def signal_wait_read_on_a_durable_run(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+async def signal_wait_read_on_a_durable_run(app: AsyncPerennial, run: DurableRunRef[In, Out, PayError]) -> None:
     ignore(await app.step(run, 1, Ping))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P53: only a graph has signal wait nodes
 
 
-async def signal_wait_read_gives_the_payload(app: AsyncHorsies, run: GraphRunRef[In, Out]) -> str | None:
+async def signal_wait_read_gives_the_payload(app: AsyncPerennial, run: GraphRunRef[In, Out]) -> str | None:
     match await app.step(run, "ping", Ping):
-        case horsies.Found(horsies.StepState(outcome=Completed(ping))):
+        case perennial.Found(perennial.StepState(outcome=Completed(ping))):
             return ping.note
-        case horsies.Found() | NotRead():
+        case perennial.Found() | NotRead():
             return None
 
 
-def lost_reply_has_a_text(maybe: horsies.MaybeSent[TaskRunRef[int, int, object], LostReplyCallAgain]) -> str:
+def lost_reply_has_a_text(maybe: perennial.MaybeSent[TaskRunRef[int, int, object], LostReplyCallAgain]) -> str:
     return maybe.to_text()
 
 
-def unknowable_outcome_has_no_text(maybe: horsies.MaybeSent[TaskRunRef[int, int, object], horsies.OutcomeUnknowable]) -> str:
+def unknowable_outcome_has_no_text(maybe: perennial.MaybeSent[TaskRunRef[int, int, object], perennial.OutcomeUnknowable]) -> str:
     return maybe.to_text()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P54: only a lost reply has a text
 
 
 async def wait_on_steps_with_no_bound_gives_their_ends(
-    ctx: AsyncWorkflowContext, blocking: horsies.WorkflowContext, first: horsies.Pending[int], second: horsies.Pending[str]
+    ctx: AsyncWorkflowContext, blocking: perennial.WorkflowContext, first: perennial.Pending[int], second: perennial.Pending[str]
 ) -> tuple[tuple[int, str], tuple[int, str]]:
     return await ctx.wait_all(first, second), blocking.wait_all(first, second)
 
@@ -665,39 +665,39 @@ async def wait_on_another_run_needs_a_bound(ctx: AsyncWorkflowContext, run: Task
     return await ctx.wait_all(ChangeOf.end(run))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P55: a `ChangeOf` member needs `until`
 
 
-def blocking_wait_on_another_run_needs_a_bound(ctx: horsies.WorkflowContext, run: TaskRunRef[int, int, object]) -> object:
+def blocking_wait_on_another_run_needs_a_bound(ctx: perennial.WorkflowContext, run: TaskRunRef[int, int, object]) -> object:
     return ctx.wait_all(ChangeOf.end(run))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P56: a `ChangeOf` member needs `until`
 
 
 async def dedup_keyed_signal_or_start_has_no_repeat(
-    app: AsyncHorsies, maybe: MaybeSignaledOrStarted[DurableRunRef[In, Out, PayError], SignalSent, LostReplyCallAgain]
+    app: AsyncPerennial, maybe: MaybeSignaledOrStarted[DurableRunRef[In, Out, PayError], SignalSent, LostReplyCallAgain]
 ) -> None:
     ignore(await app.repeat(maybe))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P57: a signal_or_start with a dedup key is repaired by the same call again, never by repeat
 
 
 
-def code_schedules_and_cluster_settings_have_one_place(schedule: horsies.Schedule) -> None:
-    print(horsies.Definitions(schedules=(schedule,)))  # pyright: ignore[reportArgumentType]  # NEG P58: a list of schedules has no owner; a `ScheduleSet` names one
-    print(horsies.Worker("w", cluster=horsies.Cluster()))  # pyright: ignore[reportCallIssue]  # NEG P59: the settings of the database are not an option of one worker
+def code_schedules_and_cluster_settings_have_one_place(schedule: perennial.Schedule) -> None:
+    print(perennial.Definitions(schedules=(schedule,)))  # pyright: ignore[reportArgumentType]  # NEG P58: a list of schedules has no owner; a `ScheduleSet` names one
+    print(perennial.Worker("w", cluster=perennial.Cluster()))  # pyright: ignore[reportCallIssue]  # NEG P59: the settings of the database are not an option of one worker
 
 
-def caller_transaction_has_no_verb(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+def caller_transaction_has_no_verb(app: AsyncPerennial, conn: AsyncDbConnection) -> object:
     return app.transaction(conn).send  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P60: `tx.now` writes a send, `tx.after_commit` holds a keyed send
 
 
-def keyed_start_is_never_written_now(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+def keyed_start_is_never_written_now(app: AsyncPerennial, conn: AsyncDbConnection) -> object:
     return app.transaction(conn).now.start_keyed  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P61: a keyed start is held, so it is in `tx.after_commit`
 
 
-def unkeyed_start_is_not_held_on_the_horsies_database(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+def unkeyed_start_is_not_held_on_the_perennial_database(app: AsyncPerennial, conn: AsyncDbConnection) -> object:
     return app.transaction(conn).after_commit.start  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P64: an unkeyed start is written: `tx.now.start`
 
 
-def unkeyed_send_is_not_held_on_the_horsies_database(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+def unkeyed_send_is_not_held_on_the_perennial_database(app: AsyncPerennial, conn: AsyncDbConnection) -> object:
     return app.transaction(conn).after_commit.send  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P62: an unkeyed send is written: `tx.now.send`
 
 
-def app_database_writes_no_call_now(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+def app_database_writes_no_call_now(app: AsyncPerennial, conn: AsyncDbConnection) -> object:
     return app.transaction(conn, database='orders').now  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P63: every call of an app database is held
 
 
@@ -725,34 +725,34 @@ async def list_of_changes_needs_until(ctx: AsyncWorkflowContext, run: DurableRun
     return await ctx.wait_all_list([ChangeOf.end(run)])  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P57: a list with a `ChangeOf` member needs `until`
 
 
-async def early_signal_of_a_list_needs_until(ctx: AsyncWorkflowContext, steps: list[horsies.Pending[Out]]) -> object:
+async def early_signal_of_a_list_needs_until(ctx: AsyncWorkflowContext, steps: list[perennial.Pending[Out]]) -> object:
     return await ctx.wait_all_list(steps, on_signal=[Ping.arrival()])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P58: an early signal needs `until`
 
 
 def graph_end_of_a_sleep(g: GraphBuilder) -> object:
     pause = g.sleep("pause", timedelta(seconds=5))
-    return g.end(output=pause, completes_when=horsies.AllOf(pause))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P59: a sleep has no value
+    return g.end(output=pause, completes_when=perennial.AllOf(pause))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P59: a sleep has no value
 
 
 def graph_end_of_a_join(g: GraphBuilder) -> object:
-    gate = g.join("gate", horsies.AllOf(g.sleep("pause", timedelta(seconds=5))))
-    return g.end(output=gate, completes_when=horsies.AllOf(gate))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P60: a join has no value
+    gate = g.join("gate", perennial.AllOf(g.sleep("pause", timedelta(seconds=5))))
+    return g.end(output=gate, completes_when=perennial.AllOf(gate))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P60: a join has no value
 
 
-async def send_takes_no_list_of_candidates(app: AsyncHorsies, data: In) -> object:
+async def send_takes_no_list_of_candidates(app: AsyncPerennial, data: In) -> object:
     return await app.send(pay, data, among=[pay])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P67: a send names one task, so it takes no `among`
 
 
-async def start_takes_no_list_of_candidates(app: AsyncHorsies, data: In) -> object:
+async def start_takes_no_list_of_candidates(app: AsyncPerennial, data: In) -> object:
     return await app.start(order, data, among=[order])  # pyright: ignore[reportCallIssue, reportUnknownVariableType]  # NEG P65: a start names one workflow, so it takes no `among`
 
 
 async def named_waits(ctx: AsyncWorkflowContext, computed: str) -> None:
-    ping, end = horsies.Named("ping", Ping.arrival()), horsies.Named("end", horsies.EndRequest.arrival())
+    ping, end = perennial.Named("ping", Ping.arrival()), perennial.Named("end", perennial.EndRequest.arrival())
     print(await ctx.wait_first(ping, until=timedelta(minutes=1)))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P68: a wait_first of one member (`wait` takes one)
-    print(horsies.Named(computed, Ping.arrival()))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P69: the name of a member is a computed text
+    print(perennial.Named(computed, Ping.arrival()))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType]  # NEG P69: the name of a member is a computed text
     match await ctx.wait_first(ping, end, until=timedelta(minutes=1)):
-        case horsies.First("ping", _) | horsies.TimeReached():
+        case perennial.First("ping", _) | perennial.TimeReached():
             pass
         case forgotten:
             assert_never(forgotten)  # pyright: ignore[reportArgumentType]  # NEG P70: a match that forgets the member `end`

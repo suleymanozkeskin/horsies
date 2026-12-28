@@ -1,4 +1,4 @@
-use horsies::{
+use perennial::{
     Client, Config, Database, LiveCheckAnswer, Reason, Worker, WorkerExitCode, WorkerStopCause,
     sets::{OpsReadReason, ServeInvalid, ServeReason},
 };

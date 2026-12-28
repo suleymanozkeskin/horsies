@@ -2,7 +2,7 @@
 //! back to the same pattern, and a fire-time window computes without panic.
 
 use chrono::{DateTime, Duration, Utc};
-use horsies_core::definitions::{
+use perennial_core::definitions::{
     fire_times_between, parse_schedule_pattern, SchedulePatternTextError,
 };
 

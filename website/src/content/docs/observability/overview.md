@@ -1,7 +1,7 @@
 ---
 title: Observability Overview
 section: shared
-summary: What horsies gives for metrics, traces, logs, events, dashboards and alerts; the Telemetry setting that turns each part on; and how the parts fit.
+summary: What Perennial gives for metrics, traces, logs, events, dashboards and alerts; the Telemetry setting that turns each part on; and how the parts fit.
 related: [metrics, fleet-collector, tracing, logs, events, dashboards-and-alerts, opentelemetry-collector, deployment, metric-reference]
 tags: [observability, overview, metrics, tracing, logs, events, prometheus, opentelemetry]
 ---
@@ -14,13 +14,13 @@ A worker serves Prometheus metrics. The web UI serves the metrics of the whole f
 
 | Need | What ships | Turn on |
 |------|------------|---------|
-| Metrics of one worker | The metrics endpoint of the worker: `GET /metrics`, `GET /livez`, `GET /readyz`. See [Metrics](/horsies/observability/metrics/) | The metrics port of `Telemetry` |
-| The state of the fleet | Queue depth, oldest waiting age, live workers, seats, unserved classes, workflows, schedules. See [Fleet Collector](/horsies/observability/fleet-collector/) | `GET <mount>/metrics` of the web UI |
-| Metrics in OpenTelemetry | A Collector config that scrapes the endpoints and exports OTLP. See [OpenTelemetry Collector](/horsies/observability/opentelemetry-collector/) | `deploy/otel-collector/collector.yaml` |
-| Spans of runs, wake-ups, steps, waits and attempts | See [Tracing](/horsies/observability/tracing/) and [Tracing Setup](/horsies/observability/tracing-setup/) | The OTLP trace endpoint of `Telemetry` |
-| Log records | The records of the core, as text lines or JSON lines on stderr. In Python, text records arrive in Python `logging`. See [Logs](/horsies/observability/logs/) and [Log Setup](/horsies/observability/log-setup/) | Python `logging` configuration, or the log format of `Telemetry` |
-| Events | Feed events of this worker, in a function of your own. See [Events](/horsies/observability/events/) | `app.ops.on_notice(handler)` (TypeScript `app.ops.onNotice(handler)`, Rust `app.ops().on_notice(handler)`) |
-| Dashboard and alerts | See [Dashboards and Alerts](/horsies/observability/dashboards-and-alerts/) | Files in `deploy/` |
+| Metrics of one worker | The metrics endpoint of the worker: `GET /metrics`, `GET /livez`, `GET /readyz`. See [Metrics](/perennial/observability/metrics/) | The metrics port of `Telemetry` |
+| The state of the fleet | Queue depth, oldest waiting age, live workers, seats, unserved classes, workflows, schedules. See [Fleet Collector](/perennial/observability/fleet-collector/) | `GET <mount>/metrics` of the web UI |
+| Metrics in OpenTelemetry | A Collector config that scrapes the endpoints and exports OTLP. See [OpenTelemetry Collector](/perennial/observability/opentelemetry-collector/) | `deploy/otel-collector/collector.yaml` |
+| Spans of runs, wake-ups, steps, waits and attempts | See [Tracing](/perennial/observability/tracing/) and [Tracing Setup](/perennial/observability/tracing-setup/) | The OTLP trace endpoint of `Telemetry` |
+| Log records | The records of the core, as text lines or JSON lines on stderr. In Python, text records arrive in Python `logging`. See [Logs](/perennial/observability/logs/) and [Log Setup](/perennial/observability/log-setup/) | Python `logging` configuration, or the log format of `Telemetry` |
+| Events | Feed events of this worker, in a function of your own. See [Events](/perennial/observability/events/) | `app.ops.on_notice(handler)` (TypeScript `app.ops.onNotice(handler)`, Rust `app.ops().on_notice(handler)`) |
+| Dashboard and alerts | See [Dashboards and Alerts](/perennial/observability/dashboards-and-alerts/) | Files in `deploy/` |
 
 ## The Telemetry Setting
 
@@ -28,17 +28,17 @@ The `telemetry` argument of the app takes the setting. A `Telemetry` with no fie
 
 | Client | Form |
 |--------|------|
-| Python | `AsyncHorsies.create(..., telemetry=Telemetry(metrics=MetricsEndpoint(port=9464), otlp_trace_endpoint=URL, logs=LogFormat.JSON))` |
-| TypeScript | `Horsies.create(definitions, { database, telemetry: { metrics: { port: 9464 }, otlpTraceEndpoint: URL, logs: "JSON" } })` |
+| Python | `AsyncPerennial.create(..., telemetry=Telemetry(metrics=MetricsEndpoint(port=9464), otlp_trace_endpoint=URL, logs=LogFormat.JSON))` |
+| TypeScript | `Perennial.create(definitions, { database, telemetry: { metrics: { port: 9464 }, otlpTraceEndpoint: URL, logs: "JSON" } })` |
 | Rust | `Config::new(database).telemetry(Telemetry::new().metrics(MetricsEndpoint::new(9464)).otlp_trace_endpoint(URL).logs(LogFormat::Json))` |
 
 The table below uses the Python field names.
 
 | Field | Values | Effect |
 |-------|--------|--------|
-| `metrics` | `None` (default), or a `MetricsEndpoint` with a `port` (1 to 65535) and a `host` (default `localhost`) | The worker serves its metrics and its health probes on this host and port. `None`: no endpoint. See [Deployment](/horsies/observability/deployment/#where-a-worker-binds). |
-| `otlp_trace_endpoint` | `None` (default), or an absolute `http` or `https` URL of 1 to 2,048 bytes | The worker starts a handler child that exports spans over OTLP/HTTP to this URL. See [Tracing Setup](/horsies/observability/tracing-setup/). |
-| `logs` | `LogFormat.TEXT` (default) or `LogFormat.JSON` | `TEXT` writes one line of text for each core record. `JSON` writes one JSON object for each core record. See [Logs](/horsies/observability/logs/). |
+| `metrics` | `None` (default), or a `MetricsEndpoint` with a `port` (1 to 65535) and a `host` (default `localhost`) | The worker serves its metrics and its health probes on this host and port. `None`: no endpoint. See [Deployment](/perennial/observability/deployment/#where-a-worker-binds). |
+| `otlp_trace_endpoint` | `None` (default), or an absolute `http` or `https` URL of 1 to 2,048 bytes | The worker starts a handler child that exports spans over OTLP/HTTP to this URL. See [Tracing Setup](/perennial/observability/tracing-setup/). |
+| `logs` | `LogFormat.TEXT` (default) or `LogFormat.JSON` | `TEXT` writes one line of text for each core record. `JSON` writes one JSON object for each core record. See [Logs](/perennial/observability/logs/). |
 
 `Telemetry` has no other field. The setting belongs to the app of the worker. A process that only sends needs none of it.
 
@@ -52,8 +52,8 @@ The pages of this section use this Python program. `tasks.py` holds two tasks. `
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, TaskResult
 
 
 @dataclass(frozen=True)
@@ -61,12 +61,12 @@ class Invoice:
     number: int
 
 
-@horsies.task("charge", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("charge", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def charge(attempt: AsyncAttempt, input: Invoice) -> TaskResult[int]:
     return Ok(input.number)
 
 
-@horsies.task("explode", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("explode", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def explode(attempt: AsyncAttempt, input: Invoice) -> TaskResult[int]:
     raise RuntimeError(f"invoice {input.number} cannot be charged")
 
@@ -80,7 +80,7 @@ DEFINITIONS = Definitions(tasks=(charge, explode))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, MetricsEndpoint, Ok, SharedAsyncProcesses, Telemetry, Worker
+from perennial import AsyncPerennial, Database, Err, MetricsEndpoint, Ok, SharedAsyncProcesses, Telemetry, Worker
 
 from tasks import DEFINITIONS
 
@@ -92,8 +92,8 @@ WORKER = Worker(
 TELEMETRY = Telemetry(metrics=MetricsEndpoint(port=9464))
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -102,7 +102,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -115,17 +115,17 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Completed, Database, Err, NotCompleted, NotRead, NotSent, Ok, Sent, StillOpen
+from perennial import AsyncPerennial, Completed, Database, Err, NotCompleted, NotRead, NotSent, Ok, Sent, StillOpen
 
 from tasks import DEFINITIONS, Invoice, charge, explode
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         for number in (1, 2):
@@ -160,8 +160,8 @@ asyncio.run(main())
 Check the app, start the worker, and run the producer with the same `DATABASE_URL`:
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 curl -s http://localhost:9464/metrics
 ```
@@ -187,12 +187,12 @@ explode: not completed (UNHANDLED_EXCEPTION)
 The scrape then holds, among other series:
 
 ```text
-horsies_runs_ended_total{family="task",end="COMPLETED"} 2
-horsies_runs_ended_total{family="task",end="FAILED"} 1
-horsies_task_attempts_total{task="charge",execution="SHARED_ASYNC",outcome="COMPLETED",error_code=""} 2
-horsies_task_attempts_total{task="explode",execution="SHARED_ASYNC",outcome="FAILED",error_code="UNHANDLED_EXCEPTION"} 1
-horsies_worker_seats{execution="SHARED_ASYNC"} 8
-horsies_worker_seats_in_use{execution="SHARED_ASYNC"} 0
+perennial_runs_ended_total{family="task",end="COMPLETED"} 2
+perennial_runs_ended_total{family="task",end="FAILED"} 1
+perennial_task_attempts_total{task="charge",execution="SHARED_ASYNC",outcome="COMPLETED",error_code=""} 2
+perennial_task_attempts_total{task="explode",execution="SHARED_ASYNC",outcome="FAILED",error_code="UNHANDLED_EXCEPTION"} 1
+perennial_worker_seats{execution="SHARED_ASYNC"} 8
+perennial_worker_seats_in_use{execution="SHARED_ASYNC"} 0
 ```
 
 ## What It Costs When It Is Off
@@ -202,7 +202,7 @@ horsies_worker_seats_in_use{execution="SHARED_ASYNC"} 0
 
 ## The Rules
 
-1. A failure of telemetry never changes a task outcome and never stops the worker. A metrics port that does not bind leaves the worker running with its endpoint down, and the worker binds it again with a backoff. See [Metrics](/horsies/observability/metrics/#when-the-address-does-not-bind).
+1. A failure of telemetry never changes a task outcome and never stops the worker. A metrics port that does not bind leaves the worker running with its endpoint down, and the worker binds it again with a backoff. See [Metrics](/perennial/observability/metrics/#when-the-address-does-not-bind).
 2. The worker never waits for telemetry. An event that does not fit the queue of the handler child is dropped and counted.
 3. Your handler code does not run in the worker process. An `on_notice` handler runs in the handler child.
 

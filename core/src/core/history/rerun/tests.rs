@@ -41,7 +41,7 @@ pub(super) fn sample_run(origin: TaskRunOrigin, root_override: Option<Uuid>) -> 
     let now = Utc::now();
     let is_wf = origin.has_workflow_owner();
     let id = if is_wf {
-        mint_engine_v8_id(now.timestamp_millis(), b"horsies:test_step", &[b"1"])
+        mint_engine_v8_id(now.timestamp_millis(), b"perennial:test_step", &[b"1"])
     } else {
         mint_task_id().unwrap()
     };
@@ -133,9 +133,9 @@ pub(super) fn sample_definition(run_limit: Option<RegisteredRunLimit>) -> Box<Re
     })
 }
 
-/// The provenance table classifies every column of `horsies_task_runs`, and
-/// each of its fields is a column of `horsies_task_runs` or of
-/// `horsies_attempt_queue`: a column that a migration adds or removes shows
+/// The provenance table classifies every column of `perennial_task_runs`, and
+/// each of its fields is a column of `perennial_task_runs` or of
+/// `perennial_attempt_queue`: a column that a migration adds or removes shows
 /// here before a rerun copies or drops it unclassified.
 #[tokio::test]
 async fn the_provenance_table_matches_the_columns_of_the_schema() {
@@ -148,7 +148,7 @@ async fn the_provenance_table_matches_the_columns_of_the_schema() {
         async move {
             sql::query_scalar::<String>(
                 "SELECT column_name::text FROM information_schema.columns \
-                 WHERE table_schema = 'horsies' AND table_name = $1",
+                 WHERE table_schema = 'perennial' AND table_name = $1",
             )
             .bind(table)
             .fetch_all(pool)
@@ -158,8 +158,8 @@ async fn the_provenance_table_matches_the_columns_of_the_schema() {
             .collect::<BTreeSet<String>>()
         }
     };
-    let task_runs = columns_of("horsies_task_runs").await;
-    let attempt_queue = columns_of("horsies_attempt_queue").await;
+    let task_runs = columns_of("perennial_task_runs").await;
+    let attempt_queue = columns_of("perennial_attempt_queue").await;
     let classified: BTreeSet<String> = super::provenance::RERUN_FIELD_PROVENANCE
         .iter()
         .map(|entry| entry.field.to_owned())

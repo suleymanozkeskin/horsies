@@ -17,7 +17,7 @@ fn init_frame_round_trips_with_database_none_for_plain_task_child() {
         program: ChildProgram::Host,
         log_level: ChildLogLevel::Info,
         database: None,
-        process_name: "horsies-plain-child".to_owned(),
+        process_name: "perennial-plain-child".to_owned(),
         start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
         stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
             1_048_576,

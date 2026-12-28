@@ -5,7 +5,7 @@
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Queue,
   Retention,
   Retry,
@@ -15,7 +15,7 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 const LOWEST_QUEUE = Queue("cck_lowest", { priority: 1 });
 const HIGHEST_QUEUE = Queue("cck_highest", { priority: 100 });
@@ -101,8 +101,8 @@ const WORKER_SETTINGS = {
 } as const;
 
 /** The app of the worker: `DEFINITIONS`, served by one shared async process; the database is `DATABASE_URL`. */
-export function buildApp(): Horsies {
-  const created = Horsies.create(DEFINITIONS, {
+export function buildApp(): Perennial {
+  const created = Perennial.create(DEFINITIONS, {
     database: { url: process.env["DATABASE_URL"] ?? "" },
     worker: { name: "cck-ts-worker", ...WORKER_SETTINGS },
   });

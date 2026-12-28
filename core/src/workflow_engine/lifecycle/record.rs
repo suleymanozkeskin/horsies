@@ -23,7 +23,7 @@ use crate::catalog::WorkflowCommand;
 use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 
-/// `horsies_sweep_marks.record_kind` of operator commands.
+/// `perennial_sweep_marks.record_kind` of operator commands.
 const OPERATOR_COMMAND_SWEEP_MARK: i16 = 2;
 
 static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
@@ -31,11 +31,11 @@ static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
     "SELECT c.command_id, c.kind, c.subject_id, c.applied_at, c.answer, \
             CASE WHEN m.deleted_below IS NOT NULL AND isfinite(m.deleted_below) \
                  THEN m.deleted_below ELSE NULL END AS deleted_below, \
-            coalesce(horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') \
+            coalesce(perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') \
                      < m.deleted_below, false) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = $3",
+     LEFT JOIN perennial.perennial_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN perennial.perennial_sweep_marks m ON m.record_kind = $3",
     &[
         ParameterType::Uuid,
         ParameterType::Int8,
@@ -45,7 +45,7 @@ static PROBE_COMMAND_ID: TypedStatement = TypedStatement::new(
 
 static INSERT_COMMAND_ROW: TypedStatement = TypedStatement::new(
     "workflow_command_insert_operator_command",
-    "INSERT INTO horsies.horsies_operator_commands ( \
+    "INSERT INTO perennial.perennial_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
          issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, NULL, $8)",
@@ -61,7 +61,7 @@ static INSERT_COMMAND_ROW: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// `horsies_operator_commands.kind` of the commands on a workflow run and of
+/// `perennial_operator_commands.kind` of the commands on a workflow run and of
 /// the cancel of a task run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OperatorCommandKind {
@@ -129,7 +129,7 @@ impl OperatorCommandKind {
     }
 }
 
-/// `horsies_operator_commands.answer` of the commands that this module records.
+/// `perennial_operator_commands.answer` of the commands that this module records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StoredAnswer {
     /// The command changed its run (1): a workflow run command, or the cancel
@@ -195,7 +195,7 @@ pub(crate) struct CommandRecord<'a> {
 /// than the caller's: another kind, or another subject.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OtherCommand {
-    /// `horsies_operator_commands.kind`: also a kind that this module does not
+    /// `perennial_operator_commands.kind`: also a kind that this module does not
     /// record (a queue pause, a drain).
     pub kind: i16,
     /// The run that it names; none for a kind that names no run.

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import { attemptClaim, findAttemptClaim, type AttemptClaim } from "./claim_writes.ts";
 import * as helpers from "./helpers.ts";
@@ -21,7 +21,7 @@ const CLAIM_POLL_INTERVAL_MS = 5_000;
  *
  * The scenario needs a peer that recovers claims and has no seat for `run`. */
 export async function loseClaimInOutage(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   outage: WorkerOutage,
   worker: H.WorkerId,

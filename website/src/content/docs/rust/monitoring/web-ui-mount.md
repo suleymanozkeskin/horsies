@@ -12,7 +12,7 @@ tags: [rust, monitoring, web ui, WebUi, WebUiRequest, allow_commands, base_path,
 ## Read the Meta Endpoint
 
 ```rust
-use horsies::{WebUi, WebUiRequest, WebUiResponse};
+use perennial::{WebUi, WebUiRequest, WebUiResponse};
 
 pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
     web.handle(WebUiRequest::get("/api/meta")).await
@@ -23,9 +23,9 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 - `WebUiRequest` has the public fields `method`, `path` (with its query), `headers`, `body` and `base_path`. `WebUiRequest::get(path)` fills them for a `GET` at the root.
 - `WebUiResponse` has `status`, `headers` and `body`. The body is bytes: send it as it is.
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages and lists take `size=` and `after=`. A query value outside its closed set, such as `owner=LOST`, is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`; the body has the fields `parameter`, `value` and `accepted` beside `code` and `detail`.
-- With `web_ui(false)` a command route answers 403 `NOT_AUTHORIZED`. With `web_ui(true)` it runs for every request that has the header `X-Horsies-Intent: action`: give the headers and the body of the request to `handle`.
+- With `web_ui(false)` a command route answers 403 `NOT_AUTHORIZED`. With `web_ui(true)` it runs for every request that has the header `X-Perennial-Intent: action`: give the headers and the body of the request to `handle`.
 - The handler has no authentication. Every request that reaches it may read.
-- `handle` runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. See [App Config](/horsies/rust/configuration/app-config/#install-at-startup).
+- `handle` runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. See [App Config](/perennial/rust/configuration/app-config/#install-at-startup).
 
 ## Mount in an HTTP Server
 
@@ -42,7 +42,7 @@ use axum::{
     routing::any,
     Router,
 };
-use horsies::{Client, WebUi, WebUiRequest};
+use perennial::{Client, WebUi, WebUiRequest};
 
 const MOUNT: &str = "/ops";
 
@@ -88,7 +88,7 @@ pub fn router(app: &Client) -> Router {
 ## Options of the Page
 
 ```rust
-use horsies::{Client, InvalidCall, TraceLink, WebUi, sets::ParseInvalid};
+use perennial::{Client, InvalidCall, TraceLink, WebUi, sets::ParseInvalid};
 
 pub fn branded_web_ui(app: &Client, template: &str) -> Result<WebUi, InvalidCall<ParseInvalid>> {
     let link: TraceLink = template.parse()?;
@@ -99,5 +99,5 @@ pub fn branded_web_ui(app: &Client, template: &str) -> Result<WebUi, InvalidCall
 - `trace_link` links the trace id in a task detail. The template is an `http` or `https` URL with one `{trace_id}`, such as `https://traces.example.com/trace/{trace_id}`. Another text refuses `InvalidCall` with the code `TextFormMalformed` and the rule that does not hold. With no link the page shows the trace id as text.
 - `style_sheet_url` adds a style sheet to the page, after its own.
 
-The shared [Web UI Overview](/horsies/monitoring/web-ui-overview/) describes the pages. The commands of the client and
-the states that allow them are on [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
+The shared [Web UI Overview](/perennial/monitoring/web-ui-overview/) describes the pages. The commands of the client and
+the states that allow them are on [Monitoring and Operations](/perennial/rust/monitoring/monitoring-queries/).

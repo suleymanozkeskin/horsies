@@ -1,6 +1,6 @@
 # Acme Clothing
 
-A runnable demonstration of [horsies](../../../README.md): a clothing shop whose
+A runnable demonstration of [perennial](../../../README.md): a clothing shop whose
 orders, payments, stock, and shipments are rows in a PostgreSQL database. Only
 the outside world is simulated: the payment provider, the courier API, the label
 printer, the mail gateway.
@@ -21,11 +21,11 @@ Run each command from `clients/python/`. You need PostgreSQL 16 or later.
    uv run python -m examples.acme.scenarios seed
    ```
 
-2. Start the worker in its own terminal. It installs the horsies schema and runs
+2. Start the worker in its own terminal. It installs the Perennial schema and runs
    the schedules.
 
    ```bash
-   uv run horsies worker examples.acme.app:app
+   uv run perennial worker examples.acme.app:app
    ```
 
 3. Start the web UI in its own terminal.
@@ -54,22 +54,22 @@ loopback address.
 Check the app without a database or a worker:
 
 ```bash
-uv run horsies check examples.acme.app:app
+uv run perennial check examples.acme.app:app
 ```
 
 Check it against the database:
 
 ```bash
-uv run horsies check examples.acme.app:app --live
+uv run perennial check examples.acme.app:app --live
 ```
 
 ## The database
 
 Acme Clothing uses its own database, `acme_demo`. The `acme_*` tables and the
-horsies tables share it.
+Perennial tables share it.
 
 `ACME_DATABASE_URL` in the environment names it. The variable has no default: the
-app stops at its import when it is not set or is blank. `horsies check` needs the
+app stops at its import when it is not set or is blank. `perennial check` needs the
 variable too, because it imports the app, but without `--live` it opens no
 connection. The `seed` scenario creates the database when it does not exist.
 
@@ -91,7 +91,7 @@ fractions of order ids or customer ids, set in `acme/tuning.py`.
 | 20% | The payment provider does not answer the first two attempts | `PSP_UNAVAILABLE` | The attempt is retried. |
 | 8% | The card is declined | `CARD_DECLINED` | No retry. The order fails and releases its reservations. |
 | 5% | A discontinued SKU is on the order | `INSUFFICIENT_STOCK` | The order fails and releases its reservations. |
-| 3% | The invoice render hangs past its 8 s timeout | `TASK_TIMEOUT` or `TASK_STUCK` | horsies stops that child process only. |
+| 3% | The invoice render hangs past its 8 s timeout | `TASK_TIMEOUT` or `TASK_STUCK` | Perennial stops that child process only. |
 | 10% | The courier refuses the first booking | `COURIER_UNAVAILABLE` | The booking is retried. |
 | 4% | Bundle pricing divides by zero | `UNHANDLED_EXCEPTION` | The record has the exception. No retry. |
 | 4% | A size code has no size | `DATA_CORRUPTION` | The task returns the declared error. |

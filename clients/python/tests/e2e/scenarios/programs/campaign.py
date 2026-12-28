@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_e import sync_task
 from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
@@ -56,13 +56,13 @@ class Recorded:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    launch_campaign: horsies.DurableFunction[Campaign, Launched, Any]
-    race_return: horsies.DurableFunction[Campaign, Launched, Any]
-    send_wave: horsies.DurableFunction[Label, Done, Any]
-    audit_wave: horsies.DurableFunction[Label, Done, Any]
-    wave_report: horsies.Graph[Label, Done]
-    audit_report: horsies.Graph[Label, Done]
+    definitions: perennial.Definitions
+    launch_campaign: perennial.DurableFunction[Campaign, Launched, Any]
+    race_return: perennial.DurableFunction[Campaign, Launched, Any]
+    send_wave: perennial.DurableFunction[Label, Done, Any]
+    audit_wave: perennial.DurableFunction[Label, Done, Any]
+    wave_report: perennial.Graph[Label, Done]
+    audit_report: perennial.Graph[Label, Done]
     wave_step: Any
     wave_node: Any
     announce_step: Any
@@ -89,74 +89,74 @@ def program(mode: Mode) -> Program:
     race_b = gated_task('cmp06_race_b', 'race_b', mode)
 
     def record_core(
-        facts: ledger.AttemptFacts, value: horsies.StepEndHookInput[Label, Done, Any]
-    ) -> horsies.TaskResult[HookDone]:
+        facts: ledger.AttemptFacts, value: perennial.StepEndHookInput[Label, Done, Any]
+    ) -> perennial.TaskResult[HookDone]:
         end = value.end
-        assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.ChildStepKeptRunning), end
+        assert isinstance(end, perennial.NotCompleted) and isinstance(end.reason, perennial.ChildStepKeptRunning), end
         key = hook_key(value.step, end.reason.child.to_text())
         ledger.record_start('hook_record', key, facts)
         ledger.apply_effect('hook_record', key, facts)
-        return horsies.Ok(HookDone(hook=key))
+        return perennial.Ok(HookDone(hook=key))
 
     record_child_end = sync_task(
         'cmp06_record_child_end', mode, record_core,
-        input_type=horsies.StepEndHookInput[Label, Done, Any], ok_type=HookDone,
+        input_type=perennial.StepEndHookInput[Label, Done, Any], ok_type=HookDone,
     )
 
-    @horsies.durable_function('cmp06_send_wave', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def send_wave(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    @perennial.durable_function('cmp06_send_wave', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def send_wave(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(wave_step, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.durable_function('cmp06_audit_wave', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def audit_wave(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    @perennial.durable_function('cmp06_audit_wave', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def audit_wave(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         match await ctx.run_step(wave_step, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp06_wave_report', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Label(label='check'),)
     )
-    def wave_report(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+    def wave_report(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         wave = g.task('wave', wave_node, value)
-        return g.end(output=wave, completes_when=horsies.AllOf(wave))
+        return g.end(output=wave, completes_when=perennial.AllOf(wave))
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp06_audit_report', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Label(label='check'),)
     )
-    def audit_report(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+    def audit_report(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         wave = g.task('wave', wave_node, value)
-        return g.end(output=wave, completes_when=horsies.AllOf(wave))
+        return g.end(output=wave, completes_when=perennial.AllOf(wave))
 
-    @horsies.durable_function('cmp06_launch_campaign', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def launch_campaign(ctx: horsies.AsyncWorkflowContext, value: Campaign) -> horsies.WorkflowResult[Launched]:
-        keep = horsies.ChildAtParentEnd.KEEP_RUNNING
-        cancel = horsies.ChildAtParentEnd.CANCEL
-        hook = (horsies.EndHook.task(record_child_end),)
+    @perennial.durable_function('cmp06_launch_campaign', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def launch_campaign(ctx: perennial.AsyncWorkflowContext, value: Campaign) -> perennial.WorkflowResult[Launched]:
+        keep = perennial.ChildAtParentEnd.KEEP_RUNNING
+        cancel = perennial.ChildAtParentEnd.CANCEL
+        hook = (perennial.EndHook.task(record_child_end),)
         await ctx.start_child(send_wave, Label(label='send'), when_parent_ends=keep, end_hooks=hook)
         await ctx.start_child(wave_report, Label(label='report'), when_parent_ends=keep, end_hooks=hook)
         await ctx.start_child(audit_wave, Label(label='audit'), when_parent_ends=cancel)
         await ctx.start_child(audit_report, Label(label='audit_report'), when_parent_ends=cancel)
         await ctx.start_step(side_step, Label(label=value.campaign_id))
         match await ctx.run_step(announce_step, Label(label=value.campaign_id)):
-            case horsies.Completed():
-                return horsies.Ok(Launched(campaign_id=value.campaign_id))
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed():
+                return perennial.Ok(Launched(campaign_id=value.campaign_id))
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.durable_function('cmp06_race_return', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def race_return(ctx: horsies.AsyncWorkflowContext, value: Campaign) -> horsies.WorkflowResult[Launched]:
+    @perennial.durable_function('cmp06_race_return', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def race_return(ctx: perennial.AsyncWorkflowContext, value: Campaign) -> perennial.WorkflowResult[Launched]:
         first = await ctx.start_step(race_a, Label(label=value.campaign_id))
         second = await ctx.start_step(race_b, Label(label=value.campaign_id))
-        await ctx.wait_first(horsies.Named('a', first), horsies.Named('b', second), until=WORKFLOW_DEADLINE)
-        return horsies.Ok(Launched(campaign_id=value.campaign_id))
+        await ctx.wait_first(perennial.Named('a', first), perennial.Named('b', second), until=WORKFLOW_DEADLINE)
+        return perennial.Ok(Launched(campaign_id=value.campaign_id))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(wave_step, wave_node, announce_step, side_step, race_a, race_b, record_child_end),
         workflows=(launch_campaign, race_return, send_wave, audit_wave, wave_report, audit_report),
     )
@@ -168,12 +168,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'cmp06-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async)."""
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':

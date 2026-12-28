@@ -14,9 +14,9 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-import horsies
-from horsies import Attempt, Completed, Err, Error, Execution, NodeNotEnded, NotCompleted, Ok, TaskResult
-from horsies.sets import NodeOutcome
+import perennial
+from perennial import Attempt, Completed, Err, Error, Execution, NodeNotEnded, NotCompleted, Ok, TaskResult
+from perennial.sets import NodeOutcome
 
 from .. import simulate, store, tuning
 from ..domain import (
@@ -53,7 +53,7 @@ class ReserveStockInput:
     quantity: int
 
 
-@horsies.task(
+@perennial.task(
     'reserve_stock',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -103,7 +103,7 @@ class ReleaseStockInput:
     quantity: int
 
 
-@horsies.task(
+@perennial.task(
     'release_stock',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -137,7 +137,7 @@ class ReplenishCatalogInput:
     target_units: int
 
 
-@horsies.task(
+@perennial.task(
     'replenish_catalog',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -193,7 +193,7 @@ class SupplierFeedInput:
     supplier: str
 
 
-@horsies.task(
+@perennial.task(
     'sync_supplier_feed',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -245,7 +245,7 @@ def _apply_feed(supplier: str, skus: list[str]) -> int | store.StoreError:
     return adjusted
 
 
-@horsies.task(
+@perennial.task(
     'update_stock_levels',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,

@@ -1,5 +1,5 @@
 //! Outside inventory, shipping and payment clients. The test doubles answer from their arguments alone: the sku `sku-out` is out of stock, the destination
-//! `nowhere` is rejected by the carrier. No horsies name.
+//! `nowhere` is rejected by the carrier. No Perennial name.
 
 #[derive(Debug, Clone)]
 pub struct InventoryReserveOutcome {

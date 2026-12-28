@@ -239,8 +239,8 @@ async fn a_live_attempt_with_a_stop_request_reads_back_the_cause_of_the_stop() {
     };
     assert_eq!(live.stop_cause, None);
     let _ = sql::query(
-        "UPDATE horsies.horsies_attempt_queue \
-         SET state = 5, stop_cause = 3, stop_requested_at = horsies.horsies_now() \
+        "UPDATE perennial.perennial_attempt_queue \
+         SET state = 5, stop_cause = 3, stop_requested_at = perennial.perennial_now() \
          WHERE task_run_id = $1",
     )
     .bind(id.uuid())
@@ -257,8 +257,8 @@ async fn a_live_attempt_with_a_stop_request_reads_back_the_cause_of_the_stop() {
 /// Registers the engine-written error code `code`.
 async fn register_error_code(fx: &TaskSendFixture, code: &str) {
     let _ = sql::query(
-        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
-         SELECT coalesce(max(error_code_id), 0) + 1, $1 FROM horsies.horsies_error_codes \
+        "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
+         SELECT coalesce(max(error_code_id), 0) + 1, $1 FROM perennial.perennial_error_codes \
          ON CONFLICT (code) DO NOTHING",
     )
     .bind(code.to_owned())
@@ -273,7 +273,7 @@ async fn end_failed(fx: &TaskSendFixture, id: TaskRunId, code: &str, seat_end: S
     register_error_code(fx, code).await;
     let generation = begin_attempt(fx, id).await;
     let _ = sql::query(
-        "SELECT write_status FROM horsies.horsies_end_task_run( \
+        "SELECT write_status FROM perennial.perennial_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => 1::smallint, \
              p_outcome => 2::smallint, p_worker_id => $3, p_claim_generation => $4, \
              p_attempt => 1::smallint, p_ended_how => $5::smallint, p_exit_kind => 1::smallint, \
@@ -322,7 +322,7 @@ async fn a_failed_attempt_reads_back_its_seat_end_its_exit_kind_and_its_built_in
 async fn end_waiting(fx: &TaskSendFixture, id: TaskRunId, ended_by: i16, outcome: i16, code: &str) {
     register_error_code(fx, code).await;
     let status: String = sql::query_scalar(
-        "SELECT write_status FROM horsies.horsies_end_task_run( \
+        "SELECT write_status FROM perennial.perennial_end_task_run( \
              p_task_run_id => $1, p_retention_class_id => $2, p_ended_by => $3::smallint, \
              p_outcome => $4::smallint, p_error_code => $5)",
     )

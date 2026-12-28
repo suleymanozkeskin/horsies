@@ -1,4 +1,4 @@
-"""What a panic in a background thread of the core does to the process of `horsies worker`: the process ends, and its
+"""What a panic in a background thread of the core does to the process of `perennial worker`: the process ends, and its
 supervisor starts it again. A program that used the core before it runs the command keeps its own rule."""
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ _COMMAND = "cli.main(['worker', 'no_such_module_of_a_worker:app'])"
     ],
 )
 def test_the_worker_command_ends_its_process_at_a_core_panic(program: str, rule: str) -> None:
-    script = f'import horsies._core as core\nfrom horsies.core import cli\n{program}\nprint(core.panic_rule())'
+    script = f'import perennial._core as core\nfrom perennial.core import cli\n{program}\nprint(core.panic_rule())'
     environment = {**os.environ, 'PYTHONPATH': str(_PY_ROOT)}
     ran = subprocess.run([sys.executable, '-c', script], env=environment, capture_output=True, text=True, timeout=60, check=False)
     assert ran.stdout.splitlines()[-1:] == [rule], (ran.stdout, ran.stderr)

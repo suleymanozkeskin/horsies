@@ -110,12 +110,12 @@ impl FirstAttempt {
                 "SELECT a.superseded, a.ended_how, c.code, a.ended_by FROM ( \
                      SELECT s.task_run_id, true AS superseded, s.ended_how, s.ended_by, \
                             s.error_code_id \
-                     FROM horsies.horsies_task_run_superseded_attempts s WHERE s.attempt = 1 \
+                     FROM perennial.perennial_task_run_superseded_attempts s WHERE s.attempt = 1 \
                      UNION ALL \
                      SELECT e.task_run_id, false, e.ended_how, e.ended_by, e.error_code_id \
-                     FROM horsies.horsies_task_run_ends e WHERE e.final_attempt = 1) a \
-                 JOIN horsies.horsies_task_runs r ON r.id = a.task_run_id \
-                 JOIN horsies.horsies_error_codes c ON c.error_code_id = a.error_code_id \
+                     FROM perennial.perennial_task_run_ends e WHERE e.final_attempt = 1) a \
+                 JOIN perennial.perennial_task_runs r ON r.id = a.task_run_id \
+                 JOIN perennial.perennial_error_codes c ON c.error_code_id = a.error_code_id \
                  WHERE r.workflow_run_id = $1",
                 &[&run],
             )
@@ -144,8 +144,8 @@ async fn store_a_retry_of(fx: &DurableFixture, code: BuiltInCode) -> StepRetry {
         .db
         .client()
         .execute(
-            "UPDATE horsies.horsies_task_options o SET options = $1 \
-             FROM horsies.horsies_task_names n \
+            "UPDATE perennial.perennial_task_options o SET options = $1 \
+             FROM perennial.perennial_task_names n \
              WHERE n.name = 'work.inline' AND o.options_id = n.options_id",
             &[&options],
         )
@@ -301,7 +301,7 @@ async fn an_attempt_left_by_a_wake_up_with_a_broken_record_stops_the_next_wake_u
     let client = fx.db.client();
     let left_by: i64 = client
         .query_one(
-            "SELECT wake_up_generation FROM horsies.horsies_workflow_run_wake_ups \
+            "SELECT wake_up_generation FROM perennial.perennial_workflow_run_wake_ups \
              WHERE workflow_run_id = $1",
             &[&run],
         )
@@ -310,13 +310,13 @@ async fn an_attempt_left_by_a_wake_up_with_a_broken_record_stops_the_next_wake_u
         .get(0);
     lift_checks(
         client,
-        "horsies_workflow_run_wake_ups",
-        &["horsies_workflow_run_wake_ups_how_known"],
+        "perennial_workflow_run_wake_ups",
+        &["perennial_workflow_run_wake_ups_how_known"],
     )
     .await;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_run_wake_ups SET ended_how = 99 \
+        "UPDATE perennial.perennial_workflow_run_wake_ups SET ended_how = 99 \
          WHERE workflow_run_id = $1",
         &[&run],
     )

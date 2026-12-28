@@ -1,4 +1,4 @@
-# horsies API v10: sends, starts, signals, reruns and repeats (capability rows SND-*).
+# Perennial API v10: sends, starts, signals, reruns and repeats (capability rows SND-*).
 # Each [[call]]: `id` (surface.name[.target]), `capability` (rows of capability-table.md), `surfaces`, `name`,
 # `family`, `target` (the overload of a target kind), `blocking` (a blocking form in Python and Rust), `inputs`,
 # `outcomes` (a name, or a table with `reasons`), `codes` (profiles of catalog.toml), `lost_reply` (the retry value of

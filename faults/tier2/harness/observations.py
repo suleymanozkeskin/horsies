@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Final
 from uuid import UUID
 
-import horsies
+import perennial
 
 from faults.tier1.harness.compat_api import (
     Err,
@@ -36,9 +36,9 @@ from faults.tier1.harness.public_api import (
     read_task_detail,
 )
 
-FINALIZE_RETRIES_METRIC: Final = 'horsies_end_path_retries_total'
+FINALIZE_RETRIES_METRIC: Final = 'perennial_end_path_retries_total'
 FINALIZE_RESEND_CAUSE: Final = 'send_failed'
-FINALIZE_SPAN_ENDED_METRIC: Final = 'horsies_end_path_span_ended_total'
+FINALIZE_SPAN_ENDED_METRIC: Final = 'perennial_end_path_span_ended_total'
 
 DEFAULT_READ_RETRY_TIMEOUT_S: Final = 15.0
 DEFAULT_READ_RETRY_SLEEP_S: Final = 0.25
@@ -73,7 +73,7 @@ class BoundedTaskRead:
 
 
 async def read_task_detail_retry(
-    target_app: horsies.AsyncHorsies,
+    target_app: perennial.AsyncPerennial,
     task_id: UUID,
     *,
     timeout_s: float = DEFAULT_READ_RETRY_TIMEOUT_S,
@@ -94,7 +94,7 @@ async def read_task_detail_retry(
 
 
 async def wait_task_read_bounded(
-    target_app: horsies.AsyncHorsies,
+    target_app: perennial.AsyncPerennial,
     handle: TaskHandle,
     *,
     timeout_s: float,
@@ -424,29 +424,29 @@ def classify_producer_send_result(
 ) -> ProducerSendClassification:
     """Classify a producer send outcome against the redesigned public outcome union. Pure."""
     match result:
-        case horsies.Sent():
+        case perennial.Sent():
             return ProducerSendClassification(kind=ProducerSendOutcomeKind.SUCCEEDED)
         case Ok():
             return ProducerSendClassification(kind=ProducerSendOutcomeKind.SUCCEEDED)
-        case horsies.NotSent(reason=horsies.TransientError() as reason):
+        case perennial.NotSent(reason=perennial.TransientError() as reason):
             return ProducerSendClassification(
                 kind=ProducerSendOutcomeKind.RETRYABLE_ENQUEUE_FAILED,
                 error_type=type(reason).__name__,
                 cause_class=str(reason.code),
             )
-        case horsies.NotSent(reason=horsies.DeployError() as reason):
+        case perennial.NotSent(reason=perennial.DeployError() as reason):
             return ProducerSendClassification(
                 kind=ProducerSendOutcomeKind.NON_RETRYABLE_ENQUEUE_FAILED,
                 error_type=type(reason).__name__,
                 cause_class=str(reason.code),
             )
-        case horsies.MaybeSent(reason=horsies.LostReply() as reason):
+        case perennial.MaybeSent(reason=perennial.LostReply() as reason):
             return ProducerSendClassification(
                 kind=ProducerSendOutcomeKind.RETRYABLE_ENQUEUE_FAILED,
                 error_type=type(reason).__name__,
                 cause_class=str(reason.retry),
             )
-        case horsies.NotSent(reason=reason):
+        case perennial.NotSent(reason=reason):
             return ProducerSendClassification(
                 kind=ProducerSendOutcomeKind.OTHER_SEND_ERROR,
                 error_type=type(reason).__name__,

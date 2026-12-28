@@ -14,7 +14,7 @@ import {
   Retry,
   type Schema,
   type TaskResult,
-} from "horsies";
+} from "perennial-engine";
 
 import { reportService } from "./clients";
 import { REPORT_FORMATS, type ReportFormat, type ReportInput, type ReportOutput } from "./domain";

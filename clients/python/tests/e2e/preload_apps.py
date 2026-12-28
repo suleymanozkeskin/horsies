@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests import environment
 
 BODY_TIMEOUT: Final = timedelta(seconds=60)
@@ -42,53 +42,53 @@ def _own_kib() -> int:
     return sum(int(line.split()[1]) for line in lines if line.startswith(('Private_Clean:', 'Private_Dirty:')))
 
 
-@horsies.task('pl_report', execution=horsies.Execution.ISOLATED, timeout=BODY_TIMEOUT, retry=horsies.Retry.none())
-def report(attempt: horsies.Attempt, label: str) -> horsies.TaskResult[ChildReport]:
+@perennial.task('pl_report', execution=perennial.Execution.ISOLATED, timeout=BODY_TIMEOUT, retry=perennial.Retry.none())
+def report(attempt: perennial.Attempt, label: str) -> perennial.TaskResult[ChildReport]:
     _ = (attempt, label)
-    return horsies.Ok(
+    return perennial.Ok(
         ChildReport(
             pid=os.getpid(),
             parent_pid=os.getppid(),
             app_imported_by=IMPORTED_BY_PID,
             frozen_objects=gc.get_freeze_count(),
-            library_modules=sorted(name for name in sys.modules if name.split('.')[0] == 'horsies'),
+            library_modules=sorted(name for name in sys.modules if name.split('.')[0] == 'perennial'),
             own_kib=_own_kib(),
         )
     )
 
 
-@horsies.task('pl_hold_the_gil', execution=horsies.Execution.ISOLATED, timeout=BODY_TIMEOUT, retry=horsies.Retry.none())
-def hold_the_gil(attempt: horsies.Attempt, pid_file: str) -> horsies.TaskResult[int]:
+@perennial.task('pl_hold_the_gil', execution=perennial.Execution.ISOLATED, timeout=BODY_TIMEOUT, retry=perennial.Retry.none())
+def hold_the_gil(attempt: perennial.Attempt, pid_file: str) -> perennial.TaskResult[int]:
     """Writes the pid of the child, then sleeps in C code that keeps the lock of the interpreter: no thread of Python
     in this child can see the end of the worker."""
     _ = attempt
     pathlib.Path(pid_file).write_text(str(os.getpid()), encoding='ascii')
-    return horsies.Ok(int(ctypes.PyDLL(None).sleep(50)))
+    return perennial.Ok(int(ctypes.PyDLL(None).sleep(50)))
 
 
-DEFINITIONS: Final = horsies.Definitions(tasks=(report, hold_the_gil), workflows=())
+DEFINITIONS: Final = perennial.Definitions(tasks=(report, hold_the_gil), workflows=())
 
 
 PRELOAD_OF_APP: Final = {
-    'app': horsies.ChildPreload.LIBRARY,
-    'shared_app': horsies.ChildPreload.APP,
-    'app_with_a_thread': horsies.ChildPreload.APP,
-    'app_of_new_processes': horsies.ChildPreload.NO_PRELOAD,
+    'app': perennial.ChildPreload.LIBRARY,
+    'shared_app': perennial.ChildPreload.APP,
+    'app_with_a_thread': perennial.ChildPreload.APP,
+    'app_of_new_processes': perennial.ChildPreload.NO_PRELOAD,
 }
 """The apps of this module by name."""
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """One of the apps, made at its first use: only a worker process has a database in its environment."""
     if name not in PRELOAD_OF_APP:
         raise AttributeError(name)
     if name == 'app_with_a_thread':
         threading.Thread(target=threading.Event().wait, daemon=True).start()
-    worker = horsies.Worker(
-        'preload', isolated=horsies.IsolatedProcesses(count=1), child_preload=PRELOAD_OF_APP[name]
+    worker = perennial.Worker(
+        'preload', isolated=perennial.IsolatedProcesses(count=1), child_preload=PRELOAD_OF_APP[name]
     )
-    created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=environment.app_database_url()), worker=worker
+    created = perennial.AsyncPerennial.create(
+        DEFINITIONS, database=perennial.Database(url=environment.app_database_url()), worker=worker
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value

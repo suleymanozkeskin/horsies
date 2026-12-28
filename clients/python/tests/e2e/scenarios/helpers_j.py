@@ -11,7 +11,7 @@ from typing import Final, Literal
 import psutil
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import WORKER_BOOT_BOUND, WorkerProcess, wait_until
@@ -19,8 +19,8 @@ from tests.e2e.scenarios.mix import STEP_BOUND
 from tests.e2e.scenarios.programs.common import Mode
 
 type OpenTaskState = Literal[
-    horsies.TaskRunStateCode.WAITING, horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN,
-    horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING,
+    perennial.TaskRunStateCode.WAITING, perennial.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN,
+    perennial.TaskRunStateCode.CLAIMED, perennial.TaskRunStateCode.RUNNING, perennial.TaskRunStateCode.CANCELLING,
 ]
 """The states of a task run that has not ended (the states that `RunFilter.task_runs` takes)."""
 
@@ -57,12 +57,12 @@ def helper_pids(folder: pathlib.Path) -> list[int]:
     return sorted(int(path.name) for path in folder.iterdir())
 
 
-async def attempts_of_run(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> tuple[horsies.AttemptEnded, ...]:
+async def attempts_of_run(app: perennial.AsyncPerennial, run: perennial.AnyTaskRunRef) -> tuple[perennial.AttemptEnded, ...]:
     """The attempts of a task run, every one ended (a scenario reads them after the end of its workflow run)."""
     found = await inv.attempts(app, run)
     for attempt in found:
-        assert isinstance(attempt, horsies.AttemptEnded), f'{run.id}: an attempt is not ended: {attempt}'
-    return tuple(a for a in found if isinstance(a, horsies.AttemptEnded))
+        assert isinstance(attempt, perennial.AttemptEnded), f'{run.id}: an attempt is not ended: {attempt}'
+    return tuple(a for a in found if isinstance(a, perennial.AttemptEnded))
 
 
 SNAPSHOT_BOUND: Final = WORKER_BOOT_BOUND * 2
@@ -71,17 +71,17 @@ about every 30 s; twice the boot bound covers a loaded machine."""
 
 
 async def wait_child_modes(
-    app: horsies.AsyncHorsies, worker_pid: int, pids: set[int], mode: horsies.ExecutionKind, *, what: str
+    app: perennial.AsyncPerennial, worker_pid: int, pids: set[int], mode: perennial.ExecutionKind, *, what: str
 ) -> None:
     """Wait until the worker snapshot lists every pid in `pids` as a child process of the seat kind `mode`."""
     wanted = set(pids)
 
     async def read() -> bool | None:
         health = await app.ops.health()
-        if not isinstance(health, horsies.Found):
+        if not isinstance(health, perennial.Found):
             return None
         for facts in health.value.workers:
-            if not isinstance(facts, horsies.WorkerFacts) or facts.pid != worker_pid or not facts.child_processes:
+            if not isinstance(facts, perennial.WorkerFacts) or facts.pid != worker_pid or not facts.child_processes:
                 continue
             modes = {child.pid: child.execution for child in facts.child_processes}
             return True if all(modes.get(pid) is mode for pid in wanted) else None
@@ -90,14 +90,14 @@ async def wait_child_modes(
     await wait_until(read, bound=SNAPSHOT_BOUND, what=what)
 
 
-async def children_modes(app: horsies.AsyncHorsies, pid: int) -> frozenset[horsies.ExecutionKind]:
+async def children_modes(app: perennial.AsyncPerennial, pid: int) -> frozenset[perennial.ExecutionKind]:
     """The seat kinds of the child processes that the snapshot of the worker `pid` lists, once it lists any."""
 
-    async def read() -> frozenset[horsies.ExecutionKind] | None:
+    async def read() -> frozenset[perennial.ExecutionKind] | None:
         health = await app.ops.health()
-        assert isinstance(health, horsies.Found), health
+        assert isinstance(health, perennial.Found), health
         for facts in health.value.workers:
-            if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid and facts.child_processes:
+            if isinstance(facts, perennial.WorkerFacts) and facts.pid == pid and facts.child_processes:
                 return frozenset(child.execution for child in facts.child_processes)
         return None
 
@@ -109,21 +109,21 @@ def drain_worker(worker: WorkerProcess) -> None:
     assert worker.terminate() == 0, f'{worker.name} did not stop cleanly: {worker.log_tail()}'
 
 
-async def stop_worker(app: horsies.AsyncHorsies, worker: WorkerProcess) -> None:
+async def stop_worker(app: perennial.AsyncPerennial, worker: WorkerProcess) -> None:
     """Drain the worker and wait until no worker is live: the next topology starts alone. Use `drain_worker` when a worker
     that crashed earlier is still listed live (only a live worker's reaper declares it dead)."""
     drain_worker(worker)
 
     async def none_live() -> bool | None:
         health = await app.ops.health()
-        assert isinstance(health, horsies.Found), health
-        return True if not any(getattr(w, 'state', None) is horsies.WorkerStateCode.LIVE for w in health.value.workers) else None
+        assert isinstance(health, perennial.Found), health
+        return True if not any(getattr(w, 'state', None) is perennial.WorkerStateCode.LIVE for w in health.value.workers) else None
 
     await wait_until(none_live, bound=WORKER_BOOT_BOUND, what=f'{worker.name} no longer live')
 
 
-async def run_states(app: horsies.AsyncHorsies, state: OpenTaskState) -> list[str]:
+async def run_states(app: perennial.AsyncPerennial, state: OpenTaskState) -> list[str]:
     """The task names of the task runs that are in `state` now."""
-    found = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({state})), page_size=inv.PAGE_SIZE)
-    assert isinstance(found, horsies.Found), found
+    found = await app.ops.list_runs(perennial.RunFilter.open_task_runs(states=frozenset({state})), page_size=inv.PAGE_SIZE)
+    assert isinstance(found, perennial.Found), found
     return sorted(item.name for item in found.value.items)

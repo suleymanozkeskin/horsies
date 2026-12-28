@@ -214,7 +214,7 @@ pub enum ServerSessions {
 
 /// The connection settings of the parent's config that each connection of
 /// a child takes (Python `PostgresConfig.pooled_connect_args`,
-/// `clients/python/horsies/core/models/broker.py:384-395`, sent as the `connect_kwargs` of
+/// `clients/python/perennial/core/models/broker.py:384-395`, sent as the `connect_kwargs` of
 /// the init frame).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildConnection {
@@ -370,7 +370,7 @@ pub struct RunFrame {
     pub max_retries: MaxRetries,
     /// Registered numeric worker id that owns the begun attempt.
     pub worker_id: i32,
-    /// Monotonic `horsies_claim_generation` fence committed by parent batch `begin`.
+    /// Monotonic `perennial_claim_generation` fence committed by parent batch `begin`.
     pub claim_generation: i64,
     /// Committed `begun_at` timestamp from parent batch `begin`.
     pub begun_at: DateTime<Utc>,

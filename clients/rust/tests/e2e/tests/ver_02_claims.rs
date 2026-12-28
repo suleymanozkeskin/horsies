@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, CheckSeverity,
     CommandOutcome, EndHooksReadAnswer, LiveCheckAnswer, PauseReason, Quarantine, QuarantineReason,
     Reason, ReasonCode, ReplayAnswer, ReturnedOutcome, RunDeadline, RunEndKind, RunningSteps,
@@ -13,24 +13,24 @@ use horsies::{
     WorkerId, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunState,
     sets::{DurableRunEndReason, UnblockReason},
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{
     AttemptsOfBody, check_attempts_match_ledger, wait_body_keys, wait_effect_keys, wait_for_end,
 };
-use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::{
+use perennial_e2e::invariants::{self, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::obs_ver_helpers::{
     check_fresh_app_reads, events_between_quarantine_and_unblock, quarantine_of, task_run_refs,
     wait_quarantined, wait_suspended_in,
 };
-use horsies_e2e::programs::body_guards::{self, GuardIn};
-use horsies_e2e::programs::claim_flow::{
+use perennial_e2e::programs::body_guards::{self, GuardIn};
+use perennial_e2e::programs::claim_flow::{
     self, Claim, ClaimRunRef, DECISION, Decision, INTAKE_QUEUE_NAME, Paid,
 };
-use horsies_e2e::programs::ending_poison::{self, Label as PoisonLabel};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::programs::ending_poison::{self, Label as PoisonLabel};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(60);
@@ -484,7 +484,7 @@ async fn scenario(mode: Mode) {
         let run = runs.get(claim).expect("claim run");
         let rows = invariants::history(&app, run).await;
         let events: Vec<WorkflowRunEvent> = rows.iter().map(|row| row.event.clone()).collect();
-        let held: Vec<(QuarantineReason, horsies::QuarantineId)> = events
+        let held: Vec<(QuarantineReason, perennial::QuarantineId)> = events
             .iter()
             .filter_map(|event| match event {
                 WorkflowRunEvent::Quarantined {
@@ -967,7 +967,7 @@ scenario_per_mode!(
     [Isolated => ver_02_isolated, SharedAsync => ver_02_shared_async]
 );
 
-async fn cancel_quarantined(app: &horsies::Client, run: &body_guards::GuardRef, reason: &str) {
+async fn cancel_quarantined(app: &perennial::Client, run: &body_guards::GuardRef, reason: &str) {
     let cancelled = app
         .cancel(run, RunningSteps::StopRunningSteps, reason)
         .await;
@@ -1250,7 +1250,7 @@ async fn ending_poison_flow(mode: Mode) {
         matches!(
             &refused_ending,
             SignalOutcome::NotSignaled(
-                horsies::sets::SignalReason::SignalRefusedWorkflowRunEnding(_)
+                perennial::sets::SignalReason::SignalRefusedWorkflowRunEnding(_)
             )
         ),
         "the ending run took the signal: {refused_ending:?}"
@@ -1666,7 +1666,7 @@ async fn unreadable_step_input(mode: Mode) {
         matches!(
             attempts.as_slice(),
             [AttemptFacts::Ended(ended)]
-                if matches!(&ended.end, AttemptEnd::EndedByHorsies { code, .. } if *code == AttemptEndCode::BuiltIn(BuiltInCode::StoredInputUnreadable))
+                if matches!(&ended.end, AttemptEnd::EndedByEngine { code, .. } if *code == AttemptEndCode::BuiltIn(BuiltInCode::StoredInputUnreadable))
         ),
         "end for an unreadable step input: {attempts:?}"
     );

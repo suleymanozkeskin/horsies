@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, HorsiesDefect, Queue, RunFilter, ScheduleSet } from "../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Perennial, PerennialDefect, Queue, RunFilter, ScheduleSet } from "../../perennial/src/index.ts";
 
 /** An object that the type of the call refuses, as a program with no type check gives it. */
 function untyped(value: object): never {
@@ -12,7 +12,7 @@ function untyped(value: object): never {
 }
 
 function defectNames(subject: string, key: string): (thrown: unknown) => boolean {
-  return (thrown) => thrown instanceof HorsiesDefect && thrown.message.includes(subject) && thrown.message.includes(key);
+  return (thrown) => thrown instanceof PerennialDefect && thrown.message.includes(subject) && thrown.message.includes(key);
 }
 
 const task = { name: "typo_task", input: h.string(), output: h.string(), execution: "SHARED_ASYNC" as const, timeout: Duration.seconds(10) };
@@ -39,7 +39,7 @@ test("an app configuration with an unknown key is refused at creation, at each p
   ] as const;
 
   for (const [config, key] of cases) {
-    const created = Horsies.create(definitions, untyped(config));
+    const created = Perennial.create(definitions, untyped(config));
 
     assert.equal(created.kind, "ERR", JSON.stringify(created));
     assert.match(JSON.stringify(created), /CONFIG_KEY_UNKNOWN/);
