@@ -36,15 +36,9 @@ enum Answer<R> {
 
 trait EndedCompleted {
     fn ended_completed(&self) -> bool;
-    /// When the run was made (database time).
-    fn created_at(&self) -> DateTime<Utc>;
 }
 
 impl EndedCompleted for TaskRunFacts {
-    fn created_at(&self) -> DateTime<Utc> {
-        self.sent_at
-    }
-
     fn ended_completed(&self) -> bool {
         match &self.state {
             TaskRunState::Ended(ended) => ended.end == RunEndKind::Completed,
@@ -54,10 +48,6 @@ impl EndedCompleted for TaskRunFacts {
 }
 
 impl EndedCompleted for WorkflowRunFacts {
-    fn created_at(&self) -> DateTime<Utc> {
-        self.started_at
-    }
-
     fn ended_completed(&self) -> bool {
         match &self.state {
             WorkflowRunState::Ended(ended) => ended.end == RunEndKind::Completed,
@@ -319,8 +309,9 @@ where
         ),
         "{name}: the main run did not complete"
     );
-    // The key holds for the whole keep window: a replay 2 s before its end gives the first run, and the first new run
-    // is made at the end or later.
+    // The key holds for the whole keep window: a replay 2 s before its end gives the first run, and the first answer
+    // with a new run comes at the end or later. The clock is read after that answer. The start time of the run does not
+    // show it: that is the start of the transaction, which can be before the end, while the key is looked at later.
     let end = keep_end(url, &first.id().to_string()).await;
     let remaining = end - chrono::Duration::seconds(2) - database_time(app).await;
     if remaining > chrono::Duration::zero() {
@@ -344,26 +335,24 @@ where
         Answer::Made {
             run,
             already: false,
-        } => Some(run),
+        } => Some((run, database_time(app).await)),
         Answer::Made {
             run: _,
             already: true,
         } => None,
         Answer::Conflict { .. } => panic!("{name}: a call after the keep window conflicted"),
     };
-    let second = wait_until(
+    let (second, answered_at) = wait_until(
         read,
         KEEP + STEP_BOUND,
         &format!("{name}: a new run after the keep window"),
     )
     .await;
     assert_ne!(second.id().to_string(), first.id().to_string());
-    let state = app.state(&second).await.expect("the second run state");
     // guarantee: P8-9
     assert!(
-        state.created_at() >= end,
-        "{name}: the second run was made at {}, before the keep end {end}",
-        state.created_at()
+        answered_at >= end,
+        "{name}: a new run was answered before {answered_at}, and the keep end is {end}"
     );
     runs.push(("main".to_owned(), second.clone()));
     check_run_for_key_run(

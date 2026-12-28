@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 import psycopg
@@ -156,8 +156,10 @@ async def exercise(app: perennial.AsyncPerennial, form: Form, url: str) -> tuple
     # key_where after_end: inside the keep window the key names the ended run; after it, a request makes a new run.
     # guarantee: R06p
     assert isinstance(await app.wait(first.run, max_wait=STEP_BOUND), perennial.Completed)
-    # Read the key row's real expires_at once; a replay 2 s before it must still return the first run,
-    # and the first new run's creation time must be >= that keep end.
+    # Read the key row's real expires_at once; a replay 2 s before it must still return the first run, and the first
+    # answer with a new run must come at that keep end or later. The clock is read after that answer. The start time of
+    # the run does not show it: that is the start of the transaction, which can be before the keep end, while the key
+    # is looked at later.
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
             'SELECT expires_at FROM perennial.perennial_idempotency_keys WHERE subject_id = %s',
@@ -176,21 +178,14 @@ async def exercise(app: perennial.AsyncPerennial, form: Form, url: str) -> tuple
     kept = await app.run_for_key(form.definition, f'{name}-main')
     assert isinstance(kept, perennial.Found) and kept.value == perennial.KeyedRunEnded(run=first.run, end=perennial.RunEndKind.COMPLETED), kept
 
-    async def new_run() -> Made | None:
+    async def new_run() -> tuple[Made, datetime] | None:
         answer = made(await form.call(order('main', hold=True), timed('main')))
-        return answer if not answer.already else None
+        return (answer, await database_time(app)) if not answer.already else None
 
-    second = await wait_until(new_run, bound=KEEP + STEP_BOUND, what=f'{name}: a new run after the keep window')
+    second, answered_at = await wait_until(new_run, bound=KEEP + STEP_BOUND, what=f'{name}: a new run after the keep window')
     assert second.run != first.run, second
-    second_state = await app.state(second.run)
-    assert isinstance(second_state, perennial.Found), second_state
-    second_created = (
-        second_state.value.sent_at
-        if isinstance(second_state.value, perennial.TaskRunFacts)
-        else second_state.value.started_at
-    )
     # guarantee: P8-9
-    assert second_created >= keep_end, (second_created, keep_end)
+    assert answered_at >= keep_end, (answered_at, keep_end)
     runs.append(('main', second.run))
     newest = await app.run_for_key(form.definition, f'{name}-main')
     assert isinstance(newest, perennial.Found) and newest.value.run == second.run, newest

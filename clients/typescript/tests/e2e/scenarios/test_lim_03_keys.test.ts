@@ -312,8 +312,9 @@ async function exercise(
 
   // key_where after_end: inside the keep window the key names the ended run; after it, a request makes a new run.
   assert.equal((await waitRun(app, first.run, STEP_BOUND)).kind, "COMPLETED", `${name}: the first run ends`);
-  // The key holds for the whole keep window: a replay 2 s before its end gives the first run, and the first new run is
-  // made at the end or later.
+  // The key holds for the whole keep window: a replay 2 s before its end gives the first run, and the first answer with a
+  // new run comes at the end or later. The clock is read after that answer. The start time of the run does not show it:
+  // that is the start of the transaction, which can be before the end, while the key is looked at later.
   // The replay is made 2 s before the keep end: a margin for the call itself, far under the 12 s window.
   const end = await keepEnd(url, first.run);
   const remaining = end.getTime() - 2_000 - (await helpersG.databaseTime(app)).toDate().getTime();
@@ -329,25 +330,23 @@ async function exercise(
   assertSameRunRef(inside.run, first.run, `${name}: inside the keep window`);
   assertKeyedEnded(await runForKey(app, form.definition, `${name}-main`), first.run, `${name}-main`);
 
-  const newRun = async (): Promise<Made | undefined> => {
-    const answer = made(await form.call(order("main", true), timed("main")));
+  const newRun = async (): Promise<{ readonly second: Made; readonly answeredAt: H.Instant } | undefined> => {
+    const second = made(await form.call(order("main", true), timed("main")));
 
-    return answer.already ? undefined : answer;
+    return second.already ? undefined : { second, answeredAt: await helpersG.databaseTime(app) };
   };
 
   const bound = H.Duration.milliseconds(harness.durationMs(KEEP) + harness.durationMs(STEP_BOUND));
 
-  const second = await harness.waitUntil(newRun, {
+  const { second, answeredAt } = await harness.waitUntil(newRun, {
     bound,
     what: `${name}: a new run after the keep window`,
   });
 
   assert.ok(!invariants.isSameId(second.run.id, first.run.id), JSON.stringify(second));
-  const secondState = await readState(app, second.run);
-  const createdAt = secondState.value?.sentAt ?? secondState.value?.startedAt;
 
   // guarantee: P8-9
-  assert.ok(createdAt !== undefined && createdAt.toDate().getTime() >= end.getTime(), JSON.stringify({ createdAt, end }));
+  assert.ok(answeredAt.toDate().getTime() >= end.getTime(), JSON.stringify({ answeredAt, end }));
   runs.push(["main", second.run]);
   const newest = await runForKey(app, form.definition, `${name}-main`);
 
