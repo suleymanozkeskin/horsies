@@ -95,7 +95,7 @@ hooks.
 
 ### Worker architecture & crash safety
 
-![Three isolated tasks run in three processes. One runs out of memory and is killed; the other two keep running, and a new process takes the place of the killed one.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/crash-containment.png)
+![Eighteen exports run in three isolated processes of one worker, in a container with a memory limit of 1 GB. One export is too large, and the kernel kills its process after 1.85 seconds. The two exports beside it complete, a new process takes the place of the killed one, and the worker goes on. The killed attempt is on record with signal 9. In 4 of 7 runs the kernel also ended a neighbour.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/crash-containment.png)
 
 - **Three execution modes inside one worker, chosen per task:**
   - **Isolated child processes:** one task per child process. A segfault or
