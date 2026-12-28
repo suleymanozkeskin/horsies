@@ -106,6 +106,11 @@ def test_the_command_line_names_the_entry_the_socket_the_worker_and_the_mode(wor
     assert preload_main.parse_preload_arguments(words) == expected
 
 
+def test_linux_keeps_the_whole_name_of_the_preload_process() -> None:
+    """`ps -o comm`, `pgrep` and `psutil` show at most 15 bytes. A longer name is found by nobody."""
+    assert len(preload_main.PRELOAD_PROCESS_NAME.encode()) <= 15
+
+
 @pytest.mark.parametrize(
     'words',
     [

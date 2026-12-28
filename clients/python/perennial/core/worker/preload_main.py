@@ -57,9 +57,9 @@ LIBRARY_MODULES: Final[tuple[str, ...]] = (
 )
 """The library code that a child loads after its start. The code of the app stays out, so each child has its own."""
 
-PRELOAD_PROCESS_NAME: Final = 'perennial-preload'
-"""The name of this process in `ps -o comm`: its children have its command line, so the name tells them apart. Linux
-keeps 15 bytes of a name."""
+PRELOAD_PROCESS_NAME: Final = 'perennial-fork'
+"""The name of this process in `ps -o comm`: its children fork from it and have its command line, so the name tells them
+apart. Linux keeps 15 bytes of a name and drops the rest, so a longer name is not the one that `ps` shows."""
 
 _PR_SET_PDEATHSIG: Final[int] = 1
 _PR_SET_NAME: Final[int] = 15
