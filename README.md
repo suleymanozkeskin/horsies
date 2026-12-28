@@ -219,7 +219,7 @@ refuses a database installed by another.
 
 ![The web UI shows a graph run: the child run of the shipping node completed, the capture_payment node failed with PAYMENT_ALREADY_CAPTURED, and the email node still ran.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/web-ui-workflow-graph.png)
 
-![The web UI shows a durable function that waits for a person: its steps are on record, and it held a seat for 6 seconds of its first 1 minute 27 seconds.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/web-ui-durable-function.png)
+![The web UI shows a durable function that waits for a person: its steps are on record, and it held a seat for 6 seconds of its first 1 minute 33 seconds.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/web-ui-durable-function.png)
 
 ### Free forever
 
