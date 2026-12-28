@@ -42,10 +42,10 @@ pub(crate) mod wire_recorder;
 
 pub(crate) use database::{
     close_sessions_of, connect, copy_database, database_name_prefix, database_of_this_test,
-    drop_database_now, is_generated_name, is_valid_prefix, new_test_database_name, proxied_url,
-    resolve_server_url, server_address, server_url, set_death_spans, set_settle_spans,
-    with_database, PreparedDatabase, TestDatabase, DATABASE_PREFIX_VARIABLE,
-    DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE, TERMINATE_WAIT_MS,
+    drop_database_now, is_generated_name, is_valid_prefix, proxied_url, resolve_server_url,
+    server_address, server_url, set_death_spans, set_settle_spans, with_database, PreparedDatabase,
+    TestDatabase, DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
+    TERMINATE_WAIT_MS,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
 

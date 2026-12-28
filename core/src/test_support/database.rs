@@ -158,8 +158,10 @@ pub(crate) fn is_generated_name(name: &str, prefix: &str) -> bool {
 }
 
 /// A new name of a test database: `<prefix>rs_<32 hex>`. A process sweeps
-/// the inactive databases of such names that earlier processes left.
-pub(crate) fn new_test_database_name() -> String {
+/// the inactive databases of such names that earlier processes left. Private: a
+/// test that creates a database by itself skips the sweep, and the sweep of
+/// another test of the process can then drop that database.
+fn new_test_database_name() -> String {
     format!(
         "{}{TEST_DATABASE_KIND}{}",
         database_name_prefix(),

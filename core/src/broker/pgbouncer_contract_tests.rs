@@ -17,10 +17,8 @@
 //! `clients/python/tests/pgbouncer_utils.py` (`PERENNIAL_TEST_DATABASE_URL`,
 //! `PERENNIAL_TEST_DATABASE_URL_TRANSACTION`, `PERENNIAL_TEST_DATABASE_URL_SESSION`,
 //! `PERENNIAL_TEST_DATABASE_URL_STATEMENT`), with no local fallback.
-//! Each test creates a database of its own through the direct URL, named
-//! like every core test database (`<prefix>rs_<32 hex>`,
-//! `src/test_support/database.rs`); every PgBouncer pool routes any database
-//! name to the server.
+//! Each test has an empty [`TestDatabase`] of its own on the direct URL;
+//! every PgBouncer pool routes any database name to the server.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -60,9 +58,9 @@ use crate::db::{
 };
 use crate::test_support::owed_notices::send_every_owed_notice;
 use crate::test_support::route_doorbells::RouteDoorbells;
-use crate::test_support::sql::{self, TestConnection, TestPool, TestPoolOptions};
+use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::wire_recorder::{WireMessage, WireRecorder};
-use crate::test_support::{new_test_database_name, proxied_url, server_address};
+use crate::test_support::{proxied_url, server_address, TestDatabase};
 use crate::ClientFamily;
 
 /// Sends of the transaction-pool test: enough statements to meet a
@@ -115,8 +113,7 @@ async fn backend_pid(session: &mut PooledConnection) -> i32 {
 
 /// The URLs of one test database through each endpoint of the fixture.
 struct PgbouncerUrls {
-    database_name: String,
-    admin: String,
+    database: TestDatabase,
     direct: String,
     transaction: String,
     session: String,
@@ -178,38 +175,18 @@ impl PgbouncerUrls {
         let transaction = required_url(TRANSACTION_URL_VARIABLE);
         let session = required_url(SESSION_URL_VARIABLE);
         let statement = required_url(STATEMENT_URL_VARIABLE);
-        let database_name = new_test_database_name();
-        let admin = with_database(&direct, "postgres");
-        let mut connection = TestConnection::connect(&admin)
-            .await
-            .expect("connect to the admin database");
-        sql::query(&format!("CREATE DATABASE \"{database_name}\""))
-            .execute(&mut connection)
-            .await
-            .expect("create the test database");
-        connection.close().await;
+        let database = TestDatabase::create_empty().await;
         Self {
-            admin,
-            direct: with_database(&direct, &database_name),
-            transaction: with_database(&transaction, &database_name),
-            session: with_database(&session, &database_name),
-            statement: with_database(&statement, &database_name),
-            database_name,
+            direct: with_database(&direct, database.name()),
+            transaction: with_database(&transaction, database.name()),
+            session: with_database(&session, database.name()),
+            statement: with_database(&statement, database.name()),
+            database,
         }
     }
 
     async fn drop(self) {
-        let mut connection = TestConnection::connect(&self.admin)
-            .await
-            .expect("connect to the admin database");
-        sql::query(&format!(
-            "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
-            self.database_name
-        ))
-        .execute(&mut connection)
-        .await
-        .expect("drop the test database");
-        connection.close().await;
+        self.database.drop().await;
     }
 }
 
