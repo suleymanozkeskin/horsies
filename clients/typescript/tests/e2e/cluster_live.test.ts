@@ -298,6 +298,19 @@ async function workerIds(client: Perennial, run: Parameters<Perennial["attempts"
   return found.value.map((attempt) => attempt.worker.toText());
 }
 
+/** Waits until `run` has `count` attempts or more: every attempt before the last one has ended. */
+async function untilAttempts(client: Perennial, run: Parameters<Perennial["attempts"]>[0], count: number): Promise<void> {
+  const deadline = Date.now() + WAIT_BOUND_MS;
+
+  while ((await workerIds(client, run)).length < count) {
+    if (Date.now() > deadline) {
+      throw new Error(`the run did not reach ${String(count)} attempts`);
+    }
+
+    await sleep(POLL_MS);
+  }
+}
+
 async function completedValue<T>(
   read: () => Promise<{ readonly kind: string; readonly value?: T }>,
 ): Promise<T> {
@@ -521,19 +534,25 @@ describe("cluster on live workers", () => {
   test("a task that uses its retry budget on two workers is attempted by both", async () => {
     await withClusterWorld("cluster_retry_budget", async ({ client, directory, start }) => {
       const file = path.join(directory, "retry");
+      const first = start("one");
 
-      start("one");
-      start("one");
-      await waitForWorkers(client, 2);
+      await waitForWorkers(client, 1);
 
       const sent = await untilSent(() => client.send(ALWAYS_FAILS, { path: file, seconds: 0 }));
+
+      // The workers serve one after the other: two live workers race for each retry, and one can win every race.
+      await untilAttempts(client, sent.run, 2);
+      first.child.kill("SIGTERM");
+      await endedWithin(first.ended, 20_000, "first worker stop");
+      start("one");
+
       const outcome = await client.wait(sent.run, { maxWait: Duration.seconds(120) });
 
       assert.equal(outcome.kind, "IG_BOOM", JSON.stringify(outcome));
       const attempts = await workerIds(client, sent.run);
 
       assert.equal(attempts.length, 10, JSON.stringify(attempts));
-      assert.ok(new Set(attempts).size >= 2, `one worker took all attempts: ${JSON.stringify([...new Set(attempts)])}`);
+      assert.equal(new Set(attempts).size, 2, `the two workers did not share the attempts: ${JSON.stringify(attempts)}`);
     });
   }, TEST_TIMEOUT_MS);
 
